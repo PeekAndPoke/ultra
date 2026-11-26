@@ -146,7 +146,7 @@ val fromMillis = MpInstant.fromEpochMillis(millis)`} lang="kotlin" theme="vitess
 )
 val converter = dateRange.toZonedTimeRange(MpTimezone.of("Europe/Berlin"))  // a DateTimeRangeConverter
 
-// Noon on the first day to noon on the last: 2025-03-15 12:00 to 2025-03-19 12:00
+// Noon of the first day to noon of the last day: 2025-03-15 12:00 to 2025-03-19 12:00
 val noonToNoon = converter.fromNoonToNoon
 
 // Start of the first day to the end of the last: 2025-03-15 00:00 to 2025-03-20 00:00

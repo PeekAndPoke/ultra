@@ -42,7 +42,8 @@ val fromLocal = MpZonedDateTime.of(
 
 // From an ISO string: the zone in brackets, no offset (an offset is refused)
 val parsed = MpZonedDateTime.parse("2025-06-15T14:00:00[Europe/Berlin]")
-val inZone = MpZonedDateTime.parse("2025-06-15T12:00:00Z", MpTimezone.of("Europe/Berlin"))
+// With a zone: the text is read as an instant (its own zone, none = UTC), then shown in the given zone
+val inZone = MpZonedDateTime.parse("2025-06-15T12:00:00Z", MpTimezone.of("Europe/Berlin"))  // 14:00+02:00
 val maybe = MpZonedDateTime.tryParse("not-valid")  // null
 
 // From epoch with timezone
@@ -155,9 +156,14 @@ val date = zoned.toLocalDate()           // MpLocalDate
 val time = zoned.toLocalTime()           // MpLocalTime
 val dateTime = zoned.toLocalDateTime()   // MpLocalDateTime
 
-// ISO string: the zone, no offset; parse() reads it back
+// ISO string: the zone, no offset
 val iso = zoned.toIsoString()
 // "2025-06-15T14:00:00.000[Europe/Berlin]"
+
+// parse() reads it back, except the later of two equal wall times in a DST overlap,
+// which comes back as the earlier one: one hour off
+val late = MpInstant.parse("2025-10-26T01:30:00Z").atZone(MpTimezone.of("Europe/Berlin"))  // 02:30+01:00
+MpZonedDateTime.parse(late.toIsoString())                                                 // 02:30+02:00
 
 // toString() shows the offset as well
 zoned.toString()

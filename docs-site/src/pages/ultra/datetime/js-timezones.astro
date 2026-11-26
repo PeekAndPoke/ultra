@@ -33,7 +33,9 @@ MpLocalDate.of(2022, 3, 27).atStartOfDay(berlin)`} lang="kotlin" theme="vitesse-
         </li>
         <li>A local time in a DST overlap takes the earlier offset. An <code>MpZonedDateTime</code> built from an
             instant (<code>MpInstant.atZone</code>) keeps that instant: on the night clocks fall back, 02:30 before and
-            02:30 after the change are distinct values, at +02:00 and at +01:00.
+            02:30 after the change are distinct values, at +02:00 and at +01:00. To keep them apart, store the
+            instant: the kotlinx serializer and slumber write it as <code>ts</code>. <code>toIsoString()</code> writes
+            no offset, so the later 02:30 parses back as the earlier one.
         </li>
         <li>Adding days or months keeps the time of day, and keeps the current offset if the result falls into an
             overlap.

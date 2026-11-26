@@ -152,14 +152,34 @@ For the code check (observed, documented as the code behaves, not changed here):
 - `MpLocalDateRange.toZonedTimeRange(tz).fromNoonToNoon` of `[03-15, 03-20)` ends at noon on the 19th, the range's last
   day, not on the 20th; the page used to call it "hotel-style".
 - `MpLocalDate.toIsoString()` and `MpLocalDateTime.toIsoString()` write a time and `Z` (`2025-03-15T00:00:00.000Z`).
-- `MpLocalTime.parse` fails with "Could not parse MpLocalDate from ..." (`MpLocalTime.kt` `parse`, `ex()`).
-- The TypeScript runtime's `MpLocalTime` comment (`ultra/codegen/src/main/resources/ts/runtime/datetime.ts:42-46`) does
-  not say that 24:00 is 86400000; still true, outside this ticket's files.
+- `MpLocalTime.parse` named `MpLocalDate` in its message, and the TypeScript runtime's `MpLocalTime` comment did not
+  say that 24:00 is 86400000: both fixed in `008066c0`. No datetime page quotes either.
+- `fromNoonToNoon`: the maintainer keeps the behaviour (2026-11-26); documented as "noon of the first day to noon of
+  the last day".
 
 Build: `pnpm install --frozen-lockfile`, `pnpm astro build` in `docs-site`: 118 pages, no error or warning.
+
+### Truth review round 1 of `c4b9d223` (1 MAJOR, 6 MINOR), fixed
+
+Line numbers after the fix. Each finding checked against the code first; all held.
+
+| # | Finding | Fix (page / mirror) |
+|---|---|---|
+| M1 | "`parse()` reads it back" is false in a DST overlap: `toIsoString()` has no offset (`MpZonedDateTime.kt:276-294`), parse takes the earlier offset. Probe: `2025-10-26T01:30Z` in Berlin is 02:30+01:00, its ISO text parses to 02:30+02:00 | `P/mp-zoned-date-time.astro:159-166` (the exception and the probe as the example); `P/js-timezones.astro:35-38` (store the instant, `ts`); `M:157,170-174,196-197` |
+| m1 | JS resolves case variants of unlisted ids and ids like `EST` (`TimezoneEngineJs.kt:16-18,134-140`) | "Case variants of the supported ids are refused on the JVM and JS": `P/mp-timezone.astro:19-20`, `M:199-202` |
+| m2 | Slot limits named JS only | native and the JVM / fixed-offset case, JS only 00:00 on its last date: `P/ranges.astro:438-443`, `M:321-324` |
+| m3 | "Partial (open ends)" yes for TimeSlot | "Partial (null ends; slot: null = 00:00 / 24:00)": `P/ranges.astro:577` |
+| m4 | `parse(iso, zone)` reads the text as an instant (`MpZonedDateTime.kt:93-95`) | `P/mp-zoned-date-time.astro:45-46`, `M:170` |
+| m5 | `// MpLocalDate(2025-03-15)` looked like `toString()` | `// 2025-03-15`, `// 14:30`: `P/mp-local-date-time.astro:79-80` |
+| m6 | Mirror lacked the zoned `cutAway` rule and `asListOfDates` among what works on the last date | `M:253-255,295`; also the zoned `compareTo(period)` throw of `008066c0`, `M:253` |
+| m7 | Maintainer: keep `fromNoonToNoon`, document it exactly; no "hotel-style" left | `P/operations.astro:149`, `P/ranges.astro:124`; no "hotel-style" anywhere (the `numberOfNights` aside `P/ranges.astro:146-149` mentions a hotel guest, not the converter) |
+
+Build after the round: `pnpm astro build`, 118 pages, no error or warning.
 
 ## History
 
 - 2026-11-14: created with the archive of ULTRA-00210 and ULTRA-00211.
 - 2026-11-26: IN PROGRESS. Truth pass of every datetime page and the LLM mirror against wt/datetime (ULTRA-00343
   batches B and C), examples compiled and run on the JVM; section "Written". Next: review, then DONE.
+- 2026-11-26: truth review round 1 of `c4b9d223`: 1 MAJOR (zoned ISO round trip in a DST overlap), 6 MINOR, all
+  fixed in pages and mirror; section "Truth review round 1".

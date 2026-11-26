@@ -121,7 +121,7 @@ range.asDatePeriod     // MpDatePeriod(years=0, months=0, days=5)
 range.asClosedRange    // MpClosedLocalDateRange 2025-03-10 to 2025-03-14
 range.isValid          // true (from < to)
 
-// Zoned: from noon on the first day to noon on the last day (the 14th)
+// Zoned: noon of the first day to noon of the last day (the 14th)
 val zoned = range.toZonedTimeRange(MpTimezone.of("Europe/Berlin")).fromNoonToNoon
 
 // The form shape
@@ -437,7 +437,10 @@ MpLocalDate.of(2025, 3, 30).toRange(early, berlin)  // 03:00 to 04:00 (+02:00)`}
         <code>MpZonedDateTime.of</code> move it by the length of the gap instead, to 03:30); a time in a repeated hour
         takes its first occurrence. A start the platform cannot represent throws
         <code>IllegalArgumentException</code>; an end past it stops at the last representable time. The limits are far
-        out (on JS, in a region zone, -271821-04-22 to +275760-09-11), so platforms differ only there.</p>
+        out, so platforms differ only there: in a region zone, local times from -271821-04-22T00:00 to
+        +275760-09-11T00:00 on JS (on its last date only 00:00) and from -999999999-01-04T00:00 to
+        +999999999-12-29T00:00 on native; none on the JVM or for fixed offsets, where an end past 999999999-12-31
+        stops at that date's last instant.</p>
 
     <h3>MpLocalTimeSlot.Partial</h3>
 
@@ -571,7 +574,7 @@ late.asValidSlot()  // null: an end is missing (also null for an empty slot)`} l
                 <td class="py-2 text-center">-</td>
             </tr>
             <tr>
-                <td class="py-2">Partial (open ends)</td>
+                <td class="py-2">Partial (null ends; slot: null = 00:00 / 24:00)</td>
                 <td class="py-2 text-center text-green-400">yes</td>
                 <td class="py-2 text-center text-green-400">yes</td>
                 <td class="py-2 text-center text-green-400">yes</td>

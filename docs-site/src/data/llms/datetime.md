@@ -154,7 +154,7 @@ zoned.atStartOfDay()
 
 // Formatting (only type with timezone offset support)
 zoned.format("dd MMM yyyy HH:mm Z")  // "15 Jun 2025 14:00 +0200"
-zoned.toIsoString()                  // "2025-06-15T14:00:00.000[Europe/Berlin]" (no offset)
+zoned.toIsoString()                  // "2025-06-15T14:00:00.000[Europe/Berlin]" (no offset, see below)
 zoned.toString()                     // "MpZonedDateTime(2025-06-15T14:00:00.000+02:00[Europe/Berlin])"
 
 // Convert
@@ -166,6 +166,11 @@ zoned.toLocalDateTime()  // MpLocalDateTime
 Built with `MpInstant.atZone` (keeps that instant) or `MpZonedDateTime.of(localDateTime, zone)`; no public constructor,
 no `copy`. Equality is instant and zone; `isSameInstant` compares the instant alone. `compareTo` orders by instant, then
 local date-time, then zone id. `plus(Duration)` is a function, not an operator.
+
+`parse(iso, zone)` reads the text as an instant (its own zone, none = UTC), then shows it in `zone`. Gotcha:
+`toIsoString()` has no offset, so `parse(toIsoString())` gives back the later of two equal wall times in a DST overlap
+as the earlier one, one hour off (`2025-10-26T01:30Z` in Berlin is 02:30+01:00 and comes back as 02:30+02:00). To
+round-trip, store the instant: the kotlinx serializer and slumber write `ts`.
 
 ## MpTimezone
 
@@ -188,11 +193,13 @@ No setup. On JS, zone offsets come from the browser's IANA database via `Intl.Da
 zone math is shared with JVM/Native and follows java.time: a DST-gap local time moves forward by the gap (02:30 reads
 back as 03:30 in `hour` / `datetime`); an overlap takes the earlier offset; adding days/months keeps the time of day (and
 the current offset in an overlap); a start of day whose midnight is in a gap is the end of the gap. A zoned value built
-from an instant (`MpInstant.atZone`) keeps it, so both sides of an overlap are distinct values.
+from an instant (`MpInstant.atZone`) keeps it, so both sides of an overlap are distinct values (keep the instant
+when storing them; the ISO text loses the later one).
 
-Zone ids are case-sensitive on the JVM and JS: JS rejects case variants of known ids (`europe/berlin`) with
-`IllegalTimeZoneException`, like java.time. Native does not refuse a case variant itself; on a case-insensitive file
-system (macOS, Windows) it may resolve.
+Case variants of the supported ids are refused on the JVM and JS: JS rejects them (`europe/berlin`) with
+`IllegalTimeZoneException`, like java.time. JS still resolves case variants of unlisted ids, and ids java.time refuses
+such as `EST` or `ROC`. Native does not refuse a case variant itself; on a case-insensitive file system (macOS,
+Windows) it may resolve.
 
 Only RAW kotlinx zones (`TimeZone.of("Europe/Berlin")`) need data in the browser. Add `io.peekandpoke.kraft:addons-datetime`
 and call one loader once at startup (DCE keeps just that dataset):
@@ -243,7 +250,9 @@ no end; both default to null.
   or `value, DateTimeUnit, timezone`); factory `of(from, duration)`
 - **MpZonedDateTimeRange**: half-open, ends compared by instant, with `duration`, `asDateRange()`, `toInstantRange()`,
   `atZone(tz)`, `plus` / `minus` (`Duration`, or `value, DateTimeUnit` in the range's own zones),
-  `compareTo(MpTemporalPeriod)`; factories `of(from, duration)`, `of(from, period)`
+  `compareTo(MpTemporalPeriod)` (throws when `from` plus the period lies past the platform's dates); factories
+  `of(from, duration)`, `of(from, period)`; `cutAway` gives its pieces the zone of `from`, and with nothing to cut
+  returns the range itself
 - All four: `isValid`, `isNotValid`, `contains(point)`, `contains(range)`, `intersects()`, `touches()`,
   `isAdjacentTo()`, `mergeWith()`, `cutAway()`; `forever`, `beginningAt(x)`, `endingAt(x)` return the Partial
 
@@ -283,7 +292,7 @@ The same rules on every range type:
   `Int.MAX_VALUE` dates: with user input, check `size` before `map` / `toList()`.
 - `MpClosedLocalDateRange.asOpenRange` on a `to` of 999999999-12-31 and `MpLocalDateRange.asClosedRange` on a `to` of
   -999999999-01-01 throw `DateTimeArithmeticException` (no day after / before); so do their Partials, the closed
-  range's `asDatePeriod` and `fromMorningToEvening`. The predicates and `numberOfDays` work there.
+  range's `asDatePeriod` and `fromMorningToEvening`. The predicates, `numberOfDays` and `asListOfDates()` work there.
 
 ### MpLocalTimeSlot
 
@@ -311,6 +320,8 @@ MpLocalDate.of(2025, 3, 29).toRange(night, MpTimezone.of("Europe/Berlin")).durat
 - `MpLocalDate.toRange(slot, zone)` always returns a two-ended `MpZonedDateTimeRange`. A time in a skipped hour moves to
   the transition (02:30 becomes 03:00; `atTime` gives 03:30), a repeated hour takes its first occurrence. A start the
   platform cannot represent throws `IllegalArgumentException`; an end past it stops at the last representable time.
+  In a region zone: JS -271821-04-22T00:00 to +275760-09-11T00:00 local, native -999999999-01-04T00:00 to
+  +999999999-12-29T00:00 local; no limit on the JVM or for fixed offsets (an end past 999999999-12-31 stops there).
 - `MpLocalTimeSlot.Partial(from, to)`: a null `from` is 00:00, a null `to` is 24:00 (`Partial()` the whole day,
   `Partial(from = 22:00)` 22:00 to 24:00, no wrap). `beginningAt(time)` / `endingAt(time)` return it; no `forever`.
   Same queries and flags as the range Partials; `asValidSlot()` is `of(from, to)` or null (an end missing, or empty).
