@@ -10,8 +10,9 @@ import kotlin.time.Duration.Companion.hours
  * The guiding rule: "the behaviour must be equivalent across all types for the same operations / predicates". A row
  * is written in whole numbers: hours on the instant and zoned axes, days on the date axes, clock hours on the slot.
  * Where a type's nature differs (the closed range includes its end, so `R(4, 4)` is one day; a slot with `to` before
- * `from` runs overnight), the row says so in its own column. Every row runs twice: at 2024 and at the far end of the
- * platform's dates, where `10` is the last date (999999999-12-31) or 00:00Z on it. A row that throws fails.
+ * `from` runs overnight), the row says so in its own column. Every row runs three times: at 2024, at the far end of the
+ * platform's dates, where `10` is the last date (999999999-12-31) or 00:00Z on it, and at the first date, where `0` is
+ * -999999999-01-01 (the instants a day later). A row that throws fails.
  *
  * "empty" = `from == to`, "rev" = `from > to`. Results of `mergeWith` and `cutAway` are `(from, to)`; for the slot
  * `(from, from + length)`, so an overnight slot reads past 24.
@@ -21,6 +22,8 @@ class RangeEquivalenceSpec : StringSpec({
 
     val lastDate = MpLocalDate.of(999_999_999, 12, 31)
     val lastInstant = lastDate.atStartOfDay(MpTimezone.UTC).toInstant()
+    val firstDate = MpLocalDate.of(-999_999_999, 1, 1)
+    val firstInstant = firstDate.atStartOfDay(MpTimezone.UTC).toInstant()
 
     // fixed offsets: no zone engine limit at the far end on any platform; a different zone for every role
     val east = MpTimezone.of("+02:00")
@@ -118,7 +121,9 @@ class RangeEquivalenceSpec : StringSpec({
     }
 
     val allOps = opsAt("2024", MpInstant.parse("2024-01-01T00:00:00Z"), MpLocalDate.of(2024, 1, 1)) +
-            opsAt("the last date is 10", lastInstant.minus(10.hours), lastDate.minusDays(10))
+            opsAt("the last date is 10", lastInstant.minus(10.hours), lastDate.minusDays(10)) +
+            // the first date is 0; the instants a day later, so the -05:00 role stays inside the dates
+            opsAt("the first date is 0", firstInstant.plus(24.hours), firstDate)
 
     val isValidRows = listOf(
         EquivalenceRow("R(4, 8)", true) { it.isValid(4, 8) },
@@ -171,6 +176,8 @@ class RangeEquivalenceSpec : StringSpec({
         EquivalenceRow("R(4, 8) touches R(7, 5) rev", false, slot = true) { it.touches(4, 8, 7, 5) },
         EquivalenceRow("R(8, 4) rev touches R(5, 7)", false) { it.touches(8, 4, 5, 7) },
         EquivalenceRow("R(6, 10) touches R(10, 10)", true) { it.touches(6, 10, 10, 10) },
+        EquivalenceRow("R(0, 4) touches R(2, 10)", true) { it.touches(0, 4, 2, 10) },
+        EquivalenceRow("R(0, 4) touches R(5, 10), the next day", false, closed = true) { it.touches(0, 4, 5, 10) },
     )
 
     val isAdjacentToRows = listOf(
@@ -183,6 +190,8 @@ class RangeEquivalenceSpec : StringSpec({
         EquivalenceRow("R(4, 8) isAdjacentTo R(9, 8) rev", false) { it.isAdjacentTo(4, 8, 9, 8) },
         EquivalenceRow("R(8, 4) rev isAdjacentTo R(4, 6)", false, slot = true) { it.isAdjacentTo(8, 4, 4, 6) },
         EquivalenceRow("R(6, 9) isAdjacentTo R(10, 10)", false, closed = true) { it.isAdjacentTo(6, 9, 10, 10) },
+        EquivalenceRow("R(0, 4) isAdjacentTo R(6, 10)", false) { it.isAdjacentTo(0, 4, 6, 10) },
+        EquivalenceRow("R(5, 10) isAdjacentTo R(0, 4)", false, closed = true) { it.isAdjacentTo(5, 10, 0, 4) },
     )
 
     val mergeWithRows = listOf(

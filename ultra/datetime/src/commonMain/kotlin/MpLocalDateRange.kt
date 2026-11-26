@@ -59,7 +59,8 @@ data class MpLocalDateRange(
 
         /**
          * The same days as a closed range, ending the day before [to]; a null end stays null. Throws a
-         * `DateTimeArithmeticException` when [to] is the first date the platform has: no closed range can end before it.
+         * `DateTimeArithmeticException` when [to] is the first date the platform has: no closed range can end before
+         * it.
          */
         val asClosedRange: MpClosedLocalDateRange.Partial
             get() = MpClosedLocalDateRange.Partial(from = from, to = to?.minusDays(1))
@@ -163,10 +164,11 @@ data class MpLocalDateRange(
     /**
      * The dates of this range as a lazy view ([ComputedList]): each date is computed when read, nothing is stored.
      *
-     * Cheap whatever the length (even for millions of years): `size`, `get`, `first`, `last` and iteration. `toList()`, `map`,
-     * `filter` and the like build a real list of every date. Reads compute again: equal dates, not the same
-     * instances. Read-only. Its length is [numberOfDays], so at most [Int.MAX_VALUE] dates; an invalid range gives an
-     * empty list.
+     * - Cheap whatever the length (even for millions of years): `size`, `get`, `first`, `last` and iteration.
+     * - `toList()`, `map`, `filter` and the like build a real list of every date. With user input, check `size` (or
+     *   [numberOfDays]) before them: a range can ask for up to [Int.MAX_VALUE] dates.
+     * - Reads compute again: equal dates, not the same instances. Read-only.
+     * - Its length is [numberOfDays], so at most [Int.MAX_VALUE] dates; an invalid range gives an empty list.
      */
     fun asListOfDates(): List<MpLocalDate> {
         if (isNotValid) {
@@ -177,11 +179,11 @@ data class MpLocalDateRange(
     }
 
     /**
-     * Compares [to] with [from] plus the period. Throws a `DateTimeArithmeticException` when [from] plus the period
-     * lies past the last date the platform has.
+     * Compares [to] with [from] plus the period, by calendar day: also where that day lies past the dates the platform
+     * has, so it never throws.
      */
     override fun compareTo(other: MpDatePeriod): Int {
-        return to.compareTo(from.plus(other))
+        return to.value.toEpochDays().compareTo(epochDayOfPlus(from, other))
     }
 
     fun toZonedTimeRange(timezone: MpTimezone) = DateTimeRangeConverter(
@@ -291,4 +293,35 @@ data class MpLocalDateRange(
 /** The calendar days from [from] to [to]: negative when [to] lies before [from]. */
 internal fun daysBetween(from: MpLocalDate, to: MpLocalDate): Long {
     return to.value.toEpochDays() - from.value.toEpochDays()
+}
+
+/**
+ * The epoch day of [from] plus [period] as [MpLocalDate.plus] counts it (the years, then the months, each keeping the
+ * day within its month, then the days), also where that day lies past the dates the platform has.
+ */
+internal fun epochDayOfPlus(from: MpLocalDate, period: MpTemporalPeriod): Long {
+    var year = from.year.toLong()
+    var month = from.monthNumber
+    var day = from.day
+
+    for (months in longArrayOf(period.years * 12L, period.months.toLong())) {
+        val index = year * 12 + (month - 1) + months
+
+        year = index.floorDiv(12L)
+        month = index.mod(12L).toInt() + 1
+        day = minOf(day, daysInMonth(year, month))
+    }
+
+    return epochDayOf(year, month, day) + period.days
+}
+
+/** The days from 1970-01-01 to the given date of the proleptic Gregorian calendar, for any year (days from civil). */
+private fun epochDayOf(year: Long, month: Int, day: Int): Long {
+    val y = if (month <= 2) year - 1 else year
+    val era = y.floorDiv(400L)
+    val yearOfEra = y - era * 400
+    val dayOfYear = (153 * ((month + 9) % 12) + 2) / 5 + day - 1
+    val dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+
+    return era * 146_097 + dayOfEra - 719_468
 }

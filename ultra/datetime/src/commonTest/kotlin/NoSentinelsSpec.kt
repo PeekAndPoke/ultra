@@ -105,7 +105,8 @@ class NoSentinelsSpec : StringSpec({
         wide.numberOfDays shouldBe Int.MAX_VALUE
         wide.numberOfNights shouldBe Int.MAX_VALUE - 1
         wide.asListOfDates().size shouldBe Int.MAX_VALUE
-        wide.asListOfDates().last() shouldBe MpLocalDate.of(-3_000_000, 1, 1).plusDays(Int.MAX_VALUE - 1)
+        // -3000000-01-01 plus 2 147 483 646 days, counted by hand (days from civil)
+        wide.asListOfDates().last() shouldBe MpLocalDate.of(2_879_610, 7, 10)
 
         val wideClosed = MpClosedLocalDateRange(MpLocalDate.of(-3_000_000, 1, 1), MpLocalDate.of(3_000_000, 1, 1))
 

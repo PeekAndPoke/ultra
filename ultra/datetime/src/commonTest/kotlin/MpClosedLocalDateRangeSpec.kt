@@ -444,11 +444,8 @@ class MpClosedLocalDateRangeSpec : StringSpec({
         MpClosedLocalDateRange(last.minusDays(9), last.minusDays(1)).compareTo(MpDatePeriod(days = 9)) shouldBe 0
         (MpClosedLocalDateRange(last.minusDays(9), last.minusDays(2)).compareTo(MpDatePeriod(days = 9)) < 0) shouldBe
                 true
-        // from plus the period past the last date: the period arithmetic itself throws, on both date types
-        shouldThrow<DateTimeArithmeticException> { range.compareTo(MpDatePeriod(days = 10)) }
-        shouldThrow<DateTimeArithmeticException> {
-            MpLocalDateRange(last.minusDays(9), last).compareTo(MpDatePeriod(days = 10))
-        }
+        // from plus the period past the last date: the answer exists, so no throw (batch C review)
+        range.compareTo(MpDatePeriod(days = 10)) shouldBe 0
 
         // the half-open range up to the last date, and the closed one through it: both directions
         val open = MpLocalDateRange(last.minusDays(5), last)
@@ -476,6 +473,76 @@ class MpClosedLocalDateRangeSpec : StringSpec({
         closed(8, 10).intersects(open(4, 8)) shouldBe false
         closed(6, 5).intersects(open(4, 8)) shouldBe false
         closed(2, 6).intersects(open(4, 4)) shouldBe false
+    }
+
+    "compareTo(period) past the edges of the platform's dates answers instead of throwing (batch C review)" {
+        val last = MpLocalDate.of(999_999_999, 12, 31)
+        val first = MpLocalDate.of(-999_999_999, 1, 1)
+        val december = MpLocalDate.of(999_999_999, 12, 1)
+
+        fun sign(x: Int) = x.coerceIn(-1, 1)
+
+        // days: from + 10 days is the day after the last date
+        sign(MpClosedLocalDateRange(last.minusDays(9), last).compareTo(MpDatePeriod(days = 10))) shouldBe 0
+        sign(MpClosedLocalDateRange(last.minusDays(9), last).compareTo(MpDatePeriod(days = 11))) shouldBe -1
+        sign(MpLocalDateRange(last.minusDays(9), last).compareTo(MpDatePeriod(days = 10))) shouldBe -1
+        sign(MpLocalDateRange(last.minusDays(9), last).compareTo(MpDatePeriod(days = 9))) shouldBe 0
+
+        // months: 999999999-12-01 plus one month is the day after the last date
+        sign(MpClosedLocalDateRange(december, last).compareTo(MpDatePeriod(months = 1))) shouldBe 0
+        sign(MpLocalDateRange(december, last).compareTo(MpDatePeriod(months = 1))) shouldBe -1
+        sign(MpLocalDateRange(december, last).compareTo(MpDatePeriod(months = 1, days = -1))) shouldBe 0
+        sign(MpClosedLocalDateRange(december, last).compareTo(MpDatePeriod(months = 1, days = -1))) shouldBe 1
+
+        // years far past every date
+        sign(MpClosedLocalDateRange(december, last).compareTo(MpDatePeriod(years = 1))) shouldBe -1
+        sign(MpLocalDateRange(first, last).compareTo(MpDatePeriod(years = Int.MAX_VALUE))) shouldBe -1
+        val farButBack = MpDatePeriod(years = Int.MAX_VALUE, days = Int.MIN_VALUE)
+        sign(MpLocalDateRange(first, last).compareTo(farButBack)) shouldBe -1
+
+        // negative periods before the first date
+        sign(MpLocalDateRange(first, first.plusDays(5)).compareTo(MpDatePeriod(months = -1))) shouldBe 1
+        sign(MpClosedLocalDateRange(first, first).compareTo(MpDatePeriod(days = -5))) shouldBe 1
+        sign(MpLocalDateRange(first, last).compareTo(MpDatePeriod(years = Int.MIN_VALUE))) shouldBe 1
+    }
+
+    "compareTo(period) gives the sign of comparing to with from.plus(period), month ends clamped as plus does" {
+        val froms = listOf(
+            MpLocalDate.of(2024, 1, 31), MpLocalDate.of(2024, 2, 29), MpLocalDate.of(2023, 3, 31),
+            MpLocalDate.of(2000, 12, 31), MpLocalDate.of(-1, 2, 28), MpLocalDate.of(1900, 2, 28),
+        )
+        val periods = listOf(
+            MpDatePeriod(months = 1), MpDatePeriod(years = 1), MpDatePeriod(years = 1, months = 1),
+            MpDatePeriod(months = -1), MpDatePeriod(years = -1, months = 13, days = -3), MpDatePeriod(days = 40),
+            MpDatePeriod(years = 4, months = -12, days = 1), MpDatePeriod(years = -100),
+        )
+
+        val wrong = froms.flatMap { from ->
+            periods.flatMap { period ->
+                val target = from.plus(period)
+
+                (-2..2).mapNotNull { offset ->
+                    val to = target.plusDays(offset)
+                    val open = MpLocalDateRange(from, to).compareTo(period).coerceIn(-1, 1)
+                    val closed = MpClosedLocalDateRange(from, to.minusDays(1)).compareTo(period).coerceIn(-1, 1)
+                    val expected = to.compareTo(target).coerceIn(-1, 1)
+
+                    if (open == expected && closed == expected) null else "$from + $period vs $to: $open / $closed"
+                }
+            }
+        }
+
+        wrong shouldBe emptyList()
+
+        // the epoch day arithmetic agrees with kotlinx at both edges and in between
+        listOf(
+            MpLocalDate.of(-999_999_999, 1, 1), MpLocalDate.of(-1, 3, 1), MpLocalDate.of(0, 2, 29),
+            MpLocalDate.of(1970, 1, 1), MpLocalDate.of(2024, 2, 29), MpLocalDate.of(999_999_999, 12, 31),
+        ).forEach { date ->
+            epochDayOfPlus(date, MpDatePeriod.Zero) shouldBe date.value.toEpochDays()
+        }
+        epochDayOfPlus(MpLocalDate.of(999_999_999, 12, 31), MpDatePeriod(days = 1)) shouldBe 365_241_780_472L
+        epochDayOfPlus(MpLocalDate.of(-999_999_999, 1, 1), MpDatePeriod(days = -1)) shouldBe -365_243_219_163L
     }
 
     "a closed range ending on the last date merges and cuts without converting" {

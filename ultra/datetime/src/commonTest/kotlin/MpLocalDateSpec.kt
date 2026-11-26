@@ -861,5 +861,33 @@ class MpLocalDateSpec : StringSpec() {
             MpLocalDate.of(10000, 1, 1).getDatesInMonth(listOf(MpDayOfWeek.MONDAY)) shouldBe
                     listOf(3, 10, 17, 24, 31).map { MpLocalDate.of(10000, 1, it) }
         }
+
+        // ULTRA-00343 batch C review: the month length comes from the calendar, without leaving the month
+        "numDaysInMonth, atLastOfMonth and the month helpers in the first and the last month the platform has" {
+            val last = MpLocalDate.of(999_999_999, 12, 31)
+            val first = MpLocalDate.of(-999_999_999, 1, 1)
+
+            MpLocalDate.of(999_999_999, 12, 15).numDaysInMonth shouldBe 31
+            MpLocalDate.of(999_999_999, 12, 15).atLastOfMonth() shouldBe last
+            MpLocalDate.of(999_999_999, 12, 15).toEnclosingMonthRange() shouldBe
+                    MpClosedLocalDateRange(MpLocalDate.of(999_999_999, 12, 1), last)
+            MpLocalDate.of(999_999_999, 12, 15).getDatesInMonth(listOf(1, 31, 32)) shouldBe
+                    listOf(MpLocalDate.of(999_999_999, 12, 1), last)
+            MpLocalDate.of(999_999_999, 12, 15).getDatesInMonth(listOf(MpDayOfWeek.MONDAY)) shouldBe
+                    listOf(6, 13, 20, 27).map { MpLocalDate.of(999_999_999, 12, it) }
+            // 999999999 is not a leap year (divisible by neither 4 nor 400)
+            MpLocalDate.of(999_999_999, 2, 1).numDaysInMonth shouldBe 28
+
+            first.numDaysInMonth shouldBe 31
+            first.atLastOfMonth() shouldBe MpLocalDate.of(-999_999_999, 1, 31)
+            first.getDatesInMonth(listOf(MpDayOfWeek.MONDAY)) shouldBe
+                    listOf(1, 8, 15, 22, 29).map { MpLocalDate.of(-999_999_999, 1, it) }
+            // -999999999 is not a leap year; -1000000000 would be, -999999996 is
+            MpLocalDate.of(-999_999_999, 2, 1).numDaysInMonth shouldBe 28
+            MpLocalDate.of(-999_999_996, 2, 1).numDaysInMonth shouldBe 29
+            MpLocalDate.of(2100, 2, 1).numDaysInMonth shouldBe 28
+            MpLocalDate.of(2000, 2, 1).numDaysInMonth shouldBe 29
+            MpLocalDate.of(2024, 4, 1).numDaysInMonth shouldBe 30
+        }
     }
 }

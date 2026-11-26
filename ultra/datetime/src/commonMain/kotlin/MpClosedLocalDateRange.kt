@@ -133,7 +133,8 @@ data class MpClosedLocalDateRange(
 
     /**
      * The dates of this range as a lazy view, see [MpLocalDateRange.asListOfDates]: [numberOfDays] dates, so at most
-     * [Int.MAX_VALUE]; an invalid range gives an empty list.
+     * [Int.MAX_VALUE]; an invalid range gives an empty list. With user input, check `size` (or [numberOfDays]) before
+     * `map` or `toList()`, which build every date.
      */
     fun asListOfDates(): List<MpLocalDate> {
         if (isNotValid) {
@@ -144,11 +145,11 @@ data class MpClosedLocalDateRange(
     }
 
     /**
-     * Compares the day after [to] with [from] plus the period, by calendar day (no day is added to [to]). Throws a
-     * `DateTimeArithmeticException` when [from] plus the period lies past the last date the platform has.
+     * Compares the day after [to] with [from] plus the period, by calendar day: also where either lies past the dates
+     * the platform has, so it never throws.
      */
     override fun compareTo(other: MpDatePeriod): Int {
-        return (daysBetween(from.plus(other), to) + 1).compareTo(0L)
+        return (to.value.toEpochDays() + 1).compareTo(epochDayOfPlus(from, other))
     }
 
     fun toZonedTimeRange(timezone: MpTimezone) = DateTimeRangeConverter(

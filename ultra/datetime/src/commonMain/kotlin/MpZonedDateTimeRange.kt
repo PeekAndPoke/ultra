@@ -269,8 +269,8 @@ data class MpZonedDateTimeRange(
     /**
      * Returns `true` when this range is adjacent to the [other] range without overlapping.
      *
-     * Two valid ranges are adjacent when one ends at the instant where the other begins, whatever the zones; an empty or
-     * reversed range never is.
+     * Two valid ranges are adjacent when one ends at the instant where the other begins, whatever the zones; an empty
+     * or reversed range never is.
      */
     fun isAdjacentTo(other: MpZonedDateTimeRange): Boolean {
         return isValid && other.isValid && (toInstant == other.fromInstant || other.toInstant == fromInstant)
