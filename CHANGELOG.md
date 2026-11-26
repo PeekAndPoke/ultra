@@ -58,6 +58,17 @@
 - `ultra/cache`, behaviour change on JS: every number is charged 8 bytes (was 1); an `ArrayBuffer`, typed array or
   `DataView` an array header plus its byte length, a `Blob` an object header plus its size; a JS `Map` or `Set` an
   empty object (ULTRA-00159).
+- `ultra/cache`, behaviour change: `refreshAfterWrite` is read-triggered, like Caffeine. Only a `get` or `getOrPut`
+  that finds an entry older than the refresh TTL starts a reload: the read returns the stale value, the reload starts
+  on the next loop pass. `has()` and the `keys` / `values` / `entries` snapshots start nothing, and an entry nobody
+  reads is no longer reloaded; without a `hardTtl` it stays until another behaviour evicts it. A failed load is retried
+  on the next read, no longer on every pass. The `hardTtl` still evicts by the age of the last write, read or not
+  (ULTRA-00365).
+- `ultra/cache`, behaviour change: a background refresh no longer counts as an access. Its result renews neither
+  `expireAfterAccess` nor the LRU order of `maxEntries` and `maxMemoryUsage`, so a key not read again after its
+  refresh expires and is evicted first. It is still a write: it renews `expireAfterWrite` and the refresh `hardTtl`,
+  `maxMemoryUsage` sizes the new value, and the statistics count it as a put. An access is a `get`, `getOrPut`, `has`
+  or `put` by a caller (ULTRA-00321).
 
 ### Performance
 
