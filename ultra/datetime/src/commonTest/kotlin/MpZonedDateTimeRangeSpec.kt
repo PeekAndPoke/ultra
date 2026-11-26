@@ -1,11 +1,13 @@
 package io.peekandpoke.ultra.datetime
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.shouldBe
 import io.peekandpoke.ultra.common.tuple
+import kotlinx.datetime.DateTimeArithmeticException
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.TimeZone
 import kotlin.time.Duration
@@ -146,6 +148,14 @@ class MpZonedDateTimeRangeSpec : StringSpec({
         val expected = "22 May 2025 17:45 - 20:45"
 
         range.formatDdMmmYyyyHhMm() shouldBe expected
+    }
+
+    "compareTo(period) throws when from plus the period lies past the platform's dates (found, not changed)" {
+        // the date ranges answer there; the zoned one would need zone offsets past the platform's dates (ULTRA-00362)
+        val range = MpInstant.parse("2024-01-01T00:00:00Z").atZone(MpTimezone.UTC).toRange(24.hours)
+
+        shouldThrow<DateTimeArithmeticException> { range.compareTo(MpDatePeriod(years = 1_000_000_000)) }
+        (range.compareTo(MpDatePeriod(years = 1_000)) < 0) shouldBe true
     }
 
     "compareTo(period: MpTemporalPeriod) - 1 day in UTC" {

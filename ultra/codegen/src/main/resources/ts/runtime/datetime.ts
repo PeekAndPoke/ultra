@@ -40,7 +40,7 @@ export const MpZonedDateTime = z.object(timestamped)
 export type MpZonedDateTime = z.infer<typeof MpZonedDateTime>
 
 /**
- * A time of day, as milliseconds since midnight.
+ * A time of day, as milliseconds since midnight. 24:00 (`MpLocalTime.EndOfDay`) is 86400000.
  *
  * A BARE NUMBER on the wire, not an object — `MpLocalTimeCodec` returns `inWholeMilliSeconds()`.
  */

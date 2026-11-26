@@ -299,7 +299,7 @@ internal fun daysBetween(from: MpLocalDate, to: MpLocalDate): Long {
  * The epoch day of [from] plus [period] as [MpLocalDate.plus] counts it (the years, then the months, each keeping the
  * day within its month, then the days), also where that day lies past the dates the platform has.
  */
-internal fun epochDayOfPlus(from: MpLocalDate, period: MpTemporalPeriod): Long {
+internal fun epochDayOfPlus(from: MpLocalDate, period: MpDatePeriod): Long {
     var year = from.year.toLong()
     var month = from.monthNumber
     var day = from.day

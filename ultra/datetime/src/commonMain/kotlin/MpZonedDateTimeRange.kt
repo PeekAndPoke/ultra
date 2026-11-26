@@ -183,7 +183,8 @@ data class MpZonedDateTimeRange(
     val isNotValid: Boolean get() = !isValid
 
     /**
-     * Compares the duration to the given period.
+     * Compares the duration to the given period. Throws a `DateTimeArithmeticException` when [from] plus the period
+     * lies past the platform's dates.
      */
     override operator fun compareTo(other: MpTemporalPeriod): Int {
         return toInstant.compareTo(from.plus(other).toInstant())
