@@ -355,7 +355,7 @@ class OpenRangeSpec : StringSpec({
     "MpLocalTimeSlot: beginningAt and endingAt give the Partial; completeDay stays the whole day" {
         MpLocalTimeSlot.beginningAt(clock(22)) shouldBe MpLocalTimeSlot.Partial(from = clock(22), to = null)
         MpLocalTimeSlot.endingAt(clock(6)) shouldBe MpLocalTimeSlot.Partial(from = null, to = clock(6))
-        MpLocalTimeSlot.Partial(from = clock(10)).asValidRange() shouldBe null
+        MpLocalTimeSlot.Partial(from = clock(10)).asValidSlot() shouldBe null
         MpLocalTimeSlot.completeDay shouldBe MpLocalTimeSlot.of(MpLocalTime.Min, MpLocalTime.EndOfDay)
     }
 

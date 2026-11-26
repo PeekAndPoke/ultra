@@ -6,9 +6,7 @@ import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.Month
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.number
-import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.Serializable
-import kotlin.time.Instant
 
 @Suppress("Detekt.LongParameterList")
 @Serializable(with = MpLocalDateTimeSerializer::class)
@@ -121,14 +119,6 @@ data class MpLocalDateTime(
         private fun parseInternal(isoString: String): MpLocalDateTime {
             return MpDateTimeParser.parseInstant(isoString).atZone(MpTimezone.UTC).datetime
         }
-
-        val Genesis: MpLocalDateTime = MpLocalDateTime(
-            Instant.fromEpochMilliseconds(GENESIS_TIMESTAMP).toLocalDateTime(TimeZone.UTC)
-        )
-
-        val Doomsday: MpLocalDateTime = MpLocalDateTime(
-            Instant.fromEpochMilliseconds(DOOMSDAY_TIMESTAMP).toLocalDateTime(TimeZone.UTC)
-        )
     }
 
     /** The year */

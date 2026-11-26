@@ -28,15 +28,11 @@ class MpLocalDateSpec : StringSpec() {
                     MpLocalDate.parse("2022-04-01")
         }
 
-        "Genesis and Doomsday" {
+        "five-digit years: -10000-01-01 and +10000-01-01" {
 
-            MpLocalDate.Genesis shouldBe MpLocalDate.of(-10000, Month.JANUARY, 1)
+            MpLocalDate.of(-10000, Month.JANUARY, 1).toIsoString() shouldBe "-10000-01-01T00:00:00.000Z"
 
-            MpLocalDate.Genesis.toIsoString() shouldBe "-10000-01-01T00:00:00.000Z"
-
-            MpLocalDate.Doomsday shouldBe MpLocalDate.of(10000, Month.JANUARY, 1)
-
-            MpLocalDate.Doomsday.toIsoString() shouldBe "+10000-01-01T00:00:00.000Z"
+            MpLocalDate.of(10000, Month.JANUARY, 1).toIsoString() shouldBe "+10000-01-01T00:00:00.000Z"
         }
 
         "parse - toIsoString - round trip" {

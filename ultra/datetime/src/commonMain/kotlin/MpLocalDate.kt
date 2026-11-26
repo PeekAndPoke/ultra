@@ -11,10 +11,8 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.minus
 import kotlinx.datetime.number
 import kotlinx.datetime.plus
-import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.Serializable
 import kotlin.jvm.JvmName
-import kotlin.time.Instant
 
 @Suppress("Detekt:TooManyFunctions")
 @Serializable(with = MpLocalDateSerializer::class)
@@ -24,20 +22,6 @@ data class MpLocalDate(
 ) : ComparableTo<MpLocalDate> {
 
     companion object {
-        /**
-         * The Genesis, a date in the distant past: -10000-01-01T00:00:00Z
-         */
-        val Genesis: MpLocalDate = MpLocalDate(
-            Instant.fromEpochMilliseconds(GENESIS_TIMESTAMP).toLocalDateTime(TimeZone.UTC).date
-        )
-
-        /**
-         * The Doomsday, a date in the distant future: +10000-01-01T00:00:00Z
-         */
-        val Doomsday: MpLocalDate = MpLocalDate(
-            Instant.fromEpochMilliseconds(DOOMSDAY_TIMESTAMP).toLocalDateTime(TimeZone.UTC).date
-        )
-
         /**
          * Creates an [MpLocalDate] from [year], [month] and [day].
          */
@@ -121,10 +105,8 @@ data class MpLocalDate(
     /** The day of the year */
     val dayOfYear: Int get() = value.dayOfYear
 
-    /** The number of days of the current month, from the calendar (no range, so no Genesis / Doomsday clamp). */
-    val numDaysInMonth: Int by lazy {
-        atLastOfMonth().day
-    }
+    /** The number of days of the current month, from the calendar. */
+    val numDaysInMonth: Int get() = atLastOfMonth().day
 
     /**
      * Compares to the [other].

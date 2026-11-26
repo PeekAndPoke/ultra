@@ -453,27 +453,27 @@ class MpLocalTimeSlotSpec : StringSpec({
         MpLocalTimeSlot.Partial.empty.to shouldBe null
     }
 
-    "Partial.asValidRange returns valid range" {
+    "Partial.asValidSlot returns the slot" {
         val from = MpLocalTime.of(10, 0)
         val to = MpLocalTime.of(11, 0)
 
-        MpLocalTimeSlot.Partial(from, to).asValidRange() shouldBe MpLocalTimeSlot.of(from, to)
+        MpLocalTimeSlot.Partial(from, to).asValidSlot() shouldBe MpLocalTimeSlot.of(from, to)
     }
 
-    "Partial.asValidRange returns null for equal times; to before from is an overnight slot (batch 3b-2)" {
+    "Partial.asValidSlot returns null for equal times; to before from is an overnight slot (batch 3b-2)" {
         val from = MpLocalTime.of(11, 0)
         val to = MpLocalTime.of(10, 0)
 
-        MpLocalTimeSlot.Partial(from, from).asValidRange() shouldBe null
-        MpLocalTimeSlot.Partial(from, to).asValidRange() shouldBe MpLocalTimeSlot.of(from, 23.hours)
+        MpLocalTimeSlot.Partial(from, from).asValidSlot() shouldBe null
+        MpLocalTimeSlot.Partial(from, to).asValidSlot() shouldBe MpLocalTimeSlot.of(from, 23.hours)
     }
 
-    "Partial.asValidRange returns null when from or to is null" {
+    "Partial.asValidSlot returns null when from or to is null" {
         val time = MpLocalTime.of(10, 0)
 
-        MpLocalTimeSlot.Partial(time, null).asValidRange() shouldBe null
-        MpLocalTimeSlot.Partial(null, time).asValidRange() shouldBe null
-        MpLocalTimeSlot.Partial.empty.asValidRange() shouldBe null
+        MpLocalTimeSlot.Partial(time, null).asValidSlot() shouldBe null
+        MpLocalTimeSlot.Partial(null, time).asValidSlot() shouldBe null
+        MpLocalTimeSlot.Partial.empty.asValidSlot() shouldBe null
     }
 
     // asPartialRange //////////////////////////////////////////////////////////////////////////////////

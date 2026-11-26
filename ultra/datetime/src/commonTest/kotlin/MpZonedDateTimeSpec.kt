@@ -116,14 +116,17 @@ class MpZonedDateTimeSpec : StringSpec({
         ) shouldBe MpZonedDateTime.parse("2022-04-05T03:00:00.000[Europe/Bucharest]")
     }
 
-    "Genesis and Doomsday" {
-        MpZonedDateTime.Genesis.toEpochMillis() shouldBe GENESIS_TIMESTAMP
+    "five-digit years: -10000-01-01 and +10000-01-01 in UTC" {
+        val genesis = MpInstant.fromEpochMillis(-377_736_739_200_000).atZone(MpTimezone.UTC)
+        val doomsday = MpInstant.fromEpochMillis(253_402_300_800_000).atZone(MpTimezone.UTC)
 
-        MpZonedDateTime.Genesis.toIsoString() shouldBe "-10000-01-01T00:00:00.000Z"
+        genesis.toEpochMillis() shouldBe -377_736_739_200_000
 
-        MpZonedDateTime.Doomsday.toEpochMillis() shouldBe DOOMSDAY_TIMESTAMP
+        genesis.toIsoString() shouldBe "-10000-01-01T00:00:00.000Z"
 
-        MpZonedDateTime.Doomsday.toIsoString() shouldBe "+10000-01-01T00:00:00.000Z"
+        doomsday.toEpochMillis() shouldBe 253_402_300_800_000
+
+        doomsday.toIsoString() shouldBe "+10000-01-01T00:00:00.000Z"
     }
 
     "Comparison" {

@@ -99,7 +99,7 @@ data class MpLocalTimeSlot private constructor(
      *
      * The queries read a null [from] as 00:00 and a null [to] as 24:00 ([MpLocalTime.EndOfDay]), then follow the slot
      * `of(from, to)`: `Partial()` is the whole day, `Partial(from = 22:00)` is 22:00 to 24:00, and [to] before [from]
-     * runs overnight. A form that needs both ends uses [asValidRange].
+     * runs overnight. A form that needs both ends uses [asValidSlot].
      */
     @Serializable
     data class Partial(
@@ -127,7 +127,7 @@ data class MpLocalTimeSlot private constructor(
             get() = of(from = from ?: MpLocalTime.Min, to = to ?: MpLocalTime.EndOfDay)
 
         /** The slot `of(from, to)`, or null when an end is missing or the slot is empty. */
-        fun asValidRange(): MpLocalTimeSlot? = when (from != null && to != null) {
+        fun asValidSlot(): MpLocalTimeSlot? = when (from != null && to != null) {
             true -> of(from = from, to = to).takeIf { it.isValid }
             false -> null
         }

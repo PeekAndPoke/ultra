@@ -715,20 +715,18 @@ class MpLocalDateRangeSpec : StringSpec({
 
     // endingAt / beginningAt /////////////////////////////////////////////////////////////////////
 
-    "endingAt creates range from Genesis to the given date" {
+    "endingAt gives the Partial up to the given date, without a start" {
         val to = MpLocalDate.parse("2024-06-15")
         val range = MpLocalDateRange.endingAt(to)
 
-        range.from shouldBe MpLocalDate.Genesis
-        range.to shouldBe to
+        range shouldBe MpLocalDateRange.Partial(from = null, to = to)
     }
 
-    "beginningAt creates range from the given date to Doomsday" {
+    "beginningAt gives the Partial from the given date on, without an end" {
         val from = MpLocalDate.parse("2024-06-15")
         val range = MpLocalDateRange.beginningAt(from)
 
-        range.from shouldBe from
-        range.to shouldBe MpLocalDate.Doomsday
+        range shouldBe MpLocalDateRange.Partial(from = from, to = null)
     }
 
     // Partial.asValidRange ///////////////////////////////////////////////////////////////////////
@@ -752,11 +750,11 @@ class MpLocalDateRangeSpec : StringSpec({
 
     // isNotOpen //////////////////////////////////////////////////////////////////////////////////
 
-    "isNotOpen is true when both boundaries are concrete" {
+    "isNotOpen is true on the Partial when both boundaries are set" {
         MpLocalDateRange(
             from = MpLocalDate.parse("2024-01-01"),
             to = MpLocalDate.parse("2024-12-31"),
-        ).isNotOpen.shouldBeTrue()
+        ).asPartialRange().isNotOpen.shouldBeTrue()
 
         MpLocalDateRange.forever.isNotOpen.shouldBeFalse()
     }

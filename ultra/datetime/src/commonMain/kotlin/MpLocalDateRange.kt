@@ -5,7 +5,6 @@ import io.peekandpoke.ultra.common.ComputedList
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.serialization.Serializable
 import kotlin.math.max
-import kotlin.math.round
 
 @Serializable
 data class MpLocalDateRange(
@@ -13,25 +12,19 @@ data class MpLocalDateRange(
     val to: MpLocalDate,
 ) : ComparableTo<MpDatePeriod> {
     companion object {
-        /**
-         * A range from [MpLocalDate.Genesis] until [MpLocalDate.Doomsday]
-         */
-        val forever: MpLocalDateRange = MpLocalDateRange(MpLocalDate.Genesis, MpLocalDate.Doomsday)
+        /** The range without a start and without an end: the [Partial] without ends, equal to [Partial.empty]. */
+        val forever: Partial = Partial()
 
         /**
          * Creates a range for the given [from] and [to].
          */
         fun of(from: MpLocalDate, to: MpLocalDate): MpLocalDateRange = MpLocalDateRange(from = from, to = to)
 
-        /**
-         * Creates a range from [MpLocalDate.Genesis] until including [to]
-         */
-        fun endingAt(to: MpLocalDate): MpLocalDateRange = MpLocalDateRange(from = forever.from, to = to)
+        /** The [Partial] up to [to] (excluded), without a start. */
+        fun endingAt(to: MpLocalDate): Partial = Partial(to = to)
 
-        /**
-         * Creates a DateRange from including [from] until [MpLocalDate.Doomsday]
-         */
-        fun beginningAt(from: MpLocalDate): MpLocalDateRange = MpLocalDateRange(from = from, to = forever.to)
+        /** The [Partial] from [from] on, without an end. */
+        fun beginningAt(from: MpLocalDate): Partial = Partial(from = from)
     }
 
     /**
@@ -64,7 +57,10 @@ data class MpLocalDateRange(
         /** False when both ends are set and [from] is not before [to]. */
         private val isInOrder: Boolean get() = from == null || to == null || from < to
 
-        /** The same days as a closed range, ending the day before [to]; a null end stays null. */
+        /**
+         * The same days as a closed range, ending the day before [to]; a null end stays null. Throws a
+         * `DateTimeArithmeticException` when [to] is the first date the platform has: no closed range can end before it.
+         */
         val asClosedRange: MpClosedLocalDateRange.Partial
             get() = MpClosedLocalDateRange.Partial(from = from, to = to?.minusDays(1))
 
@@ -105,6 +101,10 @@ data class MpLocalDateRange(
         }
     }
 
+    /**
+     * The same days as a closed range, ending the day before [to]. Throws a `DateTimeArithmeticException` when [to] is
+     * the first date the platform has: no closed range can end before it.
+     */
     val asClosedRange: MpClosedLocalDateRange by lazy {
         MpClosedLocalDateRange(from = from, to = to.minusDays(1))
     }
@@ -143,33 +143,14 @@ data class MpLocalDateRange(
     }
 
     /**
-     * The number of days in this range. A range that reaches past [MpLocalDate.Doomsday] counts as open-ended and is
-     * counted only up to Doomsday (the same at [MpLocalDate.Genesis]; ULTRA-00343). Pre-existing detail of that clamp:
-     * it rounds a half day to the even number, so Doomsday itself is counted for every second start date. A range that
-     * lies wholly before Genesis or after Doomsday gets a wrong count: negative (with an empty [asListOfDates]), or 1
-     * when it ends at Genesis; the rule for such ranges is open with the maintainer.
+     * The calendar days from [from] up to [to] (excluded); 0 when the range is not valid. At most [Int.MAX_VALUE]: a
+     * longer span (about 5.9 million years) counts as [Int.MAX_VALUE].
      */
-    val numberOfDays: Int by lazy {
-        if (isNotValid) {
-            return@lazy 0
-        }
+    val numberOfDays: Int
+        get() = if (isNotValid) 0 else daysBetween(from, to).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
-        val seconds = toZonedTimeRange(MpTimezone.UTC).fromNoonToNoon.duration.inWholeSeconds
-
-        round(seconds / (60 * 60 * 24.0)).toInt() + 1
-    }
-
-    val numberOfNights: Int by lazy {
-        max(0, numberOfDays - 1)
-    }
-
-    val hasStart: Boolean get() = from > MpLocalDate.Genesis
-
-    val hasEnd: Boolean get() = to < MpLocalDate.Doomsday
-
-    val isOpen: Boolean get() = !hasStart || !hasEnd
-
-    val isNotOpen: Boolean get() = !isOpen
+    /** One less than [numberOfDays], never below 0. */
+    val numberOfNights: Int get() = max(0, numberOfDays - 1)
 
     val isValid: Boolean get() = from < to
 
@@ -182,9 +163,9 @@ data class MpLocalDateRange(
     /**
      * The dates of this range as a lazy view ([ComputedList]): each date is computed when read, nothing is stored.
      *
-     * Cheap whatever the length (even for [forever]): `size`, `get`, `first`, `last` and iteration. `toList()`, `map`,
+     * Cheap whatever the length (even for millions of years): `size`, `get`, `first`, `last` and iteration. `toList()`, `map`,
      * `filter` and the like build a real list of every date. Reads compute again: equal dates, not the same
-     * instances. Read-only. Its length is [numberOfDays] (counted up to Doomsday); an invalid range gives an
+     * instances. Read-only. Its length is [numberOfDays], so at most [Int.MAX_VALUE] dates; an invalid range gives an
      * empty list.
      */
     fun asListOfDates(): List<MpLocalDate> {
@@ -195,6 +176,10 @@ data class MpLocalDateRange(
         return ComputedList(numberOfDays) { index -> from.plusDays(index) }
     }
 
+    /**
+     * Compares [to] with [from] plus the period. Throws a `DateTimeArithmeticException` when [from] plus the period
+     * lies past the last date the platform has.
+     */
     override fun compareTo(other: MpDatePeriod): Int {
         return to.compareTo(from.plus(other))
     }
@@ -226,32 +211,34 @@ data class MpLocalDateRange(
                 )
     }
 
+    /** True when both are in order and share a day; on the ends directly, the closed [other] including its [to]. */
     fun intersects(other: MpClosedLocalDateRange): Boolean {
-        return intersects(other.asOpenRange)
+        return isValid && other.from <= other.to && other.from < to && from <= other.to
     }
 
     /**
      * Returns `true` when this range touches or overlaps the [other] range.
      *
-     * In other words, returns `true` when the union of both ranges is contiguous (has no gap).
+     * In other words, returns `true` when the union of both ranges is contiguous (has no gap). An empty range touches
+     * as a point; a range with [from] after [to] touches nothing.
      */
     fun touches(other: MpLocalDateRange): Boolean {
-        return to >= other.from && from <= other.to
+        return from <= to && other.from <= other.to && to >= other.from && from <= other.to
     }
 
     /**
      * Returns `true` when this range is adjacent to the [other] range without overlapping.
      *
-     * Two ranges are adjacent when one ends exactly where the other begins.
+     * Two valid ranges are adjacent when one ends exactly where the other begins; an empty or reversed range never is.
      */
     fun isAdjacentTo(other: MpLocalDateRange): Boolean {
-        return to == other.from || other.to == from
+        return isValid && other.isValid && (to == other.from || other.to == from)
     }
 
     /**
      * Merges this range with the [other] one, by taking the minimal [from] and the maximal [to].
      *
-     * If the ranges do not touch, returns both ranges sorted by [from].
+     * If the ranges do not touch (see [touches]), returns both ranges sorted by [from].
      */
     fun mergeWith(other: MpLocalDateRange): List<MpLocalDateRange> = when {
         touches(other) -> listOf(
@@ -299,4 +286,9 @@ data class MpLocalDateRange(
             else -> listOf(this)
         }
     }
+}
+
+/** The calendar days from [from] to [to]: negative when [to] lies before [from]. */
+internal fun daysBetween(from: MpLocalDate, to: MpLocalDate): Long {
+    return to.value.toEpochDays() - from.value.toEpochDays()
 }

@@ -20,12 +20,8 @@ class MpInstantRangeSpec : StringSpec({
     "Creation - forever" {
         val forever = MpInstantRange.forever
 
-        forever.from shouldBe MpInstant.Genesis
-        forever.to shouldBe MpInstant.Doomsday
-
-        forever.duration shouldBe 7304850.days
-
-        forever.isValid shouldBe true
+        forever shouldBe MpInstantRange.Partial(from = null, to = null)
+        forever shouldBe MpInstantRange.Partial.empty
 
         forever.hasStart shouldBe false
         forever.hasEnd shouldBe false
@@ -51,12 +47,10 @@ class MpInstantRangeSpec : StringSpec({
             MpInstant.parse("2022-04-01T00:00:00Z")
         )
 
-        result shouldBe MpInstantRange(
+        result shouldBe MpInstantRange.Partial(
             MpInstant.parse("2022-04-01T00:00:00Z"),
-            MpInstant.Doomsday,
+            null,
         )
-
-        result.isValid shouldBe true
 
         result.hasStart shouldBe true
         result.hasEnd shouldBe false
@@ -70,12 +64,10 @@ class MpInstantRangeSpec : StringSpec({
             MpInstant.parse("2022-04-01T00:00:00Z")
         )
 
-        result shouldBe MpInstantRange(
-            MpInstant.Genesis,
+        result shouldBe MpInstantRange.Partial(
+            null,
             MpInstant.parse("2022-04-01T00:00:00Z"),
         )
-
-        result.isValid shouldBe true
 
         result.hasStart shouldBe false
         result.hasEnd shouldBe true
@@ -98,7 +90,7 @@ class MpInstantRangeSpec : StringSpec({
         MpInstantRange(
             from = MpInstant.parse("2022-04-01T00:00:00.001Z"),
             to = MpInstant.parse("2022-04-01T00:00:00.000Z"),
-        ).duration shouldBe (-1).milliseconds
+        ).duration shouldBe Duration.ZERO
     }
 
     "Validity - When 'from' is earlier then 'to' the range is valid" {
