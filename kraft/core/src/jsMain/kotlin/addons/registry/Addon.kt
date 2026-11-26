@@ -7,7 +7,8 @@ import io.peekandpoke.ultra.streams.StreamSource
 /**
  * A lazily-loadable addon that implements [Stream]<T?>.
  *
- * Emits `null` while the addon is loading, and the loaded value once available.
+ * Emits `null` while the addon is loading, and the loaded value once available. A failed load is logged to the
+ * console and not retried: the addon stays `null`.
  * Components access the addon via `subscribingTo(addons.myAddon)`.
  *
  * @param T the type of the loaded addon facade

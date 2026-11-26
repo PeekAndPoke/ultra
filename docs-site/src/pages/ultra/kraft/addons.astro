@@ -32,7 +32,7 @@ val kraft = kraftApp {
     addons {
         marked()
         signaturePad()
-        pixiJs(lazy = true)   // only load when first component subscribes
+        pixiJs(lazy = true)   // loads on its first read or subscription
     }
 }
 
@@ -61,10 +61,13 @@ class MarkdownView(ctx: NoProps) : PureComponent(ctx) {
 
     <ul>
         <li><code>marked()</code> — <strong>eager</strong> (default). Loads immediately on app startup.</li>
-        <li><code>pixiJs(lazy = true)</code> — <strong>lazy</strong>. Loads only when the first component subscribes.
+        <li><code>pixiJs(lazy = true)</code> — <strong>lazy</strong>. Loads on its first read or subscription.
             Good for heavy libraries (pixi.js is ~300 KB) that aren't needed on every page.
         </li>
     </ul>
+
+    <p>A load that fails is logged to the browser console (<code>Failed to load addon '...'</code>) and is not
+        retried: the addon stays <code>null</code> until the page is reloaded.</p>
 
     <h2>Available addons</h2>
 

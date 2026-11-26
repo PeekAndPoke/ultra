@@ -2273,7 +2273,7 @@ val kraft = kraftApp {
     addons {
         marked()
         signaturePad()
-        pixiJs(lazy = true)   // only load when first component subscribes
+        pixiJs(lazy = true)   // loads on its first read or subscription
     }
 }
 
@@ -2301,8 +2301,11 @@ the addon becomes ready — subscribing is just like any other stream.
 ### Eager vs lazy loading
 
 - `marked()` — **eager** (default). Loads immediately on app startup.
-- `pixiJs(lazy = true)` — **lazy**. Loads only when the first component subscribes. Good for heavy libraries (pixi.js
+- `pixiJs(lazy = true)` — **lazy**. Loads on its first read or subscription. Good for heavy libraries (pixi.js
   is ~300 KB) that aren't needed on every page.
+
+A load that fails is logged to the browser console (`Failed to load addon '...'`) and is not retried: the addon stays
+`null` until the page is reloaded.
 
 ## Available addons
 
