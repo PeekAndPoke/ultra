@@ -45,27 +45,27 @@ Asked one at a time, with an example each:
 
 ## Implementation notes
 
-All in `ultra/cache/src/commonMain/kotlin/`; line numbers as committed.
+All in `ultra/cache/src/commonMain/kotlin/`; line numbers as of the review round 1 fixes.
 
 - `FastCache.kt:240`: `PutAction` carries an `internal val byRefresh`; the public constructor `PutAction(key, value)`
   stays (a caller's put), the flag only through an internal one. No public API change, so no compile signal. Custom
   behaviours still see a refresh as a plain `PutAction` (not exposed; a maintainer call if wanted).
-- `FastCache.kt:1297`: `replaceIfUnchanged` (the refresh path) records `PutAction(byRefresh = true)`. Everything
+- `FastCache.kt:1301`: `replaceIfUnchanged` (the refresh path) records `PutAction(byRefresh = true)`. Everything
   settled in ULTRA-00159 is unchanged: identity compare, dropped result, retry every pass, token claims.
 - `FastCache.kt:295`: `ActionUpdates.lastAccessByKey` (internal): per key the last action that is no refresh write,
   or the refresh write when the batch holds nothing else for the key. A refresh neither hides a read before it nor
   counts as one.
-- `ExpireAfterAccessBehaviour` (`:345`, `:357`) and `MaxEntriesBehaviour` (`:470`, `:483`) iterate it; a refresh
+- `ExpireAfterAccessBehaviour` (`:345`, `:358`) and `MaxEntriesBehaviour` (`:471`, `:485`) iterate it; a refresh
   write keeps the stamp and only stamps a key not tracked yet (else such a key would never expire / never count).
-- `MaxMemoryUsageBehaviour` (`:587`, `:640`): sizes the refreshed value anew (via `lastWriteByKey`, as before) but
+- `MaxMemoryUsageBehaviour` (`:589`, `:644`): sizes the refreshed value anew (via `lastWriteByKey`, as before) but
   keeps the access stamp, through the new `ValueSortedMap.update` (`ValueSortedMap.kt:113`): an unchanged sort key
   keeps its node id, so the entry also keeps its place among entries stamped in the same pass. A key untracked
   because an over-budget eviction was spared by the pending refresh write is tracked anew at `now`.
-- Sparing (`:1073`, `:1098`, `:1330`, `:1365`): `pendingKeys` holds two bits per key, `PENDING_BY_CALLER` (anything
+- Sparing (`:1077`, `:1102`, `:1334`, `:1369`): `pendingKeys` holds two bits per key, `PENDING_BY_CALLER` (anything
   but a refresh write) and `PENDING_WRITE` (a put, a refresh's included). `SparedBy.ANY_PENDING_ACTION` is renamed
   `PENDING_CALLER_ACTION`: a pending refresh write no longer spares an access-ordered eviction (it is no access),
   while it still spares write-based expiry, the refresh hard TTL and the over-budget eviction (`PENDING_PUT`), as
-  before. `refreshableValue` (`:1279`) still skips a key with any pending write.
+  before. `refreshableValue` (`:1283`) still skips a key with any pending write.
 - Unchanged and pinned: `ExpireAfterWriteBehaviour` and the refresh's `writeTimestamps` take a refresh write as a
   write (renews `expireAfterWrite` and `hardTtl`); `StatisticsBehaviour` counts it as a put.
 - KDoc: `ExpireAfterAccessBehaviour`, `MaxEntriesBehaviour`, `MaxMemoryUsageBehaviour`, `RefreshAfterWriteBehaviour`,
@@ -117,6 +117,24 @@ jvmTest 271 tests / 39 files, jsBrowserTest 258 / 32, linuxX64Test 236 / 30; 0 f
 
 Docs: `pnpm install --frozen-lockfile` and `pnpm astro build` in `docs-site`: 118 pages, no error.
 
+## Review record (ledger)
+
+Round 1 (rung 1, reviewer-opus-high x2): implementation and code style CLEAN, domain CLEAN. The "unsure" calls were
+judged right: the refresh flag stays internal, a caller's `put` is an access, a pending refresh write no longer
+spares an access-ordered eviction, and the `SparedBy` rename is free (private).
+
+| Round | Sev | `path:line` | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 1 | MINOR | `docs-site/src/pages/ultra/cache/refresh.astro:29-31`, `llms/cache.md` | the refresh is proactive (every stale key, read or not), unlike Caffeine; say so and add `expireAfterAccess` to the example | out-of-scope | the maintainer decided refreshAfterWrite becomes read-triggered like Caffeine (new ticket, same branch); a note on the proactive refresh would be wrong soon |
+| 1 | MINOR | `ValueSortedMapAdditionalSpec.kt:10-19` | the update test does not check the values in `ascending()` | fix | asserts `ascending().toList()`; mutant: drop `sorted[indexOfInSorted(prev)] = node` (`ValueSortedMap.kt:123`) -> red ("expected a2 but was a"), only that test |
+| 1 | MINOR | `FastCacheOverBudgetEntrySpec.kt:214-216` | comment explains the old refresh-as-access rule | fix | reworded: "k" is put last, so it is the most recently accessed |
+| 1 | MINOR | `FastCacheRefreshIsNoAccessSpec.kt` SpareRig | its scope is not cancelled when an assertion fails | fix | `SpareRig(time, scope)` takes `newScope(Dispatchers.Unconfined)`, cancelled in `afterTest` |
+| 1 | MINOR | `llms/cache.md:99-101`, `eviction.astro:94` | broken and over-long lines | fix | reflowed |
+| 1 | MINOR | `ValueSortedMap.kt:8`; `FastCache.kt` defensive branches | "six members" is seven now; say when each "stamp an untracked key" branch fires | fix | seven; comments at `FastCache.kt:355`, `:483`, `:640` |
+| 1 | MINOR | `FastCache.kt:644` | a refresh as the only action for an untracked key stamps it `now` (youngest) | fix (comment only) | behaviour kept; the comment says once per key, only after an over-budget eviction the refresh write spared, or a `process()` that threw |
+
+**Verdict:** round 1 CLEAN (no CRITICAL or MAJOR).
+
 ## Changelog text
 
 ```
@@ -133,3 +151,5 @@ Docs: `pnpm install --frozen-lockfile` and `pnpm astro build` in `docs-site`: 11
 - 2026-11-26: both questions decided by the maintainer; implementation started on `wt/cache-refresh`.
 - 2026-11-26: IN PROGRESS.
 - 2026-11-26: implemented on `wt/cache-refresh` (tests RED first, 11 mutants red, docs); review gate next.
+- 2026-11-26: review round 1 CLEAN on both charters; MINORs fixed, item 1 out of scope (refresh becomes
+  read-triggered, maintainer).
