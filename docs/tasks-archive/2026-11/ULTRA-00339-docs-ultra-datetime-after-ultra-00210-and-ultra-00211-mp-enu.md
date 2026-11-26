@@ -1,6 +1,6 @@
 # ULTRA-00339: Docs: ultra/datetime after ULTRA-00210 and ULTRA-00211 (Mp enums, zoned date-time keeps its instant)
 
-> **Status (2026-11-26): IN PROGRESS.** Truth pass of every datetime page and the LLM mirror against wt/datetime (ULTRA-00343 batches B and C); see "Written".
+> **Status (2026-11-26): DONE.** Truth review round 2 CLEAN; merged into master (fb2e6de9).
 >
 > **Part of:** ULTRA-00260 (Epic: Docs backlog)
 
@@ -183,3 +183,6 @@ Build after the round: `pnpm astro build`, 118 pages, no error or warning.
   batches B and C), examples compiled and run on the JVM; section "Written". Next: review, then DONE.
 - 2026-11-26: truth review round 1 of `c4b9d223`: 1 MAJOR (zoned ISO round trip in a DST overlap), 6 MINOR, all
   fixed in pages and mirror; section "Truth review round 1".
+- 2026-11-26: merged into master (fb2e6de9) after a green full suite on the merged branch (19 993 tests, 0
+  failures, XML); CHANGELOG written. Docs: ULTRA-00339 in the same merge. DONE.
+- 2026-11-26: DONE.

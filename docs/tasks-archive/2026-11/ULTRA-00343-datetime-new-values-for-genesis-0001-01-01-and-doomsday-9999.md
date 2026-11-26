@@ -1,6 +1,6 @@
 # ULTRA-00343: datetime: new values for Genesis (0001-01-01) and Doomsday (9999-12-31)
 
-> **Status (2026-11-26): IN PROGRESS.** Decided by the maintainer (sections "Decided" and "Confirmed with the maintainer on the track's plan"). Batch A (slots are finite) is merged into master as `ebd62a3d`. Batch B (queries on `Partial`) is built on `wt/datetime`, gate round 1 CLEAN. Batch C (Genesis and Doomsday removed, the factories return `Partial`, equal predicates on every type) is built on `wt/datetime` and awaits its gate (section "Batch C: plan as built"). Then ULTRA-00339 (docs) and ULTRA-00347 (dates BC as text).
+> **Status (2026-11-26): DONE.** Batches A, B and C built; B gate PASS round 1, C gate PASS round 1 plus a clean check of its fixes; merged into master (fb2e6de9); full suite on the merged branch 19 993 tests, 0 failures. Next: ULTRA-00347 (dates BC as text); follow-ups ULTRA-00362, ULTRA-00363, ULTRA-00364.
 >
 > **Part of:** ULTRA-00255 (Epic: Ultra libraries (module scans and defects))
 
@@ -2019,3 +2019,6 @@ whose test was RED first, item 5 a comment.
 Counts (XML, fresh timestamps, `console/wt-gradle.sh` on `008066c0`'s code): datetime JVM 3080 / 0, JS 2423 / 0,
 linuxX64 2415 / 0 (`MpLocalTimeSpec` 20, `MpZonedDateTimeRangeSpec` 63 on each); codegen 331 / 0. The RED run before
 the fix: JVM 3080 / 1, JS 2423 / 1, linuxX64 2415 / 1, the message test each time.
+- 2026-11-26: merged into master (fb2e6de9) after a green full suite on the merged branch (19 993 tests, 0
+  failures, XML); CHANGELOG written. Docs: ULTRA-00339 in the same merge. DONE.
+- 2026-11-26: DONE.
