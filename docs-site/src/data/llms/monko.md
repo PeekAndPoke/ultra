@@ -426,7 +426,7 @@ repo.modifyById("persons/alice-1") { it.copy(age = it.age + 1) }
 // Delete by id (runs no hooks)
 repo.remove("persons/alice-1")
 
-// Delete a Stored entity (runs the OnAfterDelete hooks)
+// Delete a Stored entity (runs the OnAfterDelete hooks if something was deleted)
 repo.remove(bob)
 
 // Delete all
@@ -615,12 +615,12 @@ class ArticlesRepo(driver: MonkoDriver, timestamped: TimestampedHook) : MonkoRep
 
 ### Hook execution order
 
-| Operation         | Hook sequence                          |
-|-------------------|----------------------------------------|
-| `insert()`        | OnBeforeSave -> persist -> OnAfterSave |
-| `save()`          | OnBeforeSave -> persist -> OnAfterSave |
-| `remove(stored)`  | delete -> OnAfterDelete                |
-| `remove(idOrKey)` | delete (no hooks)                      |
+| Operation         | Hook sequence                                                  |
+|-------------------|----------------------------------------------------------------|
+| `insert()`        | OnBeforeSave -> persist -> OnAfterSave                         |
+| `save()`          | OnBeforeSave -> persist -> OnAfterSave                         |
+| `remove(stored)`  | delete -> OnAfterDelete, only when something was deleted       |
+| `remove(idOrKey)` | delete (no hooks)                                              |
 
 ---
 

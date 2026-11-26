@@ -221,17 +221,18 @@ repo.removeAll()                   // remove all documents
 
 Hooks run during entity lifecycle events. Three hook interfaces:
 
-| Hook            | Trigger               | Can modify entity? |
-|-----------------|-----------------------|--------------------|
-| `OnBeforeSave`  | Before insert or save | Yes                |
-| `OnAfterSave`   | After insert or save  | No (read-only)     |
-| `OnAfterDelete` | After remove(entity)  | No (read-only)     |
+| Hook            | Trigger                                  | Can modify entity? |
+|-----------------|------------------------------------------|--------------------|
+| `OnBeforeSave`  | Before insert or save                    | Yes                |
+| `OnAfterSave`   | After insert or save                     | No (read-only)     |
+| `OnAfterDelete` | After remove(entity) deleted the entity  | No (read-only)     |
 
 ### Hook execution order
 
 - **insert()**: OnBeforeSave -> persist -> OnAfterSave
 - **save()**: OnBeforeSave -> persist -> OnAfterSave
-- **remove(entity)**: delete -> OnAfterDelete (`remove(idOrKey)` and `removeAll()` run no hooks)
+- **remove(entity)**: delete -> OnAfterDelete, only when something was deleted (removing an entity that is already
+  gone runs none; `remove(idOrKey)` and `removeAll()` run no hooks)
 - **batchInsert()** (Karango): OnBeforeSave (each) -> persist all -> OnAfterSave (each)
 
 OnAfterSave and OnAfterDelete run through the driver's `VaultHookScope`. A driver you construct yourself awaits them

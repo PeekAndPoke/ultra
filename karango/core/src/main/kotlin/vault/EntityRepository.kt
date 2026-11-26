@@ -45,8 +45,8 @@ import kotlin.time.Duration.Companion.milliseconds
  * Extend this class and provide a collection name, stored type, and driver.
  * Override [KarangoIndexBuilder.buildIndexes] to define persistent and TTL indexes.
  *
- * Lifecycle hooks ([Hooks.OnBeforeSaveHook], [Hooks.OnAfterSaveHook], [Hooks.OnAfterDeleteHook])
- * are called on insert, save, and remove operations.
+ * Lifecycle hooks ([Hooks.OnBeforeSave], [Hooks.OnAfterSave], [Hooks.OnAfterDelete]) are called on insert, save,
+ * and `remove(entity)`; the after-delete hooks only when something was deleted.
  */
 abstract class EntityRepository<T : Any>(
     name: String,
@@ -299,12 +299,16 @@ abstract class EntityRepository<T : Any>(
     }
 
     /**
-     * Removes the given entity
+     * Removes the given entity and fires the OnAfterDelete hooks, only when something was deleted.
      */
     override suspend fun <X : T> remove(entity: Stored<X>): RemoveResult {
-        return remove(entity._id).also {
+        val result = remove(entity._id)
+
+        if (result.count > 0) {
             fireOnAfterDeleteHooks(entity)
         }
+
+        return result
     }
 
     /**

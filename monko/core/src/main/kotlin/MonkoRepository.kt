@@ -178,10 +178,14 @@ abstract class MonkoRepository<T : Any>(
         return driver.deleteOne(collection = name, idOrKey = idOrKey)
     }
 
-    /** Removes the given entity and fires the OnAfterDelete hooks. */
+    /** Removes the given entity and fires the OnAfterDelete hooks, only when something was deleted. */
     override suspend fun <X : T> remove(entity: Stored<X>): RemoveResult {
         val result = remove(entity._key)
-        fireOnAfterDeleteHooks(entity)
+
+        if (result.count > 0) {
+            fireOnAfterDeleteHooks(entity)
+        }
+
         return result
     }
 

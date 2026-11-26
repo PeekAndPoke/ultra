@@ -789,8 +789,8 @@ class NormalizeHook : Hooks.OnBeforeSave<Article> {
 
 - **insert()**: OnBeforeSave -> persist -> OnAfterSave
 - **save()**: OnBeforeSave -> persist -> OnAfterSave
-- **remove(stored)**: delete -> OnAfterDelete (removing by id or key, a list of entities, or `removeAll()` runs no
-  hooks)
+- **remove(stored)**: delete -> OnAfterDelete, only when something was deleted (removing an entity that is already
+  gone runs none; removing by id or key, a list of entities, or `removeAll()` runs no hooks)
 - **batchInsert()**: OnBeforeSave (each) -> persist all -> OnAfterSave (each)
 
 ---
