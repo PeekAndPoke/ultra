@@ -69,6 +69,64 @@
   refresh expires and is evicted first. It is still a write: it renews `expireAfterWrite` and the refresh `hardTtl`,
   `maxMemoryUsage` sizes the new value, and the statistics count it as a put. An access is a `get`, `getOrPut`, `has`
   or `put` by a caller (ULTRA-00321).
+- `ultra/datetime`: `Genesis` and `Doomsday` are removed from `MpInstant`, `MpLocalDate`, `MpLocalDateTime` and
+  `MpZonedDateTime`, together with `GENESIS_TIMESTAMP`, `DOOMSDAY_TIMESTAMP` and the JVM helpers `GenesisInstant`,
+  `DoomsdayInstant`, `GenesisLocalDateTime`, `DoomsdayLocalDateTime`, `GenesisLocalDate`, `DoomsdayLocalDate`
+  (ULTRA-00343).
+  - An open range is a `Partial` with a null end: `forever`, `beginningAt(x)` and `endingAt(x)` of the four range
+    types return the `Partial` of their type (`from = null` is no start, `to = null` no end). `forever` equals
+    `Partial.empty`.
+  - `hasStart`, `hasEnd`, `isOpen` and `isNotOpen` are removed from the two-ended ranges; a two-ended range always
+    has both ends. Code that stored `beginningAt(..)` in a field of a two-ended type changes the field to the Partial.
+  - Dates BC and beyond year 9999 work in ranges with no edge.
+- `ultra/datetime`: `MpLocalTimeSlot.Partial.asValidRange()` is renamed `asValidSlot()` (ULTRA-00343).
+- `ultra/datetime`, behaviour change (no compile signal): `from` and `to` of the five Partials default to null.
+  kotlinx `Json` (default settings) no longer writes a null end: `{}` instead of `{"from":null,"to":null}`, and
+  `{"from":{...}}` instead of `{"from":{...},"to":null}`. A missing key reads as null (it was an error), so a reader
+  built before this change (e.g. a cached old JS bundle) throws `MissingFieldException` on the missing key. Slumber
+  still writes `to: null`. Generated TypeScript marks both ends optional (`from?: ... | null`); regenerate clients
+  (ULTRA-00343).
+- `ultra/datetime`, stored data: nothing translates the old values. A range stored with -10000-01-01 /
+  +10000-01-01 (ts -377736739200000 / 253402300800000) reads as a two-ended range of those dates, also into a
+  `Partial` field. Querying an open range needs the null case. For the half-open ranges (instant, zoned,
+  `MpLocalDateRange`), "contains t": karango
+  `(IS_NULL(r.p.from) OR r.p.from.ts LTE t) AND (IS_NULL(r.p.to) OR r.p.to.ts GT t)`, monko
+  `and(or(Filters.eq(from, null), from.ts lte t), or(Filters.eq(to, null), to.ts gt t))`. The closed
+  `MpClosedLocalDateRange.Partial` includes its `to`, stored as the `ts` of that day's start in UTC, so its end uses
+  GTE / `gte` with `t` the `ts` of the day asked for; GT would drop the last day (ULTRA-00343).
+- `ultra/datetime`, behaviour change: `numberOfDays` of `MpLocalDateRange` and `MpClosedLocalDateRange` counts
+  calendar days: `to` minus `from`, plus 1 for the closed range, 0 when invalid, at most `Int.MAX_VALUE`.
+  `numberOfNights` and `asListOfDates()` follow. Ordinary ranges count as before; 2024-01-01 to 12000-01-01 is
+  3,643,659 days (was 2,913,175); -12000-03-15 to -12000-03-20 is 5 days (was -730,405 with an empty list); a span of
+  `Int.MAX_VALUE` days or more gives `Int.MAX_VALUE` and a list cut there. Removing the clamp also removed its
+  incidental bound: a crafted range can now ask `asListOfDates()` for up to `Int.MAX_VALUE` dates, so with user input
+  check `size` before `map` or `toList()` (ULTRA-00343).
+- `ultra/datetime`, behaviour change: `DateTimeRangeConverter` (`toZonedTimeRange`) no longer clamps to
+  -10000-01-01 / +10000-01-01 (ULTRA-00343).
+- `ultra/datetime`, behaviour change: the four range types answer the same edge cases alike (ULTRA-00343):
+  - `isAdjacentTo` is false when either range is empty or reversed (`10:00-11:00` and `11:00-11:00` were adjacent;
+    slots behave so since 0.119.0). `MpZonedDateTimeRange.isAdjacentTo` compares by instant: one instant in two zones
+    is adjacent now.
+  - `touches` is false when either range is reversed (`from` after `to`); an empty range still touches as a point.
+    `mergeWith` follows: a reversed range is no longer swallowed, both ranges come back sorted.
+  - `duration` of a reversed `MpInstantRange` or `MpZonedDateTimeRange` is `Duration.ZERO` (was negative).
+  - `MpClosedLocalDateRange.asOpenRange` (and its Partial's) throws `DateTimeArithmeticException` on a `to` of
+    999999999-12-31, `MpLocalDateRange.asClosedRange` (and its Partial's) on a `to` of -999999999-01-01: no day
+    after / before exists.
+
+### New
+
+- `ultra/datetime`: the five `Partial`s (`MpInstantRange.Partial`, `MpZonedDateTimeRange.Partial`,
+  `MpLocalDateRange.Partial`, `MpClosedLocalDateRange.Partial`, `MpLocalTimeSlot.Partial`) answer queries:
+  `hasStart`, `hasEnd`, `isOpen`, `isNotOpen`, `contains(point)`, `contains(range)`, `contains(partial)`,
+  `intersects(range)`, `intersects(partial)`. A null end is unbounded; ends in the wrong order contain nothing, no
+  exception. The zoned Partial compares by instant and also has `contains(MpLocalDateTime, zone)`. On the slot Partial
+  a null `from` is 00:00 and a null `to` is 24:00 (`Partial()` is the whole day, `Partial(from = 22:00)` is 22:00 to
+  24:00), and `to` before `from` runs overnight (ULTRA-00343).
+- `ultra/datetime`: conversions keep a null end null: `atZone` on the instant and zoned Partials, `toInstantRange` on
+  the zoned one, `asOpenRange` / `asClosedRange` on the date Partials. No arithmetic on a Partial (ULTRA-00343).
+- `ultra/datetime`: `MpLocalTimeSlot.beginningAt(time)` and `endingAt(time)` return the slot Partial;
+  `completeDay` stays the whole day (ULTRA-00343).
 
 ### Performance
 
@@ -124,6 +182,22 @@
   Error (`throw 'x'`), or a Proxy whose type checks throw, no longer ends the processing loop; it is counted as a
   failure. A getter that throws, or a Proxy that refuses to be inspected, is charged flat and counted. An own property
   holding a function counts its reference. A forged `byteLength` or `Blob` size saturates (ULTRA-00159).
+- `ultra/datetime`: `MpClosedLocalDateRange.intersects(MpClosedLocalDateRange)` is true for two ranges that share
+  only a boundary day (2024-01-01..2024-01-05 and 2024-01-05..2024-01-09); it was false while the half-open overload
+  said true (ULTRA-00343).
+- `ultra/datetime`: `MpClosedLocalDateRange` no longer throws on a range ending on 999999999-12-31 in `isValid`,
+  `contains`, `intersects` (both overloads), `touches`, `isAdjacentTo`, `numberOfDays`, `numberOfNights`,
+  `asListOfDates`, `compareTo`, `mergeWith`, `cutAway` and `Partial.asValidRange()`; nor does
+  `MpLocalDateRange.intersects(MpClosedLocalDateRange)` (ULTRA-00343).
+- `ultra/datetime`: `MpZonedDateTimeRange.cutAway` with nothing to cut returns the range itself; it returned a copy
+  with `to` moved into `from`'s zone (ULTRA-00343).
+- `ultra/datetime`: `compareTo(MpDatePeriod)` of `MpLocalDateRange` and `MpClosedLocalDateRange` no longer throws
+  when `from` plus the period lies past the platform's dates; it compares by calendar day (ULTRA-00343).
+- `ultra/datetime`: `MpLocalDate.numDaysInMonth`, `atLastOfMonth()`, `toEnclosingMonthRange()` and
+  `getDatesInMonth(..)` work in the last month the platform has (999999999-12); they threw (ULTRA-00343).
+- `ultra/datetime`: `MpLocalTime.parse` fails with "Could not parse MpLocalTime" (it named MpLocalDate). The KDoc of
+  `MpZonedDateTimeRange.compareTo(period)` says it throws when `from` plus the period lies past the platform's
+  dates (ULTRA-00343).
 
 ### Docs
 
@@ -133,6 +207,11 @@
 - `ultra/cache`: the eviction and refresh pages and the LLM mirror describe the estimator (what it counts, which way
   it errs per platform, its cost, the over-budget rule), how to build and plug in your own, the monotonic clock, the
   TTL fallbacks and the refresh semantics (ULTRA-00326).
+- `ultra/datetime`: every datetime page and the LLM mirror checked against the code (the last library of the
+  ULTRA-00356 truth audit): `MpMonth` / `MpDayOfWeek`, `offsetSecondsAt`, a zoned value keeps its instant (and its
+  ISO text loses the later of two equal wall times in a DST overlap: store the instant), `EndOfDay`, open ranges as
+  `Partial`, the slot redesign, the open-range queries for karango and monko; examples that did not compile or
+  showed wrong output fixed (ULTRA-00339).
 
 ### Build
 
