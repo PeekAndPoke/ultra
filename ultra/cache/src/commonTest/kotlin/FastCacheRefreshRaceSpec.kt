@@ -164,17 +164,17 @@ class FastCacheRefreshRaceSpec : StringSpec() {
             )
             delay(50.milliseconds)
 
-            // Readers hold instances of their own, "b" read before "a": matching them to the tracked keys
-            // calls equals(), which throws for "a" - after "b" was claimed, back when each read key was claimed
-            // as it was matched
+            // Readers hold instances of their own: matching them to the tracked keys calls equals(), which
+            // throws for "b". "b" is second whether the reads or the tracked keys are walked, so the throw comes
+            // after "a" was matched - and claimed, wherever a claim is made during the walk
             val reads = FastCache.ActionUpdates(
                 listOf(
-                    FastCache.ReadAction(FlakyKey("b", trapB), "2"),
                     FastCache.ReadAction(FlakyKey("a", trapA), "1"),
+                    FastCache.ReadAction(FlakyKey("b", trapB), "2"),
                 ),
             )
 
-            trapA.armed = true
+            trapB.armed = true
             runCatching { refresh.process(cache, reads) }
 
             // nothing may stay claimed: the next pass refreshes both
@@ -182,6 +182,36 @@ class FastCacheRefreshRaceSpec : StringSpec() {
             refresh.process(cache, reads)
 
             eventually(3.seconds) { RunSync(lock) { loaded.toSet() } shouldBe setOf("a", "b") }
+        }
+
+        "a release that throws once leaves no claim behind" {
+            val tap = ActionTap<String, String>()
+            val cache = fastCache<String, String>(loopDelay = 500.milliseconds) { addBehaviour(tap) }
+            var loads = 0
+            val refresh = FastCache.RefreshAfterWriteBehaviour<String, String>(10.milliseconds) { loads++; "loaded" }
+            var throwOnce = false
+            refresh.onRelease = {
+                if (throwOnce) {
+                    throwOnce = false
+                    error("release failed once")
+                }
+            }
+
+            cache.put("a", "1")
+            eventually(3.seconds) { (tap.actions.size >= 1) shouldBe true }
+            refresh.process(cache, FastCache.ActionUpdates(tap.takeNew()))
+            delay(50.milliseconds)
+
+            // A put pending: the stale, read key is claimed and released at once - and that release throws
+            cache.put("a", "2")
+            throwOnce = true
+            runCatching { refresh.process(cache, FastCache.ActionUpdates(listOf(FastCache.ReadAction("a", "1")))) }
+
+            // The loop drains the put; the refresh does not see it, so only its claim decides the next read pass
+            eventually(3.seconds) { (tap.actions.size >= 2) shouldBe true }
+            refresh.process(cache, FastCache.ActionUpdates(listOf(FastCache.ReadAction("a", "2"))))
+
+            eventually(3.seconds) { loads shouldBe 1 }
         }
 
         "a failed refresh does not release the claim of a newer refresh of the same key" {

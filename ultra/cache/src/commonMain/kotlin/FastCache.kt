@@ -942,29 +942,29 @@ class FastCache<K, V> internal constructor(
             // listeners, and one that throws ended process() with these keys claimed but never loaded.
             // Every claimed key is either launched or released, also when a throwable (e.g. from a key's
             // equals() in a lookup) cuts this loop short: a claim never launched blocked the key's refresh
-            // for good. A failed refresh releases its claim, so the next read starts the next attempt.
-            val claimed = mutableListOf<Pair<K, Any>>()
-            var handled = 0
+            // for good. Only a release that throws itself, here and again in finally, keeps a claim; it is
+            // counted. A failed refresh releases its claim, so the next read starts the next attempt.
+            //
+            // The claim not yet launched or released: one at a time, each settled before the next is made.
+            var open: Pair<K, Any>? = null
 
             try {
                 for (key in candidates) {
                     // Unless a refresh already holds the key. Recorded at once: from here on it is released
-                    // in finally unless launched.
+                    // in finally unless launched or released here.
                     val token = RunSync(refreshLock) {
                         if (key in refreshClaims) null else Any().also { refreshClaims[key] = it }
                     } ?: continue
 
-                    claimed.add(key to token)
+                    open = key to token
 
                     // The value this refresh replaces. Gone already: nothing to refresh. Written after the
                     // batch (a put pending): that value is not stale, and its put re-stamps the key.
                     val startedFrom = cache.refreshableValue(key)
 
-                    // past the lookup: from here on this key is either released or launched
-                    handled++
-
                     if (startedFrom == null) {
                         release(key, token)
+                        open = null
                         continue
                     }
 
@@ -1006,10 +1006,16 @@ class FastCache<K, V> internal constructor(
                             }
                         }
                     }
+
+                    // launched: the coroutine releases the claim from here on
+                    open = null
                 }
             } finally {
-                // each on its own: a release that throws (equals() again) must not keep the others claimed
-                claimed.drop(handled).forEach { (key, token) -> runCatching { release(key, token) } }
+                // A release that throws (a key's equals() again) is counted like every loop failure; the claim
+                // then stays until a write or removal of the key frees it.
+                open?.let { (key, token) ->
+                    catchingAll({ release(key, token) }, { e -> cache.recordFailure("refresh release", e) })
+                }
             }
 
             // Evict hard-expired entries outside refreshLock: removeSilently takes the cache's lock.
@@ -1032,8 +1038,13 @@ class FastCache<K, V> internal constructor(
             }
         }
 
+        /** Test seam: called at the start of every release, so a test can make one throw. */
+        internal var onRelease: ((K) -> Unit)? = null
+
         /** Frees [key] for the next refresh, unless a newer refresh holds it. Runs on the refresh's thread. */
         private fun release(key: K, token: Any) {
+            onRelease?.invoke(key)
+
             RunSync(refreshLock) {
                 if (refreshClaims[key] === token) {
                     refreshClaims.remove(key)
