@@ -36,14 +36,35 @@ data class MpInstantRange(
         fun endingAt(to: MpInstant): MpInstantRange = MpInstantRange(forever.from, to)
     }
 
+    /**
+     * A range whose ends may be missing, `[from, to)`: a null [from] has no start, a null [to] no end.
+     *
+     * The queries read null as unbounded; ends in the wrong order or equal contain and intersect nothing. A form that
+     * needs both ends uses [asValidRange].
+     */
     @Serializable
     data class Partial(
-        val from: MpInstant?,
-        val to: MpInstant?,
+        val from: MpInstant? = null,
+        val to: MpInstant? = null,
     ) {
         companion object {
             val empty = Partial(from = null, to = null)
         }
+
+        /** True when [from] is set. */
+        val hasStart: Boolean get() = from != null
+
+        /** True when [to] is set. */
+        val hasEnd: Boolean get() = to != null
+
+        /** True when an end is missing. */
+        val isOpen: Boolean get() = from == null || to == null
+
+        /** True when both ends are set. */
+        val isNotOpen: Boolean get() = !isOpen
+
+        /** False when both ends are set and [from] is not before [to]. */
+        private val isInOrder: Boolean get() = from == null || to == null || from < to
 
         fun asValidRange(): MpInstantRange? = when (from != null && to != null) {
             true -> MpInstantRange(from = from, to = to).takeIf { it.isValid }
@@ -54,6 +75,48 @@ data class MpInstantRange(
             from = from?.toLocalDate(timezone),
             to = to?.toLocalDate(timezone),
         )
+
+        /** Converts into an [MpZonedDateTimeRange.Partial] at the given [timezone]; a null end stays null. */
+        fun atZone(timezone: TimeZone): MpZonedDateTimeRange.Partial = atZone(timezone.mp)
+
+        /** Converts into an [MpZonedDateTimeRange.Partial] at the given [timezone]; a null end stays null. */
+        fun atZone(timezone: MpTimezone): MpZonedDateTimeRange.Partial = MpZonedDateTimeRange.Partial(
+            from = from?.atZone(timezone),
+            to = to?.atZone(timezone),
+        )
+
+        /** True when [datetime] is at or after [from] and before [to]. */
+        fun contains(datetime: MpAbsoluteDateTime): Boolean {
+            val instant = datetime.toInstant()
+
+            return isInOrder && (from == null || from <= instant) && (to == null || instant < to)
+        }
+
+        /** True when the valid [other] range lies within this one. */
+        fun contains(other: MpInstantRange): Boolean {
+            return isInOrder && other.isValid &&
+                    (from == null || from <= other.from) && (to == null || other.to <= to)
+        }
+
+        /** True when [other] lies within this one; a null end of [other] lies only within a null end. */
+        fun contains(other: Partial): Boolean {
+            return isInOrder && other.isInOrder &&
+                    (from == null || (other.from != null && from <= other.from)) &&
+                    (to == null || (other.to != null && other.to <= to))
+        }
+
+        /** True when both share a positive length; a shared boundary is not enough. */
+        fun intersects(other: MpInstantRange): Boolean {
+            return isInOrder && other.isValid &&
+                    (from == null || from < other.to) && (to == null || other.from < to)
+        }
+
+        /** True when both share a positive length; a shared boundary is not enough. */
+        fun intersects(other: Partial): Boolean {
+            return isInOrder && other.isInOrder &&
+                    (from == null || other.to == null || from < other.to) &&
+                    (other.from == null || to == null || other.from < to)
+        }
     }
 
     fun asPartialRange(): Partial {

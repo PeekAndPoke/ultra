@@ -394,6 +394,35 @@ class MpClosedLocalDateRangeSpec : StringSpec({
         b.intersects(a) shouldBe false
     }
 
+    "intersects: a shared boundary day is a shared day; the next day is not (ULTRA-00343)" {
+        val a = MpClosedLocalDateRange(MpLocalDate.of(2024, 1, 1), MpLocalDate.of(2024, 1, 5))
+        val sharesDay = MpClosedLocalDateRange(MpLocalDate.of(2024, 1, 5), MpLocalDate.of(2024, 1, 9))
+        val nextDay = MpClosedLocalDateRange(MpLocalDate.of(2024, 1, 6), MpLocalDate.of(2024, 1, 9))
+        val oneDay = MpClosedLocalDateRange(MpLocalDate.of(2024, 1, 5), MpLocalDate.of(2024, 1, 5))
+        val reversed = MpClosedLocalDateRange(MpLocalDate.of(2024, 1, 4), MpLocalDate.of(2024, 1, 2))
+
+        a.intersects(sharesDay) shouldBe true
+        sharesDay.intersects(a) shouldBe true
+        a.intersects(nextDay) shouldBe false
+        nextDay.intersects(a) shouldBe false
+        a.intersects(oneDay) shouldBe true
+        oneDay.intersects(a) shouldBe true
+        a.intersects(reversed) shouldBe false
+        reversed.intersects(a) shouldBe false
+        // the same days through the half-open overload agreed already
+        a.intersects(sharesDay.asOpenRange) shouldBe true
+    }
+
+    "intersects on the last date the platform has does not throw (ULTRA-00343)" {
+        val last = MpLocalDate.of(999_999_999, 12, 31)
+        val a = MpClosedLocalDateRange(last.minusDays(10), last)
+        val b = MpClosedLocalDateRange(last, last)
+
+        a.intersects(b) shouldBe true
+        b.intersects(a) shouldBe true
+        a.intersects(MpClosedLocalDateRange(last.minusDays(20), last.minusDays(11))) shouldBe false
+    }
+
     "asListOfDates()" {
 
         withClue("Invalid range must return an empty list") {

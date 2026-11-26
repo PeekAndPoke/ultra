@@ -85,24 +85,67 @@ data class MpLocalTimeSlot private constructor(
             )
         }
 
+        /** The [Partial] from [from] to the end of the day (24:00). */
+        fun beginningAt(from: MpLocalTime): Partial = Partial(from = from)
+
+        /** The [Partial] from the start of the day (00:00) to [to]. */
+        fun endingAt(to: MpLocalTime): Partial = Partial(to = to)
+
         private fun timeAt(millis: Long): MpLocalTime = MpLocalTime.ofMilliSeconds(millis.mod(DAY).toInt())
     }
 
-    /** Two time pickers in a form: both ends as clock times, either one not filled in yet. */
+    /**
+     * Two time pickers in a form: both ends as clock times, either one not filled in yet.
+     *
+     * The queries read a null [from] as 00:00 and a null [to] as 24:00 ([MpLocalTime.EndOfDay]), then follow the slot
+     * `of(from, to)`: `Partial()` is the whole day, `Partial(from = 22:00)` is 22:00 to 24:00, and [to] before [from]
+     * runs overnight. A form that needs both ends uses [asValidRange].
+     */
     @Serializable
     data class Partial(
-        val from: MpLocalTime?,
-        val to: MpLocalTime?,
+        val from: MpLocalTime? = null,
+        val to: MpLocalTime? = null,
     ) {
         companion object {
             val empty = Partial(from = null, to = null)
         }
+
+        /** True when [from] is set. */
+        val hasStart: Boolean get() = from != null
+
+        /** True when [to] is set. */
+        val hasEnd: Boolean get() = to != null
+
+        /** True when an end is missing. */
+        val isOpen: Boolean get() = from == null || to == null
+
+        /** True when both ends are set. */
+        val isNotOpen: Boolean get() = !isOpen
+
+        /** The slot the queries answer for: a null [from] is 00:00, a null [to] is 24:00. */
+        private val resolved: MpLocalTimeSlot
+            get() = of(from = from ?: MpLocalTime.Min, to = to ?: MpLocalTime.EndOfDay)
 
         /** The slot `of(from, to)`, or null when an end is missing or the slot is empty. */
         fun asValidRange(): MpLocalTimeSlot? = when (from != null && to != null) {
             true -> of(from = from, to = to).takeIf { it.isValid }
             false -> null
         }
+
+        /** True when [time] lies in this slot on the clock face, see [MpLocalTimeSlot.contains]. */
+        fun contains(time: MpLocalTime): Boolean = resolved.contains(time)
+
+        /** True when every part of [other] lies in this slot, see [MpLocalTimeSlot.contains]. */
+        fun contains(other: MpLocalTimeSlot): Boolean = resolved.contains(other)
+
+        /** True when every part of [other] lies in this slot, see [MpLocalTimeSlot.contains]. */
+        fun contains(other: Partial): Boolean = resolved.contains(other.resolved)
+
+        /** True when both share a positive length, see [MpLocalTimeSlot.intersects]. */
+        fun intersects(other: MpLocalTimeSlot): Boolean = resolved.intersects(other)
+
+        /** True when both share a positive length, see [MpLocalTimeSlot.intersects]. */
+        fun intersects(other: Partial): Boolean = resolved.intersects(other.resolved)
     }
 
     /** A half-open arc `[start, end)` on the clock face, in milliseconds of the day. */

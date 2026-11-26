@@ -34,18 +34,74 @@ data class MpClosedLocalDateRange(
             MpClosedLocalDateRange(from = from, to = forever.to)
     }
 
+    /**
+     * A range whose ends may be missing, `[from, to]`: a null [from] has no start, a null [to] no end.
+     *
+     * The queries read null as unbounded and include [to]; ends in the wrong order contain and intersect nothing. A
+     * form that needs both ends uses [asValidRange].
+     */
     @Serializable
     data class Partial(
-        val from: MpLocalDate?,
-        val to: MpLocalDate?,
+        val from: MpLocalDate? = null,
+        val to: MpLocalDate? = null,
     ) {
         companion object {
             val empty = Partial(from = null, to = null)
         }
 
+        /** True when [from] is set. */
+        val hasStart: Boolean get() = from != null
+
+        /** True when [to] is set. */
+        val hasEnd: Boolean get() = to != null
+
+        /** True when an end is missing. */
+        val isOpen: Boolean get() = from == null || to == null
+
+        /** True when both ends are set. */
+        val isNotOpen: Boolean get() = !isOpen
+
+        /** False when both ends are set and [from] is after [to]. */
+        private val isInOrder: Boolean get() = from == null || to == null || from <= to
+
+        /** The same days as a half-open range, ending the day after [to]; a null end stays null. */
+        val asOpenRange: MpLocalDateRange.Partial
+            get() = MpLocalDateRange.Partial(from = from, to = to?.plusDays(1))
+
         fun asValidRange(): MpClosedLocalDateRange? = when (from != null && to != null) {
             true -> MpClosedLocalDateRange(from = from, to = to).takeIf { it.isValid }
             false -> null
+        }
+
+        /** True when [date] is between [from] and [to], both included. */
+        fun contains(date: MpLocalDate): Boolean {
+            return isInOrder && (from == null || from <= date) && (to == null || date <= to)
+        }
+
+        /** True when [other], in order, lies within this one. */
+        fun contains(other: MpClosedLocalDateRange): Boolean {
+            return isInOrder && other.from <= other.to &&
+                    (from == null || from <= other.from) && (to == null || other.to <= to)
+        }
+
+        /** True when [other] lies within this one; a null end of [other] lies only within a null end. */
+        fun contains(other: Partial): Boolean {
+            return isInOrder && other.isInOrder &&
+                    (from == null || (other.from != null && from <= other.from)) &&
+                    (to == null || (other.to != null && other.to <= to))
+        }
+
+        /** True when both share a day, a shared boundary day included. */
+        fun intersects(other: MpClosedLocalDateRange): Boolean {
+            return isInOrder && other.from <= other.to &&
+                    (from == null || from <= other.to) && (to == null || other.from <= to)
+        }
+
+        /** True when both share a day, a shared boundary day included. */
+        fun intersects(other: Partial): Boolean {
+            return isInOrder && other.isInOrder &&
+                    (from == null || other.to == null || from <= other.to) &&
+                    (other.from == null || to == null || other.from <= to)
         }
     }
 
@@ -98,13 +154,10 @@ data class MpClosedLocalDateRange(
                 (from <= other.from && to >= other.to)
     }
 
+    /** True when both are in order and share a day, a shared boundary day included (ULTRA-00343). */
     fun intersects(other: MpClosedLocalDateRange): Boolean {
-        return (isValid && other.isValid) && (
-                (other.from in from..<to) ||
-                        (other.to > from && other.to <= to) ||
-                        contains(other) ||
-                        other.contains(this)
-                )
+        // on the inclusive ends directly: asOpenRange cannot add a day to the last date the platform has
+        return from <= to && other.from <= other.to && other.from <= to && from <= other.to
     }
 
     fun intersects(other: MpLocalDateRange): Boolean {

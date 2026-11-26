@@ -34,18 +34,74 @@ data class MpLocalDateRange(
         fun beginningAt(from: MpLocalDate): MpLocalDateRange = MpLocalDateRange(from = from, to = forever.to)
     }
 
+    /**
+     * A range whose ends may be missing, `[from, to)`: a null [from] has no start, a null [to] no end.
+     *
+     * The queries read null as unbounded; ends in the wrong order or equal contain and intersect nothing. A form that
+     * needs both ends uses [asValidRange].
+     */
     @Serializable
     data class Partial(
-        val from: MpLocalDate?,
-        val to: MpLocalDate?,
+        val from: MpLocalDate? = null,
+        val to: MpLocalDate? = null,
     ) {
         companion object {
             val empty = Partial(from = null, to = null)
         }
 
+        /** True when [from] is set. */
+        val hasStart: Boolean get() = from != null
+
+        /** True when [to] is set. */
+        val hasEnd: Boolean get() = to != null
+
+        /** True when an end is missing. */
+        val isOpen: Boolean get() = from == null || to == null
+
+        /** True when both ends are set. */
+        val isNotOpen: Boolean get() = !isOpen
+
+        /** False when both ends are set and [from] is not before [to]. */
+        private val isInOrder: Boolean get() = from == null || to == null || from < to
+
+        /** The same days as a closed range, ending the day before [to]; a null end stays null. */
+        val asClosedRange: MpClosedLocalDateRange.Partial
+            get() = MpClosedLocalDateRange.Partial(from = from, to = to?.minusDays(1))
+
         fun asValidRange(): MpLocalDateRange? = when (from != null && to != null) {
             true -> MpLocalDateRange(from = from, to = to).takeIf { it.isValid }
             false -> null
+        }
+
+        /** True when [date] is at or after [from] and before [to]. */
+        fun contains(date: MpLocalDate): Boolean {
+            return isInOrder && (from == null || from <= date) && (to == null || date < to)
+        }
+
+        /** True when the valid [other] range lies within this one. */
+        fun contains(other: MpLocalDateRange): Boolean {
+            return isInOrder && other.isValid &&
+                    (from == null || from <= other.from) && (to == null || other.to <= to)
+        }
+
+        /** True when [other] lies within this one; a null end of [other] lies only within a null end. */
+        fun contains(other: Partial): Boolean {
+            return isInOrder && other.isInOrder &&
+                    (from == null || (other.from != null && from <= other.from)) &&
+                    (to == null || (other.to != null && other.to <= to))
+        }
+
+        /** True when both share a day; a shared boundary is not enough. */
+        fun intersects(other: MpLocalDateRange): Boolean {
+            return isInOrder && other.isValid &&
+                    (from == null || from < other.to) && (to == null || other.from < to)
+        }
+
+        /** True when both share a day; a shared boundary is not enough. */
+        fun intersects(other: Partial): Boolean {
+            return isInOrder && other.isInOrder &&
+                    (from == null || other.to == null || from < other.to) &&
+                    (other.from == null || to == null || other.from < to)
         }
     }
 
