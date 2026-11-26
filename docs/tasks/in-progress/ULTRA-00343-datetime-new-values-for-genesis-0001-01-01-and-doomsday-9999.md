@@ -1,6 +1,6 @@
 # ULTRA-00343: datetime: new values for Genesis (0001-01-01) and Doomsday (9999-12-31)
 
-> **Status (2026-11-15): IN PROGRESS.** Decided by the maintainer (sections "Decided" and "Confirmed with the maintainer on the track's plan"). Batch A (slots are finite) is merged into master as `ebd62a3d`. Open: batch B (queries on `Partial`), batch C (Genesis and Doomsday removed, the factories return `Partial`). Then ULTRA-00347 (dates BC as text).
+> **Status (2026-11-26): IN PROGRESS.** Decided by the maintainer (sections "Decided" and "Confirmed with the maintainer on the track's plan"). Batch A (slots are finite) is merged into master as `ebd62a3d`. Batch B (queries on `Partial`) is built on `wt/datetime` and awaits its gate (section "Batch B: plan as built"). Open: batch C (Genesis and Doomsday removed, the factories return `Partial`). Then ULTRA-00347 (dates BC as text).
 >
 > **Part of:** ULTRA-00255 (Epic: Ultra libraries (module scans and defects))
 
@@ -1200,6 +1200,9 @@ Empty and reversed, the same rows read across. "Empty" behaves alike everywhere 
 - 2026-11-14: batch A gate round 1 CLEAN (9 MINOR), all handled; a short delta review follows.
 - 2026-11-15: batch A delta round 2 CLEAN (4 MINOR), handled: the zone id is checked before the usable interval
   (`21eb5143`), tests and texts. Status: batch A BUILT, gate round 1 CLEAN, delta round 2 CLEAN.
+- 2026-11-26: batch B built on `wt/datetime` (queries and null-keeping conversions on the five `Partial`s, null
+  defaults, the slot factories, the closed `intersects` boundary fix); tests RED first, 25 mutants (24 red, 1
+  equivalent), green on JVM, JS and linuxX64. Awaiting the gate (section "Batch B: plan as built").
 
 ## Decided (maintainer, 2026-11-14): no sentinels, open ranges are `Partial`, slots are finite
 
@@ -1493,3 +1496,128 @@ its own against the release. It corrects the Unreleased entries of ULTRA-00341 t
   implications of item 9 and a cross-type equivalence check, then build B and C in a fresh worktree.
 - 2026-11-26: second set of decisions (S1-S3, D2-D7, G, O1, serializer), section above. Next: build B, then C,
   in a fresh worktree; separate tickets for G, O1 and the serializer.
+
+## Batch B: plan as built (2026-11-26)
+
+Built on `wt/datetime` from master `1c2d2f4e`. Additive: no sentinel touched, nothing removed. Line numbers are those
+of the batch B commit.
+
+### What changed
+
+| Item | Where | What |
+|---|---|---|
+| 1, 2 | `MpInstantRange.kt:39-120` | `Partial(from = null, to = null)`; `hasStart`, `hasEnd`, `isOpen`, `isNotOpen`; private `isInOrder`; `contains(MpAbsoluteDateTime)`, `contains(MpInstantRange)`, `contains(Partial)`, `intersects(MpInstantRange)`, `intersects(Partial)` (`:89-119`) |
+| 3 | `MpInstantRange.kt:79-86` | `atZone(TimeZone)`, `atZone(MpTimezone)` give `MpZonedDateTimeRange.Partial`, null stays null |
+| 1, 2 | `MpZonedDateTimeRange.kt:48-172` | the same members, every comparison by instant (private `fromInstant` / `toInstant`, `:75-87`); also the two `contains(MpLocalDateTime, zone)` overloads of the two-ended range (`:122-127`) |
+| 3 | `MpZonedDateTimeRange.kt:98-112` | `atZone(TimeZone)`, `atZone(MpTimezone)`, `toInstantRange()`, null stays null |
+| 1, 2 | `MpLocalDateRange.kt:37-106` | the same members on `[from, to)` (`:76-105`) |
+| 3 | `MpLocalDateRange.kt:67-69` | `asClosedRange` (`to?.minusDays(1)`) |
+| 1, 2 | `MpClosedLocalDateRange.kt:37-106` | the same members on `[from, to]`, `to` included, `from == to` is one day (`:76-105`). Written on the inclusive ends; `contains(R)` and `intersects(R)` check the other range's order as `other.from <= other.to`, not through `isValid` / `asOpenRange` |
+| 3 | `MpClosedLocalDateRange.kt:67-69` | `asOpenRange` (`to?.plusDays(1)`) |
+| 5 | `MpClosedLocalDateRange.kt:157-161` | two-ended `intersects(MpClosedLocalDateRange)` = `from <= to && other.from <= other.to && other.from <= to && from <= other.to`: a shared boundary day intersects; no `isValid` (so no `asOpenRange`), so it no longer throws on 999999999-12-31 |
+| 1, 2 | `MpLocalTimeSlot.kt:97-149` | `Partial(from = null, to = null)`; the same members on the slot `of(from ?: 00:00, to ?: 24:00)` (S1, private `resolved`, `:125-127`), with the slot's clock-face rules; no date conversion |
+| 4 | `MpLocalTimeSlot.kt:88-92` | `beginningAt(time)`, `endingAt(time)` return the `Partial` (S2); no `forever`; `completeDay` unchanged |
+| 6 | the five `Partial`s | kotlinx: a null end is not written by the default `Json`, a missing key reads as null; slumber unchanged; TypeScript: `from: X.nullable().optional()` |
+
+Not done in B, as planned: no arithmetic on `Partial`, no cross-type queries between the date `Partial`s, nothing of C.
+
+Choices the brief left open, taken here (for the gate):
+
+- The two-ended closed `intersects` checks the order of both ranges directly (`from <= to`), not through `isValid`. The
+  result is the same for every range `isValid` handles; on a range ending on 999999999-12-31 it now answers instead of
+  throwing. That is item 5's "directly on the inclusive ends"; the other closed predicates (`isValid`, `contains`,
+  `touches`, `isAdjacentTo`) still convert and are D7, batch C.
+- The closed `Partial`'s `contains(MpClosedLocalDateRange)` and `intersects(MpClosedLocalDateRange)` read the other
+  range's order as `other.from <= other.to` for the same reason.
+- The zoned `Partial` also got `contains(MpLocalDateTime, TimeZone / MpTimezone)`, as planned (section "Plan for
+  batches B and C", "Rules per kind").
+
+### Tests
+
+- `ultra/datetime/src/commonTest/kotlin/OpenRangeSpec.kt` (new, 41 tests per platform). Six query families (the flags,
+  `contains(point)`, `contains(range)`, `contains(partial)`, `intersects(range)`, `intersects(partial)`) run the SAME
+  rows on all five `Partial`s, written in whole numbers (hours, days, clock hours). Each row has its answer per shape:
+  half-open, closed (the end included, `from == to` is one day) and slot (`to` before `from` runs overnight). Rows:
+  inside, at each end, outside, a null end on each side, both null, reversed, empty, shared boundary, open-vs-open.
+  The instant and zoned rows use a different zone per role (Berlin, New York, London, UTC, Tokyo). Plus: one instant in
+  two zones; the `MpLocalDateTime` overloads; the closed `Partial` on the last date; S1 rows (`Partial()` is the whole
+  day, `Partial(22:00)` does not wrap, `Partial(to = 06:00)`, `Partial(to = 00:00)` empty, `EndOfDay`); the slot
+  `Partial` answers as `of(from, to)`; the slot factories; defaults and `empty`; the conversions keep null.
+- `ultra/datetime/src/commonTest/kotlin/PartialSerializationSpec.kt` (new, 15 tests per platform): each `Partial`
+  through kotlinx with the exact JSON: `{}`, `{"from":..}`, `{"to":..}`, both; `encodeDefaults = true` writes
+  `"to":null`; decode from missing keys and explicit nulls.
+- `ultra/datetime/src/commonTest/kotlin/MpClosedLocalDateRangeSpec.kt:397-424`: the shared boundary day (both
+  directions, the next day, a one-day range, a reversed range, the half-open overload) and the last date.
+- `ultra/slumber/src/jvmTest/kotlin/builtin/datetime/mp/MpDateTimePartialCodecSpec.kt` (new, 11 tests): each
+  `Partial` writes every end (`to = null`), reads a missing key and an explicit null as null, round-trips.
+- `ultra/codegen/src/test/kotlin/contributors/MpDateTimePartialTsSpec.kt` (new, 5 tests): the generated TypeScript
+  of each `Partial` has `from: X.nullable().optional(),` and `to: X.nullable().optional(),`. No golden file covers
+  these types; this spec runs the walker and the emitter with the datetime claims.
+
+### RED on the unchanged code
+
+Run 1 (the specs that compile on master; `:ultra:datetime:jvmTest :ultra:slumber:jvmTest :ultra:codegen:test`):
+
+- `PartialSerializationSpec`: 10 of 15 red. "a null end is not written" x5: `{}` expected, master writes
+  `{"from":null,"to":null}`. "a missing key and an explicit null both read as null" x5: `MissingFieldException`. The
+  five `encodeDefaults = true` rows were green (master always writes the key).
+- `MpClosedLocalDateRangeSpec`: "shared boundary day" red at the first assertion (master false); "last date" red with
+  `DateTimeArithmeticException` (`asOpenRange` adds a day to 999999999-12-31).
+- `MpDateTimePartialTsSpec`: 5 of 5 red; master emits `from: MpInstant.nullable(),` (no `.optional()`).
+- `MpDateTimePartialCodecSpec`: 11 of 11 green; slumber's behaviour is unchanged, the spec pins it.
+
+Run 2: `OpenRangeSpec` against the unchanged code does not compile (new API): 220 `e:` lines, all in
+`OpenRangeSpec.kt` (no parameter defaults, unresolved `hasStart` / `contains` / `intersects` / `atZone` /
+`toInstantRange` / `asOpenRange` / `asClosedRange` / `beginningAt` on the `Partial`s). The mutants below show its rows
+bite.
+
+### Mutants (each: `cp` backup, one edit, JVM run, restore from the backup, `cmp` equal)
+
+Runner: `cp` to a backup named after the full path, one replacement, `console/wt-gradle.sh <task> -x generateDocs`
+with the module's test-results deleted first, failing names from the console, counts from the XML, restore from the
+backup, `cmp`. All 25 restored equal (`cmp`; `git status` shows only the batch B files; slumber main unchanged).
+
+| # | Family | Mutation | Result (JVM) |
+|---|---|---|---|
+| M01 | contains(point), null read as bounded | instant: `to == null \|\| instant < to` to `to != null && ...` | RED: instant `contains(point)` |
+| M02 | contains(point), half-open end inclusive | date: `date < to` to `date <= to` | RED: date `contains(point)` |
+| M03 | contains(point), closed end exclusive | closed: `date <= to` to `date < to` | RED: closed `contains(point)`, closed "last date" |
+| M04 | wrong-order guard dropped | zoned `contains(point)` without `isInOrder` | SURVIVED, equivalent: `from <= x < to` (closed: `from <= x <= to`) cannot hold when `from > to` or (half-open) `from == to`, so the guard never changes a point answer; the same holds for `contains(range)` and `contains(partial)` of a valid other. Kept in the code, as it states the rule; M04b and M08 are the guard's killing mutants |
+| M04b | wrong-order guard dropped | zoned `intersects(partial)` without this side's `isInOrder` | RED: zoned `intersects(partial)` (`P(8, 4)` vs `P()`) |
+| M05 | contains(range), null read as bounded | closed: `to == null \|\| other.to <= to` to `to != null && ...` | RED: closed `contains(range)` |
+| M06 | contains(partial), null end enclosed | instant: `other.to != null && other.to <= to` to `other.to == null \|\| ...` | RED: instant `contains(partial)` |
+| M07 | intersects(range), boundary | instant: `from < other.to` to `from <= other.to` | RED: instant `intersects(range)` |
+| M08 | wrong-order guard dropped | date `intersects(partial)` without `other.isInOrder` | RED: date `intersects(partial)` |
+| M09 | intersects(partial), closed boundary | closed: `from <= other.to` to `from < other.to` | RED: closed `intersects(partial)` |
+| M10 | zoned by instant | zoned `contains(range)` compares `from <= other.from` with `MpZonedDateTime.compareTo` | RED: "one instant in two zones", zoned `contains(range)` |
+| M11 | the closed `intersects` fix reverted | the two-ended closed `intersects` back to master's body | RED: both new `MpClosedLocalDateRangeSpec` rows |
+| M12 | slot S1 mapping | a null `to` is 00:00 instead of 24:00 | RED: 6 slot tests (`P()` becomes empty) |
+| M13 | slot S1 mapping | a null `from` is 24:00 instead of 00:00 | RED: 6 slot tests |
+| M14 | flags | instant `isOpen` with `&&` | RED: instant flags |
+| M15 | conversion keeps null | instant `Partial.atZone`: a null `to` becomes `from` | RED: "atZone keeps a null end null" |
+| M16 | conversion keeps null | closed `Partial.asOpenRange`: a null `to` becomes `from + 1` | RED: "asClosedRange and asOpenRange keep a null end null" |
+| M17 | conversion keeps null | zoned `Partial.toInstantRange`: a null `to` becomes `from` | RED: "atZone and toInstantRange keep a null end null" |
+| P01 | kotlinx, persistence | `@Required` on instant `Partial.to` | RED: both instant kotlinx rows |
+| P02 | kotlinx, persistence | `@EncodeDefault` on slot `Partial.to` | RED: slot "a null end is not written" |
+| P03 | kotlinx, persistence | `@Required` on slot `Partial.to` | RED: slot "missing key" (and "not written") |
+| P04 | TypeScript | no default on `MpLocalDateRange.Partial.to` (`:ultra:codegen:test`) | RED: `MpDateTimePartialTsSpec` for that type |
+| P05 | slumber, persistence | `DataClassSlumberer` skips null fields | RED: 5 "every end is written" rows (and 6 existing slumber specs) |
+| P06 | slumber, persistence | `DataClassAwaker`: an absent nullable key counts as missing | RED: 5 "missing key" rows (and 5 existing slumber specs) |
+
+### Counts (from the test-results XML, fresh timestamps)
+
+| Run | JVM | JS (ChromeHeadless) | linuxX64 |
+|---|---|---|---|
+| `:ultra:datetime` all | 2939 / 0 failed | 2281 / 0 | 2273 / 0 |
+| of which `OpenRangeSpec` | 41 / 0 | 41 / 0 | 41 / 0 |
+| of which `PartialSerializationSpec` | 15 / 0 | 15 / 0 | 15 / 0 |
+| of which `MpClosedLocalDateRangeSpec` | 42 / 0 | 42 / 0 | 42 / 0 |
+| `:ultra:slumber:jvmTest` | 1279 / 0 (`MpDateTimePartialCodecSpec` 11) | - | - |
+| `:ultra:codegen:test` | 331 / 0 (`MpDateTimePartialTsSpec` 5) | - | - |
+
+The result directories were deleted before the final run; every XML carries a timestamp of that run. The datetime
+totals differ per platform by the platform-only specs (JVM 57 files, JS 49, native 45), as before. Before batch B the
+JVM datetime run had 2881 tests (2939 minus the 41 + 15 + 2 new).
+
+The first JS run had 3 red rows: `TimeZone.of("Europe/Berlin")` (kotlinx) has no zone data in the JS tests. The rows
+of the `TimeZone` overloads use offset zones (`+02:00`, `-05:00`, `+09:00`) now.
