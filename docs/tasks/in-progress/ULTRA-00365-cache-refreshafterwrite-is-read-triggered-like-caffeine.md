@@ -1,6 +1,6 @@
 # ULTRA-00365: Cache: refreshAfterWrite is read-triggered, like Caffeine
 
-> **Status (2026-11-26): DESIGNED.** 
+> **Status (2026-11-26): IN PROGRESS.**
 
 **Security-critical:** no
 
@@ -53,3 +53,4 @@ refresh per key at a time (claim token, a caller write frees it).
 
 - 2026-11-26: created.
 - 2026-11-26: the four design questions decided by the maintainer; built on `wt/cache-refresh` after ULTRA-00321.
+- 2026-11-26: IN PROGRESS.
