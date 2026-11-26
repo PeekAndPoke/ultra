@@ -1208,6 +1208,9 @@ Empty and reversed, the same rows read across. "Empty" behaves alike everywhere 
   removed, factories return `Partial`, calendar-exact lengths, `asValidSlot`, D1-D7, the karango and monko query pins;
   tests RED first (46 on JVM), 40 mutant runs (37 red, 1 equivalent, 2 survivors killed by new rows), full suite green.
   Awaiting the gate (section "Batch C: plan as built").
+- 2026-11-26: batch C review round 1 CLEAN on both charters; its MINORs fixed in `f523c2c5` (`compareTo(period)` and
+  the month helpers never throw at the edges, the closed date query pinned with GTE, a first-date base); 14 mutants
+  red, full suite green (section "Batch C review round 1").
 
 ## Decided (maintainer, 2026-11-14): no sentinels, open ranges are `Partial`, slots are finite
 
@@ -1728,9 +1731,8 @@ but `hasEnd`, `isOpen` and the round trip would differ. So they throw `DateTimeA
 stated in the KDoc of all four (`MpClosedLocalDateRange.kt:60-64, 104-107`, `MpLocalDateRange.kt:60-64, 104-107`) and
 pinned in `MpClosedLocalDateRangeSpec` (both directions, and one day inside the edge still converts).
 
-`compareTo(MpDatePeriod)` on both date types still throws when `from` plus the period lies past the last date (the
-period arithmetic itself; KDoc on both, pinned). With the closed range no longer adding a day to `to`, it throws only
-there, as the half-open one did already.
+`compareTo(MpDatePeriod)` on both date types threw when `from` plus the period lay past the last date. The review
+showed a correct answer always exists; fixed in round 1 (section "Batch C review round 1").
 
 ### Tests
 
@@ -1896,14 +1898,19 @@ a ticket of its own.
   (ULTRA-00343).
 - `ultra/datetime`, stored data: nothing translates the old values. A range stored with -10000-01-01 /
   +10000-01-01 (ts -377736739200000 / 253402300800000) reads as a two-ended range of those dates, also into a
-  `Partial` field. Querying an open range needs the null case: karango
+  `Partial` field. Querying an open range needs the null case. For the half-open ranges (instant, zoned,
+  `MpLocalDateRange`), "contains t": karango
   `(IS_NULL(r.p.from) OR r.p.from.ts LTE t) AND (IS_NULL(r.p.to) OR r.p.to.ts GT t)`, monko
-  `and(or(Filters.eq(from, null), from.ts lte t), or(Filters.eq(to, null), to.ts gt t))` (ULTRA-00343).
+  `and(or(Filters.eq(from, null), from.ts lte t), or(Filters.eq(to, null), to.ts gt t))`. The closed
+  `MpClosedLocalDateRange.Partial` includes its `to`, stored as the `ts` of that day's start in UTC, so its end uses
+  GTE / `gte` with `t` the `ts` of the day asked for; GT would drop the last day (ULTRA-00343).
 - `ultra/datetime`, behaviour change: `numberOfDays` of `MpLocalDateRange` and `MpClosedLocalDateRange` counts
   calendar days: `to` minus `from`, plus 1 for the closed range, 0 when invalid, at most `Int.MAX_VALUE`.
   `numberOfNights` and `asListOfDates()` follow. Ordinary ranges count as before; 2024-01-01 to 12000-01-01 is
   3,643,659 days (was 2,913,175); -12000-03-15 to -12000-03-20 is 5 days (was -730,405 with an empty list); a span of
-  `Int.MAX_VALUE` days or more gives `Int.MAX_VALUE` and a list cut there (ULTRA-00343).
+  `Int.MAX_VALUE` days or more gives `Int.MAX_VALUE` and a list cut there. Removing the clamp also removed its
+  incidental bound: a crafted range can now ask `asListOfDates()` for up to `Int.MAX_VALUE` dates, so with user input
+  check `size` before `map` or `toList()` (ULTRA-00343).
 - `ultra/datetime`, behaviour change: `DateTimeRangeConverter` (`toZonedTimeRange`) no longer clamps to
   -10000-01-01 / +10000-01-01 (ULTRA-00343).
 - `ultra/datetime`, behaviour change: the four range types answer the same edge cases alike (ULTRA-00343):
@@ -1928,3 +1935,63 @@ a ticket of its own.
   `MpLocalDateRange.intersects(MpClosedLocalDateRange)` (ULTRA-00343).
 - `ultra/datetime`: `MpZonedDateTimeRange.cutAway` with nothing to cut returns the range itself; it returned a copy
   with `to` moved into `from`'s zone (ULTRA-00343).
+- `ultra/datetime`: `compareTo(MpDatePeriod)` of `MpLocalDateRange` and `MpClosedLocalDateRange` no longer throws
+  when `from` plus the period lies past the platform's dates; it compares by calendar day (ULTRA-00343).
+- `ultra/datetime`: `MpLocalDate.numDaysInMonth`, `atLastOfMonth()`, `toEnclosingMonthRange()` and
+  `getDatesInMonth(..)` work in the last month the platform has (999999999-12); they threw (ULTRA-00343).
+
+### Batch C review round 1 (2026-11-26)
+
+Standard gate, rung 1: reviewer-opus-high x2 (implementation and code style; domain and security), on `4c417716`,
+`db03bf89`, `2943cb75`. Both CLEAN (no CRITICAL, no MAJOR). As relayed by the coordinator.
+
+The implementer's calls:
+
+| Call | Verdict |
+|---|---|
+| 1. `asOpenRange` / `asClosedRange` past the edge throw (no correct answer) | right |
+| 2. `compareTo(MpDatePeriod)` may throw when `from` plus the period lies past the last date | WRONG: a correct answer always exists, so by "throw when no correct answer exists" and D7 it must not throw. Fixed (finding 1) |
+| 3. the slot `Partial` answers through its resolved slot (S1), not changed | right |
+| 4. `duration` a plain getter; the batch B gate line in History | right |
+
+| # | Finding | Disposition and evidence |
+|---|---|---|
+| 1 | `compareTo(MpDatePeriod)` on both date types throws past the last date | FIXED in `f523c2c5`. `MpLocalDateRange.kt` `compareTo` and `MpClosedLocalDateRange.kt` `compareTo` compare epoch days: `to` (closed: `to` + 1) with `epochDayOfPlus(from, period)`, a new internal function that counts `from` plus the period as `MpLocalDate.plus` does (the years, then the months, each keeping the day within its month, then the days) in Long arithmetic, with the days-from-civil formula, for any year. This goes further than the reviewer's sketch (years / months through the platform, overflow read as "negative"): that reading is wrong for a closed range at the edge, e.g. `(999999999-12-01, 999999999-12-31)` vs 1 month is 0, and it says nothing for a negative day part. RED first: `DateTimeArithmeticException` ("adding 10 of DAY to +999999999-12-22", "adding 1 of MONTH to +999999999-12-01"). Pins: closed `(last-9, last)` vs 10 days 0, vs 11 days negative; half-open the same range vs 10 days negative, vs 9 days 0; the month edge both ways and with `days = -1`; `years = Int.MAX_VALUE` (also with `days = Int.MIN_VALUE`) and `Int.MIN_VALUE`; negative periods at the first date. A second test checks the sign against `to.compareTo(from.plus(period))` for 6 start dates (month ends, 29 February, BC, 1900) x 8 periods (mixed signs, `years = -1, months = 13`) x 5 offsets, closed and half-open, and the epoch day of 6 dates (both edges) against kotlinx |
+| 2 | `numDaysInMonth` and `atLastOfMonth` (and with them `toEnclosingMonthRange`, `getDatesInMonth`) throw in 999999999-12 (`plusMonths(1)`) | FIXED in `f523c2c5`: `MpLocalDate.numDaysInMonth` = internal `daysInMonth(year, month)` (month table and the leap rule; kotlinx 0.8.0 has `YearMonth.numberOfDays`, but the same function serves `epochDayOfPlus`), `atLastOfMonth()` = `atNthOfMonth(numDaysInMonth)` (its KDoc said "start of the month"; corrected). RED first: "adding 1 of MONTH to +999999999-12-01". New test in `MpLocalDateSpec`: 999999999-12 (31, last day, the enclosing range, dates by day and by Monday), 999999999-02 (28), -999999999-01 (31, Mondays), -999999999-02 (28), -999999996-02 (29), 2100-02 (28), 2000-02 (29), 2024-04 (30) |
+| 3 | the documented open-range query is for half-open ranges; the closed date Partial needs GTE on `to` | FIXED: the changelog text says so. Pinned on both databases: `TestOpenRange` / `Booking` got `days: MpClosedLocalDateRange.Partial` with the same six shapes (6 to 6 is one day there); karango `(IS_NULL(r.days.from) OR r.days.from.ts LTE d) AND (IS_NULL(r.days.to) OR r.days.to.ts GTE d)`, monko the `gte` twin; probes days 2 to 10 against `days.contains(d)` and the answers written out (day 8, day 6, day 9). Mutation-checked (MQ4 to MQ7 below) |
+| 4 | `asListOfDates` lost the clamp's incidental bound | FIXED: KDoc on both date types ("with user input, check `size` (or `numberOfDays`) before `map` or `toList()`"); the changelog clause added |
+| 5 | test literals and a first-date base | FIXED: `NoSentinelsSpec` expects the literal `MpLocalDate.of(2_879_610, 7, 10)` (-3000000-01-01 plus 2 147 483 646 days, by days from civil); karango and monko assert t = 6 (the empty instant `Partial(6, 6)` is not found); `RangeEquivalenceSpec` runs a third base, "the first date is 0" (dates from -999999999-01-01, instants a day later for the -05:00 role), with four new rows starting at 0 (`touches` and `isAdjacentTo`). Mirror mutants R8 / R9 go RED only on that base |
+
+Mutants of the round (runner in the implementer's own scratchpad subfolder; `cp` backup, one edit, run, restore,
+`cmp` equal for all 14; `git status` showed only the round's edits):
+
+| # | Mutation | Result |
+|---|---|---|
+| R1 | half-open `compareTo` back to `to.compareTo(from.plus(other))` | RED 1 (the edges test) |
+| R2 | closed `compareTo` without `+ 1` | RED 5 |
+| R3 | `epochDayOfPlus` without keeping the day within the month | RED 1 (agreement with `from.plus`) |
+| R4 | years and months in one step (no clamp in between) | RED 1 (agreement: 2024-02-29 plus 1 year 1 month is 2025-03-28) |
+| R5 | leap rule without the 400-year term | RED 3 |
+| R6 | days from civil: `month <= 2` to `month < 2` | RED 1 (the epoch day checks) |
+| R7 | `atLastOfMonth` back to `plusMonths(1).minusDays(1)` | RED 1 (the edge months) |
+| R10 | `numDaysInMonth` back through `plusMonths(1)` | RED 1 (the edge months) |
+| R8 | closed `touches` mirror: `from.minusDays(1) <= other.to` | RED 1, only `MpClosedLocalDateRange (the first date is 0): touches` |
+| R9 | closed `isAdjacentTo` mirror: `other.to == from.minusDays(1)` | RED 1, only `MpClosedLocalDateRange (the first date is 0): isAdjacentTo` |
+| MQ4 | karango closed query: GTE to GT (query building) | RED 3 (days 6 and 8, the written-out answers) |
+| MQ6 | karango closed query without `IS_NULL(r.days.to)` | RED 6 |
+| MQ5 | monko closed query: `gte` to `gt` | RED 3 |
+| MQ7 | monko closed query without `Filters.eq(to, null)` | RED 6 |
+
+Counts after the round (from the XML of the full suite on `f523c2c5`: `console/wt-gradle.sh --full-suite`, BUILD
+SUCCESSFUL in 20m 43s, exit 0, no `e:` line, no failed task; every XML timestamped in that run):
+
+| Run | JVM | JS (ChromeHeadless) | linuxX64 |
+|---|---|---|---|
+| `:ultra:datetime` all | 3078 / 0 failed | 2421 / 0 | 2413 / 0 |
+| of which `RangeEquivalenceSpec` (three bases) | 135 / 0 | 135 / 0 | 135 / 0 |
+| of which `MpClosedLocalDateRangeSpec` | 49 / 0 | 49 / 0 | 49 / 0 |
+| of which `NoSentinelsSpec` | 10 / 0 | 10 / 0 | 10 / 0 |
+| `:ultra:slumber:jvmTest` | 1279 / 0 | - | - |
+| `:karango:core:test` | 1665 / 0 (`E2E-OpenRangeQuery-Spec` 13) | - | - |
+| `:monko:core:test` | 288 / 0 (`MonkoOpenRangeQuerySpec` 13) | - | - |
+| `:ultra:codegen:test` | 331 / 0 | - | - |
