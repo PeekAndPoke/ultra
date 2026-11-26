@@ -63,8 +63,9 @@ All in `ultra/cache/src/commonMain/kotlin/FastCache.kt`.
 - `:918` hard TTL: every tracked key, read or not, by the age of its last write (unchanged rule, own loop now).
 - `:929` soft TTL: the tracked keys (the stored instances) that are stale, not hard-expired and in the batch's read
   keys become candidates. Nothing is claimed there (review round 1, MAJOR 1).
-- `:946`, `:953` each candidate is claimed in the try whose `finally` (`:1012`) releases every claim not launched,
-  each release on its own; the loader, `replaceIfUnchanged` and the claim use the stored key instance, as before
+- `:949`, `:955` each candidate is claimed in the try; the one open claim (`open`) is cleared once launched or once
+  its inline release succeeded, and the `finally` (`:1016`) releases what is still open, counting a release that
+  throws as a "refresh release" failure (review round 2). `:1042` `onRelease` is a test seam to make a release throw; the loader, `replaceIfUnchanged` and the claim use the stored key instance, as before
   ULTRA-00365 and as in Caffeine. The read path takes no extra lock and launches nothing.
 - `:995` a failed load releases its claim as before; nothing re-claims it until a read: the next read retries.
 - Kept: ULTRA-00321 (refresh write is no access, renews write TTLs, counts as a put) and ULTRA-00159 (identity compare,
@@ -170,6 +171,21 @@ After the fixes: allTests BUILD SUCCESSFUL, from the XML, none stale: jvmTest 28
 
 **Verdict:** round 1 FAIL (2 MAJOR, fixed above); round 2 next.
 
+Round 2: CLEAN (0 CRITICAL, 0 MAJOR); both round 1 MAJOR fixes hold. Two MINORs:
+
+| Round | Sev | `path:line` | Claim | Disposition | Reason / evidence |
+|---|---|---|---|---|---|
+| 2 | MINOR | `FastCacheRefreshRaceSpec.kt:140-185` | the distinct-instance test is RED only for the old walk order; a claim made inside the new walk would stay green | fix | reads "a", "b" and `trapB` armed: the throw lands on the second key in both walk orders. RED on 0f781130 (plus only the `onRelease` seam, so the new tests compile) and on mutant Y1 (claims made in the soft-TTL walk); green on the fix |
+| 2 | MINOR | `FastCache.kt` (was `:964-968`, `:1012`) | `handled++` ran before the inline release, so a release that throws left the key claimed; `runCatching` swallowed a failed release uncounted | fix | the open claim is tracked explicitly and cleared only once launched or released; `finally` releases it under `catchingAll` and counts a failure as "refresh release". Tests: `FastCacheRefreshRaceSpec` "a release that throws once leaves no claim behind" (common), `FastCacheRefreshFailureSpec` "a release that keeps throwing is counted as a failure" (jvm, stdout). Y0 (old code) and Y2 (positional tracking) -> both red; Y3 (`runCatching`, no count) -> the counting test red |
+
+Round 2 mutants: jvmTest, own scratchpad folder, `cp` / `cmp` equal after each, all red as listed.
+After the fixes: cache allTests BUILD SUCCESSFUL, from the XML, none stale: jvmTest 283 / 40 files, jsBrowserTest
+269 / 33, linuxX64Test 247 / 31, 0 failures, errors or skipped. Full suite on the branch
+(`console/wt-gradle.sh --full-suite`, b957d375): BUILD SUCCESSFUL in 14m 30s; all modules from the XML: 1210 files,
+55 test-result folders, 19357 tests, 0 failures, 0 errors, 4 skipped, 0 stale.
+
+**Verdict:** round 2 CLEAN.
+
 ## Changelog text
 
 ```
@@ -188,3 +204,4 @@ After the fixes: allTests BUILD SUCCESSFUL, from the XML, none stale: jvmTest 28
 - 2026-11-26: IN PROGRESS.
 - 2026-11-26: IN PROGRESS; implemented on `wt/cache-refresh` (tests RED first, mutants, docs); review gate next.
 - 2026-11-26: review round 1 NOT CLEAN (2 MAJOR, MINORs); all fixed with tests and mutants; round 2 next.
+- 2026-11-26: review round 2 CLEAN; its two MINORs fixed with tests and mutants.
