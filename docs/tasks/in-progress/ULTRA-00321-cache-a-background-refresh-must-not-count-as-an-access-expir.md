@@ -140,8 +140,8 @@ spares an access-ordered eviction, and the `SparedBy` rename is free (private).
 ```
 - ultra/cache: a background refresh (refreshAfterWrite) no longer counts as an access (ULTRA-00321).
   Behaviour change, no compile signal. Its result renews neither expireAfterAccess nor the LRU order of
-  maxEntries and maxMemoryUsage, so a key that is only refreshed and never read now expires and is evicted
-  first. It is still a write: it renews expireAfterWrite and the refresh hardTtl, maxMemoryUsage sizes the
+  maxEntries and maxMemoryUsage, so a key not read again after its refresh now expires and is evicted
+  first (since ULTRA-00365 only a read starts a refresh). It is still a write: it renews expireAfterWrite and the refresh hardTtl, maxMemoryUsage sizes the
   new value, and the statistics count it as a put. An access is a get, getOrPut, has or put by a caller.
 ```
 
@@ -153,3 +153,4 @@ spares an access-ordered eviction, and the `SparedBy` rename is free (private).
 - 2026-11-26: implemented on `wt/cache-refresh` (tests RED first, 11 mutants red, docs); review gate next.
 - 2026-11-26: review round 1 CLEAN on both charters; MINORs fixed, item 1 out of scope (refresh becomes
   read-triggered, maintainer).
+- 2026-11-26: Changelog text adjusted for ULTRA-00365 (a refresh is read-triggered now; same branch).
