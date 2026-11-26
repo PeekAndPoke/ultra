@@ -1211,6 +1211,7 @@ Empty and reversed, the same rows read across. "Empty" behaves alike everywhere 
 - 2026-11-26: batch C review round 1 CLEAN on both charters; its MINORs fixed in `f523c2c5` (`compareTo(period)` and
   the month helpers never throw at the edges, the closed date query pinned with GTE, a first-date base); 14 mutants
   red, full suite green (section "Batch C review round 1").
+- 2026-11-26: batch C check of `f523c2c5` CLEAN; its items handled in `008066c0` (section "Batch C check").
 
 ## Decided (maintainer, 2026-11-14): no sentinels, open ranges are `Partial`, slots are finite
 
@@ -1692,7 +1693,7 @@ tests: `4c417716`, two test rows after the mutants: `db03bf89`. Line numbers are
 | `MpClosedLocalDateRange.isAdjacentTo` (`:196`) | `asOpenRange.isAdjacentTo(other.asOpenRange)` | both in order and `daysBetween(to, other.from) == 1 \|\| daysBetween(other.to, from) == 1` |
 | `MpClosedLocalDateRange.intersects(MpLocalDateRange)` (`:176`) | `asOpenRange.intersects(other)` | `from <= to && other.isValid && other.from <= to && from < other.to` |
 | `MpLocalDateRange.intersects(MpClosedLocalDateRange)` (`:215`) | `intersects(other.asOpenRange)` | `isValid && other.from <= other.to && other.from < to && from <= other.to` |
-| `MpClosedLocalDateRange.compareTo(MpDatePeriod)` (`:150`) | `asOpenRange.compareTo(other)` | `(daysBetween(from.plus(other), to) + 1).compareTo(0L)`: no day added to `to` |
+| `MpClosedLocalDateRange.compareTo(MpDatePeriod)` (`:151` since `f523c2c5`) | `asOpenRange.compareTo(other)` | `(to.value.toEpochDays() + 1).compareTo(epochDayOfPlus(from, other))`: no date built, never throws (review round 1; first built as `daysBetween(from.plus(other), to) + 1`, which threw past the last date) |
 | `MpClosedLocalDateRange.numberOfDays` / `numberOfNights` (`:119-123`) | through `asOpenRange` | direct (item 2) |
 | `MpLocalDateRange.numberOfDays` (`:149`) | `toZonedTimeRange(UTC).fromNoonToNoon` (the converter and the zone engine) | direct (item 2) |
 | `MpClosedLocalDateRange.asListOfDates` (`:138`) | `asOpenRange.asListOfDates()` | direct |
@@ -1720,6 +1721,9 @@ Found and not changed:
   would duplicate them; left for the coordinator to confirm.
 - `asValidRange()` of the instant, zoned and half-open date `Partial`s builds the range and asks `isValid`: a
   conversion member, not a predicate, and it cannot throw.
+- `MpZonedDateTimeRange.compareTo(MpTemporalPeriod)` (batch C check, F1): throws `DateTimeArithmeticException` when
+  `from` plus the period lies past the platform's dates. An exact answer needs zone offsets past them, which region
+  zones do not have. Kept, stated in KDoc, pinned; revisited in ULTRA-00362.
 
 ### Conversions that need a date the platform does not have (decided by the rule)
 
@@ -1995,3 +1999,23 @@ SUCCESSFUL in 20m 43s, exit 0, no `e:` line, no failed task; every XML timestamp
 | `:karango:core:test` | 1665 / 0 (`E2E-OpenRangeQuery-Spec` 13) | - | - |
 | `:monko:core:test` | 288 / 0 (`MonkoOpenRangeQuerySpec` 13) | - | - |
 | `:ultra:codegen:test` | 331 / 0 | - | - |
+
+### Batch C check (2026-11-26)
+
+Check of `f523c2c5` (as relayed by the coordinator): CLEAN, 0 CRITICAL, 0 MAJOR. `epochDayOfPlus` verified exact
+against `MpLocalDate.plus`; the leap rule for negative years correct. Items, handled in `008066c0`:
+
+| # | Finding | Disposition and evidence |
+|---|---|---|
+| F1 | `MpZonedDateTimeRange.compareTo(MpTemporalPeriod)` throws `DateTimeArithmeticException` when `from` plus the period lies past the platform's dates, where the date ranges now answer | Decided by the coordinator: kept. KDoc says so (`MpZonedDateTimeRange.kt:185-188`); pinned in `MpZonedDateTimeRangeSpec` "compareTo(period) throws when from plus the period lies past the platform's dates (found, not changed)": a one-day UTC range vs `years = 1_000_000_000` throws `DateTimeArithmeticException` on JVM, JS and linuxX64 (green on the unchanged code: a pin), vs `years = 1_000` it answers negative. Listed under "Found and not changed"; ULTRA-00362 has the line to revisit it |
+| F2 | the D7 table showed the old closed `compareTo` formula | FIXED: the row shows `(to.value.toEpochDays() + 1).compareTo(epochDayOfPlus(from, other))` at `:151` and what it was |
+| F3 | `epochDayOfPlus` took `MpTemporalPeriod` but ignores the time units | FIXED: the parameter is `MpDatePeriod` (both callers pass one) |
+| 4 | `MpLocalTime.parse` failed with "Could not parse MpLocalDate" (found by the docs pass) | FIXED: "Could not parse MpLocalTime from '<input>'" (`MpLocalTime.kt:41`). RED first on all three platforms (the message test failed: 1 on JVM, JS and linuxX64); the test `MpLocalTimeSpec` "parse: a string that is no time fails naming MpLocalTime and the input" checks the whole message for `noon`, `25:00`, `12`, `12:00:00:00` |
+| 5 | `datetime.ts`: say that 24:00 is 86400000 | FIXED: "24:00 (`MpLocalTime.EndOfDay`) is 86400000." Checked against the code: `EndOfDay = MpLocalTime(milliSeconds = MILLIS_PER_DAY)`, kotlinx `MpLocalTimeSerializer` encodes `inWholeMilliSeconds()` and reads 86400000 back as `EndOfDay`, slumber `MpLocalTimeCodec` the same (pinned in `MpLocalTimeEndOfDayCodecSpec`). A comment; no codegen test reads it (codegen run anyway) |
+
+No mutants this round: F1 and F2 change no behaviour, F3 is a type narrowing the compiler checks, item 4 is a message
+whose test was RED first, item 5 a comment.
+
+Counts (XML, fresh timestamps, `console/wt-gradle.sh` on `008066c0`'s code): datetime JVM 3080 / 0, JS 2423 / 0,
+linuxX64 2415 / 0 (`MpLocalTimeSpec` 20, `MpZonedDateTimeRangeSpec` 63 on each); codegen 331 / 0. The RED run before
+the fix: JVM 3080 / 1, JS 2423 / 1, linuxX64 2415 / 1, the message test each time.

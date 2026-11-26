@@ -15,7 +15,10 @@ Decide per gap whether it belongs on every type, then add it with tests on JVM, 
 
 - `isEmpty`: only on `MpLocalTimeSlot`.
 - `plus` / `minus`: only on `MpInstantRange` and `MpZonedDateTimeRange`.
-- `compareTo(period)`: missing on `MpInstantRange` and `MpLocalTimeSlot`.
+- `compareTo(period)`: missing on `MpInstantRange` and `MpLocalTimeSlot`. Also revisit
+  `MpZonedDateTimeRange.compareTo(period)`: it throws `DateTimeArithmeticException` when `from` plus the period lies past
+  the platform's dates, where the two date ranges answer since ULTRA-00343 (batch C check). An exact answer needs zone
+  offsets past the platform's dates; the throw is documented and pinned in `MpZonedDateTimeRangeSpec` for now.
 - `asDateRange`: on `MpInstantRange.Partial`, not on the two-ended `MpInstantRange`.
 - `contains(MpLocalDateTime, zone)`: only on `MpZonedDateTimeRange`.
 - open-vs-closed `intersects`: only on the two-ended date ranges.
@@ -32,3 +35,4 @@ Source: the operations x types matrix in the ULTRA-00343 plan (section 9).
 ## History
 
 - 2026-11-26: created.
+- 2026-11-26: the zoned `compareTo(period)` throw added to the work (ULTRA-00343 batch C check).
