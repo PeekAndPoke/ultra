@@ -29,17 +29,13 @@ import {Code} from 'astro:components';
     <Code code={`import io.peekandpoke.ultra.datetime.MpLocalDateTime
 
 val dt = MpLocalDateTime.of(2025, 3, 15, 14, 30, 0)
-val withMonth = MpLocalDateTime.of(2025, Month.MARCH, 15, 14, 30)
+val withMonth = MpLocalDateTime.of(2025, MpMonth.MARCH, 15, 14, 30)
 val fromParts = MpLocalDateTime.of(
     date = MpLocalDate.of(2025, 3, 15),
     time = MpLocalTime.of(14, 30),
 )
 val parsed = MpLocalDateTime.parse("2025-03-15T14:30:00")
-val maybe = MpLocalDateTime.tryParse("not-valid")  // null
-
-// Boundaries
-val genesis = MpLocalDateTime.Genesis
-val doomsday = MpLocalDateTime.Doomsday`} lang="kotlin" theme="vitesse-dark"/>
+val maybe = MpLocalDateTime.tryParse("not-valid")  // null`} lang="kotlin" theme="vitesse-dark"/>
 
     <h2>Properties</h2>
 
@@ -47,13 +43,13 @@ val doomsday = MpLocalDateTime.Doomsday`} lang="kotlin" theme="vitesse-dark"/>
 
 dt.year          // 2025
 dt.monthNumber   // 3
-dt.month         // Month.MARCH
+dt.month         // MpMonth.MARCH
 dt.dayOfMonth    // 15
 dt.hour          // 14
 dt.minute        // 30
 dt.second        // 45
 dt.milliSecond   // 0
-dt.dayOfWeek     // DayOfWeek.SATURDAY
+dt.dayOfWeek     // MpDayOfWeek.SATURDAY
 dt.dayOfYear     // 74`} lang="kotlin" theme="vitesse-dark"/>
 
     <h2>What MpLocalDateTime deliberately does not have</h2>
@@ -105,7 +101,7 @@ val utc = dt.atUTC()  // shorthand for atZone(UTC)`} lang="kotlin" theme="vitess
 
     <Code code={`val dt = MpLocalDateTime.of(2025, 3, 15, 14, 30)
 
-dt.toIsoString()  // "2025-03-15T14:30:00"`} lang="kotlin" theme="vitesse-dark"/>
+dt.toIsoString()  // "2025-03-15T14:30:00.000Z" (written as if in UTC)`} lang="kotlin" theme="vitesse-dark"/>
 
     <h2>JVM interop</h2>
 

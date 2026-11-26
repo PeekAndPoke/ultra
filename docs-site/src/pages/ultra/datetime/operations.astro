@@ -56,7 +56,7 @@ import {Code} from 'astro:components';
             </tr>
             <tr class="border-b border-white/5">
                 <td class="py-2"><code>HH</code></td>
-                <td class="py-2">24-hour hour</td>
+                <td class="py-2">24-hour hour (24 for <code>MpLocalTime.EndOfDay</code>)</td>
                 <td class="py-2">14</td>
             </tr>
             <tr class="border-b border-white/5">
@@ -76,19 +76,20 @@ import {Code} from 'astro:components';
             </tr>
             <tr>
                 <td class="py-2"><code>Z</code></td>
-                <td class="py-2">Timezone offset</td>
-                <td class="py-2">+02:00</td>
+                <td class="py-2">Offset of a zoned date-time; <code>Z</code> at UTC and on the other types</td>
+                <td class="py-2">+0200</td>
             </tr>
             </tbody>
         </table>
     </div>
 
-    <Code code={`val zoned = instant.atZone(MpTimezone.of("Europe/Berlin"))
+    <Code code={`val instant = MpInstant.parse("2025-03-15T13:30:00Z")
+val zoned = instant.atZone(MpTimezone.of("Europe/Berlin"))
 
 zoned.format("dd MMM yyyy")         // "15 Mar 2025"
 zoned.format("yyyy-MM-dd HH:mm:ss") // "2025-03-15 14:30:00"
 zoned.format("dd/MM/yy")            // "15/03/25"
-zoned.format("HH:mm Z")             // "14:30 +01:00"`} lang="kotlin" theme="vitesse-dark"/>
+zoned.format("HH:mm Z")             // "14:30 +0100"`} lang="kotlin" theme="vitesse-dark"/>
 
     <Aside>The formatter never throws exceptions. It handles malformed patterns gracefully — you'll get output, just
         maybe not what you expected.
@@ -96,12 +97,14 @@ zoned.format("HH:mm Z")             // "14:30 +01:00"`} lang="kotlin" theme="vit
 
     <h2>Parsing</h2>
 
-    <p>All types support ISO-string parsing with both strict and safe variants:</p>
+    <p>The date and time types parse ISO strings, with strict and safe variants:</p>
 
     <Code code={`// Strict — throws on invalid input
 val instant = MpInstant.parse("2025-03-15T10:30:00Z")
 val date = MpLocalDate.parse("2025-03-15")
 val time = MpLocalTime.parse("14:30:00")
+val endOfDay = MpLocalTime.parse("24:00")     // MpLocalTime.EndOfDay
+val zoned = MpZonedDateTime.parse("2025-03-15T11:30:00[Europe/Berlin]")
 
 // Safe — returns null on invalid input
 val maybe = MpLocalDate.tryParse("not-a-date")  // null
@@ -137,22 +140,20 @@ val fromMillis = MpInstant.fromEpochMillis(millis)`} lang="kotlin" theme="vitess
 
     <p>Convert local date ranges to timezone-aware datetime ranges for different use cases:</p>
 
-    <Code code={`import io.peekandpoke.ultra.datetime.DateTimeRangeConverter
-
-val dateRange = MpLocalDateRange(
+    <Code code={`val dateRange = MpLocalDateRange(
     from = MpLocalDate.of(2025, 3, 15),
-    to = MpLocalDate.of(2025, 3, 20),
+    to = MpLocalDate.of(2025, 3, 20),  // excluded: the last day is the 19th
 )
-val tz = MpTimezone.of("Europe/Berlin")
+val converter = dateRange.toZonedTimeRange(MpTimezone.of("Europe/Berlin"))  // a DateTimeRangeConverter
 
-// Noon to noon (hotel-style)
-val noonToNoon = DateTimeRangeConverter.fromNoonToNoon(dateRange, tz)
+// Noon on the first day to noon on the last: 2025-03-15 12:00 to 2025-03-19 12:00
+val noonToNoon = converter.fromNoonToNoon
 
-// Morning to evening
-val dayTime = DateTimeRangeConverter.fromMorningToEvening(dateRange, tz)
+// Start of the first day to the end of the last: 2025-03-15 00:00 to 2025-03-20 00:00
+val dayTime = converter.fromMorningToEvening
 
-// Custom hour range
-val custom = DateTimeRangeConverter.fromHourToHour(dateRange, tz, fromHour = 8, toHour = 18)`} lang="kotlin"
+// Custom hours: 2025-03-15 08:00 to 2025-03-19 18:00 (a toHour of 24 is the end of the last day)
+val custom = converter.fromHourToHour(fromHour = 8, toHour = 18)`} lang="kotlin"
           theme="vitesse-dark"/>
 
     <div class="not-prose mt-8 flex gap-4">

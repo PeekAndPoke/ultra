@@ -27,15 +27,12 @@ import {Code} from 'astro:components';
     <h2>Creating</h2>
 
     <Code code={`import io.peekandpoke.ultra.datetime.MpLocalDate
+import io.peekandpoke.ultra.datetime.MpMonth
 
 val date = MpLocalDate.of(2025, 3, 15)
-val withMonth = MpLocalDate.of(2025, Month.MARCH, 15)
+val withMonth = MpLocalDate.of(2025, MpMonth.MARCH, 15)  // kotlinx's Month.MARCH works too
 val parsed = MpLocalDate.parse("2025-03-15")
-val maybe = MpLocalDate.tryParse("not-a-date")  // null
-
-// Boundaries
-val genesis = MpLocalDate.Genesis    // -10000-01-01
-val doomsday = MpLocalDate.Doomsday  // +10000-01-01`} lang="kotlin" theme="vitesse-dark"/>
+val maybe = MpLocalDate.tryParse("not-a-date")  // null`} lang="kotlin" theme="vitesse-dark"/>
 
     <h2>Properties</h2>
 
@@ -43,9 +40,9 @@ val doomsday = MpLocalDate.Doomsday  // +10000-01-01`} lang="kotlin" theme="vite
 
 date.year            // 2025
 date.monthNumber     // 3
-date.month           // Month.MARCH
+date.month           // MpMonth.MARCH
 date.day             // 15
-date.dayOfWeek       // DayOfWeek.SATURDAY
+date.dayOfWeek       // MpDayOfWeek.SATURDAY
 date.dayOfYear       // 74
 date.numDaysInMonth  // 31`} lang="kotlin" theme="vitesse-dark"/>
 
@@ -84,9 +81,9 @@ date.plusCenturies(1)  // 2125-01-31`} lang="kotlin" theme="vitesse-dark"/>
 date.plus(3, DateTimeUnit.MONTH)   // 2025-04-30
 date.minus(1, DateTimeUnit.YEAR)   // 2024-01-31
 
-val period = MpDatePeriod.of(years = 1, months = 2, days = 5)
+val period = MpDatePeriod(years = 1, months = 2, days = 5)
 date.plus(period)   // 2026-04-05
-date.minus(period)  // 2023-11-26`} lang="kotlin" theme="vitesse-dark"/>
+date.minus(period)  // 2023-11-25`} lang="kotlin" theme="vitesse-dark"/>
 
     <h2>Anchoring</h2>
 
@@ -98,7 +95,6 @@ date.minus(period)  // 2023-11-26`} lang="kotlin" theme="vitesse-dark"/>
 date.atFirstOfMonth()            // 2025-07-01
 date.atLastOfMonth()             // 2025-07-31
 date.atNthOfMonth(15)            // 2025-07-15
-date.atStartOfMonth()            // 2025-07-01 (alias)
 
 // Year, quarter, half
 date.atStartOfYear()             // 2025-01-01
@@ -114,11 +110,11 @@ date.atStartOfCentury()          // 2000-01-01`} lang="kotlin" theme="vitesse-da
     <Code code={`val date = MpLocalDate.of(2025, 3, 12)  // Wednesday
 
 // Find specific days of the week
-date.atStartOfNext(DayOfWeek.FRIDAY)      // 2025-03-14
-date.atStartOfPrevious(DayOfWeek.MONDAY)  // 2025-03-10
+date.atStartOfNext(MpDayOfWeek.FRIDAY)      // 2025-03-14
+date.atStartOfPrevious(MpDayOfWeek.MONDAY)  // 2025-03-10
 
-// Get all Mondays in the month
-val mondays = date.getDatesInMonth(listOf(DayOfWeek.MONDAY))
+// Get all Mondays in the month (kotlinx's DayOfWeek works too)
+val mondays = date.getDatesInMonth(listOf(MpDayOfWeek.MONDAY))
 // [2025-03-03, 2025-03-10, 2025-03-17, 2025-03-24, 2025-03-31]
 
 // Get specific day-of-month values
@@ -134,6 +130,7 @@ val paydays = date.getDatesInMonth(listOf(1, 15))
 // To LocalDateTime — just adds midnight, no timezone needed
 val startOfDay = date.toLocalDateTime()             // 2025-03-15T00:00
 val atTime = date.atTime(MpLocalTime.of(14, 30))    // 2025-03-15T14:30
+val endOfDay = date.atTime(MpLocalTime.EndOfDay)    // 2025-03-16T00:00, the start of the next day
 
 // To ZonedDateTime — REQUIRES a timezone
 val zonedStart = date.atStartOfDay(MpTimezone.of("Europe/Berlin"))
@@ -155,20 +152,20 @@ val open = start.toRange(end)
 val closed = start.toClosedRange(end)
 
 // Range from a period
-val week = start.toRange(MpDatePeriod.of(days = 7))
+val week = start.toRange(MpDatePeriod(days = 7))
 
 // Entire month
 val march = start.toEnclosingMonthRange()  // [March 1, March 31]
 
 // Zoned range from a time slot
-val slot = MpLocalTimeSlot(MpLocalTime.of(9, 0), MpLocalTime.of(17, 0))
+val slot = MpLocalTimeSlot.of(MpLocalTime.of(9, 0), MpLocalTime.of(17, 0))
 val zonedRange = start.toRange(slot, MpTimezone.of("Europe/Berlin"))`} lang="kotlin" theme="vitesse-dark"/>
 
     <h2>Formatting</h2>
 
     <Code code={`val date = MpLocalDate.of(2025, 3, 15)
 
-date.toIsoString()            // "2025-03-15"
+date.toIsoString()            // "2025-03-15T00:00:00.000Z" (midnight UTC)
 date.formatDdMmmYyyy()        // "15 Mar 2025"
 date.format("dd/MM/yyyy")     // "15/03/2025"
 date.format("yyyy-MM-dd")     // "2025-03-15"`} lang="kotlin" theme="vitesse-dark"/>
