@@ -42,15 +42,15 @@ val computed = cache.getOrPut("key") { expensiveComputation() }
 
 ## Behaviour Matrix
 
-| Behaviour           | Builder DSL                                       | Trigger                          | TTL resets on                |
-|---------------------|---------------------------------------------------|----------------------------------|------------------------------|
-| `expireAfterAccess` | `expireAfterAccess(5.minutes)`                    | No read/write within TTL         | Read + Write (not a refresh) |
-| `expireAfterWrite`  | `expireAfterWrite(5.minutes)`                     | No write within TTL              | Write only (a refresh too)   |
-| `maxEntries`        | `maxEntries(1000)`                                | Entry count exceeds limit        | n/a (LRU by access)          |
-| `maxMemoryUsage`    | `maxMemoryUsage(bytes, estimator)`                | Estimated bytes exceed budget    | n/a (LRU by access)          |
-| `refreshAfterWrite` | `refreshAfterWrite(ttl, hardTtl?) { key -> ... }` | Soft: async reload; Hard: evicts | Write only (a refresh too)   |
-| `onEviction`        | `onEviction { key, value -> ... }`                | Observer only                    | n/a                          |
-| `statistics`        | `statistics()`                                    | Observer only                    | n/a                          |
+| Behaviour           | Builder DSL                                       | Trigger                                | TTL resets on                |
+|---------------------|---------------------------------------------------|----------------------------------------|------------------------------|
+| `expireAfterAccess` | `expireAfterAccess(5.minutes)`                    | No read/write within TTL               | Read + Write (not a refresh) |
+| `expireAfterWrite`  | `expireAfterWrite(5.minutes)`                     | No write within TTL                    | Write only (a refresh too)   |
+| `maxEntries`        | `maxEntries(1000)`                                | Entry count exceeds limit              | n/a (LRU by access)          |
+| `maxMemoryUsage`    | `maxMemoryUsage(bytes, estimator)`                | Estimated bytes exceed budget          | n/a (LRU by access)          |
+| `refreshAfterWrite` | `refreshAfterWrite(ttl, hardTtl?) { key -> ... }` | Soft: stale read reloads; Hard: evicts | Write only (a refresh too)   |
+| `onEviction`        | `onEviction { key, value -> ... }`                | Observer only                          | n/a                          |
+| `statistics`        | `statistics()`                                    | Observer only                          | n/a                          |
 
 An access is a `get`, `getOrPut`, `has` or `put` by a caller. A background refresh is no access: it renews neither
 `expireAfterAccess` nor the LRU order of `maxEntries` / `maxMemoryUsage`.
@@ -216,7 +216,9 @@ val cache = fastCache<String, ExpensiveResult> {
 ## Background Refresh (stale-while-revalidate)
 
 Serves stale values while refreshing in the background. Readers never wait for the loader and see no gap, unless
-a `hardTtl` or another behaviour evicts the entry.
+a `hardTtl` or another behaviour evicts the entry. Read-triggered, like Caffeine: a `get` or `getOrPut` that finds an
+entry older than `ttl` returns the stale value, and the reload starts on the loop's next pass. `has()` triggers
+nothing; an entry nobody reads is never reloaded and, without a `hardTtl`, stays until another behaviour evicts it.
 
 ```kotlin
 val cache = fastCache<String, UserProfile> {
@@ -228,28 +230,28 @@ val cache = fastCache<String, UserProfile> {
 
 Features:
 
-- **Deduplication**: no second refresh for a key while one is in flight, unless the key is written meanwhile: the write
+- **Deduplication**: a stale read starts no second refresh for a key while one is in flight, unless the key is written meanwhile: the write
   frees it, so a later refresh can run beside the older one
 - **Only the value it started from**: if the entry was written, removed or evicted while the loader ran, the result is
   dropped without notice; the compare is by identity, so writing back the same instance still lets the refresh replace
   it (readers get the loaded value until the next write or refresh); for booleans, enums, small boxed numbers,
   interned strings and JS primitives any equal value counts as the same instance
-- **No access, but a write**: the result renews neither `expireAfterAccess` nor the LRU order, so an unread key still
-  expires and is evicted first; it renews `expireAfterWrite` and the `hardTtl`, is sized anew by `maxMemoryUsage`,
+- **No access, but a write**: the result renews neither `expireAfterAccess` nor the LRU order (the triggering read
+  does), so a key not read after that still expires and is evicted first; it renews `expireAfterWrite` and the `hardTtl`, is sized anew by `maxMemoryUsage`,
   and counts as a put (not a hit) in the statistics
-- **Hard TTL**: optional `hardTtl` evicts entries past a hard deadline, also a key read in every pass; a zero or
-  negative `ttl`, or a `hardTtl` not above `ttl`, expires entries unrefreshed
-- **Error retry**: a failed load keeps the stale value and retries every loop pass (~50ms) until it succeeds or the
-  entry is gone (hard TTL, another behaviour's eviction, `remove()`); failures print as
-  `FastCache refresh failed N time(s): <class>`; a `CancellationException` (also `withTimeout`'s) is retried but not
-  counted
+- **Hard TTL**: optional `hardTtl` evicts entries past a hard deadline counted from the last write, read or not: the
+  bound for keys nobody reads, also for a key read in every pass; a zero or negative `ttl`, or a `hardTtl` not above
+  `ttl`, expires entries unrefreshed
+- **Error retry**: a failed load keeps the stale value; the next `get` or `getOrPut` of the key starts the next
+  attempt (no read, no retry); failures print as `FastCache refresh failed N time(s): <class>`; a
+  `CancellationException` (also `withTimeout`'s) is retried the same way but not counted
 - **Scope integration**: refresh coroutines run in the cache's `CoroutineScope`
 
 ```kotlin
 val cache = fastCache<String, String> {
     refreshAfterWrite(
         ttl = 5.minutes,
-        hardTtl = 30.minutes,  // evict 30 min after the last write
+        hardTtl = 30.minutes,  // evict 30 min after the last write, read or not
     ) { key -> fetchFromApi(key) }
 }
 ```

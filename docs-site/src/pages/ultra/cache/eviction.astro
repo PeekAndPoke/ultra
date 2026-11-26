@@ -389,8 +389,8 @@ val cache = fastCache<String, String>(scope = scope) {
             <tr class="border-b border-white/5">
                 <td class="py-2"><a href="/ultra/cache/refresh" class="text-brand-400 hover:text-brand-300"><code>refreshAfterWrite</code></a>
                 </td>
-                <td class="py-2">Write age exceeds soft TTL</td>
-                <td class="py-2">Async reload; optional hard TTL evicts</td>
+                <td class="py-2">A read of an entry whose write age exceeds the soft TTL</td>
+                <td class="py-2">Async reload; optional hard TTL evicts, read or not</td>
             </tr>
             <tr class="border-b border-white/5">
                 <td class="py-2"><a href="/ultra/cache/observability" class="text-brand-400 hover:text-brand-300"><code>onEviction</code></a>
