@@ -112,8 +112,11 @@ class FastCacheNonErrorThrowSpec : StringSpec({
 
         cache.put("k", "v")
 
-        // a failed refresh is retried every pass: the loop and the retries go on
-        eventually(5.seconds) { (calls >= 3) shouldBe true }
+        // a failed refresh is retried on the next read: the loop and the retries go on
+        eventually(5.seconds) {
+            cache.get("k")
+            (calls >= 3) shouldBe true
+        }
         cache.get("k") shouldBe "v"
 
         // each failed refresh completes its coroutine: an escaped throw left it active for good, so
@@ -162,8 +165,11 @@ class FastCacheNonErrorThrowSpec : StringSpec({
 
         cache.put("k", "v")
 
-        // retried every pass, counted as a failure: nothing reached the scope's handler
-        eventually(5.seconds) { (calls >= 3) shouldBe true }
+        // retried on every read, counted as a failure: nothing reached the scope's handler
+        eventually(5.seconds) {
+            cache.get("k")
+            (calls >= 3) shouldBe true
+        }
         escaped shouldBe 0
         cache.get("k") shouldBe "v"
 

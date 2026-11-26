@@ -89,6 +89,27 @@ class FastCacheBatchOrderSpec : StringSpec() {
             cache.keys shouldBe setOf("c", "d")
         }
 
+        "refreshAfterWrite: a read and a put of a stale key in one batch start no refresh" {
+            val tap = ActionTap<String, String>()
+            val cache = fastCache<String, String>(loopDelay = 500.milliseconds) { addBehaviour(tap) }
+            var loads = 0
+            val refresh = FastCache.RefreshAfterWriteBehaviour<String, String>(10.milliseconds) { loads++; it }
+
+            cache.put("a", "1")
+            eventually(3.seconds) { (tap.actions.size >= 1) shouldBe true }
+            refresh.process(cache, FastCache.ActionUpdates(tap.takeNew()))
+
+            // stale by its old write time; the put in the same batch makes it fresh before the read is judged
+            delay(50.milliseconds)
+            refresh.process(
+                cache,
+                FastCache.ActionUpdates(listOf(FastCache.ReadAction("a", "1"), FastCache.PutAction("a", "1"))),
+            )
+            delay(100.milliseconds)
+
+            loads shouldBe 0
+        }
+
         "refreshAfterWrite: a miss right after remove() drops the key's write time" {
             // The refresh behaviour is driven by hand with what the cache recorded: a refresh skips a
             // key that is not cached, so only a key that comes back shows a write time left behind.
