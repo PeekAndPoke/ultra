@@ -87,9 +87,11 @@ cache.put("user:42", initialProfile)
         loaded value until the next write or refresh. For booleans, enum constants, small boxed numbers, interned
         strings and JS primitives, "the very instance" is any equal value.</p>
 
-    <p>The stored result counts like any put: as an access for <code>expireAfterAccess</code> and the LRU order of
-        <code>maxEntries</code> and <code>maxMemoryUsage</code>, and as a put in the statistics. Whether a refresh
-        should count as an access is an open question, so this may change.</p>
+    <p>A refresh is no access. Its result renews neither <code>expireAfterAccess</code> nor the LRU order of
+        <code>maxEntries</code> and <code>maxMemoryUsage</code>, so a key nobody reads still expires and is evicted
+        first, however often it is refreshed. It is a write: it renews <code>expireAfterWrite</code> and the
+        <code>hardTtl</code>, <code>maxMemoryUsage</code> sizes the new value, and the statistics count it as a put,
+        not as a hit.</p>
 
     <h2>Error handling</h2>
 

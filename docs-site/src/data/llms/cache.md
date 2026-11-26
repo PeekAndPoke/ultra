@@ -42,21 +42,24 @@ val computed = cache.getOrPut("key") { expensiveComputation() }
 
 ## Behaviour Matrix
 
-| Behaviour           | Builder DSL                                       | Trigger                          | TTL resets on       |
-|---------------------|---------------------------------------------------|----------------------------------|---------------------|
-| `expireAfterAccess` | `expireAfterAccess(5.minutes)`                    | No read/write within TTL         | Read + Write        |
-| `expireAfterWrite`  | `expireAfterWrite(5.minutes)`                     | No write within TTL              | Write only          |
-| `maxEntries`        | `maxEntries(1000)`                                | Entry count exceeds limit        | n/a (LRU by access) |
-| `maxMemoryUsage`    | `maxMemoryUsage(bytes, estimator)`                | Estimated bytes exceed budget    | n/a (LRU by access) |
-| `refreshAfterWrite` | `refreshAfterWrite(ttl, hardTtl?) { key -> ... }` | Soft: async reload; Hard: evicts | Write only          |
-| `onEviction`        | `onEviction { key, value -> ... }`                | Observer only                    | n/a                 |
-| `statistics`        | `statistics()`                                    | Observer only                    | n/a                 |
+| Behaviour           | Builder DSL                                       | Trigger                          | TTL resets on                |
+|---------------------|---------------------------------------------------|----------------------------------|------------------------------|
+| `expireAfterAccess` | `expireAfterAccess(5.minutes)`                    | No read/write within TTL         | Read + Write (not a refresh) |
+| `expireAfterWrite`  | `expireAfterWrite(5.minutes)`                     | No write within TTL              | Write only (a refresh too)   |
+| `maxEntries`        | `maxEntries(1000)`                                | Entry count exceeds limit        | n/a (LRU by access)          |
+| `maxMemoryUsage`    | `maxMemoryUsage(bytes, estimator)`                | Estimated bytes exceed budget    | n/a (LRU by access)          |
+| `refreshAfterWrite` | `refreshAfterWrite(ttl, hardTtl?) { key -> ... }` | Soft: async reload; Hard: evicts | Write only (a refresh too)   |
+| `onEviction`        | `onEviction { key, value -> ... }`                | Observer only                    | n/a                          |
+| `statistics`        | `statistics()`                                    | Observer only                    | n/a                          |
+
+An access is a `get`, `getOrPut`, `has` or `put` by a caller. A background refresh is no access: it renews neither
+`expireAfterAccess` nor the LRU order of `maxEntries` / `maxMemoryUsage`.
 
 ## Eviction Behaviours
 
 ### Expire After Access (TTL)
 
-Evicts entries not read or written within a TTL window. Timer resets on every access.
+Evicts entries not read or written within a TTL window. Timer resets on every access by a caller, not on a refresh.
 
 A TTL counts from the loop pass that sees the access (for `expireAfterWrite` and the refresh's `hardTtl`: the write),
 so an entry can be served up to its TTL plus two loop periods.
@@ -93,7 +96,8 @@ val cache = fastCache<String, String> {
 
 Caps entry count. Least-recently-accessed entries evicted first, by the next loop pass.
 
-`maxEntries` and `maxMemoryUsage` are soft bounds: an entry read or written in every loop pass is not evicted by them,
+`maxEntries` and `maxMemoryUsage` are soft bounds: an entry read or written by a caller in every loop pass is not
+evicted by them,
 so under such load the cache holds up to the number of distinct keys touched within one pass.
 
 ```kotlin
@@ -231,8 +235,9 @@ Features:
   dropped without notice; the compare is by identity, so writing back the same instance still lets the refresh replace
   it (readers get the loaded value until the next write or refresh); for booleans, enums, small boxed numbers,
   interned strings and JS primitives any equal value counts as the same instance
-- **Counts as a put**: the result is an access for `expireAfterAccess` and the LRU order, and a put in the statistics
-  (an open question, may change)
+- **No access, but a write**: the result renews neither `expireAfterAccess` nor the LRU order, so an unread key still
+  expires and is evicted first; it renews `expireAfterWrite` and the `hardTtl`, is sized anew by `maxMemoryUsage`,
+  and counts as a put (not a hit) in the statistics
 - **Hard TTL**: optional `hardTtl` evicts entries past a hard deadline, also a key read in every pass; a zero or
   negative `ttl`, or a `hardTtl` not above `ttl`, expires entries unrefreshed
 - **Error retry**: a failed load keeps the stale value and retries every loop pass (~50ms) until it succeeds or the

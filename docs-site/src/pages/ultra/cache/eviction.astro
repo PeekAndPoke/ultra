@@ -17,7 +17,8 @@ import {Code} from 'astro:components';
     <h2>Expire after access</h2>
 
     <p>Evicts entries that haven't been read or written within a time-to-live window. The timer resets on every
-        access:</p>
+        access: a <code>get</code>, <code>getOrPut</code>, <code>has</code> or <code>put</code> by a caller. A
+        <a href="/ultra/cache/refresh">background refresh</a> is no access and does not reset it:</p>
 
     <Code code={`import io.peekandpoke.ultra.cache.fastCache
 import kotlin.time.Duration.Companion.minutes
@@ -88,8 +89,9 @@ cache.put("token", "xyz789")  // timer resets now`} lang="kotlin" theme="vitesse
 // Over 100 entries, the next loop pass evicts
 // the least recently accessed ones`} lang="kotlin" theme="vitesse-dark"/>
 
-    <p><code>maxEntries</code> and <code>maxMemoryUsage</code> are soft bounds: an entry read or written in every loop
-        pass is not evicted by them, so under such load the cache holds up to the number of distinct keys touched
+    <p>As with <code>expireAfterAccess</code>, a background refresh is no access: a key that is only refreshed moves
+        no younger. <code>maxEntries</code> and <code>maxMemoryUsage</code> are soft bounds: an entry read or written
+        by a caller in every loop pass is not evicted by them, so under such load the cache holds up to the number of distinct keys touched
         within one pass.</p>
 
     <h2>Max memory usage</h2>
@@ -367,7 +369,7 @@ val cache = fastCache<String, String>(scope = scope) {
             <tr class="border-b border-white/5">
                 <td class="py-2"><code>expireAfterAccess</code></td>
                 <td class="py-2">No read or write within TTL</td>
-                <td class="py-2">Time-based, resets on read + write</td>
+                <td class="py-2">Time-based, resets on read + write, not on a refresh</td>
             </tr>
             <tr class="border-b border-white/5">
                 <td class="py-2"><code>expireAfterWrite</code></td>
