@@ -208,6 +208,7 @@ class OpenRangeSpec : StringSpec({
         OpenRangeRow("P(4, 8) intersects R(7, 5) rev", false, slot = true) { it.intersectsRange(4, 8, 7, 5) },
         OpenRangeRow("P(8, 4) rev intersects R(5, 7)", false) { it.intersectsRange(8, 4, 5, 7) },
         OpenRangeRow("P(8, 4) rev intersects R(2, 3)", false, slot = true) { it.intersectsRange(8, 4, 2, 3) },
+        OpenRangeRow("P(8, 4) rev intersects R(2, 10)", false, slot = true) { it.intersectsRange(8, 4, 2, 10) },
         OpenRangeRow("P(4, 8) intersects R(6, 6) empty", false, closed = true) { it.intersectsRange(4, 8, 6, 6) },
         OpenRangeRow("P(6, 6) empty intersects R(4, 8)", false, closed = true) { it.intersectsRange(6, 6, 4, 8) },
     )
