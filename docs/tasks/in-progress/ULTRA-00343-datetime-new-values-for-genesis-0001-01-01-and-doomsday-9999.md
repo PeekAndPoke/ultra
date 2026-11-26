@@ -1621,3 +1621,28 @@ JVM datetime run had 2881 tests (2939 minus the 41 + 15 + 2 new).
 
 The first JS run had 3 red rows: `TimeZone.of("Europe/Berlin")` (kotlinx) has no zone data in the JS tests. The rows
 of the `TimeZone` overloads use offset zones (`+02:00`, `-05:00`, `+09:00`) now.
+
+### Review record: batch B round 1 (2026-11-26)
+
+Standard gate, rung 1: reviewer-opus-high x2 (implementation and code style; domain and security). Both CLEAN.
+
+| # | Severity | Finding | Disposition |
+|---|---|---|---|
+| 1 | MINOR (both reviewers) | Deleting `isInOrder &&` in `MpClosedLocalDateRange.Partial.intersects(MpClosedLocalDateRange)` (`MpClosedLocalDateRange.kt:96`) survived the suite; not an equivalent mutant (`P(8, 4)` vs `R(2, 10)` gives true without the guard) | FIXED: row `P(8, 4) rev intersects R(2, 10)` in `OpenRangeSpec` (half-open and closed false, slot true: 8 to 4 overnight overlaps 2 to 10). Mutant R1 (guard removed): RED, `MpClosedLocalDateRange.Partial: intersects(range)` with "P(8, 4) rev intersects R(2, 10): expected false, got true"; restored, `cmp` equal |
+
+- The two implementer calls (closed two-ended `intersects` and the closed `Partial`'s range overloads check the order
+  as `from <= to`, not through `isValid`) were judged sound.
+- M04 (order guard in zoned `contains(point)`) confirmed equivalent.
+- Also corrected: the comment at `ultra/codegen/src/main/kotlin/model/TypeWalker.kt:501-503` said responses always
+  carry every key; kotlinx `Json` (default settings) leaves out a value equal to its default.
+- Counts after the fix (XML, fresh): datetime JVM 2939 / 0, JS 2281 / 0, linuxX64 2273 / 0 (`OpenRangeSpec` 41 on
+  each; the new row sits in an existing test); codegen 331 / 0.
+
+Carried forward to batch C:
+
+- `MpClosedLocalDateRange.Partial(.., last).asValidRange()` and `Partial(to = last).asOpenRange` still throw on
+  999999999-12-31 (through `isValid` / `plusDays`). D7 in C must cover `asValidRange` too.
+
+CHANGELOG note for the coordinator (B): kotlinx `Json` now writes `{}` instead of `{"from":null,"to":null}` for a
+`Partial` without ends. A reader built before B (e.g. a cached old JS bundle) throws `MissingFieldException` on the
+missing key. TypeScript clients should regenerate (both ends `.nullable().optional()`).
