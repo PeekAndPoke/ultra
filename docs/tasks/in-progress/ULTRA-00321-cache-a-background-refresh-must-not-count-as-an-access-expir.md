@@ -1,6 +1,6 @@
 # ULTRA-00321: Cache: a background refresh must not count as an access (expireAfterAccess, LRU)
 
-> **Status (2026-11-26): IN PROGRESS.** Decided by the maintainer (section below).
+> **Status (2026-11-26): IN PROGRESS.** Decided by the maintainer (section below); implemented, review gate next.
 >
 > **Part of:** ULTRA-00255 (Ultra libraries epic)
 
@@ -43,8 +43,93 @@ Asked one at a time, with an example each:
 - Both tests green on JVM and JS, red without the change.
 - CHANGELOG names the behaviour change (no compile signal).
 
+## Implementation notes
+
+All in `ultra/cache/src/commonMain/kotlin/`; line numbers as committed.
+
+- `FastCache.kt:240`: `PutAction` carries an `internal val byRefresh`; the public constructor `PutAction(key, value)`
+  stays (a caller's put), the flag only through an internal one. No public API change, so no compile signal. Custom
+  behaviours still see a refresh as a plain `PutAction` (not exposed; a maintainer call if wanted).
+- `FastCache.kt:1297`: `replaceIfUnchanged` (the refresh path) records `PutAction(byRefresh = true)`. Everything
+  settled in ULTRA-00159 is unchanged: identity compare, dropped result, retry every pass, token claims.
+- `FastCache.kt:295`: `ActionUpdates.lastAccessByKey` (internal): per key the last action that is no refresh write,
+  or the refresh write when the batch holds nothing else for the key. A refresh neither hides a read before it nor
+  counts as one.
+- `ExpireAfterAccessBehaviour` (`:345`, `:357`) and `MaxEntriesBehaviour` (`:470`, `:483`) iterate it; a refresh
+  write keeps the stamp and only stamps a key not tracked yet (else such a key would never expire / never count).
+- `MaxMemoryUsageBehaviour` (`:587`, `:640`): sizes the refreshed value anew (via `lastWriteByKey`, as before) but
+  keeps the access stamp, through the new `ValueSortedMap.update` (`ValueSortedMap.kt:113`): an unchanged sort key
+  keeps its node id, so the entry also keeps its place among entries stamped in the same pass. A key untracked
+  because an over-budget eviction was spared by the pending refresh write is tracked anew at `now`.
+- Sparing (`:1073`, `:1098`, `:1330`, `:1365`): `pendingKeys` holds two bits per key, `PENDING_BY_CALLER` (anything
+  but a refresh write) and `PENDING_WRITE` (a put, a refresh's included). `SparedBy.ANY_PENDING_ACTION` is renamed
+  `PENDING_CALLER_ACTION`: a pending refresh write no longer spares an access-ordered eviction (it is no access),
+  while it still spares write-based expiry, the refresh hard TTL and the over-budget eviction (`PENDING_PUT`), as
+  before. `refreshableValue` (`:1279`) still skips a key with any pending write.
+- Unchanged and pinned: `ExpireAfterWriteBehaviour` and the refresh's `writeTimestamps` take a refresh write as a
+  write (renews `expireAfterWrite` and `hardTtl`); `StatisticsBehaviour` counts it as a put.
+- KDoc: `ExpireAfterAccessBehaviour`, `MaxEntriesBehaviour`, `MaxMemoryUsageBehaviour`, `RefreshAfterWriteBehaviour`,
+  the builder's `maxEntries` / `maxMemoryUsage` (the soft bound is about reads and writes by a caller).
+- Docs: `docs-site/src/pages/ultra/cache/refresh.astro` (the "open question" paragraph replaced),
+  `eviction.astro` (what counts as an access, soft bound, table), `docs-site/src/data/llms/cache.md` (matrix,
+  access definition, LRU soft bound, refresh features). An access is a `get`, `getOrPut`, `has` or `put` by a caller
+  (a caller's `put` always renewed `expireAfterAccess`; unchanged).
+
+## Test evidence
+
+New: `ultra/cache/src/commonTest/kotlin/FastCacheRefreshIsNoAccessSpec.kt` (10 tests, `TestTimeSource`, every
+platform), plus `ActionUpdatesSpec` "lastAccessByKey ..." and two `ValueSortedMapAdditionalSpec` "update ..." tests.
+
+RED on the unchanged code (master 7273e892, jvmTest, 267 tests, 4 failed), each for the right reason:
+
+| Test | Failure on the old code |
+|---|---|
+| expireAfterAccess: a refreshed but unread key expires, a read one stays | keys `[a, b]`, expected `[b]` |
+| maxEntries: a refreshed but unread key is evicted before a read one | keys `[a, c]`: the read `b` was evicted |
+| maxMemoryUsage: a refreshed but unread key is evicted before a read one | keys `[a, c]`: the read `b` was evicted |
+| expireAfterAccess: a pending refresh write does not spare an expired entry | keys `[a]`, expected none |
+
+Pins, green on the old code by design (the decision keeps that behaviour): refresh sized anew, `expireAfterWrite`
+renewed, hard TTL renewed, a put and no hit in the statistics, a pending refresh write spares `expireAfterWrite`.
+The tie test ("keeps its place among keys accessed in the same pass") was added after the RED run; the old code
+fails it as well (mutant M0 below).
+
+Mutants (jvmTest; backup with `cp`, restore, `cmp` equal after each):
+
+| Mutant | Red tests |
+|---|---|
+| M0 `isRefreshWrite` always false (the old behaviour; allTests) | jvm, js and linuxX64 each 6 failed: the 4 RED tests above, the tie test, and the `lastAccessByKey` unit test |
+| M1 expireAfterAccess stamps a refresh write | expireAfterAccess: refreshed but unread key expires |
+| M2 maxEntries stamps a refresh write | maxEntries: refreshed but unread key evicted first |
+| M3 maxMemoryUsage stamps a refresh write | maxMemoryUsage: refreshed but unread key evicted first; tie test |
+| M3b maxMemoryUsage `data[key] = ...` instead of `update` (fresh id) | tie test |
+| M4 a pending refresh write spares an access-ordered eviction | pending refresh write does not spare expireAfterAccess |
+| M5 expireAfterWrite ignores a refresh write | expireAfterWrite: keeps refreshing, does not expire |
+| M6 refresh `writeTimestamps` ignore a refresh write | hard TTL test (and 7 more: the key is then refreshed every pass) |
+| M7 a pending refresh write is no pending write | pending refresh write spares expireAfterWrite |
+| M8 statistics count a refresh as a hit | statistics: a put, not a hit |
+| M9 maxMemoryUsage does not resize a refresh | sized anew; also `FastCacheOverBudgetEntrySpec` refresh test |
+
+Suites after the change (`console/wt-gradle.sh :ultra:cache:allTests -x generateDocs --continue`, counted from
+`.build-claude/ultra/cache/test-results/*/TEST-*.xml`, no stale file):
+jvmTest 271 tests / 39 files, jsBrowserTest 258 / 32, linuxX64Test 236 / 30; 0 failures, 0 errors, 0 skipped on each;
+`FastCacheRefreshIsNoAccessSpec` 10 of 10 on each platform. BUILD SUCCESSFUL.
+
+Docs: `pnpm install --frozen-lockfile` and `pnpm astro build` in `docs-site`: 118 pages, no error.
+
+## Changelog text
+
+```
+- ultra/cache: a background refresh (refreshAfterWrite) no longer counts as an access (ULTRA-00321).
+  Behaviour change, no compile signal. Its result renews neither expireAfterAccess nor the LRU order of
+  maxEntries and maxMemoryUsage, so a key that is only refreshed and never read now expires and is evicted
+  first. It is still a write: it renews expireAfterWrite and the refresh hardTtl, maxMemoryUsage sizes the
+  new value, and the statistics count it as a put. An access is a get, getOrPut, has or put by a caller.
+```
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("yes followup ticket").
 - 2026-11-26: both questions decided by the maintainer; implementation started on `wt/cache-refresh`.
 - 2026-11-26: IN PROGRESS.
+- 2026-11-26: implemented on `wt/cache-refresh` (tests RED first, 11 mutants red, docs); review gate next.
