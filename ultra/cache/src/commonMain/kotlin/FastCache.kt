@@ -353,7 +353,8 @@ class FastCache<K, V> internal constructor(
             when (action) {
                 is ReadAction, is PutAction -> {
                     // A refresh's write is no access: it keeps the stamp, and only starts one for a key
-                    // not tracked yet, which would otherwise never expire.
+                    // not tracked yet, which would otherwise never expire. That fires only when this
+                    // behaviour missed the key's put: a process() that threw mid-batch (the loop goes on).
                     if (!action.isRefreshWrite || !data.containsKey(key)) {
                         data[key] = Entry(accessed = now)
                     }
@@ -479,7 +480,8 @@ class FastCache<K, V> internal constructor(
         private fun handle(now: Long, key: K, action: Action<K, V>) {
             when (action) {
                 is ReadAction, is PutAction -> {
-                    // A refresh's write is no access - see ExpireAfterAccessBehaviour.handle
+                    // A refresh's write is no access - see ExpireAfterAccessBehaviour.handle, also for
+                    // when the branch for a key not tracked yet fires.
                     if (!action.isRefreshWrite || !data.containsKey(key)) {
                         data[key] = Entry(key = key, accessed = now)
                     }
@@ -636,7 +638,9 @@ class FastCache<K, V> internal constructor(
                         totalSize = saturatingAdd(totalSize, newSize - currentSize)
 
                         // A refresh's write is sized anew but is no access: the entry keeps its place in
-                        // the LRU order, also among entries stamped in the same pass.
+                        // the LRU order, also among entries stamped in the same pass. A key not tracked
+                        // (current == null) is stamped now, the youngest: once per key, only after an
+                        // over-budget eviction this refresh write spared, or a process() that threw.
                         if (action.isRefreshWrite && current != null) {
                             data.update(key, current.copy(size = newSize))
                         } else {

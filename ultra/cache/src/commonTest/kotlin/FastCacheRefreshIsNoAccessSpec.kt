@@ -4,6 +4,7 @@ import io.kotest.assertions.nondeterministic.eventually
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.peekandpoke.ultra.common.RunSync
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,7 +43,8 @@ class FastCacheRefreshIsNoAccessSpec : StringSpec() {
     /** Each cache in a scope of its own, cancelled at the end, so a hanging loader does not outlive its test. */
     private val scopes = mutableListOf<CoroutineScope>()
 
-    private fun newScope() = CoroutineScope(Dispatchers.Default + SupervisorJob()).also { scopes.add(it) }
+    private fun newScope(dispatcher: CoroutineDispatcher = Dispatchers.Default) =
+        CoroutineScope(dispatcher + SupervisorJob()).also { scopes.add(it) }
 
     /** Waits until [key] holds [value] in [cache], then lets the loop (20 ms) see that write in a few passes. */
     private suspend fun landed(cache: FastCache<String, String>, key: String, value: String) {
@@ -62,11 +64,11 @@ class FastCacheRefreshIsNoAccessSpec : StringSpec() {
 
     private val step: Duration = 150.milliseconds
 
-    /** A draining cache on [time], the refresh to drive by hand, and the [ActionTap] showing the drains. */
-    private class SpareRig(time: TestTimeSource) {
+    /** A draining cache on [time] in [scope], the refresh to drive by hand, and the [ActionTap] showing drains. */
+    private class SpareRig(time: TestTimeSource, scope: CoroutineScope) {
         val tap = ActionTap<String, String>()
         val cache = fastCache<String, String>(
-            scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob()),
+            scope = scope,
             loopDelay = 300.milliseconds,
         ) {
             timeSource(time)
@@ -288,7 +290,7 @@ class FastCacheRefreshIsNoAccessSpec : StringSpec() {
 
         "expireAfterAccess: a pending refresh write does not spare an expired entry" {
             val time = TestTimeSource()
-            val rig = SpareRig(time)
+            val rig = SpareRig(time, newScope(Dispatchers.Unconfined))
             val access = FastCache.ExpireAfterAccessBehaviour<String, String>(100.milliseconds)
 
             rig.putAndSee(access)
@@ -298,12 +300,11 @@ class FastCacheRefreshIsNoAccessSpec : StringSpec() {
             access.process(rig.cache, FastCache.ActionUpdates(emptyList()))
 
             rig.cache.keys shouldBe emptySet()
-            rig.cache.scope.cancel()
         }
 
         "expireAfterWrite: a pending refresh write spares the entry, as a pending put does" {
             val time = TestTimeSource()
-            val rig = SpareRig(time)
+            val rig = SpareRig(time, newScope(Dispatchers.Unconfined))
             val write = FastCache.ExpireAfterWriteBehaviour<String, String>(100.milliseconds)
 
             rig.putAndSee(write)
@@ -313,7 +314,6 @@ class FastCacheRefreshIsNoAccessSpec : StringSpec() {
             write.process(rig.cache, FastCache.ActionUpdates(emptyList()))
 
             rig.cache.entries shouldBe mapOf("a" to "loaded")
-            rig.cache.scope.cancel()
         }
     }
 }

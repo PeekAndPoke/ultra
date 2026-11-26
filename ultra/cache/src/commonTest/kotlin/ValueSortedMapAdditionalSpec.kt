@@ -14,7 +14,8 @@ class ValueSortedMapAdditionalSpec : StringSpec() {
             m.put("b", 1 to "b")
             m.update("a", 1 to "a2") shouldBe (1 to "a")
 
-            m.ascending().map { it.first } shouldBe listOf("a", "b")
+            // both indices hold the new value: the lookup and the sorted walk
+            m.ascending().toList() shouldBe listOf("a" to (1 to "a2"), "b" to (1 to "b"))
             m["a"] shouldBe (1 to "a2")
         }
 

@@ -5,7 +5,7 @@ package io.peekandpoke.ultra.cache
  * Stable among equal sort keys via a monotonic id.
  *
  * Deliberately NOT a `MutableMap`. It cannot honour that contract — `values`/`entries` would have to
- * be live views over two indices — and [FastCache], its only caller, needs six members. Declaring
+ * be live views over two indices — and [FastCache], its only caller, needs seven members. Declaring
  * the interface only bought silently-broken `keys`/`values`/`entries`.
  *
  * Not thread-safe.
