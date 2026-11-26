@@ -12,8 +12,9 @@ import kotlin.time.Duration.Companion.seconds
  *
  * `removeSilently` spares a key that was touched after the batch the behaviour decided on was taken:
  * for the access-ordered behaviours (expireAfterAccess, maxEntries, maxMemoryUsage) any pending
- * action, for write-based expiry (expireAfterWrite, the refresh hard TTL) and for maxMemoryUsage's
- * entry above the whole budget only a pending put (M1, ULTRA-00159 D1).
+ * action by a caller, for write-based expiry (expireAfterWrite, the refresh hard TTL) and for
+ * maxMemoryUsage's entry above the whole budget only a pending put (M1, ULTRA-00159 D1). A pending
+ * refresh write counts as a put, not as an access (FastCacheRefreshIsNoAccessSpec).
  * A spared key stays tracked and is retried next pass (F3: dropping it left the entry unwatched). A
  * key that is already gone is not "spared": the behaviour drops it and does not evict a live entry
  * in its place.
@@ -94,10 +95,12 @@ class FastCacheEvictionDeclineSpec : StringSpec() {
 
         "refreshAfterWrite: a pending read does not spare a hard-expired entry" {
             val rig = Rig()
+            var loads = 0
+            // counted: a failing loader is only counted by the cache, an error() here would go unseen
             val behaviour = FastCache.RefreshAfterWriteBehaviour<String, String>(
                 refreshAfter = 5.milliseconds,
                 hardTtl = 10.milliseconds,
-            ) { error("a hard-expired entry must not be refreshed") }
+            ) { loads++; it }
 
             rig.cache.put("a", "1")
             rig.drained(1)
@@ -106,10 +109,15 @@ class FastCacheEvictionDeclineSpec : StringSpec() {
             // well past the hard ttl - the hard branch wins over the refresh branch
             delay(50.milliseconds)
 
+            // the read is pending, and the batch holds one too: stale and read, but hard-expired first
             rig.cache.get("a")
-            behaviour.process(rig.cache, FastCache.ActionUpdates(emptyList()))
+            behaviour.process(rig.cache, FastCache.ActionUpdates(listOf(FastCache.ReadAction("a", "1"))))
 
             rig.cache.keys.contains("a") shouldBe false
+
+            // and not refreshed: the hard branch wins
+            delay(50.milliseconds)
+            loads shouldBe 0
         }
 
         "refreshAfterWrite: a pending put spares the entry from the hard TTL, also when read after" {

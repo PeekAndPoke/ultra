@@ -160,8 +160,11 @@ class FastCacheLoopResilienceSpec : StringSpec() {
 
             cache.put("a", "1")
 
-            // retried, i.e. the key was released each time
-            eventually(3.seconds) { (loads >= 2) shouldBe true }
+            // retried on a read after each failure, i.e. the key was released each time
+            eventually(3.seconds) {
+                cache.get("a")
+                (loads >= 2) shouldBe true
+            }
 
             handled shouldBe emptyList()
 
@@ -265,7 +268,9 @@ class FastCacheConfigValidationSpec : StringSpec() {
 
                 cache.put("a", "1")
 
+                // read in every poll: a refresh is read-triggered, so only reads could start a load
                 eventually(3.seconds) {
+                    cache.get("a")
                     cache.keys shouldBe emptySet()
                 }
 
@@ -282,6 +287,7 @@ class FastCacheConfigValidationSpec : StringSpec() {
             cache.put("a", "1")
 
             eventually(3.seconds) {
+                cache.get("a")
                 cache.keys shouldBe emptySet()
             }
 
@@ -300,7 +306,10 @@ class FastCacheConfigValidationSpec : StringSpec() {
                 cache.keys shouldBe emptySet()
             }
 
-            // well past the refresh TTL: the hard branch is checked first, so it never refreshed
+            // well past the refresh TTL: the hard branch is checked first, so it never refreshed. No read can
+            // start a refresh here (evicted at 100 ms, before it is stale at 200 ms), so this only pins that
+            // nothing reloads the evicted key; hard over refresh for a read key is pinned in
+            // FastCacheEvictionDeclineSpec
             delay(200.milliseconds)
 
             loads shouldBe 0
@@ -339,8 +348,11 @@ class FastCacheConfigValidationSpec : StringSpec() {
             cache.put("a", "1")
             delay(100.milliseconds)
 
-            // With a TTL of 0 this very call finds the entry stale and launches the loader
-            behaviour.process(cache, FastCache.ActionUpdates(listOf(FastCache.PutAction("a", "1"))))
+            // With a TTL of 0 this very call finds the entry stale and, read, launches the loader
+            behaviour.process(
+                cache,
+                FastCache.ActionUpdates(listOf(FastCache.PutAction("a", "1"), FastCache.ReadAction("a", "1"))),
+            )
             delay(100.milliseconds)
 
             loads shouldBe 0

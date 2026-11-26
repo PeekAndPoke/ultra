@@ -64,9 +64,12 @@ class FastCacheRefreshConcurrencySpec : StringSpec() {
                 pollUntil { tap.actions.size >= keys } shouldBe true
                 behaviour.process(cache, FastCache.ActionUpdates((0 until keys).map { FastCache.PutAction(it, it) }))
 
+                // Every pass sees a read of every key: a refresh is read-triggered
+                val reads = FastCache.ActionUpdates((0 until keys).map { FastCache.ReadAction(it, it) })
+
                 // First round: every key is launched while failed refreshes release keys concurrently
                 Thread.sleep(5)
-                behaviour.process(cache, FastCache.ActionUpdates(emptyList()))
+                behaviour.process(cache, reads)
 
                 pollUntil { everyKeyLoaded(1) } shouldBe true
 
@@ -75,7 +78,7 @@ class FastCacheRefreshConcurrencySpec : StringSpec() {
                 // stays claimed and is never launched again.
                 try {
                     pollUntil {
-                        behaviour.process(cache, FastCache.ActionUpdates(emptyList()))
+                        behaviour.process(cache, reads)
                         everyKeyLoaded(2)
                     } shouldBe true
                 } finally {

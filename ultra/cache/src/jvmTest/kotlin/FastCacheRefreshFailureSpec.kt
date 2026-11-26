@@ -55,7 +55,11 @@ class FastCacheRefreshFailureSpec : StringSpec({
 
             cache.put("secret-key", "1")
 
-            eventually(3.seconds) { (loads >= 1) shouldBe true }
+            // a read of the stale key triggers the refresh
+            eventually(3.seconds) {
+                cache.get("secret-key")
+                (loads >= 1) shouldBe true
+            }
             Thread.sleep(50)
 
             keepReachable(cache)
@@ -64,6 +68,37 @@ class FastCacheRefreshFailureSpec : StringSpec({
         scope.cancel()
 
         output shouldContain "IllegalStateException"
+        output shouldNotContain "secret"
+    }
+
+    "a release that keeps throwing is counted as a failure" {
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+        val output = capturingStdout {
+            val tap = ActionTap<String, String>()
+            val cache = fastCache<String, String>(scope = scope, loopDelay = 100.milliseconds) { addBehaviour(tap) }
+            val refresh = FastCache.RefreshAfterWriteBehaviour<String, String>(10.milliseconds) { it }
+            refresh.onRelease = { throw IllegalStateException("secret-message") }
+
+            cache.put("a", "1")
+            eventually(3.seconds) { (tap.actions.size >= 1) shouldBe true }
+            refresh.process(cache, FastCache.ActionUpdates(tap.takeNew()))
+            Thread.sleep(50)
+
+            // a put pending: the read key is claimed and released at once; both releases throw
+            cache.put("a", "2")
+            val read = FastCache.ActionUpdates(listOf(FastCache.ReadAction("a", "1")))
+            runCatching { refresh.process(cache, read) }
+
+            // the loop prints what was counted after its next pass
+            Thread.sleep(300)
+
+            keepReachable(cache)
+        }
+
+        scope.cancel()
+
+        output shouldContain "FastCache refresh release failed 1 time(s): IllegalStateException"
         output shouldNotContain "secret"
     }
 
@@ -105,7 +140,9 @@ class FastCacheRefreshFailureSpec : StringSpec({
 
         cache.put("a", "1")
 
+        // each read of the stale key triggers the next attempt, once the failed one released the key
         eventually(3.seconds) {
+            cache.get("a")
             loads.get() shouldBeGreaterThanOrEqual 2
         }
 

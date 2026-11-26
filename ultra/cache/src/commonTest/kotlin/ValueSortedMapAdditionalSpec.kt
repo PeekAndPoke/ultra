@@ -7,6 +7,30 @@ class ValueSortedMapAdditionalSpec : StringSpec() {
     init {
         timeout = TEST_TIMEOUT_MS
 
+        "update with an unchanged sort key keeps the entry's place among equals" {
+            val m = ValueSortedMap<String, Pair<Int, String>, Int> { it.first }
+
+            m.put("a", 1 to "a")
+            m.put("b", 1 to "b")
+            m.update("a", 1 to "a2") shouldBe (1 to "a")
+
+            // both indices hold the new value: the lookup and the sorted walk
+            m.ascending().toList() shouldBe listOf("a" to (1 to "a2"), "b" to (1 to "b"))
+            m["a"] shouldBe (1 to "a2")
+        }
+
+        "update with a changed sort key, or of an absent key, works as put" {
+            val m = ValueSortedMap<String, Int, Int> { it }
+
+            m.put("a", 1)
+            m.put("b", 2)
+            m.update("a", 3) shouldBe 1
+            m.update("c", 0) shouldBe null
+
+            m.ascending().map { it.first } shouldBe listOf("c", "b", "a")
+            m.size shouldBe 3
+        }
+
         "isEmpty returns true for new map" {
             val m = ValueSortedMap<String, Int, Int> { it }
 

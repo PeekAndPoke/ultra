@@ -69,6 +69,25 @@ class ActionUpdatesSpec : StringSpec() {
             lastB.value shouldBe 10
         }
 
+        "lastAccessByKey skips a refresh write behind another action, keeps one that is alone" {
+            val actions = listOf(
+                FastCache.ReadAction<String, String>("a", "1"),
+                FastCache.PutAction<String, String>("a", "2", byRefresh = true),
+                FastCache.PutAction<String, String>("b", "3", byRefresh = true),
+                FastCache.PutAction<String, String>("c", "4", byRefresh = true),
+                FastCache.RemoveAction<String, String>("c"),
+            )
+
+            val updates = FastCache.ActionUpdates(actions)
+
+            updates.lastAccessByKey.keys.toList() shouldContainExactly listOf("a", "b", "c")
+            updates.lastAccessByKey["a"].shouldBeInstanceOf<FastCache.ReadAction<String, String>>()
+            updates.lastAccessByKey["b"].shouldBeInstanceOf<FastCache.PutAction<String, String>>().value shouldBe "3"
+            updates.lastAccessByKey["c"].shouldBeInstanceOf<FastCache.RemoveAction<String, String>>()
+            // a write all the same
+            updates.lastWriteByKey["a"].shouldBeInstanceOf<FastCache.PutAction<String, String>>().value shouldBe "2"
+        }
+
         "actions list is preserved as-is" {
             val actions = listOf(
                 FastCache.PutAction<String, String>("k", "v1"),

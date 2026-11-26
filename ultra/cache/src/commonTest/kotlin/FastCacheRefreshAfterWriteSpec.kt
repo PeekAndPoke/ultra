@@ -5,6 +5,7 @@ import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -25,10 +26,11 @@ class FastCacheRefreshAfterWriteSpec : StringSpec() {
 
             cache.put("a", "initial")
 
-            // Wait for refresh TTL to pass + loop to process + refresh to complete
-            delay(600.milliseconds)
+            // Past the refresh TTL: the read returns the stale value and triggers the reload
+            delay(400.milliseconds)
+            cache.get("a") shouldBe "initial"
 
-            cache.get("a") shouldBe "a-refreshed-1"
+            eventually(3.seconds) { cache.get("a") shouldBe "a-refreshed-1" }
             loadCount shouldBe 1
         }
 
@@ -43,16 +45,15 @@ class FastCacheRefreshAfterWriteSpec : StringSpec() {
 
             cache.put("a", "old")
 
-            // Wait past refresh TTL but not long enough for loader to complete
-            delay(400.milliseconds)
-
-            // Stale value should still be served
+            // Past the refresh TTL: this read triggers the slow reload
+            delay(300.milliseconds)
             cache.get("a") shouldBe "old"
 
-            // Wait for loader to complete
-            delay(500.milliseconds)
+            // the loader still runs: the stale value is served
+            delay(200.milliseconds)
+            cache.get("a") shouldBe "old"
 
-            cache.get("a") shouldBe "a-new"
+            eventually(3.seconds) { cache.get("a") shouldBe "a-new" }
         }
 
         "only one refresh per key at a time" {
@@ -67,6 +68,15 @@ class FastCacheRefreshAfterWriteSpec : StringSpec() {
             }
 
             cache.put("a", "initial")
+            delay(250.milliseconds)
+
+            // read in every pass from here: each read of the stale key would trigger a load
+            val reads = cache.scope.launch {
+                while (true) {
+                    cache.get("a")
+                    delay(20.milliseconds)
+                }
+            }
 
             eventually(3.seconds) {
                 (loadCount >= 1) shouldBe true
@@ -76,6 +86,7 @@ class FastCacheRefreshAfterWriteSpec : StringSpec() {
             // loading) and that value has gone stale (200 ms). Without the deduplication it starts on
             // the next loop pass, 50 ms later. This window covers several passes and neither of those.
             delay(250.milliseconds)
+            reads.cancel()
 
             loadCount shouldBe 1
 
@@ -96,15 +107,19 @@ class FastCacheRefreshAfterWriteSpec : StringSpec() {
 
             cache.put("a", "old")
 
+            // stale, not hard-expired yet: this read starts the slow refresh
+            delay(250.milliseconds)
+            cache.get("a") shouldBe "old"
+
             // Wait past hard TTL
-            delay(700.milliseconds)
+            delay(450.milliseconds)
 
             // Entry should be evicted
             cache.get("a") shouldBe null
             cache.keys.shouldBeEmpty()
         }
 
-        "failed refresh allows retry on next iteration" {
+        "a failed refresh is retried on the next read" {
             var attempt = 0
 
             val cache = fastCache<String, String>(loopDelay = 50.milliseconds) {
@@ -118,13 +133,16 @@ class FastCacheRefreshAfterWriteSpec : StringSpec() {
             }
 
             cache.put("a", "initial")
+            delay(300.milliseconds)
 
-            // Wait for first refresh attempt to fail and second to succeed
-            delay(800.milliseconds)
+            // the first read triggers the failing attempt, a read after it the next one
+            cache.get("a") shouldBe "initial"
+            eventually(3.seconds) { attempt shouldBe 1 }
+            delay(100.milliseconds)
+            cache.get("a") shouldBe "initial"
 
-            // At least 2 attempts (first fails, second succeeds), may be more due to timing
-            (attempt >= 2) shouldBe true
-            cache.get("a") shouldBe "a-refreshed"
+            eventually(3.seconds) { cache.get("a") shouldBe "a-refreshed" }
+            attempt shouldBe 2
         }
     }
 }

@@ -144,16 +144,23 @@ class CacheKnownDefectsSpec : StringSpec() {
 
             cache.put("a", "1")
 
+            // Read while stale and before the hard TTL, so the slow refresh really runs across the eviction
+            delay(110.milliseconds)
+            repeat(4) {
+                cache.get("a")
+                delay(20.milliseconds)
+            }
+
             // Polling, not a single late assertion: the resurrected entry gets a FRESH write
             // timestamp, so the hard TTL evicts it again ~200ms later and a late snapshot shows it
             // absent again. The defect is that it comes back at all.
             var reappearedAfterHardEviction = false
 
-            repeat(30) { tick ->
+            repeat(28) { tick ->
                 delay(50.milliseconds)
 
-                // from 400ms on, the hard TTL (200ms) has long since evicted it
-                if (tick >= 8 && cache.keys.contains("a")) {
+                // from about 400ms on, the hard TTL (200ms) has long since evicted it
+                if (tick >= 6 && cache.keys.contains("a")) {
                     reappearedAfterHardEviction = true
                 }
             }

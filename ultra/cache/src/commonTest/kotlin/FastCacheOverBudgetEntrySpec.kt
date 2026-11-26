@@ -3,6 +3,7 @@ package io.peekandpoke.ultra.cache
 import io.kotest.assertions.nondeterministic.eventually
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.delay
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -211,9 +212,9 @@ class FastCacheOverBudgetEntrySpec : StringSpec() {
         "a refresh writing a value above the budget evicts that entry alone" {
             val cache = fastCache<String, Int>(loopDelay = 20.milliseconds) {
                 maxMemoryUsage(100L, OwnNumber())
-                // only "k" is refreshed, and grows past the budget: so it is the most recently used entry,
-                // and evicting by access order would take "a" and "b" first. (A refresh of "a" and "b" made
-                // them newer than "k" at times, and the old rule passed by evicting "k" first.)
+                // "k" is put last and read, so it is the most recently accessed entry: evicting by access
+                // order would take "a" and "b" first. Only "k" is read stale, so only "k" is refreshed, and
+                // its new value grows past the budget.
                 refreshAfterWrite(ttl = 50.milliseconds) { key ->
                     if (key == "k") 500 else error("only k is refreshed")
                 }
@@ -223,6 +224,10 @@ class FastCacheOverBudgetEntrySpec : StringSpec() {
             cache.put("a", 10)
             cache.put("b", 20)
             cache.put("k", 30)
+
+            // stale: the read triggers the refresh
+            delay(100.milliseconds)
+            cache.get("k") shouldBe 30
 
             eventually(3.seconds) { cache.keys shouldBe setOf("a", "b") }
             behaviour.totalSize shouldBe 30L
