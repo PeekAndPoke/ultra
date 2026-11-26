@@ -170,7 +170,7 @@ local date-time, then zone id. `plus(Duration)` is a function, not an operator.
 `parse(iso, zone)` reads the text as an instant (its own zone, none = UTC), then shows it in `zone`. Gotcha:
 `toIsoString()` has no offset, so `parse(toIsoString())` gives back the later of two equal wall times in a DST overlap
 as the earlier one, one hour off (`2025-10-26T01:30Z` in Berlin is 02:30+01:00 and comes back as 02:30+02:00). To
-round-trip, store the instant: the kotlinx serializer and slumber write `ts`.
+round-trip (to the millisecond), store the instant: the kotlinx serializer and slumber write `ts`.
 
 ## MpTimezone
 
