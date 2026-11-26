@@ -97,8 +97,7 @@ val cache = fastCache<String, String> {
 Caps entry count. Least-recently-accessed entries evicted first, by the next loop pass.
 
 `maxEntries` and `maxMemoryUsage` are soft bounds: an entry read or written by a caller in every loop pass is not
-evicted by them,
-so under such load the cache holds up to the number of distinct keys touched within one pass.
+evicted by them, so under such load the cache holds up to the number of distinct keys touched within one pass.
 
 ```kotlin
 val cache = fastCache<String, String> {

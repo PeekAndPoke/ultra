@@ -91,8 +91,8 @@ cache.put("token", "xyz789")  // timer resets now`} lang="kotlin" theme="vitesse
 
     <p>As with <code>expireAfterAccess</code>, a background refresh is no access: a key that is only refreshed moves
         no younger. <code>maxEntries</code> and <code>maxMemoryUsage</code> are soft bounds: an entry read or written
-        by a caller in every loop pass is not evicted by them, so under such load the cache holds up to the number of distinct keys touched
-        within one pass.</p>
+        by a caller in every loop pass is not evicted by them, so under such load the cache holds up to the number of
+        distinct keys touched within one pass.</p>
 
     <h2>Max memory usage</h2>
 
