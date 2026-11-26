@@ -1,6 +1,6 @@
 # ULTRA-00365: Cache: refreshAfterWrite is read-triggered, like Caffeine
 
-> **Status (2026-11-26): IN PROGRESS.**
+> **Status (2026-11-26): DONE.** Gate PASS in round 2; merged into master (9823374b); full suite on the branch 19 357 tests, 0 failures; CHANGELOG cf6aefb3.
 
 **Security-critical:** no
 
@@ -205,3 +205,6 @@ After the fixes: cache allTests BUILD SUCCESSFUL, from the XML, none stale: jvmT
 - 2026-11-26: IN PROGRESS; implemented on `wt/cache-refresh` (tests RED first, mutants, docs); review gate next.
 - 2026-11-26: review round 1 NOT CLEAN (2 MAJOR, MINORs); all fixed with tests and mutants; round 2 next.
 - 2026-11-26: review round 2 CLEAN; its two MINORs fixed with tests and mutants.
+- 2026-11-26: merged into master (9823374b); CHANGELOG written (cf6aefb3). Docs changed in the same branch
+  (refresh, eviction, LLM mirror): no DOCS follow-up needed. DONE.
+- 2026-11-26: DONE.

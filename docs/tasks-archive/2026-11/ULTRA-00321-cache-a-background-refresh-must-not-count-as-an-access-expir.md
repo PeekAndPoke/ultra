@@ -1,6 +1,6 @@
 # ULTRA-00321: Cache: a background refresh must not count as an access (expireAfterAccess, LRU)
 
-> **Status (2026-11-26): IN PROGRESS.** Decided by the maintainer (section below); implemented, review gate next.
+> **Status (2026-11-26): DONE.** Gate PASS in round 1; merged into master (9823374b) with ULTRA-00365; CHANGELOG cf6aefb3.
 >
 > **Part of:** ULTRA-00255 (Ultra libraries epic)
 
@@ -154,3 +154,6 @@ spares an access-ordered eviction, and the `SparedBy` rename is free (private).
 - 2026-11-26: review round 1 CLEAN on both charters; MINORs fixed, item 1 out of scope (refresh becomes
   read-triggered, maintainer).
 - 2026-11-26: Changelog text adjusted for ULTRA-00365 (a refresh is read-triggered now; same branch).
+- 2026-11-26: merged into master (9823374b); CHANGELOG written (cf6aefb3). Docs changed in the same branch
+  (refresh, eviction, LLM mirror): no DOCS follow-up needed. DONE.
+- 2026-11-26: DONE.
