@@ -209,6 +209,9 @@ class RangeEquivalenceSpec : StringSpec({
             it.cutAway(4, 8, 6, 10)
         },
         EquivalenceRow("R(4, 8) cutAway R(2, 6)", listOf(6 to 8), closed = listOf(7 to 8)) { it.cutAway(4, 8, 2, 6) },
+        EquivalenceRow("R(4, 8) cutAway R(2, 4), shared boundary", listOf(4 to 8), closed = listOf(5 to 8)) {
+            it.cutAway(4, 8, 2, 4)
+        },
         EquivalenceRow("R(4, 8) cutAway R(2, 10)", emptyList<Pair<Int, Int>>()) { it.cutAway(4, 8, 2, 10) },
         EquivalenceRow("R(4, 8) cutAway R(9, 10)", listOf(4 to 8)) { it.cutAway(4, 8, 9, 10) },
         EquivalenceRow("R(4, 8) cutAway R(7, 5) rev", listOf(4 to 8), slot = listOf(5 to 7)) {

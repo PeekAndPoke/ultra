@@ -458,6 +458,26 @@ class MpClosedLocalDateRangeSpec : StringSpec({
         MpClosedLocalDateRange(last, last).intersects(open) shouldBe false
     }
 
+    "intersects across the two date types: the closed range includes its to, the half-open one does not" {
+        fun day(n: Int) = MpLocalDate.of(2024, 1, 1).plusDays(n)
+        fun open(a: Int, b: Int) = MpLocalDateRange(day(a), day(b))
+        fun closed(a: Int, b: Int) = MpClosedLocalDateRange(day(a), day(b))
+
+        open(4, 8).intersects(closed(2, 4)) shouldBe true
+        open(4, 8).intersects(closed(7, 10)) shouldBe true
+        open(4, 8).intersects(closed(8, 10)) shouldBe false
+        open(4, 8).intersects(closed(1, 3)) shouldBe false
+        open(4, 8).intersects(closed(6, 5)) shouldBe false
+        open(4, 4).intersects(closed(2, 6)) shouldBe false
+
+        closed(2, 4).intersects(open(4, 8)) shouldBe true
+        closed(4, 8).intersects(open(8, 10)) shouldBe true
+        closed(4, 8).intersects(open(9, 10)) shouldBe false
+        closed(8, 10).intersects(open(4, 8)) shouldBe false
+        closed(6, 5).intersects(open(4, 8)) shouldBe false
+        closed(2, 6).intersects(open(4, 4)) shouldBe false
+    }
+
     "a closed range ending on the last date merges and cuts without converting" {
         val last = MpLocalDate.of(999_999_999, 12, 31)
         val range = MpClosedLocalDateRange(last.minusDays(9), last)
