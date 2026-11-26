@@ -4,11 +4,11 @@ import io.kotest.assertions.nondeterministic.eventually
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.peekandpoke.ultra.common.RunSync
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlin.time.Duration
@@ -22,17 +22,25 @@ import kotlin.time.TestTimeSource
  * refresh's own hard TTL, is sized anew, and counts as a put in the statistics.
  *
  * The caches run on a [TestTimeSource]: TTLs pass only when a test moves the time on, and each test waits
- * for a refresh to land and for the loop to see it before it moves the time again.
+ * for a refresh to land and for the loop to see it before it moves the time again. A refresh is read-triggered
+ * (ULTRA-00365), so each starts with a read; where the read and the refresh's write must fall at different times,
+ * the loader is held by a gate until the test has moved the time on.
  */
 class FastCacheRefreshIsNoAccessSpec : StringSpec() {
 
-    /** Loads "<key>-r<n>", n counting that key's loads; a key in [hanging] never returns. */
-    private class Loader(private val hanging: Set<String> = emptySet()) {
+    /** Loads "<key>-r<n>", n counting that key's loads; a key in [gated] waits for [open] (never opened: hangs). */
+    private class Loader(gated: Set<String> = emptySet()) {
         private val lock = Any()
         private val counts = mutableMapOf<String, Int>()
+        private val gates = gated.associateWith { CompletableDeferred<Unit>() }
+
+        /** Lets the held load of [key] return. */
+        fun open(key: String) {
+            gates.getValue(key).complete(Unit)
+        }
 
         suspend fun load(key: String): String {
-            if (key in hanging) awaitCancellation()
+            gates[key]?.await()
 
             val n = RunSync(lock) { ((counts[key] ?: 0) + 1).also { counts[key] = it } }
 
@@ -86,9 +94,9 @@ class FastCacheRefreshIsNoAccessSpec : StringSpec() {
             behaviour.process(cache, batch)
         }
 
-        /** Lets [refresh] write "loaded" to "a": pending, the loop has not drained it. */
+        /** Lets [refresh] see a read of the stale "a" and write "loaded" to it: pending, the loop has not drained it. */
         fun refreshLandsPending() {
-            refresh.process(cache, FastCache.ActionUpdates(emptyList()))
+            refresh.process(cache, FastCache.ActionUpdates(listOf(FastCache.ReadAction("a", "old"))))
             cache.entries shouldBe mapOf("a" to "loaded")
         }
     }
@@ -101,9 +109,9 @@ class FastCacheRefreshIsNoAccessSpec : StringSpec() {
             scopes.clear()
         }
 
-        "expireAfterAccess: a refreshed but unread key expires, a read one stays" {
+        "expireAfterAccess: a key not read again after its refresh expires, a read one stays" {
             val time = TestTimeSource()
-            val loader = Loader()
+            val loader = Loader(gated = setOf("a", "b"))
             val cache = rig(time) {
                 expireAfterAccess(500.milliseconds)
                 refreshAfterWrite(100.milliseconds) { loader.load(it) }
@@ -113,22 +121,27 @@ class FastCacheRefreshIsNoAccessSpec : StringSpec() {
             cache.put("b", "b0")
             delay(100.milliseconds)
 
-            // Three refreshes of both keys; only "b" is read. At 450 ms "a" was last accessed at 0.
-            for (n in 1..3) {
-                time += step
-                cache.get("b")
-                landed(cache, "a", "a-r$n")
-                landed(cache, "b", "b-r$n")
-            }
-
-            // 600 ms: past the access TTL of "a" (its put), not of "b" (read at 450 ms)
+            // 150 ms: both read stale, both refreshes start and are held
             time += step
+            cache.get("a")
+            cache.get("b")
+            delay(100.milliseconds)
+
+            // 450 ms: the refresh of "a" lands; "a" is not read again, "b" is
+            time += 300.milliseconds
+            loader.open("a")
+            landed(cache, "a", "a-r1")
+            cache.get("b")
+            delay(100.milliseconds)
+
+            // 700 ms: past the access TTL of "a" (read at 150 ms), not of "b" (read at 450 ms)
+            time += 250.milliseconds
             eventually(3.seconds) { cache.keys shouldBe setOf("b") }
         }
 
-        "maxEntries: a refreshed but unread key is evicted before a read one" {
+        "maxEntries: a refreshed key is evicted before one read after it" {
             val time = TestTimeSource()
-            val loader = Loader(hanging = setOf("b"))
+            val loader = Loader(gated = setOf("a", "b"))
             val cache = rig(time) {
                 maxEntries(2)
                 refreshAfterWrite(100.milliseconds) { loader.load(it) }
@@ -138,22 +151,28 @@ class FastCacheRefreshIsNoAccessSpec : StringSpec() {
             cache.put("b", "b0")
             delay(100.milliseconds)
 
-            // "b" read at 50 ms: "a" (0 ms) is now the least recently accessed
+            // 150 ms: "a" read stale, its refresh starts and is held
+            time += step
+            cache.get("a")
+            delay(100.milliseconds)
+
+            // 200 ms: "b" read, now the most recently accessed (its refresh is never let return)
             time += 50.milliseconds
             cache.get("b")
             delay(100.milliseconds)
 
-            // 150 ms: "a" is refreshed (the refresh of "b" never returns, so it writes nothing)
-            time += 100.milliseconds
+            // 250 ms: the refresh of "a" lands; "a" (read at 150 ms) stays the least recently accessed
+            time += 50.milliseconds
+            loader.open("a")
             landed(cache, "a", "a-r1")
 
             cache.put("c", "c0")
             eventually(3.seconds) { cache.keys shouldBe setOf("b", "c") }
         }
 
-        "maxMemoryUsage: a refreshed but unread key is evicted before a read one" {
+        "maxMemoryUsage: a refreshed key is evicted before one read after it" {
             val time = TestTimeSource()
-            val loader = Loader(hanging = setOf("b"))
+            val loader = Loader(gated = setOf("a", "b"))
             val cache = rig(time) {
                 // 10 per key and per value: an entry is 20, two fit into 50, three do not
                 maxMemoryUsage(50L, ObjectSizeEstimator { 10L })
@@ -164,11 +183,19 @@ class FastCacheRefreshIsNoAccessSpec : StringSpec() {
             cache.put("b", "b0")
             delay(100.milliseconds)
 
+            // 150 ms: "a" read stale, its refresh starts and is held
+            time += step
+            cache.get("a")
+            delay(100.milliseconds)
+
+            // 200 ms: "b" read, now the most recently accessed (its refresh is never let return)
             time += 50.milliseconds
             cache.get("b")
             delay(100.milliseconds)
 
-            time += 100.milliseconds
+            // 250 ms: the refresh of "a" lands; "a" (read at 150 ms) stays the least recently accessed
+            time += 50.milliseconds
+            loader.open("a")
             landed(cache, "a", "a-r1")
 
             cache.put("c", "c0")
@@ -177,19 +204,24 @@ class FastCacheRefreshIsNoAccessSpec : StringSpec() {
 
         "maxMemoryUsage: a refreshed key keeps its place among keys accessed in the same pass" {
             val time = TestTimeSource()
-            val loader = Loader(hanging = setOf("b"))
+            val loader = Loader(gated = setOf("a", "b"))
             val cache = rig(time) {
                 maxMemoryUsage(50L, ObjectSizeEstimator { 10L })
                 refreshAfterWrite(100.milliseconds) { loader.load(it) }
             }
 
-            // one pass stamps both: "a" is older by arrival
             cache.put("a", "a0")
             cache.put("b", "b0")
             delay(100.milliseconds)
 
-            // re-tracked with its new size, "a" must not move behind "b"
+            // both read at 150 ms: the same stamp, "a" older by arrival
             time += step
+            cache.get("a")
+            cache.get("b")
+            delay(100.milliseconds)
+
+            // re-tracked with its new size at the same time, "a" must not move behind "b"
+            loader.open("a")
             landed(cache, "a", "a-r1")
 
             cache.put("c", "c0")
@@ -214,6 +246,7 @@ class FastCacheRefreshIsNoAccessSpec : StringSpec() {
 
             // "a" + "a-r1": 5
             time += step
+            cache.get("a")
             landed(cache, "a", "a-r1")
             eventually(3.seconds) { memory.totalSize shouldBe 5L }
 
@@ -231,9 +264,11 @@ class FastCacheRefreshIsNoAccessSpec : StringSpec() {
             cache.put("a", "a0")
             delay(100.milliseconds)
 
-            // Each refresh lands 150 ms after the last write: without its renewal, gone at 300 ms
+            // Each refresh (a read does not renew a write TTL) lands 150 ms after the last write: without its
+            // renewal, gone at 300 ms
             for (n in 1..4) {
                 time += step
+                cache.get("a")
                 landed(cache, "a", "a-r$n")
             }
 
@@ -252,6 +287,7 @@ class FastCacheRefreshIsNoAccessSpec : StringSpec() {
 
             for (n in 1..4) {
                 time += step
+                cache.get("a")
                 landed(cache, "a", "a-r$n")
             }
 
@@ -271,11 +307,13 @@ class FastCacheRefreshIsNoAccessSpec : StringSpec() {
             delay(100.milliseconds)
 
             time += step
+            cache.get("a")
             landed(cache, "a", "a-r1")
 
+            // the put and the refresh; the one hit is the read
             stats.snapshot().let {
                 it.putCount shouldBe 2L
-                it.hitCount shouldBe 0L
+                it.hitCount shouldBe 1L
                 it.missCount shouldBe 0L
             }
 

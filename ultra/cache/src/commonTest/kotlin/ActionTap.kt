@@ -32,8 +32,9 @@ class ActionTap<K, V> : FastCache.Behaviour<K, V> {
  * Whether [refresh] (refresh TTL 100 ms) still holds a write time for "a", after it was fed what the
  * cache recorded.
  *
- * "a" is put back into [cache] without [refresh] seeing that put, and the refresh TTL is let pass: only
- * a write time it failed to drop makes it load "a" now. The loader must count its calls into [loads].
+ * "a" is put back into [cache] without [refresh] seeing that put, the refresh TTL is let pass, and [refresh] sees a
+ * read of "a" (a refresh is read-triggered): only a write time it failed to drop makes it load "a" now. The loader
+ * must count its calls into [loads].
  */
 suspend fun refreshStillTracksA(
     cache: FastCache<String, String>,
@@ -42,7 +43,7 @@ suspend fun refreshStillTracksA(
 ): Boolean {
     cache.put("a", "back")
     delay(150.milliseconds)
-    refresh.process(cache, FastCache.ActionUpdates(emptyList()))
+    refresh.process(cache, FastCache.ActionUpdates(listOf(FastCache.ReadAction("a", "back"))))
 
     // a launched loader runs on another coroutine
     delay(100.milliseconds)

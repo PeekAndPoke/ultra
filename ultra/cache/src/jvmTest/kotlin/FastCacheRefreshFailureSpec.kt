@@ -55,7 +55,11 @@ class FastCacheRefreshFailureSpec : StringSpec({
 
             cache.put("secret-key", "1")
 
-            eventually(3.seconds) { (loads >= 1) shouldBe true }
+            // a read of the stale key triggers the refresh
+            eventually(3.seconds) {
+                cache.get("secret-key")
+                (loads >= 1) shouldBe true
+            }
             Thread.sleep(50)
 
             keepReachable(cache)
@@ -105,7 +109,9 @@ class FastCacheRefreshFailureSpec : StringSpec({
 
         cache.put("a", "1")
 
+        // each read of the stale key triggers the next attempt, once the failed one released the key
         eventually(3.seconds) {
+            cache.get("a")
             loads.get() shouldBeGreaterThanOrEqual 2
         }
 

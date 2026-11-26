@@ -192,7 +192,8 @@ class FastCache<K, V> internal constructor(
         }
 
         /**
-         * Adds the [RefreshAfterWriteBehaviour] to the cache, refreshing entries older than [ttl].
+         * Adds the [RefreshAfterWriteBehaviour] to the cache: a `get` or `getOrPut` of an entry older than
+         * [ttl] returns it and starts a reload in the background; an entry nobody reads is not reloaded.
          *
          * Never throws. A zero or negative [ttl] or [hardTtl] expires entries at the next pass,
          * unrefreshed; below 1 ms counts as 1 ms; [Duration.INFINITE] never expires; a [hardTtl] not
@@ -225,11 +226,16 @@ class FastCache<K, V> internal constructor(
     }
 
     /** Records that a value was read from the cache. */
-    class ReadAction<K, V>(
+    class ReadAction<K, V> internal constructor(
         override val key: K,
         /** The value that was read. */
         val value: V,
-    ) : Action<K, V>
+        /** Recorded by [has]: an access and a hit, but it starts no refresh (ULTRA-00365). */
+        internal val byHas: Boolean,
+    ) : Action<K, V> {
+        /** A read by `get` or `getOrPut`. */
+        constructor(key: K, value: V) : this(key, value, byHas = false)
+    }
 
     /** Records that a value was inserted or updated in the cache. */
     class PutAction<K, V> internal constructor(
@@ -817,9 +823,10 @@ class FastCache<K, V> internal constructor(
     /**
      * Behaviour that refreshes stale entries in the background instead of evicting them.
      *
-     * When an entry's write age exceeds [refreshAfter], the [loader] is called asynchronously
-     * to compute a new value. The stale value continues to be served during the refresh.
-     * One refresh per key runs at a time, unless the key is written meanwhile: the write frees the
+     * Read-triggered, like Caffeine: when a caller's `get` or `getOrPut` hits an entry whose write age
+     * exceeds [refreshAfter], the read returns the stale value and the next loop pass calls the [loader]
+     * asynchronously to compute a new one. `has()` starts nothing, and an entry nobody reads is never
+     * reloaded: [hardTtl] bounds it, or another behaviour evicts it. One refresh per key runs at a time, unless the key is written meanwhile: the write frees the
      * key, so a later refresh can run beside the older one.
      *
      * A refresh replaces only the value it started from. If the entry was written, removed or evicted
@@ -834,10 +841,9 @@ class FastCache<K, V> internal constructor(
      * reads still expires and is evicted first. It is a write: it renews [ExpireAfterWriteBehaviour] and
      * [hardTtl], is sized anew by [MaxMemoryUsageBehaviour], and counts as a put in [StatisticsBehaviour].
      *
-     * A failed refresh keeps serving the stale value and retries the load in every pass, until it
-     * succeeds or [hardTtl] evicts the entry.
+     * A failed refresh keeps serving the stale value; the next read of the entry starts the next attempt.
      *
-     * An optional [hardTtl] forces eviction when the write age exceeds it, even during refresh.
+     * An optional [hardTtl] forces eviction when the write age exceeds it, read or not, even during refresh.
      *
      * Odd values fall back instead of throwing. Below 1 ms counts as 1 ms; [Duration.INFINITE] never
      * expires. A zero or negative [hardTtl] expires entries at the next pass. A zero or negative
@@ -876,6 +882,16 @@ class FastCache<K, V> internal constructor(
             val keysToRefresh = mutableListOf<Pair<K, Any>>()
             val keysToEvict = mutableListOf<K>()
 
+            // The keys a caller read (a get or getOrPut hit) in this batch: only these are refreshed when stale.
+            // has() only checks presence and starts nothing, as in Caffeine.
+            val readKeys = LinkedHashSet<K>()
+
+            updates.actions.forEach { action ->
+                if (action is ReadAction && !action.byHas) {
+                    readKeys.add(action.key)
+                }
+            }
+
             RunSync(refreshLock) {
                 // Track write timestamps. lastWriteByKey: a read right after a refresh's put used to
                 // hide that put, so the key stayed claimed and was never refreshed again.
@@ -897,18 +913,24 @@ class FastCache<K, V> internal constructor(
                     }
                 }
 
-                // Check for stale entries and schedule refreshes
-                for ((key, writtenAt) in writeTimestamps) {
+                // Hard TTL: evict by the age of the last write, read or not - the bound of keys nobody reads
+                if (hardTtlMs != null) {
+                    for ((key, writtenAt) in writeTimestamps) {
+                        if (now - writtenAt >= hardTtlMs) {
+                            keysToEvict.add(key)
+                        }
+                    }
+                }
+
+                // Soft TTL: claim a stale key that was read, unless a refresh already holds it. A failed refresh
+                // releases its claim, so the next read starts the next attempt.
+                for (key in readKeys) {
+                    val writtenAt = writeTimestamps[key] ?: continue
                     val age = now - writtenAt
 
-                    // Hard TTL: evict if exceeded
-                    if (hardTtlMs != null && age >= hardTtlMs) {
-                        keysToEvict.add(key)
-                        continue
-                    }
+                    val hardExpired = hardTtlMs != null && age >= hardTtlMs
 
-                    // Soft TTL: claim a stale key unless a refresh already holds it
-                    if (age >= refreshAfterMs && key !in refreshClaims) {
+                    if (!hardExpired && age >= refreshAfterMs && key !in refreshClaims) {
                         val token = Any()
                         refreshClaims[key] = token
                         keysToRefresh.add(key to token)
@@ -961,8 +983,8 @@ class FastCache<K, V> internal constructor(
                                     // quietly; finally frees the key.
                                     if (isCancellation(e)) throw e
 
-                                    // Refresh failed: allow retry on next loop iteration. Every Throwable,
-                                    // not only Exceptions: one that is not (an Error, or e.g.
+                                    // Refresh failed: the next read of the key starts the next attempt.
+                                    // Every Throwable, not only Exceptions: one that is not (an Error, or e.g.
                                     // VaultException) escaped to the scope's handler, which on native ends
                                     // the process; on JS also a thrown value that is no Error. Counted, so
                                     // a repeatedly failing loader is not entirely silent.
@@ -1142,8 +1164,10 @@ class FastCache<K, V> internal constructor(
      * A `null` value is a legitimate cache entry: `V` is unconstrained and `FastCache<Any?, Any?>`
      * is a real use (slumber caches serialized results, which can be null). Testing presence with
      * `map[key] != null` made such an entry occupy a slot while every accessor denied it existed.
+     *
+     * Counts as an access and a hit, but starts no refresh of a stale entry (only `get` and `getOrPut` do).
      */
-    override fun has(key: K): Boolean = sync { readAndRecord(key) != null }
+    override fun has(key: K): Boolean = sync { readAndRecord(key, byHas = true) != null }
 
     /**
      * Returns the value for [key], or `null` if absent. Records a [ReadAction] or [MissAction].
@@ -1157,12 +1181,12 @@ class FastCache<K, V> internal constructor(
     private class Holder<V>(val value: V)
 
     /** [lookup], plus the matching [ReadAction] / [MissAction]. Caller must hold the lock. */
-    private fun readAndRecord(key: K): Holder<V>? {
+    private fun readAndRecord(key: K, byHas: Boolean = false): Holder<V>? {
         val holder = lookup(key)
 
         when (holder) {
             null -> addAction(MissAction(key))
-            else -> addAction(ReadAction(key, holder.value))
+            else -> addAction(ReadAction(key, holder.value, byHas))
         }
 
         return holder

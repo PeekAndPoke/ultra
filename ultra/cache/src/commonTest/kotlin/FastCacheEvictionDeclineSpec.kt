@@ -107,8 +107,9 @@ class FastCacheEvictionDeclineSpec : StringSpec() {
             // well past the hard ttl - the hard branch wins over the refresh branch
             delay(50.milliseconds)
 
+            // the read is pending, and the batch holds one too: stale and read, but hard-expired first
             rig.cache.get("a")
-            behaviour.process(rig.cache, FastCache.ActionUpdates(emptyList()))
+            behaviour.process(rig.cache, FastCache.ActionUpdates(listOf(FastCache.ReadAction("a", "1"))))
 
             rig.cache.keys.contains("a") shouldBe false
         }
