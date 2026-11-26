@@ -54,16 +54,19 @@ refresh per key at a time (claim token, a caller write frees it).
 All in `ultra/cache/src/commonMain/kotlin/FastCache.kt`.
 
 - `:234` `ReadAction` carries an `internal val byHas`; the public constructor `ReadAction(key, value)` stays (a read by
-  `get` / `getOrPut`). No public API change, no compile signal. `has()` (`:1170`) records `byHas = true` through
-  `readAndRecord` (`:1184`). It stays an access and a hit for every other behaviour (ULTRA-00321); only the refresh
+  `get` / `getOrPut`). No public API change, no compile signal. `has()` (`:1180`) records `byHas = true` through
+  `readAndRecord` (`:1194`). It stays an access and a hit for every other behaviour (ULTRA-00321); only the refresh
   ignores it. A `getOrPut` hit records the same `ReadAction` as `get` (fast path, and the "another thread won"
   branch); a `getOrPut` miss records a `MissAction` and a `PutAction`, as before, so it starts no refresh.
-- `:887` `RefreshAfterWriteBehaviour.process` collects the keys with a caller read (`ReadAction`, not `byHas`) in the
+- `:888` `RefreshAfterWriteBehaviour.process` collects the keys with a caller read (`ReadAction`, not `byHas`) in the
   batch. Write timestamps are updated first, as before, so a put in the same batch makes the key fresh.
-- `:917` hard TTL: every tracked key, read or not, by the age of its last write (unchanged rule, own loop now).
-- `:927` soft TTL: only the read keys are checked; a stale, not hard-expired, unclaimed one is claimed and launched on
-  this pass. The read path takes no extra lock and launches nothing.
-- `:986` a failed load releases its claim as before; nothing re-claims it until a read: the next read retries.
+- `:918` hard TTL: every tracked key, read or not, by the age of its last write (unchanged rule, own loop now).
+- `:929` soft TTL: the tracked keys (the stored instances) that are stale, not hard-expired and in the batch's read
+  keys become candidates. Nothing is claimed there (review round 1, MAJOR 1).
+- `:946`, `:953` each candidate is claimed in the try whose `finally` (`:1012`) releases every claim not launched,
+  each release on its own; the loader, `replaceIfUnchanged` and the claim use the stored key instance, as before
+  ULTRA-00365 and as in Caffeine. The read path takes no extra lock and launches nothing.
+- `:995` a failed load releases its claim as before; nothing re-claims it until a read: the next read retries.
 - Kept: ULTRA-00321 (refresh write is no access, renews write TTLs, counts as a put) and ULTRA-00159 (identity compare,
   dropped result, token claims, a caller write frees the key, a put pending skips the launch).
 - Staleness is judged when the loop sees the read, not at the read itself: a read just before the TTL passes, seen by
@@ -131,6 +134,42 @@ up to date, the sources being byte-identical (`cmp`) to that run.
 
 Docs: `pnpm astro build` in `docs-site`: 118 pages, no error.
 
+## Review record (ledger)
+
+Round 1 (two charters): NOT CLEAN, 2 MAJOR (both verified by the coordinator against the code), MINORs.
+
+| Round | Sev | `path:line` | Claim | Disposition | Reason / evidence |
+|---|---|---|---|---|---|
+| 1 | MAJOR | `FastCache.kt` soft-TTL loop (was `:927-938`) | claims made inside `RunSync` before the `try` whose `finally` releases; lookups with the reader's key instance; an `equals()` throw for read key 2 left key 1 claimed for good | fix | candidates first, no claim, from the stored key instances (`:929`); each claim inside the `try`, released in `finally` unless launched, each release on its own (`:946-1012`); the loader gets the stored key. New test `FastCacheRefreshRaceSpec` "an equals() that throws while the read keys are matched leaves no claim behind" (distinct read instances, "b" read before "a"): RED on 0f781130 (`loaded` was `[a]`, "b" stuck claimed), green with the fix. Mutant X1 (no release in `finally`) -> "a throwable cutting process() short" red |
+| 1 | MAJOR | `CacheKnownDefectsSpec.kt:135-162` Q5 | vacuous: nothing read, so no refresh ran across the hard eviction | fix | reads "a" four times between 110 and 190 ms; mutant X2 (`replaceIfUnchanged` replaces when the entry is gone) -> Q5 red |
+| 1 | MINOR | `FastCacheEvictionDeclineSpec.kt:96-115` | `error()` in the loader is swallowed, `!hardExpired` unguarded | fix | loads counted, 0 after 50 ms; mutant X3 (drop `!hardExpired`) -> red (also the time-source test) |
+| 1 | MINOR | `FastCacheTimeSourceSpec.kt:58-60` | `loads shouldBe 0` vacuous without a read | fix | reads before and after the real-time wait, and in the hard-TTL jumps; mutant X4 (refresh on `TimeSource.Monotonic`) -> red (and 3 `FastCacheRefreshIsNoAccessSpec` tests) |
+| 1 | MINOR | (no test) | a read and a put of the same key in one batch | fix | `FastCacheBatchOrderSpec` "a read and a put of a stale key in one batch start no refresh"; mutant X5 (staleness judged on the write times before the batch) -> red |
+| 1 | MINOR | docs | `has()` and the snapshots start nothing; "retries on each read" | fix | `refresh.astro` aside, hard TTL paragraph, backoff aside ("at most once per loop pass in which the stale entry was read"); `llms/cache.md` intro and error bullet |
+| 1 | MINOR | (no test) | reads during an in-flight claim start no second load | fix | `FastCacheReadTriggeredRefreshSpec` "reads while a refresh is in flight start no second load"; mutant X6 (no dedup) -> red (also 2 older tests) |
+| 1 | MINOR | `FastCache.kt:829`, `llms/cache.md:233,240`, `refresh.astro:96` | over-long lines | fix | wrapped |
+| 1 | MINOR | `FastCacheLoopResilienceSpec.kt:297-315` | `loads shouldBe 0` with no read | fix (comment) | no read can start a refresh there (evicted at 100 ms, stale only at 200 ms); the comment says so and names where hard-over-refresh is pinned |
+| 1 | MINOR | loader got the reader's key instance | | fix | with MAJOR 1 |
+
+`FlakyKey`'s `other === this` shortcut stays: "a throwable cutting process() short" feeds reads with the very instances
+the behaviour tracks, and on JS and native a map calls `equals()` also for the same instance; without the shortcut the
+trap would spring in the candidate matching (before any claim) instead of in the cache's lookup after the claim, and
+mutant X1 would survive there.
+
+Vacuity scan (every refresh-related spec, assertions that hold without a read): `FastCacheRefreshAfterWriteSpec`,
+`FastCacheRefreshIsNoAccessSpec`, `FastCacheRefreshRaceSpec`, `FastCacheReadTriggeredRefreshSpec`,
+`CacheKnownDefectsSpec` (Q1a via `refreshStillTracksA`, Q5 fixed), `FastCacheClearSpec`, `FastCacheBatchOrderSpec`,
+`FastCacheEvictionDeclineSpec` (fixed), `FastCacheOverBudgetEntrySpec`, `FastCacheLoopResilienceSpec` (zero TTLs
+read; sub-ms feeds a read; hard-not-above commented), `FastCacheTimeSourceSpec` (fixed, both parts),
+`FastCacheRefreshConcurrencySpec`, `FastCacheRefreshFailureSpec`, `FastCacheHotKeySpec` (hard TTL under reads, not
+vacuous), `FastCacheNonErrorThrowSpec` (js). No further vacuous assertion found.
+
+After the fixes: allTests BUILD SUCCESSFUL, from the XML, none stale: jvmTest 281 tests / 40 files, jsBrowserTest
+268 / 33, linuxX64Test 246 / 31, 0 failures, errors or skipped. Docs build: 118 pages, no error. Mutants X1 to X6
+(jvmTest, own scratchpad folder, `cp` / `cmp`): all red as listed.
+
+**Verdict:** round 1 FAIL (2 MAJOR, fixed above); round 2 next.
+
 ## Changelog text
 
 ```
@@ -148,3 +187,4 @@ Docs: `pnpm astro build` in `docs-site`: 118 pages, no error.
 - 2026-11-26: the four design questions decided by the maintainer; built on `wt/cache-refresh` after ULTRA-00321.
 - 2026-11-26: IN PROGRESS.
 - 2026-11-26: IN PROGRESS; implemented on `wt/cache-refresh` (tests RED first, mutants, docs); review gate next.
+- 2026-11-26: review round 1 NOT CLEAN (2 MAJOR, MINORs); all fixed with tests and mutants; round 2 next.
