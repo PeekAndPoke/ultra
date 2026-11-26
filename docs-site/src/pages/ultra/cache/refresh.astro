@@ -28,8 +28,9 @@ import {Code} from 'astro:components';
 
     <Aside>This is the stale-while-revalidate pattern from HTTP caching, applied to an in-memory cache.
         If you've used Caffeine's <code>refreshAfterWrite</code>, it's the same idea: the refresh is read-triggered.
-        Only a <code>get</code> or <code>getOrPut</code> that finds a stale entry starts one; <code>has()</code> does
-        not, and an entry nobody reads is never reloaded.
+        Only a <code>get</code> or <code>getOrPut</code> that finds a stale entry starts one; <code>has()</code> and
+        the <code>keys</code>, <code>values</code> and <code>entries</code> snapshots do not, and an entry nobody reads
+        is never reloaded.
     </Aside>
 
     <h2>Basic usage</h2>
@@ -70,8 +71,9 @@ cache.put("user:42", initialProfile)
     }
 }`} lang="kotlin" theme="vitesse-dark"/>
 
-    <p>The hard TTL counts from the last write, read or not, so it is the bound for entries nobody reads: without
-        <code>hardTtl</code>, an unread stale entry stays until another behaviour evicts it, and one whose refresh
+    <p>The hard TTL counts from the last write, read or not, so it is the bound for entries nobody reads (and for
+        entries only checked with <code>has()</code> or seen in a snapshot): without <code>hardTtl</code>, an unread
+        stale entry stays until another behaviour evicts it, and one whose refresh
         keeps failing is served stale as long as it is read. A key read in every pass still expires on time: only a
         write (a caller's or a refresh's) spares it.</p>
 
@@ -93,9 +95,9 @@ cache.put("user:42", initialProfile)
 
     <p>A refresh is no access. Its result renews neither <code>expireAfterAccess</code> nor the LRU order of
         <code>maxEntries</code> and <code>maxMemoryUsage</code>: the read that triggered it counts, the reload does
-        not, so a key nobody reads after that still expires and is evicted first. It is a write: it renews <code>expireAfterWrite</code> and the
-        <code>hardTtl</code>, <code>maxMemoryUsage</code> sizes the new value, and the statistics count it as a put,
-        not as a hit.</p>
+        not, so a key nobody reads after that still expires and is evicted first. It is a write: it renews
+        <code>expireAfterWrite</code> and the <code>hardTtl</code>, <code>maxMemoryUsage</code> sizes the new value,
+        and the statistics count it as a put, not as a hit.</p>
 
     <h2>Error handling</h2>
 
@@ -117,7 +119,8 @@ val cache = fastCache<String, String> {
 }`} lang="kotlin" theme="vitesse-dark"/>
 
     <Aside>There is no built-in exponential backoff. If you need it, implement it in your loader function.
-        The cache retries on each read of the stale entry until the loader succeeds or the entry is gone.
+        The cache retries at most once per loop pass in which the stale entry was read, until the loader succeeds or
+        the entry is gone.
     </Aside>
 
     <h2>Combining with other behaviours</h2>
