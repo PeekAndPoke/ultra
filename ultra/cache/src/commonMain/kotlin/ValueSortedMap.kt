@@ -10,7 +10,8 @@ package io.peekandpoke.ultra.cache
  *
  * Not thread-safe.
  *
- * @param sortKeyOf projects a value onto its sort key; called once per [put], and the result is snapshotted
+ * @param sortKeyOf projects a value onto its sort key; called once per [put] and [update], and the result is
+ *   snapshotted
  */
 internal class ValueSortedMap<K, V, T : Comparable<T>>(
     private val sortKeyOf: (V) -> T,
@@ -82,14 +83,16 @@ internal class ValueSortedMap<K, V, T : Comparable<T>>(
      *
      * A replacement gets a fresh id, so it moves behind all entries that share its sort key.
      */
-    fun put(key: K, value: V): V? {
+    fun put(key: K, value: V): V? = put(key, value, sortKeyOf(value))
+
+    private fun put(key: K, value: V, sort: T): V? {
         val prev = byKey[key]
         if (prev != null) {
             // remove old node from the sorted array
             sorted.removeAt(indexOfInSorted(prev))
         }
 
-        val node = Node(key, value, sortKeyOf(value), nextId++)
+        val node = Node(key, value, sort, nextId++)
         byKey[key] = node
 
         val ins = run {
@@ -101,6 +104,26 @@ internal class ValueSortedMap<K, V, T : Comparable<T>>(
         modCount++
 
         return prev?.value
+    }
+
+    /**
+     * Replaces the value for [key] and returns the previous value; with an unchanged sort key in place,
+     * keeping the entry's place among those that share it. Otherwise as [put].
+     */
+    fun update(key: K, value: V): V? {
+        val prev = byKey[key]
+        val sort = sortKeyOf(value)
+
+        if (prev == null || prev.sort.compareTo(sort) != 0) {
+            return put(key, value, sort)
+        }
+
+        // same sort key and id: the node takes the very same slot
+        val node = prev.copy(value = value)
+        sorted[indexOfInSorted(prev)] = node
+        byKey[key] = node
+
+        return prev.value
     }
 
     operator fun set(key: K, value: V) {

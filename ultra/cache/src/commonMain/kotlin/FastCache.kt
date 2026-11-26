@@ -42,6 +42,10 @@ private fun Duration.ttlMillis(): Long = when {
     else -> 0L
 }
 
+/** Whether this is the write of a background refresh: a write, but no access. */
+private val FastCache.Action<*, *>.isRefreshWrite: Boolean
+    get() = this is FastCache.PutAction<*, *> && byRefresh
+
 /**
  * Cache implementation that focuses on performance.
  *
@@ -84,6 +88,12 @@ class FastCache<K, V> internal constructor(
     companion object {
         /** Default delay between processing-loop iterations. */
         val defaultLoopDelay = 50.milliseconds
+
+        /** [pendingKeys] bit: an action by a caller - anything but a refresh's write. */
+        private const val PENDING_BY_CALLER = 1
+
+        /** [pendingKeys] bit: a put, a refresh's write included. */
+        private const val PENDING_WRITE = 2
     }
 
     /**
@@ -132,8 +142,9 @@ class FastCache<K, V> internal constructor(
         /**
          * Adds the [MaxEntriesBehaviour] to the cache.
          *
-         * A soft bound: an entry read or written in every maintenance pass is not evicted by it, so
-         * under such load the cache holds up to the number of distinct keys touched within one pass.
+         * Least recently accessed first; a background refresh is no access. A soft bound: an entry
+         * read or written by a caller in every maintenance pass is not evicted by it, so under such load
+         * the cache holds up to the number of distinct keys touched within one pass.
          */
         fun maxEntries(maxEntries: Int) = addBehaviour(MaxEntriesBehaviour(maxEntries))
 
@@ -151,8 +162,9 @@ class FastCache<K, V> internal constructor(
          * still binds. Parts of a value the default estimator could not walk are charged flat and
          * counted in the loop's failure line. Sizes saturate at `Long.MAX_VALUE` and are never negative.
          *
-         * A soft bound, like [maxEntries]: an entry read or written in every maintenance pass is not
-         * evicted by it, so under such load the cache holds every entry touched within one pass.
+         * Least recently accessed first, like [maxEntries]; a refreshed value is sized anew. A soft bound:
+         * an entry read or written by a caller in every maintenance pass is not evicted by it, so under
+         * such load the cache holds every entry touched within one pass.
          *
          * An entry whose own size exceeds [maxMemorySize] is evicted alone at the next pass, never
          * counted, and the other entries stay; a read does not spare it, only a newer pending write,
@@ -220,11 +232,16 @@ class FastCache<K, V> internal constructor(
     ) : Action<K, V>
 
     /** Records that a value was inserted or updated in the cache. */
-    class PutAction<K, V>(
+    class PutAction<K, V> internal constructor(
         override val key: K,
         /** The value that was written. */
         val value: V,
-    ) : Action<K, V>
+        /** Written by [RefreshAfterWriteBehaviour]: a write, but no access (ULTRA-00321). */
+        internal val byRefresh: Boolean,
+    ) : Action<K, V> {
+        /** A put by a caller. */
+        constructor(key: K, value: V) : this(key, value, byRefresh = false)
+    }
 
     /** Records that a key was removed from the cache. */
     class RemoveAction<K, V>(override val key: K) : Action<K, V>
@@ -268,6 +285,24 @@ class FastCache<K, V> internal constructor(
 
             result
         }
+
+        /**
+         * The most recent action for each key that is not a refresh's write, or that write where the batch
+         * holds nothing else for the key: what an access-ordered behaviour acts on.
+         *
+         * A refresh is no access, so it must neither hide a read before it nor count as one itself.
+         */
+        internal val lastAccessByKey: Map<K, Action<K, V>> by lazy {
+            val result = LinkedHashMap<K, Action<K, V>>()
+
+            actions.forEach { action ->
+                if (!action.isRefreshWrite || !result.containsKey(action.key)) {
+                    result[action.key] = action
+                }
+            }
+
+            result
+        }
     }
 
     // Behaviour interface ////////////////////////////////////////////////////////////////////////////
@@ -286,9 +321,10 @@ class FastCache<K, V> internal constructor(
     /**
      * Behaviour that expires entries after a fixed [ttl] since their last access.
      *
-     * Each read or put resets the TTL clock for the affected entry.
-     * Expired entries are evicted during the next processing-loop iteration. The clock starts at the
-     * pass that sees the access, so an entry can be served up to [ttl] plus two loop periods after it.
+     * Each read or put by a caller resets the TTL clock for the affected entry; a background refresh
+     * does not, it is no access. Expired entries are evicted during the next processing-loop iteration.
+     * The clock starts at the pass that sees the access, so an entry can be served up to [ttl] plus two
+     * loop periods after it.
      * A zero or negative [ttl] expires entries at the next pass, one below 1 ms counts as 1 ms, and
      * [Duration.INFINITE] never expires.
      */
@@ -306,7 +342,7 @@ class FastCache<K, V> internal constructor(
         override fun process(cache: FastCache<K, V>, updates: ActionUpdates<K, V>) {
             val now = cache.millisNow()
 
-            updates.lastByKey.forEach { (key, action) ->
+            updates.lastAccessByKey.forEach { (key, action) ->
                 handle(now, key, action)
             }
 
@@ -316,7 +352,11 @@ class FastCache<K, V> internal constructor(
         private fun handle(now: Long, key: K, action: Action<K, V>) {
             when (action) {
                 is ReadAction, is PutAction -> {
-                    data[action.key] = Entry(accessed = now)
+                    // A refresh's write is no access: it keeps the stamp, and only starts one for a key
+                    // not tracked yet, which would otherwise never expire.
+                    if (!action.isRefreshWrite || !data.containsKey(key)) {
+                        data[key] = Entry(accessed = now)
+                    }
                 }
 
                 // A miss as the key's last action means it is gone: a remove followed by a miss
@@ -330,7 +370,7 @@ class FastCache<K, V> internal constructor(
             // taken, and dropping our tracking for a declined eviction left the entry in the map
             // with nothing watching it. A declined key stays tracked; the pending read that spared
             // it re-stamps its access time next iteration, which is exactly this behaviour's rule.
-            if (cache.removeSilently(key, SparedBy.ANY_PENDING_ACTION) != Eviction.SPARED) {
+            if (cache.removeSilently(key, SparedBy.PENDING_CALLER_ACTION) != Eviction.SPARED) {
                 data.remove(key)
             }
         }
@@ -405,9 +445,9 @@ class FastCache<K, V> internal constructor(
     /**
      * Behaviour that keeps a maximum number of entries in the cache.
      *
-     * The least recently accessed entries are evicted first. A soft bound: an entry
-     * read or written in every maintenance pass is not evicted by it, so under such load the cache
-     * holds up to the number of distinct keys touched within one pass.
+     * The least recently accessed entries are evicted first; a background refresh is no access. A soft
+     * bound: an entry read or written by a caller in every maintenance pass is not evicted by it, so
+     * under such load the cache holds up to the number of distinct keys touched within one pass.
      */
     @Suppress("DuplicatedCode")
     class MaxEntriesBehaviour<K, V>(private val maxEntries: Int) : Behaviour<K, V> {
@@ -427,7 +467,7 @@ class FastCache<K, V> internal constructor(
         override fun process(cache: FastCache<K, V>, updates: ActionUpdates<K, V>) {
             val now = cache.millisNow()
 
-            updates.lastByKey.forEach { (key, action) ->
+            updates.lastAccessByKey.forEach { (key, action) ->
                 handle(now, key, action)
             }
 
@@ -439,7 +479,10 @@ class FastCache<K, V> internal constructor(
         private fun handle(now: Long, key: K, action: Action<K, V>) {
             when (action) {
                 is ReadAction, is PutAction -> {
-                    data[action.key] = Entry(key = action.key, accessed = now)
+                    // A refresh's write is no access - see ExpireAfterAccessBehaviour.handle
+                    if (!action.isRefreshWrite || !data.containsKey(key)) {
+                        data[key] = Entry(key = key, accessed = now)
+                    }
                 }
 
                 // A miss as the key's last action means it is gone - see ExpireAfterAccessBehaviour
@@ -451,7 +494,7 @@ class FastCache<K, V> internal constructor(
             // Ask FIRST - see ExpireAfterAccessBehaviour.evict. Reports whether this evicted an entry:
             // a spared one is no progress, and neither is one already gone - the overshoot below is
             // taken from what the cache really holds, which no longer counts it. Its tracking goes.
-            return when (cache.removeSilently(key, SparedBy.ANY_PENDING_ACTION)) {
+            return when (cache.removeSilently(key, SparedBy.PENDING_CALLER_ACTION)) {
                 Eviction.REMOVED -> true.also { data.remove(key) }
                 Eviction.ABSENT -> false.also { data.remove(key) }
                 Eviction.SPARED -> false
@@ -483,8 +526,9 @@ class FastCache<K, V> internal constructor(
     /**
      * Behaviour that keeps a maximum memory size in the cache.
      *
-     * The least recently accessed entries are evicted first. A soft bound, like
-     * [MaxEntriesBehaviour]: an entry read or written in every maintenance pass is not evicted by it.
+     * The least recently accessed entries are evicted first; a background refresh is no access, but its
+     * value is sized anew. A soft bound, like [MaxEntriesBehaviour]: an entry read or written by a caller
+     * in every maintenance pass is not evicted by it.
      *
      * An entry whose own size exceeds [maxMemorySize] is evicted alone at the next pass and never
      * counted into [totalSize]; the other entries stay (as in Caffeine). A read does not spare it, only
@@ -540,7 +584,7 @@ class FastCache<K, V> internal constructor(
         override fun process(cache: FastCache<K, V>, updates: ActionUpdates<K, V>) {
             val now = cache.millisNow()
 
-            updates.lastByKey.forEach { (key, action) ->
+            updates.lastAccessByKey.forEach { (key, action) ->
                 handle(cache, now, key, action, updates.lastWriteByKey[key])
             }
 
@@ -557,7 +601,7 @@ class FastCache<K, V> internal constructor(
 
                     // Estimated on writes only: a read reuses the stored size (a value mutated in place
                     // after its put keeps the size it had then). An entry not tracked yet is estimated
-                    // from what was read. The access time is stamped either way.
+                    // from what was read. The access time is stamped either way, except for a refresh.
                     val newSize = when {
                         current != null && written == null -> currentSize
 
@@ -591,7 +635,13 @@ class FastCache<K, V> internal constructor(
                         // both sizes are in 0..Long.MAX_VALUE, so the difference cannot overflow
                         totalSize = saturatingAdd(totalSize, newSize - currentSize)
 
-                        data[action.key] = Entry(key = action.key, accessed = now, size = newSize)
+                        // A refresh's write is sized anew but is no access: the entry keeps its place in
+                        // the LRU order, also among entries stamped in the same pass.
+                        if (action.isRefreshWrite && current != null) {
+                            data.update(key, current.copy(size = newSize))
+                        } else {
+                            data[key] = Entry(key = key, accessed = now, size = newSize)
+                        }
                     }
                 }
 
@@ -645,7 +695,7 @@ class FastCache<K, V> internal constructor(
         private fun evict(cache: FastCache<K, V>, entry: Entry<K>): Boolean {
             // Ask FIRST, and only release the bytes of an entry that is gone: decrementing totalSize
             // for a spared one under-counted a cache that still holds the entry.
-            return (cache.removeSilently(entry.key, SparedBy.ANY_PENDING_ACTION) != Eviction.SPARED).also { gone ->
+            return (cache.removeSilently(entry.key, SparedBy.PENDING_CALLER_ACTION) != Eviction.SPARED).also { gone ->
                 if (gone) remove(entry)
             }
         }
@@ -775,10 +825,10 @@ class FastCache<K, V> internal constructor(
      * what the refresh would have installed without that write. For booleans, enum constants, small
      * boxed numbers, interned strings and JS primitives "the very instance" is any equal value.
      *
-     * The refresh's result is recorded like a put: it counts as an access for
-     * [ExpireAfterAccessBehaviour] and for the least-recently-used order of [MaxEntriesBehaviour] and
-     * [MaxMemoryUsageBehaviour], and as a put in [StatisticsBehaviour]. Whether a refresh should count
-     * as an access is open in ULTRA-00321.
+     * A refresh is no access: its result renews neither [ExpireAfterAccessBehaviour] nor the
+     * least-recently-used order of [MaxEntriesBehaviour] and [MaxMemoryUsageBehaviour], so a key nobody
+     * reads still expires and is evicted first. It is a write: it renews [ExpireAfterWriteBehaviour] and
+     * [hardTtl], is sized anew by [MaxMemoryUsageBehaviour], and counts as a put in [StatisticsBehaviour].
      *
      * A failed refresh keeps serving the stale value and retries the load in every pass, until it
      * succeeds or [hardTtl] evicts the entry.
@@ -1020,11 +1070,12 @@ class FastCache<K, V> internal constructor(
     private var lastActions = ArrayList<Action<K, V>>(1_000)
 
     /**
-     * The keys with an action in [lastActions], each mapped to whether a put is among them.
+     * The keys with an action in [lastActions], each mapped to what is among them: [PENDING_BY_CALLER]
+     * (anything but a refresh's write) and [PENDING_WRITE] (a put, a refresh's included), as bits.
      *
-     * One map, not two sets, so the two views are swapped together and cannot drift apart.
+     * One map, not several sets, so the views are swapped together and cannot drift apart.
      */
-    private var pendingKeys = HashMap<K, Boolean>()
+    private var pendingKeys = HashMap<K, Int>()
 
     /** What [removeSilently] did with a key. */
     private enum class Eviction {
@@ -1038,16 +1089,19 @@ class FastCache<K, V> internal constructor(
         ABSENT,
     }
 
-    /** What spares a key from [removeSilently]: any pending action, or only a pending put. */
+    /** What spares a key from [removeSilently]: a pending action by a caller, or only a pending put. */
     private enum class SparedBy {
-        /** For the access-ordered behaviours: a pending read is an access, the entry is in use. */
-        ANY_PENDING_ACTION,
+        /**
+         * For the access-ordered behaviours: a pending read is an access, the entry is in use. A pending
+         * refresh write is no access and spares nothing here.
+         */
+        PENDING_CALLER_ACTION,
 
         /**
          * For write-based expiry: a read does not reset a write TTL, so only a pending put spares the
-         * entry. Sparing reads let a key read in every pass outlive its TTL for good. Also for
-         * maxMemoryUsage's entry above the whole budget: it never fits, in use or not; a pending put
-         * is sized anew.
+         * entry, a refresh's write included. Sparing reads let a key read in every pass outlive its TTL
+         * for good. Also for maxMemoryUsage's entry above the whole budget: it never fits, in use or
+         * not; a pending put is sized anew.
          */
         PENDING_PUT,
     }
@@ -1222,7 +1276,7 @@ class FastCache<K, V> internal constructor(
      * (a put pending) - see [lookup]. Records no action.
      */
     private fun refreshableValue(key: K): Holder<V>? = sync {
-        if (pendingKeys[key] == true) null else lookup(key)
+        if ((pendingKeys[key] ?: 0) and PENDING_WRITE != 0) null else lookup(key)
     }
 
     /**
@@ -1240,15 +1294,16 @@ class FastCache<K, V> internal constructor(
         }
 
         map[key] = value
-        addAction(PutAction(key, value))
+        addAction(PutAction(key, value, byRefresh = true))
 
         true
     }
 
     /**
      * Evicts [key] on behalf of a behaviour, unless it was touched since the current batch was taken
-     * in a way that [sparedBy] counts: any action for the access-ordered behaviours, only a put for
-     * write-based expiry and for maxMemoryUsage's entry above the whole budget.
+     * in a way that [sparedBy] counts: any action by a caller for the access-ordered behaviours, only a
+     * put (a refresh's included) for write-based expiry and for maxMemoryUsage's entry above the whole
+     * budget.
      *
      * Reports what happened: [Eviction.REMOVED], [Eviction.SPARED], or [Eviction.ABSENT] when the key
      * is not cached any more. Callers must not drop their own tracking for a SPARED key, or the entry
@@ -1266,12 +1321,14 @@ class FastCache<K, V> internal constructor(
             return@sync Eviction.ABSENT
         }
 
-        // A pending action means the entry was used or rewritten after the batch the caller decided
-        // on was taken - unless the caller expires by write time or evicts an entry above the whole
-        // memory budget, where only a rewrite counts.
+        // A pending action by a caller means the entry was used or rewritten after the batch the caller
+        // decided on was taken - unless the caller expires by write time or evicts an entry above the
+        // whole memory budget, where only a rewrite counts, a refresh's included.
+        val pending = pendingKeys[key] ?: 0
+
         val spared = when (sparedBy) {
-            SparedBy.ANY_PENDING_ACTION -> pendingKeys.containsKey(key)
-            SparedBy.PENDING_PUT -> pendingKeys[key] == true
+            SparedBy.PENDING_CALLER_ACTION -> pending and PENDING_BY_CALLER != 0
+            SparedBy.PENDING_PUT -> pending and PENDING_WRITE != 0
         }
 
         if (spared) {
@@ -1303,11 +1360,18 @@ class FastCache<K, V> internal constructor(
 
     private fun addAction(action: Action<K, V>) {
         lastActions.add(action)
-        // One lookup for a key already pending: a put marks it, anything else only adds it unmarked
-        if (action is PutAction) {
-            pendingKeys[action.key] = true
-        } else {
-            pendingKeys.getOrPut(action.key) { false }
+
+        val bits = when {
+            action.isRefreshWrite -> PENDING_WRITE
+            action is PutAction -> PENDING_BY_CALLER or PENDING_WRITE
+            else -> PENDING_BY_CALLER
+        }
+
+        // One lookup for a key already pending with these bits
+        val before = pendingKeys[action.key] ?: 0
+
+        if (before or bits != before) {
+            pendingKeys[action.key] = before or bits
         }
     }
 
