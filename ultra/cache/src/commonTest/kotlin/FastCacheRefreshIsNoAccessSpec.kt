@@ -94,7 +94,7 @@ class FastCacheRefreshIsNoAccessSpec : StringSpec() {
             behaviour.process(cache, batch)
         }
 
-        /** Lets [refresh] see a read of the stale "a" and write "loaded" to it: pending, the loop has not drained it. */
+        /** Lets [refresh] see a read of the stale "a" and write "loaded" to it: pending, not drained yet. */
         fun refreshLandsPending() {
             refresh.process(cache, FastCache.ActionUpdates(listOf(FastCache.ReadAction("a", "old"))))
             cache.entries shouldBe mapOf("a" to "loaded")

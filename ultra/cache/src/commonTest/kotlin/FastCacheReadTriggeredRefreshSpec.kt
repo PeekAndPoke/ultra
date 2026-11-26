@@ -4,6 +4,7 @@ import io.kotest.assertions.nondeterministic.eventually
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.peekandpoke.ultra.common.RunSync
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -151,6 +152,41 @@ class FastCacheReadTriggeredRefreshSpec : StringSpec() {
             loader.loads("x") shouldBe 0
             loader.loads("y") shouldBe 0
             cache.entries shouldBe mapOf("y" to "produced")
+        }
+
+        "reads while a refresh is in flight start no second load" {
+            val time = TestTimeSource()
+            val gate = CompletableDeferred<Unit>()
+            val lock = Any()
+            var loads = 0
+            val cache = fastCache<String, String>(
+                scope = CoroutineScope(Dispatchers.Default + SupervisorJob()).also { scopes.add(it) },
+                loopDelay = 20.milliseconds,
+            ) {
+                timeSource(time)
+                refreshAfterWrite(100.milliseconds) {
+                    RunSync(lock) { loads++ }
+                    gate.await()
+                    "loaded"
+                }
+            }
+
+            cache.put("a", "a0")
+            quiet()
+            time += 150.milliseconds
+
+            cache.get("a")
+            eventually(3.seconds) { RunSync(lock) { loads } shouldBe 1 }
+
+            // the key is claimed: reads in many passes start nothing more
+            repeat(10) {
+                cache.get("a") shouldBe "a0"
+                delay(20.milliseconds)
+            }
+            RunSync(lock) { loads } shouldBe 1
+
+            gate.complete(Unit)
+            eventually(3.seconds) { cache.entries["a"] shouldBe "loaded" }
         }
 
         "a failed load is retried on the next read, not on every pass" {

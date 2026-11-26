@@ -306,7 +306,10 @@ class FastCacheConfigValidationSpec : StringSpec() {
                 cache.keys shouldBe emptySet()
             }
 
-            // well past the refresh TTL: the hard branch is checked first, so it never refreshed
+            // well past the refresh TTL: the hard branch is checked first, so it never refreshed. No read can
+            // start a refresh here (evicted at 100 ms, before it is stale at 200 ms), so this only pins that
+            // nothing reloads the evicted key; hard over refresh for a read key is pinned in
+            // FastCacheEvictionDeclineSpec
             delay(200.milliseconds)
 
             loads shouldBe 0

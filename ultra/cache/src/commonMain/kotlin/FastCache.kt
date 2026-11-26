@@ -826,8 +826,9 @@ class FastCache<K, V> internal constructor(
      * Read-triggered, like Caffeine: when a caller's `get` or `getOrPut` hits an entry whose write age
      * exceeds [refreshAfter], the read returns the stale value and the next loop pass calls the [loader]
      * asynchronously to compute a new one. `has()` starts nothing, and an entry nobody reads is never
-     * reloaded: [hardTtl] bounds it, or another behaviour evicts it. One refresh per key runs at a time, unless the key is written meanwhile: the write frees the
-     * key, so a later refresh can run beside the older one.
+     * reloaded: [hardTtl] bounds it, or another behaviour evicts it. One refresh per key runs at a time,
+     * unless the key is written meanwhile: the write frees the key, so a later refresh can run beside the
+     * older one.
      *
      * A refresh replaces only the value it started from. If the entry was written, removed or evicted
      * while the loader ran, the loaded value is dropped, without any notice. The comparison is by
@@ -879,7 +880,7 @@ class FastCache<K, V> internal constructor(
         override fun process(cache: FastCache<K, V>, updates: ActionUpdates<K, V>) {
             val now = cache.millisNow()
 
-            val keysToRefresh = mutableListOf<Pair<K, Any>>()
+            val candidates = mutableListOf<K>()
             val keysToEvict = mutableListOf<K>()
 
             // The keys a caller read (a get or getOrPut hit) in this batch: only these are refreshed when stale.
@@ -922,31 +923,39 @@ class FastCache<K, V> internal constructor(
                     }
                 }
 
-                // Soft TTL: claim a stale key that was read, unless a refresh already holds it. A failed refresh
-                // releases its claim, so the next read starts the next attempt.
-                for (key in readKeys) {
-                    val writtenAt = writeTimestamps[key] ?: continue
-                    val age = now - writtenAt
+                // Soft TTL: the stale keys that were read, not hard-expired. Nothing is claimed here: a throw from
+                // a key's equals() must not leave a claim behind. The stored key instance, not the reader's, so
+                // the claim, the loader and the replace use the key the cache holds (as in Caffeine).
+                if (readKeys.isNotEmpty()) {
+                    for ((key, writtenAt) in writeTimestamps) {
+                        val age = now - writtenAt
+                        val hardExpired = hardTtlMs != null && age >= hardTtlMs
 
-                    val hardExpired = hardTtlMs != null && age >= hardTtlMs
-
-                    if (!hardExpired && age >= refreshAfterMs && key !in refreshClaims) {
-                        val token = Any()
-                        refreshClaims[key] = token
-                        keysToRefresh.add(key to token)
+                        if (!hardExpired && age >= refreshAfterMs && key in readKeys) {
+                            candidates.add(key)
+                        }
                     }
                 }
             }
 
-            // Launch refresh coroutines - BEFORE the evictions below: those run user eviction
+            // Claim and launch refresh coroutines - BEFORE the evictions below: those run user eviction
             // listeners, and one that throws ended process() with these keys claimed but never loaded.
-            // Every claimed key is either launched or released, also when a throwable (e.g. from a
-            // key's equals() in the lookup) cuts this loop short: a claim never launched blocked
-            // the key's refresh for good.
+            // Every claimed key is either launched or released, also when a throwable (e.g. from a key's
+            // equals() in a lookup) cuts this loop short: a claim never launched blocked the key's refresh
+            // for good. A failed refresh releases its claim, so the next read starts the next attempt.
+            val claimed = mutableListOf<Pair<K, Any>>()
             var handled = 0
 
             try {
-                for ((key, token) in keysToRefresh) {
+                for (key in candidates) {
+                    // Unless a refresh already holds the key. Recorded at once: from here on it is released
+                    // in finally unless launched.
+                    val token = RunSync(refreshLock) {
+                        if (key in refreshClaims) null else Any().also { refreshClaims[key] = it }
+                    } ?: continue
+
+                    claimed.add(key to token)
+
                     // The value this refresh replaces. Gone already: nothing to refresh. Written after the
                     // batch (a put pending): that value is not stale, and its put re-stamps the key.
                     val startedFrom = cache.refreshableValue(key)
@@ -999,7 +1008,8 @@ class FastCache<K, V> internal constructor(
                     }
                 }
             } finally {
-                keysToRefresh.drop(handled).forEach { (key, token) -> release(key, token) }
+                // each on its own: a release that throws (equals() again) must not keep the others claimed
+                claimed.drop(handled).forEach { (key, token) -> runCatching { release(key, token) } }
             }
 
             // Evict hard-expired entries outside refreshLock: removeSilently takes the cache's lock.

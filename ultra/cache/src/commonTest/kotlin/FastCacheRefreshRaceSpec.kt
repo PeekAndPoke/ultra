@@ -123,12 +123,61 @@ class FastCacheRefreshRaceSpec : StringSpec() {
             delay(50.milliseconds)
 
             // both read stale: a refresh is read-triggered
-            val reads = FastCache.ActionUpdates(listOf(FastCache.ReadAction(twinA, "1"), FastCache.ReadAction(twinB, "2")))
+            val reads = FastCache.ActionUpdates(
+                listOf(FastCache.ReadAction(twinA, "1"), FastCache.ReadAction(twinB, "2")),
+            )
 
             trapA.armed = true
             runCatching { refresh.process(cache, reads) }
 
-            // Both were claimed, neither launched: the next pass must find them free again
+            // "a" was claimed, its lookup threw before the launch: the next pass must find it free again
+            delay(50.milliseconds)
+            refresh.process(cache, reads)
+
+            eventually(3.seconds) { RunSync(lock) { loaded.toSet() } shouldBe setOf("a", "b") }
+        }
+
+        "an equals() that throws while the read keys are matched leaves no claim behind" {
+            val tap = ActionTap<FlakyKey, String>()
+            val cache = fastCache<FlakyKey, String>(loopDelay = 500.milliseconds) { addBehaviour(tap) }
+            val lock = Any()
+            val loaded = mutableSetOf<String>()
+            val refresh = FastCache.RefreshAfterWriteBehaviour<FlakyKey, String>(10.milliseconds) { key ->
+                RunSync(lock) { loaded.add(key.id) }
+                "loaded"
+            }
+
+            val trapA = EqualsTrap()
+            val trapB = EqualsTrap()
+            cache.put(FlakyKey("a", trapA), "1")
+            cache.put(FlakyKey("b", trapB), "2")
+            eventually(3.seconds) { (tap.actions.size >= 2) shouldBe true }
+
+            refresh.process(
+                cache,
+                FastCache.ActionUpdates(
+                    listOf(
+                        FastCache.PutAction(FlakyKey("a", trapA), "1"),
+                        FastCache.PutAction(FlakyKey("b", trapB), "2"),
+                    ),
+                ),
+            )
+            delay(50.milliseconds)
+
+            // Readers hold instances of their own, "b" read before "a": matching them to the tracked keys
+            // calls equals(), which throws for "a" - after "b" was claimed, back when each read key was claimed
+            // as it was matched
+            val reads = FastCache.ActionUpdates(
+                listOf(
+                    FastCache.ReadAction(FlakyKey("b", trapB), "2"),
+                    FastCache.ReadAction(FlakyKey("a", trapA), "1"),
+                ),
+            )
+
+            trapA.armed = true
+            runCatching { refresh.process(cache, reads) }
+
+            // nothing may stay claimed: the next pass refreshes both
             delay(50.milliseconds)
             refresh.process(cache, reads)
 
@@ -177,8 +226,9 @@ private class EqualsTrap {
 
 /**
  * A key whose equals() throws once when its [trap] is armed - on either side of the comparison of two twins. Not
- * with itself: the behaviour's own lookups of the very instance it holds (on JS and native a map calls equals() also
- * then) must not spring the trap before the cache's lookup does.
+ * with itself: in "a throwable cutting process() short ..." the reads carry the very instances the behaviour tracks,
+ * and on JS and native a map calls equals() also for the same instance; the trap must spring in the cache's lookup
+ * after the claim, not in the behaviour's matching before it.
  */
 private class FlakyKey(val id: String, private val trap: EqualsTrap) {
     override fun equals(other: Any?): Boolean {

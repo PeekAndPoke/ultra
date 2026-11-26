@@ -95,10 +95,12 @@ class FastCacheEvictionDeclineSpec : StringSpec() {
 
         "refreshAfterWrite: a pending read does not spare a hard-expired entry" {
             val rig = Rig()
+            var loads = 0
+            // counted: a failing loader is only counted by the cache, an error() here would go unseen
             val behaviour = FastCache.RefreshAfterWriteBehaviour<String, String>(
                 refreshAfter = 5.milliseconds,
                 hardTtl = 10.milliseconds,
-            ) { error("a hard-expired entry must not be refreshed") }
+            ) { loads++; it }
 
             rig.cache.put("a", "1")
             rig.drained(1)
@@ -112,6 +114,10 @@ class FastCacheEvictionDeclineSpec : StringSpec() {
             behaviour.process(rig.cache, FastCache.ActionUpdates(listOf(FastCache.ReadAction("a", "1"))))
 
             rig.cache.keys.contains("a") shouldBe false
+
+            // and not refreshed: the hard branch wins
+            delay(50.milliseconds)
+            loads shouldBe 0
         }
 
         "refreshAfterWrite: a pending put spares the entry from the hard TTL, also when read after" {

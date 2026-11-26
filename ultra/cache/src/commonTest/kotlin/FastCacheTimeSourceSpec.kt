@@ -56,7 +56,12 @@ class FastCacheTimeSourceSpec : StringSpec({
         }
 
         cache.put("a", "1")
+
+        // read before and after the real-time wait: stale by the wall clock, fresh by the cache's
+        cache.get("a")
         delay(300.milliseconds)
+        cache.get("a")
+        delay(100.milliseconds)
         loads shouldBe 0
 
         time += 150.milliseconds
@@ -68,6 +73,8 @@ class FastCacheTimeSourceSpec : StringSpec({
         val loadsBefore = loads
         eventually(3.seconds) {
             time += 2.seconds
+            // a read in the same batch as the jump: hard-expired, so not refreshed
+            cache.get("a")
             cache.keys shouldBe emptySet()
         }
         loads shouldBe loadsBefore
