@@ -220,7 +220,7 @@ val nextDay = dt.toDate().plusDays(1)`} lang="kotlin" theme="vitesse-dark"/>
         library
         makes you say which timezone you mean:</p>
 
-    <Code code={`val instant = MpInstant.parse("2025-03-09T07:00:00Z")
+    <Code code={`val instant = MpInstant.parse("2025-03-08T17:00:00Z")  // 12:00 in New York
 val nyTz = MpTimezone.of("America/New_York")
 
 // This adds calendar "1 day" — DST-aware, so it's 23 real hours
@@ -237,16 +237,16 @@ val later = instant.plus(24.hours)`} lang="kotlin" theme="vitesse-dark"/>
     <Code code={`import kotlin.time.Duration.Companion.days
 import kotlinx.datetime.DateTimeUnit
 
-val instant = MpInstant.parse("2025-03-09T07:00:00Z")
+val instant = MpInstant.parse("2025-03-08T17:00:00Z")  // 12:00 in New York
 val nyTz = MpTimezone.of("America/New_York")
 
 // Duration: adds exactly 24 hours, always
 val plus24h = instant.plus(1.days)
-// Result: 2025-03-10T07:00:00Z — exactly 86,400 seconds later
+// Result: 2025-03-09T17:00:00Z, exactly 86,400 seconds later
 
 // DateTimeUnit: adds one calendar day in the given timezone (DST-aware)
 val plusOneDay = instant.plus(1, DateTimeUnit.DAY, nyTz)
-// Result: 2025-03-10T06:00:00Z — only 23 real hours!
+// Result: 2025-03-09T16:00:00Z, only 23 real hours!
 // Because on March 9 in New York, clocks spring forward (UTC-5 -> UTC-4),
 // "same local time tomorrow" is one hour closer in UTC`} lang="kotlin" theme="vitesse-dark"/>
 
@@ -322,8 +322,7 @@ val feb = jan31.plusMonths(1)  // Feb 28 (not Feb 31!)`} lang="kotlin" theme="vi
 
     <h2>Conversion paths</h2>
 
-    <p>The types form a directed graph of conversions. Each arrow represents a conversion that's always safe and
-        unambiguous:</p>
+    <p>The types form a directed graph of conversions:</p>
 
     <div class="not-prose my-8 p-6 rounded-xl border border-white/10 bg-white/[0.02] text-sm text-gray-400 font-mono">
   <pre class="leading-relaxed">MpInstant ──atZone(tz)──────> MpZonedDateTime
@@ -340,7 +339,9 @@ MpLocalDate ──atTime(time)──> MpLocalDateTime
 
     <p>Notice: every conversion that crosses the local/absolute boundary requires a timezone.
         Going from <code>MpLocalDateTime</code> to <code>MpInstant</code> requires <code>toInstant(timezone)</code>.
-        Going from <code>MpInstant</code> to any local type requires <code>atZone(timezone)</code> first.
+        Going from <code>MpInstant</code> to a local type requires <code>atZone(timezone)</code>, or
+        <code>toLocalDate(timezone)</code> for the date. A local time in a DST gap or overlap is resolved by fixed rules
+        (see <a href="/ultra/datetime/js-timezones">Timezones on Kotlin/JS</a>).
         These aren't convenience overloads we forgot — they're guard rails.</p>
 
     <h2>Periods and comparisons</h2>
@@ -353,14 +354,11 @@ MpLocalDate ──atTime(time)──> MpLocalDateTime
 import io.peekandpoke.ultra.datetime.MpDateTimePeriod
 
 // Date-only period (years, months, days)
-val datePeriod = MpDatePeriod.of(years = 1, months = 2, days = 15)
+val datePeriod = MpDatePeriod(years = 1, months = 2, days = 15)
 val parsed = MpDatePeriod.parse("P1Y2M15D")
 
 // Full period with time components
-val fullPeriod = MpDateTimePeriod.of(
-    years = 0, months = 0, days = 5,
-    hours = 3, minutes = 30, seconds = 0
-)
+val fullPeriod = MpDateTimePeriod(days = 5, hours = 3, minutes = 30)
 
 // Apply to a date
 val date = MpLocalDate.of(2025, 1, 1)
@@ -368,7 +366,7 @@ val future = date.plus(datePeriod)  // 2026-03-16`} lang="kotlin" theme="vitesse
 
     <h3>Comparisons</h3>
 
-    <p>All types support standard comparison operators and readable infix functions:</p>
+    <p>The date and time types support standard comparison operators and readable infix functions:</p>
 
     <Code code={`val a = MpLocalDate.of(2025, 1, 1)
 val b = MpLocalDate.of(2025, 6, 15)

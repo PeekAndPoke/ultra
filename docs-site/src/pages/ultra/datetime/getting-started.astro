@@ -30,7 +30,7 @@ import {dep, mavenCentralUrl} from '../../../data/site';
 
     <h2>2. Create dates and times</h2>
 
-    <p>All types have factory methods and ISO-string parsing:</p>
+    <p>The date and time types have factory methods and ISO-string parsing:</p>
 
     <Code code={`import io.peekandpoke.ultra.datetime.MpLocalDate
 import io.peekandpoke.ultra.datetime.MpLocalTime
@@ -61,7 +61,7 @@ val nextYear = date.plusYears(1)      // 2026-01-31
 val lastWeek = date.minusDays(7)     // 2025-01-24
 
 // Anchoring
-val startOfMonth = date.atStartOfMonth()     // 2025-01-01
+val startOfMonth = date.atFirstOfMonth()     // 2025-01-01
 val startOfYear = date.atStartOfYear()       // 2025-01-01
 val startOfQuarter = date.atStartOfQuarterOfYear()  // 2025-01-01`} lang="kotlin" theme="vitesse-dark"/>
 
@@ -74,10 +74,10 @@ val berlin = MpTimezone.of("Europe/Berlin")
 val tokyo = MpTimezone.of("Asia/Tokyo")
 
 val inBerlin = instant.atZone(berlin)
-println(inBerlin.toLocalDateTime())  // 2025-06-15T14:00 (UTC+2 in summer)
+inBerlin.toLocalDateTime()  // 2025-06-15T14:00 (UTC+2 in summer)
 
 val inTokyo = instant.atZone(tokyo)
-println(inTokyo.toLocalDateTime())   // 2025-06-15T21:00 (UTC+9)
+inTokyo.toLocalDateTime()   // 2025-06-15T21:00 (UTC+9)
 
 // Back to instant
 val backToUtc = inBerlin.toInstant()
@@ -93,7 +93,7 @@ println(zoned.format("dd MMM yyyy"))       // "15 Jun 2025"
 println(zoned.format("yyyy-MM-dd HH:mm"))  // "2025-06-15 14:00"
 
 // Convenience methods
-println(date.formatDdMmmYyyy())  // "15 Jun 2025"`} lang="kotlin" theme="vitesse-dark"/>
+println(zoned.formatDdMmmYyyy())  // "15 Jun 2025"`} lang="kotlin" theme="vitesse-dark"/>
 
     <Aside>The formatter never throws — malformed patterns degrade gracefully. You'll get output, just maybe not what
         you expected.

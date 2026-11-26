@@ -8,8 +8,8 @@ import io.peekandpoke.ultra.common.ComputedList
 @Suppress("unused")
 class MpLocalDateRangeLazySpec : StringSpec({
 
-    "forever.asListOfDates() is a lazy view of 7 304 850 dates, cheap to create and to read at its ends" {
-        val dates = MpLocalDateRange.forever.asListOfDates()
+    "-10000-01-01 to 10000-01-01: a lazy view of 7 304 850 dates, cheap to create and to read at its ends" {
+        val dates = MpLocalDateRange(MpLocalDate.of(-10000, 1, 1), MpLocalDate.of(10000, 1, 1)).asListOfDates()
 
         (dates is ComputedList<*>) shouldBe true
         (dates is RandomAccess) shouldBe true
@@ -19,8 +19,8 @@ class MpLocalDateRangeLazySpec : StringSpec({
         dates[1_000_000] shouldBe MpLocalDate.of(-7263, 11, 28) // independent day count
     }
 
-    "MpClosedLocalDateRange.forever: the same kind of view; the clamp's half-day rounding counts Doomsday itself" {
-        val dates = MpClosedLocalDateRange.forever.asListOfDates()
+    "MpClosedLocalDateRange with the same ends: the same kind of view, 10000-01-01 included" {
+        val dates = MpClosedLocalDateRange(MpLocalDate.of(-10000, 1, 1), MpLocalDate.of(10000, 1, 1)).asListOfDates()
 
         (dates is ComputedList<*>) shouldBe true
         dates.size shouldBe 7_304_851

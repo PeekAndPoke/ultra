@@ -31,25 +31,30 @@ import {Code} from 'astro:components';
     <Code code={`import io.peekandpoke.ultra.datetime.MpZonedDateTime
 import io.peekandpoke.ultra.datetime.MpTimezone
 
-// From components
-val zoned = MpZonedDateTime.of(
+// From an instant: keeps that instant
+val zoned = MpInstant.parse("2025-06-15T12:00:00Z").atZone(MpTimezone.of("Europe/Berlin"))
+
+// From a local date-time
+val fromLocal = MpZonedDateTime.of(
     MpLocalDateTime.of(2025, 6, 15, 14, 0),
     MpTimezone.of("Europe/Berlin"),
 )
 
-// From an ISO string with timezone
-val parsed = MpZonedDateTime.parse("2025-06-15T14:00:00+02:00[Europe/Berlin]")
+// From an ISO string: the zone in brackets, no offset (an offset is refused)
+val parsed = MpZonedDateTime.parse("2025-06-15T14:00:00[Europe/Berlin]")
+// With a zone: the text is read as an instant (its own zone, none = UTC), then shown in the given zone
+val inZone = MpZonedDateTime.parse("2025-06-15T12:00:00Z", MpTimezone.of("Europe/Berlin"))  // 14:00+02:00
 val maybe = MpZonedDateTime.tryParse("not-valid")  // null
 
 // From epoch with timezone
 val fromMillis = MpZonedDateTime.fromEpochMillis(
     millis = 1718452800000L,
     timezone = MpTimezone.of("Europe/Berlin"),
-)
+)`} lang="kotlin" theme="vitesse-dark"/>
 
-// Boundaries
-val genesis = MpZonedDateTime.Genesis
-val doomsday = MpZonedDateTime.Doomsday`} lang="kotlin" theme="vitesse-dark"/>
+    <p>There is no public constructor and no <code>copy</code>. Two values are equal when instant and zone are equal;
+        <code>isSameInstant</code> compares the instant alone, whatever the zones. <code>compareTo</code> orders by
+        instant, then by local date-time and zone id.</p>
 
     <h2>Properties</h2>
 
@@ -63,15 +68,15 @@ val doomsday = MpZonedDateTime.Doomsday`} lang="kotlin" theme="vitesse-dark"/>
 
 zoned.year          // 2025
 zoned.monthNumber   // 6
-zoned.month         // Month.JUNE
+zoned.month         // MpMonth.JUNE
 zoned.dayOfMonth    // 15
 zoned.hour          // 14
 zoned.minute        // 30
 zoned.second        // 45
 zoned.milliSecond   // 0
-zoned.dayOfWeek     // DayOfWeek.SUNDAY
+zoned.dayOfWeek     // MpDayOfWeek.SUNDAY
 zoned.dayOfYear     // 166
-zoned.timezone      // MpTimezone("Europe/Berlin")`} lang="kotlin" theme="vitesse-dark"/>
+zoned.timezone      // MpTimezone.of("Europe/Berlin")`} lang="kotlin" theme="vitesse-dark"/>
 
     <h2>DST-aware arithmetic</h2>
 
@@ -85,7 +90,7 @@ val zoned = MpZonedDateTime.of(
     MpTimezone.of("Europe/Berlin"),           // DST spring-forward at 2 AM
 )
 
-// Calendar "1 day" — same local time tomorrow (24h? 23h? handled correctly)
+// Calendar "1 day": same local time tomorrow, 23 real hours on this night
 val tomorrow = zoned.plus(1, DateTimeUnit.DAY)
 println(tomorrow.hour)  // 1 (same local time, DST-adjusted)
 
@@ -97,7 +102,7 @@ val nextMonth = zoned.plus(1, DateTimeUnit.MONTH)
 val nextYear = zoned.plus(1, DateTimeUnit.YEAR)
 
 // Periods
-val period = MpDateTimePeriod.of(months = 2, days = 10, hours = 3)
+val period = MpDateTimePeriod(months = 2, days = 10, hours = 3)
 val future = zoned.plus(period)
 
 // Subtraction
@@ -128,8 +133,8 @@ zoned.atStartOfMonth()     // 2025-07-01T00:00
 zoned.atStartOfYear()      // 2025-01-01T00:00
 
 // Day of week navigation
-zoned.atStartOfNext(DayOfWeek.MONDAY)
-zoned.atStartOfPrevious(DayOfWeek.FRIDAY)
+zoned.atStartOfNext(MpDayOfWeek.MONDAY)       // 2025-07-21T00:00
+zoned.atStartOfPrevious(MpDayOfWeek.FRIDAY)   // 2025-07-18T00:00 (the 18th is a Friday)
 
 // Set a specific time
 zoned.atTime(MpLocalTime.of(9, 0))  // 2025-07-18T09:00`} lang="kotlin" theme="vitesse-dark"/>
@@ -151,9 +156,18 @@ val date = zoned.toLocalDate()           // MpLocalDate
 val time = zoned.toLocalTime()           // MpLocalTime
 val dateTime = zoned.toLocalDateTime()   // MpLocalDateTime
 
-// ISO string
+// ISO string: the zone, no offset
 val iso = zoned.toIsoString()
-// "2025-06-15T14:00:00.000+02:00[Europe/Berlin]"`} lang="kotlin" theme="vitesse-dark"/>
+// "2025-06-15T14:00:00.000[Europe/Berlin]"
+
+// parse() reads it back, except the later of two equal wall times in a DST overlap,
+// which comes back as the earlier one: one hour off
+val late = MpInstant.parse("2025-10-26T01:30:00Z").atZone(MpTimezone.of("Europe/Berlin"))  // 02:30+01:00
+MpZonedDateTime.parse(late.toIsoString())                                                 // 02:30+02:00
+
+// toString() shows the offset as well
+zoned.toString()
+// "MpZonedDateTime(2025-06-15T14:00:00.000+02:00[Europe/Berlin])"`} lang="kotlin" theme="vitesse-dark"/>
 
     <h2>Formatting</h2>
 
@@ -165,7 +179,7 @@ val iso = zoned.toIsoString()
 )
 
 // Pattern-based formatting
-zoned.format("dd MMM yyyy HH:mm Z")     // "15 Jun 2025 14:00 +02:00"
+zoned.format("dd MMM yyyy HH:mm Z")     // "15 Jun 2025 14:00 +0200"
 zoned.format("yyyy-MM-dd HH:mm:ss")     // "2025-06-15 14:00:00"
 
 // Convenience methods
@@ -180,7 +194,7 @@ zoned.formatDdMmmYyyyHhMmSs()           // "15 Jun 2025 14:00:00"`} lang="kotlin
 val range = zoned.toRange(2.hours)  // MpZonedDateTimeRange
 
 // Range from a period
-val monthRange = zoned.toRange(MpDateTimePeriod.of(months = 1))`} lang="kotlin" theme="vitesse-dark"/>
+val monthRange = zoned.toRange(MpDateTimePeriod(months = 1))`} lang="kotlin" theme="vitesse-dark"/>
 
     <h2>JVM interop</h2>
 

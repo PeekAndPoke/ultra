@@ -12,10 +12,8 @@ data class MpInstantRange(
     val to: MpInstant
 ) {
     companion object {
-        /**
-         * Range from [MpInstant.Genesis] until [MpInstant.Doomsday]
-         */
-        val forever = MpInstantRange(MpInstant.Genesis, MpInstant.Doomsday)
+        /** The range without a start and without an end: the [Partial] without ends, equal to [Partial.empty]. */
+        val forever: Partial = Partial()
 
         /**
          * Creates an [MpInstantRange] starting at [from] with the given [duration].
@@ -25,25 +23,42 @@ data class MpInstantRange(
             to = from.plus(duration),
         )
 
-        /**
-         * Creates an [MpInstantRange] from [from] until [MpInstant.Doomsday].
-         */
-        fun beginningAt(from: MpInstant): MpInstantRange = MpInstantRange(from, forever.to)
+        /** The [Partial] from [from] on, without an end. */
+        fun beginningAt(from: MpInstant): Partial = Partial(from = from)
 
-        /**
-         * Creates an [MpInstantRange] from [MpInstant.Genesis] until [to].
-         */
-        fun endingAt(to: MpInstant): MpInstantRange = MpInstantRange(forever.from, to)
+        /** The [Partial] up to [to], without a start. */
+        fun endingAt(to: MpInstant): Partial = Partial(to = to)
     }
 
+    /**
+     * A range whose ends may be missing, `[from, to)`: a null [from] has no start, a null [to] no end.
+     *
+     * The queries read null as unbounded; ends in the wrong order or equal contain and intersect nothing. A form that
+     * needs both ends uses [asValidRange].
+     */
     @Serializable
     data class Partial(
-        val from: MpInstant?,
-        val to: MpInstant?,
+        val from: MpInstant? = null,
+        val to: MpInstant? = null,
     ) {
         companion object {
             val empty = Partial(from = null, to = null)
         }
+
+        /** True when [from] is set. */
+        val hasStart: Boolean get() = from != null
+
+        /** True when [to] is set. */
+        val hasEnd: Boolean get() = to != null
+
+        /** True when an end is missing. */
+        val isOpen: Boolean get() = from == null || to == null
+
+        /** True when both ends are set. */
+        val isNotOpen: Boolean get() = !isOpen
+
+        /** False when both ends are set and [from] is not before [to]. */
+        private val isInOrder: Boolean get() = from == null || to == null || from < to
 
         fun asValidRange(): MpInstantRange? = when (from != null && to != null) {
             true -> MpInstantRange(from = from, to = to).takeIf { it.isValid }
@@ -54,36 +69,56 @@ data class MpInstantRange(
             from = from?.toLocalDate(timezone),
             to = to?.toLocalDate(timezone),
         )
+
+        /** Converts into an [MpZonedDateTimeRange.Partial] at the given [timezone]; a null end stays null. */
+        fun atZone(timezone: TimeZone): MpZonedDateTimeRange.Partial = atZone(timezone.mp)
+
+        /** Converts into an [MpZonedDateTimeRange.Partial] at the given [timezone]; a null end stays null. */
+        fun atZone(timezone: MpTimezone): MpZonedDateTimeRange.Partial = MpZonedDateTimeRange.Partial(
+            from = from?.atZone(timezone),
+            to = to?.atZone(timezone),
+        )
+
+        /** True when [datetime] is at or after [from] and before [to]. */
+        fun contains(datetime: MpAbsoluteDateTime): Boolean {
+            val instant = datetime.toInstant()
+
+            return isInOrder && (from == null || from <= instant) && (to == null || instant < to)
+        }
+
+        /** True when the valid [other] range lies within this one. */
+        fun contains(other: MpInstantRange): Boolean {
+            return isInOrder && other.isValid &&
+                    (from == null || from <= other.from) && (to == null || other.to <= to)
+        }
+
+        /** True when [other] lies within this one; a null end of [other] lies only within a null end. */
+        fun contains(other: Partial): Boolean {
+            return isInOrder && other.isInOrder &&
+                    (from == null || (other.from != null && from <= other.from)) &&
+                    (to == null || (other.to != null && other.to <= to))
+        }
+
+        /** True when both share a positive length; a shared boundary is not enough. */
+        fun intersects(other: MpInstantRange): Boolean {
+            return isInOrder && other.isValid &&
+                    (from == null || from < other.to) && (to == null || other.from < to)
+        }
+
+        /** True when both share a positive length; a shared boundary is not enough. */
+        fun intersects(other: Partial): Boolean {
+            return isInOrder && other.isInOrder &&
+                    (from == null || other.to == null || from < other.to) &&
+                    (other.from == null || to == null || other.from < to)
+        }
     }
 
     fun asPartialRange(): Partial {
         return Partial(from = from, to = to)
     }
 
-    /**
-     * The [Duration] of the range.
-     */
-    val duration: Duration by lazy { to - from }
-
-    /**
-     * The range has a start when [from] is after [MpInstant.Genesis].
-     */
-    val hasStart: Boolean get() = from > MpInstant.Genesis
-
-    /**
-     * The range has an end when [to] is before [MpInstant.Doomsday].
-     */
-    val hasEnd: Boolean get() = to < MpInstant.Doomsday
-
-    /**
-     * The range is open, when it has no start, no end, or both.
-     */
-    val isOpen: Boolean get() = !isNotOpen
-
-    /**
-     * The range not is open, when it has a start and an end
-     */
-    val isNotOpen: Boolean get() = hasStart && hasEnd
+    /** The [Duration] of the range; [Duration.ZERO] when the range is not valid. */
+    val duration: Duration get() = if (isValid) to - from else Duration.ZERO
 
     /**
      * The range is valid when [from] is before [to]
@@ -157,25 +192,26 @@ data class MpInstantRange(
     /**
      * Returns `true` when this range touches or overlaps the [other] range.
      *
-     * In other words, returns `true` when the union of both ranges is contiguous (has no gap).
+     * In other words, returns `true` when the union of both ranges is contiguous (has no gap). An empty range touches
+     * as a point; a range with [from] after [to] touches nothing.
      */
     fun touches(other: MpInstantRange): Boolean {
-        return to >= other.from && from <= other.to
+        return from <= to && other.from <= other.to && to >= other.from && from <= other.to
     }
 
     /**
      * Returns `true` when this range is adjacent to the [other] range without overlapping.
      *
-     * Two ranges are adjacent when one ends exactly where the other begins.
+     * Two valid ranges are adjacent when one ends exactly where the other begins; an empty or reversed range never is.
      */
     fun isAdjacentTo(other: MpInstantRange): Boolean {
-        return to == other.from || other.to == from
+        return isValid && other.isValid && (to == other.from || other.to == from)
     }
 
     /**
      * Merges this range with the [other] one, by taking the minimal [from] and the maximal [to].
      *
-     * If the ranges do not touch, returns both ranges sorted by [from].
+     * If the ranges do not touch (see [touches]), returns both ranges sorted by [from].
      */
     fun mergeWith(other: MpInstantRange): List<MpInstantRange> = when {
         touches(other) -> listOf(

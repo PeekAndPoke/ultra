@@ -17,6 +17,13 @@ import kotlin.time.Duration.Companion.seconds
 
 class MpLocalTimeSpec : StringSpec({
 
+    "parse: a string that is no time fails naming MpLocalTime and the input" {
+        listOf("noon", "25:00", "12", "12:00:00:00").forEach { input ->
+            shouldThrow<IllegalArgumentException> { MpLocalTime.parse(input) }.message shouldBe
+                    "Could not parse MpLocalTime from '$input'"
+        }
+    }
+
     "parsing" {
         listOf(
             // working

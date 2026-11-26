@@ -1,13 +1,16 @@
 package io.peekandpoke.ultra.datetime
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.shouldBe
 import io.peekandpoke.ultra.common.tuple
+import kotlinx.datetime.DateTimeArithmeticException
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.TimeZone
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 
@@ -15,10 +18,10 @@ class MpZonedDateTimeRangeSpec : StringSpec({
 
     val now = MpInstant.now().atSystemDefaultZone()
 
-    "forever - range from Genesis to Doomsday" {
-        MpZonedDateTimeRange.forever.from shouldBe MpZonedDateTime.Genesis
-        MpZonedDateTimeRange.forever.to shouldBe MpZonedDateTime.Doomsday
-        MpZonedDateTimeRange.forever.isValid.shouldBeTrue()
+    "forever - the Partial without ends" {
+        MpZonedDateTimeRange.forever shouldBe MpZonedDateTimeRange.Partial(from = null, to = null)
+        MpZonedDateTimeRange.forever.isOpen.shouldBeTrue()
+        MpZonedDateTimeRange.forever.contains(now).shouldBeTrue()
     }
 
     "of(from, duration) - creates range from 'from' with duration" {
@@ -37,18 +40,20 @@ class MpZonedDateTimeRangeSpec : StringSpec({
         result.isValid.shouldBeTrue()
     }
 
-    "beginningAt(from) - creates range from 'from' to Doomsday" {
+    "beginningAt(from) - the Partial from 'from' on, without an end" {
         val result = MpZonedDateTimeRange.beginningAt(from = now)
         result.from shouldBe now
-        result.to shouldBe MpZonedDateTime.Doomsday
-        result.isValid.shouldBeTrue()
+        result.to shouldBe null
+        result.hasStart.shouldBeTrue()
+        result.hasEnd.shouldBeFalse()
     }
 
-    "endingAt(to) - creates range from Genesis to 'to'" {
+    "endingAt(to) - the Partial up to 'to', without a start" {
         val result = MpZonedDateTimeRange.endingAt(to = now)
-        result.from shouldBe MpZonedDateTime.Genesis
+        result.from shouldBe null
         result.to shouldBe now
-        result.isValid.shouldBeTrue()
+        result.hasStart.shouldBeFalse()
+        result.hasEnd.shouldBeTrue()
     }
 
     "duration - returns the correct duration of the range" {
@@ -56,36 +61,8 @@ class MpZonedDateTimeRangeSpec : StringSpec({
         range.duration shouldBe 3.hours
     }
 
-    "hasStart - returns true if range has a valid start" {
-        val range = MpZonedDateTimeRange(now, MpZonedDateTime.Doomsday)
-        range.hasStart.shouldBeTrue()
-
-        val openStart = MpZonedDateTimeRange(MpZonedDateTime.Genesis, now)
-        openStart.hasStart.shouldBeFalse()
-    }
-
-    "hasEnd - returns true if range has a valid end" {
-        val range = MpZonedDateTimeRange(MpZonedDateTime.Genesis, now)
-        range.hasEnd.shouldBeTrue()
-
-        val openEnd = MpZonedDateTimeRange(now, MpZonedDateTime.Doomsday)
-        openEnd.hasEnd.shouldBeFalse()
-    }
-
-    "isOpen - returns true if range is open-ended" {
-        val range = MpZonedDateTimeRange(MpZonedDateTime.Genesis, MpZonedDateTime.Doomsday)
-        range.isOpen.shouldBeTrue()
-
-        val closedRange = MpZonedDateTimeRange(now, now.plus(1.hours))
-        closedRange.isOpen.shouldBeFalse()
-    }
-
-    "isNotOpen - returns true if range is not open-ended" {
-        val closedRange = MpZonedDateTimeRange(now, now.plus(1.hours))
-        closedRange.isNotOpen.shouldBeTrue()
-
-        val openRange = MpZonedDateTimeRange(MpZonedDateTime.Genesis, MpZonedDateTime.Doomsday)
-        openRange.isNotOpen.shouldBeFalse()
+    "duration - zero for an invalid range" {
+        MpZonedDateTimeRange(now.plus(3.hours), now).duration shouldBe Duration.ZERO
     }
 
     "isValid - returns false for invalid ranges" {
@@ -171,6 +148,14 @@ class MpZonedDateTimeRangeSpec : StringSpec({
         val expected = "22 May 2025 17:45 - 20:45"
 
         range.formatDdMmmYyyyHhMm() shouldBe expected
+    }
+
+    "compareTo(period) throws when from plus the period lies past the platform's dates (found, not changed)" {
+        // the date ranges answer there; the zoned one would need zone offsets past the platform's dates (ULTRA-00362)
+        val range = MpInstant.parse("2024-01-01T00:00:00Z").atZone(MpTimezone.UTC).toRange(24.hours)
+
+        shouldThrow<DateTimeArithmeticException> { range.compareTo(MpDatePeriod(years = 1_000_000_000)) }
+        (range.compareTo(MpDatePeriod(years = 1_000)) < 0) shouldBe true
     }
 
     "compareTo(period: MpTemporalPeriod) - 1 day in UTC" {

@@ -8,7 +8,8 @@ import kotlin.time.Duration.Companion.hours
 /**
  * ULTRA-00211, delta round 3: an [MpZonedDateTimeRange] compares its endpoints by instant in every ordering predicate,
  * so none depends on the zone of an endpoint (the `compareTo` tie-break orders one instant in two zones by local time
- * and zone id). `isAdjacentTo` and `equals` go by equality, so there the zones must match (current behaviour).
+ * and zone id). `isAdjacentTo` compares by instant too (ULTRA-00343 D2); `equals` goes by equality, so there the zones
+ * must match.
  */
 @Suppress("unused")
 class MpZonedDateTimeRangeZoneSpec : StringSpec({
@@ -24,6 +25,7 @@ class MpZonedDateTimeRangeZoneSpec : StringSpec({
         "beginningAt(x).atZone(${zone.id}): no end, open" {
             val range = MpZonedDateTimeRange.beginningAt(at("2022-07-01T10:00:00Z", berlin)).atZone(zone)
 
+            range.to shouldBe null
             range.hasEnd shouldBe false
             range.isOpen shouldBe true
         }
@@ -83,28 +85,28 @@ class MpZonedDateTimeRangeZoneSpec : StringSpec({
         val range = MpZonedDateTimeRange.beginningAt(at("2022-07-01T10:00:00Z", berlin)).atZone(newYork)
 
         val decoded = Json.decodeFromString(
-            MpZonedDateTimeRange.serializer(),
-            Json.encodeToString(MpZonedDateTimeRange.serializer(), range),
+            MpZonedDateTimeRange.Partial.serializer(),
+            Json.encodeToString(MpZonedDateTimeRange.Partial.serializer(), range),
         )
 
         decoded.hasEnd shouldBe false
         decoded shouldBe range
     }
 
-    "DateTimeRangeConverter clamps to Genesis / Doomsday by instant; on a tie Genesis / Doomsday stay, as before" {
+    "DateTimeRangeConverter keeps its ends in the zone, also at the old sentinel instants (no clamp)" {
         val plusOne = MpTimezone.of("+01:00")
-        // -10000-01-01T01:00+01:00 is Genesis' instant, +10000-01-01T01:00+01:00 is Doomsday's: both ties
+        // -10000-01-01T01:00+01:00 is the instant of the old Genesis, +10000-01-01T01:00+01:00 that of the old Doomsday
         val converter = DateTimeRangeConverter(plusOne, MpLocalDate.of(-10000, 1, 1), MpLocalDate.of(10000, 1, 1))
 
         val range = converter.fromHourToHour(fromHour = 1, toHour = 1)
 
-        range.from shouldBe MpZonedDateTime.Genesis
-        range.to shouldBe MpZonedDateTime.Doomsday
+        range.from shouldBe MpLocalDate.of(-10000, 1, 1).atTime(MpLocalTime.of(1, 0), plusOne)
+        range.to shouldBe MpLocalDate.of(10000, 1, 1).atTime(MpLocalTime.of(1, 0), plusOne)
 
         val past = DateTimeRangeConverter(plusOne, MpLocalDate.of(-10000, 1, 1), MpLocalDate.of(-10000, 1, 1))
             .fromHourToHour(fromHour = 0, toHour = 1)
 
-        past.from shouldBe MpZonedDateTime.Genesis
+        past.from shouldBe MpLocalDate.of(-10000, 1, 1).atStartOfDay(plusOne)
     }
 
     // delta round 4: tests that kill the remaining zoned-comparison mutants
@@ -116,11 +118,12 @@ class MpZonedDateTimeRangeZoneSpec : StringSpec({
         outer.contains(inner) shouldBe true
     }
 
-    "DateTimeRangeConverter: an end exactly at Doomsday (23:00-01:00 on 9999-12-31) is clamped to Doomsday" {
+    "DateTimeRangeConverter: an end at the old Doomsday's instant (23:00-01:00 on 9999-12-31) stays in its zone" {
         val minusOne = MpTimezone.of("-01:00")
         val converter = DateTimeRangeConverter(minusOne, MpLocalDate.of(2020, 1, 1), MpLocalDate.of(9999, 12, 31))
 
-        converter.fromHourToHour(fromHour = 0, toHour = 23).to shouldBe MpZonedDateTime.Doomsday
+        converter.fromHourToHour(fromHour = 0, toHour = 23).to shouldBe
+                MpLocalDate.of(9999, 12, 31).atTime(MpLocalTime.of(23, 0), minusOne)
     }
 
     "mergeWith of ranges that do not touch sorts by the instant of from, stable on a tie" {
@@ -131,11 +134,31 @@ class MpZonedDateTimeRangeZoneSpec : StringSpec({
         first.mergeWith(second) shouldBe listOf(first, second)
     }
 
-    "current behaviour: isAdjacentTo goes by equality, so one instant in two zones touches but is not adjacent" {
+    "isAdjacentTo compares by instant: one instant in two zones is adjacent, in both directions (ULTRA-00343 D2)" {
         val a = MpZonedDateTimeRange(at("2022-07-01T10:00:00Z", utc), at("2022-07-01T12:00:00Z", utc))
         val b = MpZonedDateTimeRange(at("2022-07-01T12:00:00Z", berlin), at("2022-07-01T14:00:00Z", berlin))
+        val c = MpZonedDateTimeRange(at("2022-07-01T13:00:00Z", berlin), at("2022-07-01T14:00:00Z", berlin))
 
         a.touches(b) shouldBe true
-        a.isAdjacentTo(b) shouldBe false
+        a.isAdjacentTo(b) shouldBe true
+        b.isAdjacentTo(a) shouldBe true
+        a.isAdjacentTo(c) shouldBe false
+        c.isAdjacentTo(a) shouldBe false
+    }
+
+    "cutAway with nothing to cut returns this range, both zones kept (ULTRA-00343 D6)" {
+        val range = MpZonedDateTimeRange(at("2022-07-01T10:00:00Z", berlin), at("2022-07-01T12:00:00Z", newYork))
+        val far = MpZonedDateTimeRange(at("2022-07-02T10:00:00Z", utc), at("2022-07-02T12:00:00Z", utc))
+        val reversed = MpZonedDateTimeRange(at("2022-07-01T12:00:00Z", berlin), at("2022-07-01T10:00:00Z", newYork))
+        val inside = MpZonedDateTimeRange(at("2022-07-01T10:30:00Z", utc), at("2022-07-01T11:00:00Z", utc))
+
+        range.cutAway(far) shouldBe listOf(range)
+        range.cutAway(reversed) shouldBe listOf(range)
+        reversed.cutAway(inside) shouldBe listOf(reversed)
+        // something cut: the pieces in the zone of from, as before
+        range.cutAway(inside) shouldBe listOf(
+            MpZonedDateTimeRange(at("2022-07-01T10:00:00Z", berlin), at("2022-07-01T10:30:00Z", berlin)),
+            MpZonedDateTimeRange(at("2022-07-01T11:00:00Z", berlin), at("2022-07-01T12:00:00Z", berlin)),
+        )
     }
 })

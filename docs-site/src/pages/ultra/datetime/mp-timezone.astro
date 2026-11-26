@@ -6,7 +6,7 @@ import {Code} from 'astro:components';
 ---
 
 <DocsLayout title="MpTimezone" sidebar={datetimeSidebar}
-            description="IANA timezone identifiers — wraps 600+ zones for multiplatform use">
+            description="IANA timezone identifiers for multiplatform use">
 
     <h1>MpTimezone</h1>
 
@@ -16,7 +16,8 @@ import {Code} from 'astro:components';
     </p>
 
     <Aside>Named zones work on every target without setup — in the browser via <code>Intl</code>, see
-        <a href="/ultra/datetime/js-timezones">Timezones on Kotlin/JS</a>. Zone ids are case-sensitive everywhere.
+        <a href="/ultra/datetime/js-timezones">Timezones on Kotlin/JS</a>. Case variants of the supported ids are refused
+        on the JVM and JS.
     </Aside>
 
     <h2>When to use MpTimezone</h2>
@@ -46,29 +47,20 @@ val system = MpTimezone.systemDefault`} lang="kotlin" theme="vitesse-dark"/>
 val summer = MpInstant.parse("2025-06-15T12:00:00Z")
 val winter = MpInstant.parse("2025-12-15T12:00:00Z")
 
-berlin.offsetAt(summer)          // +02:00 (CEST)
-berlin.offsetAt(winter)          // +01:00 (CET)
-
-berlin.offsetSecondsAt(summer)   // 7200
+berlin.offsetSecondsAt(summer)   // 7200 (CEST, +02:00)
+berlin.offsetSecondsAt(winter)   // 3600 (CET, +01:00)
 berlin.offsetMillisAt(summer)    // 7200000`} lang="kotlin" theme="vitesse-dark"/>
 
     <h2>Supported timezones</h2>
 
-    <p>MpTimezone supports 600+ IANA timezone identifiers from the standard database, including:</p>
-
-    <ul>
-        <li><strong>Africa</strong> — 76 zones (Africa/Cairo, Africa/Nairobi, ...)</li>
-        <li><strong>Americas</strong> — 150+ zones (America/New_York, America/Los_Angeles, America/Sao_Paulo, ...)</li>
-        <li><strong>Asia</strong> — 100+ zones (Asia/Tokyo, Asia/Shanghai, Asia/Kolkata, ...)</li>
-        <li><strong>Europe</strong> — 60+ zones (Europe/London, Europe/Berlin, Europe/Moscow, ...)</li>
-        <li><strong>Pacific/Atlantic/Indian/Antarctica</strong> — 50+ zones each</li>
-        <li><strong>UTC variants</strong> — UTC, Etc/GMT, Etc/GMT+1 through Etc/GMT-14</li>
-    </ul>
-
-    <p>Query the full list at runtime:</p>
+    <p><code>MpTimezone.supportedIds</code> lists the 590 zone ids that java.time, the browser's <code>Intl</code> and
+        the native tz database all resolve (tzdb 2025b), plus <code>Z</code>, which <code>of</code> maps to UTC:
+        regions such as <code>Europe/Berlin</code>, links such as <code>US/Eastern</code>, and <code>Etc/GMT+12</code>
+        to <code>Etc/GMT-14</code>. <code>MpTimezone.of</code> takes any id; one outside the set may still resolve on
+        some platforms.</p>
 
     <Code code={`val allIds: Set<String> = MpTimezone.supportedIds
-println(allIds.size)  // 600+`} lang="kotlin" theme="vitesse-dark"/>
+println(allIds.size)  // 591`} lang="kotlin" theme="vitesse-dark"/>
 
     <h2>kotlinx-datetime interop</h2>
 
@@ -97,7 +89,7 @@ data class UserPreferences(
     val timezone: MpTimezone,
 )
 
-// Serialized as: {"timezone": "Europe/Berlin"}`} lang="kotlin" theme="vitesse-dark"/>
+// Serialized as: {"timezone":"Europe/Berlin"}`} lang="kotlin" theme="vitesse-dark"/>
 
     <div class="not-prose mt-8 flex gap-4">
         <a href="/ultra/datetime/operations"

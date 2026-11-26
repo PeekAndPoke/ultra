@@ -38,15 +38,11 @@ class MpLocalDateTimeSpec : StringSpec({
         )
     }
 
-    "Genesis and Doomsday" {
+    "five-digit years: -10000-01-01 and +10000-01-01" {
 
-        MpLocalDateTime.Genesis shouldBe MpLocalDateTime.of(-10000, Month.JANUARY, 1)
+        MpLocalDateTime.of(-10000, Month.JANUARY, 1).toIsoString() shouldBe "-10000-01-01T00:00:00.000Z"
 
-        MpLocalDateTime.Genesis.toIsoString() shouldBe "-10000-01-01T00:00:00.000Z"
-
-        MpLocalDateTime.Doomsday shouldBe MpLocalDateTime.of(10000, Month.JANUARY, 1)
-
-        MpLocalDateTime.Doomsday.toIsoString() shouldBe "+10000-01-01T00:00:00.000Z"
+        MpLocalDateTime.of(10000, Month.JANUARY, 1).toIsoString() shouldBe "+10000-01-01T00:00:00.000Z"
     }
 
     "Equality" {
@@ -88,13 +84,15 @@ class MpLocalDateTimeSpec : StringSpec({
         start shouldBe result
     }
 
-    "parse - Genesis" {
+    "parse - -10000-01-01" {
+        val genesis = MpLocalDateTime.of(-10000, Month.JANUARY, 1)
+
         run {
-            val start = MpLocalDateTime.Genesis
+            val start = genesis
             val result = MpLocalDateTime.parse(start.toIsoString())
 
             start shouldBe result
-            result shouldBe MpLocalDateTime.Genesis
+            result shouldBe genesis
         }
 
         run {
@@ -102,7 +100,7 @@ class MpLocalDateTimeSpec : StringSpec({
             val result = MpLocalDateTime.parse(start.toIsoString())
 
             start shouldBe result
-            result shouldBe MpLocalDateTime.Genesis
+            result shouldBe genesis
         }
 
         run {
@@ -110,7 +108,7 @@ class MpLocalDateTimeSpec : StringSpec({
             val result = MpLocalDateTime.parse(start.toIsoString())
 
             start shouldBe result
-            result shouldBe MpLocalDateTime.Genesis
+            result shouldBe genesis
         }
 
         run {
@@ -118,17 +116,19 @@ class MpLocalDateTimeSpec : StringSpec({
             val result = MpLocalDateTime.parse(start.toIsoString())
 
             start shouldBe result
-            result shouldBe MpLocalDateTime.Genesis
+            result shouldBe genesis
         }
     }
 
-    "parse - Doomsday" {
+    "parse - +10000-01-01" {
+        val doomsday = MpLocalDateTime.of(10000, Month.JANUARY, 1)
+
         run {
-            val start = MpLocalDateTime.Doomsday
+            val start = doomsday
             val result = MpLocalDateTime.parse(start.toIsoString())
 
             start shouldBe result
-            result shouldBe MpLocalDateTime.Doomsday
+            result shouldBe doomsday
         }
 
         run {
@@ -136,7 +136,7 @@ class MpLocalDateTimeSpec : StringSpec({
             val result = MpLocalDateTime.parse(start.toIsoString())
 
             start shouldBe result
-            result shouldBe MpLocalDateTime.Doomsday
+            result shouldBe doomsday
         }
 
         run {
@@ -144,7 +144,7 @@ class MpLocalDateTimeSpec : StringSpec({
             val result = MpLocalDateTime.parse(start.toIsoString())
 
             start shouldBe result
-            result shouldBe MpLocalDateTime.Doomsday
+            result shouldBe doomsday
         }
     }
 

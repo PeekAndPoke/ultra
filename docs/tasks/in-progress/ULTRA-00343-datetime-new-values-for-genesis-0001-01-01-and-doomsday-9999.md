@@ -1,6 +1,6 @@
 # ULTRA-00343: datetime: new values for Genesis (0001-01-01) and Doomsday (9999-12-31)
 
-> **Status (2026-11-15): IN PROGRESS.** Decided by the maintainer (sections "Decided" and "Confirmed with the maintainer on the track's plan"). Batch A (slots are finite) is merged into master as `ebd62a3d`. Open: batch B (queries on `Partial`), batch C (Genesis and Doomsday removed, the factories return `Partial`). Then ULTRA-00347 (dates BC as text).
+> **Status (2026-11-26): IN PROGRESS.** Decided by the maintainer (sections "Decided" and "Confirmed with the maintainer on the track's plan"). Batch A (slots are finite) is merged into master as `ebd62a3d`. Batch B (queries on `Partial`) is built on `wt/datetime`, gate round 1 CLEAN. Batch C (Genesis and Doomsday removed, the factories return `Partial`, equal predicates on every type) is built on `wt/datetime` and awaits its gate (section "Batch C: plan as built"). Then ULTRA-00339 (docs) and ULTRA-00347 (dates BC as text).
 >
 > **Part of:** ULTRA-00255 (Epic: Ultra libraries (module scans and defects))
 
@@ -1200,6 +1200,18 @@ Empty and reversed, the same rows read across. "Empty" behaves alike everywhere 
 - 2026-11-14: batch A gate round 1 CLEAN (9 MINOR), all handled; a short delta review follows.
 - 2026-11-15: batch A delta round 2 CLEAN (4 MINOR), handled: the zone id is checked before the usable interval
   (`21eb5143`), tests and texts. Status: batch A BUILT, gate round 1 CLEAN, delta round 2 CLEAN.
+- 2026-11-26: batch B built on `wt/datetime` (queries and null-keeping conversions on the five `Partial`s, null
+  defaults, the slot factories, the closed `intersects` boundary fix); tests RED first, 25 mutants (24 red, 1
+  equivalent), green on JVM, JS and linuxX64. Awaiting the gate (section "Batch B: plan as built").
+- 2026-11-26: batch B gate round 1 CLEAN (one MINOR, fixed with a row).
+- 2026-11-26: batch C built on `wt/datetime` (`4c417716`, `db03bf89`): sentinels and the two-ended open predicates
+  removed, factories return `Partial`, calendar-exact lengths, `asValidSlot`, D1-D7, the karango and monko query pins;
+  tests RED first (46 on JVM), 40 mutant runs (37 red, 1 equivalent, 2 survivors killed by new rows), full suite green.
+  Awaiting the gate (section "Batch C: plan as built").
+- 2026-11-26: batch C review round 1 CLEAN on both charters; its MINORs fixed in `f523c2c5` (`compareTo(period)` and
+  the month helpers never throw at the edges, the closed date query pinned with GTE, a first-date base); 14 mutants
+  red, full suite green (section "Batch C review round 1").
+- 2026-11-26: batch C check of `f523c2c5` CLEAN; its items handled in `008066c0` (section "Batch C check").
 
 ## Decided (maintainer, 2026-11-14): no sentinels, open ranges are `Partial`, slots are finite
 
@@ -1493,3 +1505,517 @@ its own against the release. It corrects the Unreleased entries of ULTRA-00341 t
   implications of item 9 and a cross-type equivalence check, then build B and C in a fresh worktree.
 - 2026-11-26: second set of decisions (S1-S3, D2-D7, G, O1, serializer), section above. Next: build B, then C,
   in a fresh worktree; separate tickets for G, O1 and the serializer.
+
+## Batch B: plan as built (2026-11-26)
+
+Built on `wt/datetime` from master `1c2d2f4e`. Additive: no sentinel touched, nothing removed. Line numbers are those
+of the batch B commit.
+
+### What changed
+
+| Item | Where | What |
+|---|---|---|
+| 1, 2 | `MpInstantRange.kt:39-120` | `Partial(from = null, to = null)`; `hasStart`, `hasEnd`, `isOpen`, `isNotOpen`; private `isInOrder`; `contains(MpAbsoluteDateTime)`, `contains(MpInstantRange)`, `contains(Partial)`, `intersects(MpInstantRange)`, `intersects(Partial)` (`:89-119`) |
+| 3 | `MpInstantRange.kt:79-86` | `atZone(TimeZone)`, `atZone(MpTimezone)` give `MpZonedDateTimeRange.Partial`, null stays null |
+| 1, 2 | `MpZonedDateTimeRange.kt:48-172` | the same members, every comparison by instant (private `fromInstant` / `toInstant`, `:75-87`); also the two `contains(MpLocalDateTime, zone)` overloads of the two-ended range (`:122-127`) |
+| 3 | `MpZonedDateTimeRange.kt:98-112` | `atZone(TimeZone)`, `atZone(MpTimezone)`, `toInstantRange()`, null stays null |
+| 1, 2 | `MpLocalDateRange.kt:37-106` | the same members on `[from, to)` (`:76-105`) |
+| 3 | `MpLocalDateRange.kt:67-69` | `asClosedRange` (`to?.minusDays(1)`) |
+| 1, 2 | `MpClosedLocalDateRange.kt:37-106` | the same members on `[from, to]`, `to` included, `from == to` is one day (`:76-105`). Written on the inclusive ends; `contains(R)` and `intersects(R)` check the other range's order as `other.from <= other.to`, not through `isValid` / `asOpenRange` |
+| 3 | `MpClosedLocalDateRange.kt:67-69` | `asOpenRange` (`to?.plusDays(1)`) |
+| 5 | `MpClosedLocalDateRange.kt:157-161` | two-ended `intersects(MpClosedLocalDateRange)` = `from <= to && other.from <= other.to && other.from <= to && from <= other.to`: a shared boundary day intersects; no `isValid` (so no `asOpenRange`), so it no longer throws on 999999999-12-31 |
+| 1, 2 | `MpLocalTimeSlot.kt:97-149` | `Partial(from = null, to = null)`; the same members on the slot `of(from ?: 00:00, to ?: 24:00)` (S1, private `resolved`, `:125-127`), with the slot's clock-face rules; no date conversion |
+| 4 | `MpLocalTimeSlot.kt:88-92` | `beginningAt(time)`, `endingAt(time)` return the `Partial` (S2); no `forever`; `completeDay` unchanged |
+| 6 | the five `Partial`s | kotlinx: a null end is not written by the default `Json`, a missing key reads as null; slumber unchanged; TypeScript: `from: X.nullable().optional()` |
+
+Not done in B, as planned: no arithmetic on `Partial`, no cross-type queries between the date `Partial`s, nothing of C.
+
+Choices the brief left open, taken here (for the gate):
+
+- The two-ended closed `intersects` checks the order of both ranges directly (`from <= to`), not through `isValid`. The
+  result is the same for every range `isValid` handles; on a range ending on 999999999-12-31 it now answers instead of
+  throwing. That is item 5's "directly on the inclusive ends"; the other closed predicates (`isValid`, `contains`,
+  `touches`, `isAdjacentTo`) still convert and are D7, batch C.
+- The closed `Partial`'s `contains(MpClosedLocalDateRange)` and `intersects(MpClosedLocalDateRange)` read the other
+  range's order as `other.from <= other.to` for the same reason.
+- The zoned `Partial` also got `contains(MpLocalDateTime, TimeZone / MpTimezone)`, as planned (section "Plan for
+  batches B and C", "Rules per kind").
+
+### Tests
+
+- `ultra/datetime/src/commonTest/kotlin/OpenRangeSpec.kt` (new, 41 tests per platform). Six query families (the flags,
+  `contains(point)`, `contains(range)`, `contains(partial)`, `intersects(range)`, `intersects(partial)`) run the SAME
+  rows on all five `Partial`s, written in whole numbers (hours, days, clock hours). Each row has its answer per shape:
+  half-open, closed (the end included, `from == to` is one day) and slot (`to` before `from` runs overnight). Rows:
+  inside, at each end, outside, a null end on each side, both null, reversed, empty, shared boundary, open-vs-open.
+  The instant and zoned rows use a different zone per role (Berlin, New York, London, UTC, Tokyo). Plus: one instant in
+  two zones; the `MpLocalDateTime` overloads; the closed `Partial` on the last date; S1 rows (`Partial()` is the whole
+  day, `Partial(22:00)` does not wrap, `Partial(to = 06:00)`, `Partial(to = 00:00)` empty, `EndOfDay`); the slot
+  `Partial` answers as `of(from, to)`; the slot factories; defaults and `empty`; the conversions keep null.
+- `ultra/datetime/src/commonTest/kotlin/PartialSerializationSpec.kt` (new, 15 tests per platform): each `Partial`
+  through kotlinx with the exact JSON: `{}`, `{"from":..}`, `{"to":..}`, both; `encodeDefaults = true` writes
+  `"to":null`; decode from missing keys and explicit nulls.
+- `ultra/datetime/src/commonTest/kotlin/MpClosedLocalDateRangeSpec.kt:397-424`: the shared boundary day (both
+  directions, the next day, a one-day range, a reversed range, the half-open overload) and the last date.
+- `ultra/slumber/src/jvmTest/kotlin/builtin/datetime/mp/MpDateTimePartialCodecSpec.kt` (new, 11 tests): each
+  `Partial` writes every end (`to = null`), reads a missing key and an explicit null as null, round-trips.
+- `ultra/codegen/src/test/kotlin/contributors/MpDateTimePartialTsSpec.kt` (new, 5 tests): the generated TypeScript
+  of each `Partial` has `from: X.nullable().optional(),` and `to: X.nullable().optional(),`. No golden file covers
+  these types; this spec runs the walker and the emitter with the datetime claims.
+
+### RED on the unchanged code
+
+Run 1 (the specs that compile on master; `:ultra:datetime:jvmTest :ultra:slumber:jvmTest :ultra:codegen:test`):
+
+- `PartialSerializationSpec`: 10 of 15 red. "a null end is not written" x5: `{}` expected, master writes
+  `{"from":null,"to":null}`. "a missing key and an explicit null both read as null" x5: `MissingFieldException`. The
+  five `encodeDefaults = true` rows were green (master always writes the key).
+- `MpClosedLocalDateRangeSpec`: "shared boundary day" red at the first assertion (master false); "last date" red with
+  `DateTimeArithmeticException` (`asOpenRange` adds a day to 999999999-12-31).
+- `MpDateTimePartialTsSpec`: 5 of 5 red; master emits `from: MpInstant.nullable(),` (no `.optional()`).
+- `MpDateTimePartialCodecSpec`: 11 of 11 green; slumber's behaviour is unchanged, the spec pins it.
+
+Run 2: `OpenRangeSpec` against the unchanged code does not compile (new API): 220 `e:` lines, all in
+`OpenRangeSpec.kt` (no parameter defaults, unresolved `hasStart` / `contains` / `intersects` / `atZone` /
+`toInstantRange` / `asOpenRange` / `asClosedRange` / `beginningAt` on the `Partial`s). The mutants below show its rows
+bite.
+
+### Mutants (each: `cp` backup, one edit, JVM run, restore from the backup, `cmp` equal)
+
+Runner: `cp` to a backup named after the full path, one replacement, `console/wt-gradle.sh <task> -x generateDocs`
+with the module's test-results deleted first, failing names from the console, counts from the XML, restore from the
+backup, `cmp`. All 25 restored equal (`cmp`; `git status` shows only the batch B files; slumber main unchanged).
+
+| # | Family | Mutation | Result (JVM) |
+|---|---|---|---|
+| M01 | contains(point), null read as bounded | instant: `to == null \|\| instant < to` to `to != null && ...` | RED: instant `contains(point)` |
+| M02 | contains(point), half-open end inclusive | date: `date < to` to `date <= to` | RED: date `contains(point)` |
+| M03 | contains(point), closed end exclusive | closed: `date <= to` to `date < to` | RED: closed `contains(point)`, closed "last date" |
+| M04 | wrong-order guard dropped | zoned `contains(point)` without `isInOrder` | SURVIVED, equivalent: `from <= x < to` (closed: `from <= x <= to`) cannot hold when `from > to` or (half-open) `from == to`, so the guard never changes a point answer; the same holds for `contains(range)` and `contains(partial)` of a valid other. Kept in the code, as it states the rule; M04b and M08 are the guard's killing mutants |
+| M04b | wrong-order guard dropped | zoned `intersects(partial)` without this side's `isInOrder` | RED: zoned `intersects(partial)` (`P(8, 4)` vs `P()`) |
+| M05 | contains(range), null read as bounded | closed: `to == null \|\| other.to <= to` to `to != null && ...` | RED: closed `contains(range)` |
+| M06 | contains(partial), null end enclosed | instant: `other.to != null && other.to <= to` to `other.to == null \|\| ...` | RED: instant `contains(partial)` |
+| M07 | intersects(range), boundary | instant: `from < other.to` to `from <= other.to` | RED: instant `intersects(range)` |
+| M08 | wrong-order guard dropped | date `intersects(partial)` without `other.isInOrder` | RED: date `intersects(partial)` |
+| M09 | intersects(partial), closed boundary | closed: `from <= other.to` to `from < other.to` | RED: closed `intersects(partial)` |
+| M10 | zoned by instant | zoned `contains(range)` compares `from <= other.from` with `MpZonedDateTime.compareTo` | RED: "one instant in two zones", zoned `contains(range)` |
+| M11 | the closed `intersects` fix reverted | the two-ended closed `intersects` back to master's body | RED: both new `MpClosedLocalDateRangeSpec` rows |
+| M12 | slot S1 mapping | a null `to` is 00:00 instead of 24:00 | RED: 6 slot tests (`P()` becomes empty) |
+| M13 | slot S1 mapping | a null `from` is 24:00 instead of 00:00 | RED: 6 slot tests |
+| M14 | flags | instant `isOpen` with `&&` | RED: instant flags |
+| M15 | conversion keeps null | instant `Partial.atZone`: a null `to` becomes `from` | RED: "atZone keeps a null end null" |
+| M16 | conversion keeps null | closed `Partial.asOpenRange`: a null `to` becomes `from + 1` | RED: "asClosedRange and asOpenRange keep a null end null" |
+| M17 | conversion keeps null | zoned `Partial.toInstantRange`: a null `to` becomes `from` | RED: "atZone and toInstantRange keep a null end null" |
+| P01 | kotlinx, persistence | `@Required` on instant `Partial.to` | RED: both instant kotlinx rows |
+| P02 | kotlinx, persistence | `@EncodeDefault` on slot `Partial.to` | RED: slot "a null end is not written" |
+| P03 | kotlinx, persistence | `@Required` on slot `Partial.to` | RED: slot "missing key" (and "not written") |
+| P04 | TypeScript | no default on `MpLocalDateRange.Partial.to` (`:ultra:codegen:test`) | RED: `MpDateTimePartialTsSpec` for that type |
+| P05 | slumber, persistence | `DataClassSlumberer` skips null fields | RED: 5 "every end is written" rows (and 6 existing slumber specs) |
+| P06 | slumber, persistence | `DataClassAwaker`: an absent nullable key counts as missing | RED: 5 "missing key" rows (and 5 existing slumber specs) |
+
+### Counts (from the test-results XML, fresh timestamps)
+
+| Run | JVM | JS (ChromeHeadless) | linuxX64 |
+|---|---|---|---|
+| `:ultra:datetime` all | 2939 / 0 failed | 2281 / 0 | 2273 / 0 |
+| of which `OpenRangeSpec` | 41 / 0 | 41 / 0 | 41 / 0 |
+| of which `PartialSerializationSpec` | 15 / 0 | 15 / 0 | 15 / 0 |
+| of which `MpClosedLocalDateRangeSpec` | 42 / 0 | 42 / 0 | 42 / 0 |
+| `:ultra:slumber:jvmTest` | 1279 / 0 (`MpDateTimePartialCodecSpec` 11) | - | - |
+| `:ultra:codegen:test` | 331 / 0 (`MpDateTimePartialTsSpec` 5) | - | - |
+
+The result directories were deleted before the final run; every XML carries a timestamp of that run. The datetime
+totals differ per platform by the platform-only specs (JVM 57 files, JS 49, native 45), as before. Before batch B the
+JVM datetime run had 2881 tests (2939 minus the 41 + 15 + 2 new).
+
+The first JS run had 3 red rows: `TimeZone.of("Europe/Berlin")` (kotlinx) has no zone data in the JS tests. The rows
+of the `TimeZone` overloads use offset zones (`+02:00`, `-05:00`, `+09:00`) now.
+
+### Review record: batch B round 1 (2026-11-26)
+
+Standard gate, rung 1: reviewer-opus-high x2 (implementation and code style; domain and security). Both CLEAN.
+
+| # | Severity | Finding | Disposition |
+|---|---|---|---|
+| 1 | MINOR (both reviewers) | Deleting `isInOrder &&` in `MpClosedLocalDateRange.Partial.intersects(MpClosedLocalDateRange)` (`MpClosedLocalDateRange.kt:96`) survived the suite; not an equivalent mutant (`P(8, 4)` vs `R(2, 10)` gives true without the guard) | FIXED: row `P(8, 4) rev intersects R(2, 10)` in `OpenRangeSpec` (half-open and closed false, slot true: 8 to 4 overnight overlaps 2 to 10). Mutant R1 (guard removed): RED, `MpClosedLocalDateRange.Partial: intersects(range)` with "P(8, 4) rev intersects R(2, 10): expected false, got true"; restored, `cmp` equal |
+
+- The two implementer calls (closed two-ended `intersects` and the closed `Partial`'s range overloads check the order
+  as `from <= to`, not through `isValid`) were judged sound.
+- M04 (order guard in zoned `contains(point)`) confirmed equivalent.
+- Also corrected: the comment at `ultra/codegen/src/main/kotlin/model/TypeWalker.kt:501-503` said responses always
+  carry every key; kotlinx `Json` (default settings) leaves out a value equal to its default.
+- Counts after the fix (XML, fresh): datetime JVM 2939 / 0, JS 2281 / 0, linuxX64 2273 / 0 (`OpenRangeSpec` 41 on
+  each; the new row sits in an existing test); codegen 331 / 0.
+
+Carried forward to batch C:
+
+- `MpClosedLocalDateRange.Partial(.., last).asValidRange()` and `Partial(to = last).asOpenRange` still throw on
+  999999999-12-31 (through `isValid` / `plusDays`). D7 in C must cover `asValidRange` too.
+
+CHANGELOG note for the coordinator (B): kotlinx `Json` now writes `{}` instead of `{"from":null,"to":null}` for a
+`Partial` without ends. A reader built before B (e.g. a cached old JS bundle) throws `MissingFieldException` on the
+missing key. TypeScript clients should regenerate (both ends `.nullable().optional()`).
+
+## Batch C: plan as built (2026-11-26)
+
+Built on `wt/datetime` on top of batch B (`bf776d26`). Breaking, as decided ("no backward compat needed"). Code and
+tests: `4c417716`, two test rows after the mutants: `db03bf89`. Line numbers are those of that commit; `DT` = `ultra/datetime/src/commonMain/kotlin`.
+
+### What changed
+
+| Item | Where | What |
+|---|---|---|
+| 1 | `DT/constants.kt`, `ultra/datetime/src/jvmMain/kotlin/constants.kt` (both deleted) | `GENESIS_TIMESTAMP`, `DOOMSDAY_TIMESTAMP`, the JVM helpers `Genesis/DoomsdayInstant`, `...LocalDateTime`, `...LocalDate` and `internal val utc` (no other user) |
+| 1 | `DT/MpInstant.kt`, `MpLocalDate.kt`, `MpLocalDateTime.kt`, `MpZonedDateTime.kt` | `Genesis` and `Doomsday` removed from the four companions; unused imports dropped |
+| 1 | `MpInstantRange.kt:16-30`, `MpZonedDateTimeRange.kt:17-39`, `MpLocalDateRange.kt:16-27`, `MpClosedLocalDateRange.kt:15-27` | `forever: Partial = Partial()` (KDoc: equal to `Partial.empty`), `beginningAt(x) = Partial(from = x)`, `endingAt(x) = Partial(to = x)` |
+| 1 | the four two-ended range classes | `hasStart`, `hasEnd`, `isOpen`, `isNotOpen` removed (they stay on the `Partial`s) |
+| 1 | `DateTimeRangeConverter.kt:42-44` | `create` builds `MpZonedDateTimeRange(from, to)`: no clamp |
+| 2 | `MpLocalDateRange.kt:149-153`, `:290-294` | `numberOfDays` = `daysBetween(from, to)` (epoch days of `to` minus `from`), 0 when invalid, capped at `Int.MAX_VALUE` (KDoc); `numberOfNights` follows; both plain getters. `internal fun daysBetween` (`:292`) |
+| 2 | `MpClosedLocalDateRange.kt:119-123` | the same with `+ 1`, validity `from <= to`; plain getters |
+| 2 | `MpLocalDate.kt:109` | `numDaysInMonth` plain getter, KDoc without the clamp |
+| 2 | `MpLocalDateRange.kt:171`, `MpClosedLocalDateRange.kt:138-145` | `asListOfDates` unchanged on the half-open range (KDoc: at most `Int.MAX_VALUE` dates); the closed one is direct (`ComputedList(numberOfDays) { from.plusDays(it) }`) instead of through `asOpenRange` |
+| 3 | `MpLocalTimeSlot.kt:130` | `MpLocalTimeSlot.Partial.asValidRange()` is `asValidSlot()` (S3); the slot's `isValid` / `isNotValid` unchanged |
+| 4 | `MpInstantRange.kt:207`, `MpZonedDateTimeRange.kt:275`, `MpLocalDateRange.kt:234`, `MpClosedLocalDateRange.kt:196` | `isAdjacentTo` needs both ranges valid (closed: `from <= to`); slots did already |
+| 5 | `MpZonedDateTimeRange.kt:275-277` | `isAdjacentTo` compares by instant (`toInstant == other.fromInstant ...`); the pin `MpZonedDateTimeRangeZoneSpec` "current behaviour" is reversed |
+| 6 | `MpInstantRange.kt:198`, `MpZonedDateTimeRange.kt:264`, `MpLocalDateRange.kt:225`, `MpClosedLocalDateRange.kt:186` | `touches` is false when either range is reversed (`from > to`); an empty half-open range still touches as a point. `mergeWith` uses `touches`, so it returns both ranges sorted instead of swallowing a reversed one |
+| 7 | `MpInstantRange.kt:121`, `MpZonedDateTimeRange.kt:173` | `duration` is `Duration.ZERO` when not valid; plain getters |
+| 8 | `MpZonedDateTimeRange.kt:317-325` | `cutAway`: when the instant cut gives back this range's instants unchanged (only possible when nothing was cut), it returns `listOf(this)`, both zones kept. Pieces are still cut as instant ranges and given the zone of `from` (KDoc) |
+| 9 | see "D7" below | every predicate computed on the range's own ends |
+| 11 | `ultra/slumber/src/jvmTest/kotlin/builtin/datetime/mp/MpZonedDateTimeRangeCodecSpec.kt` | awakes `MpZonedDateTimeRange.Partial`, asserts `to == null`; KDoc without Doomsday |
+
+### D7: predicates computed directly (each found and changed)
+
+| Member | Was | Now |
+|---|---|---|
+| `MpClosedLocalDateRange.isValid` (`:126`) | `asOpenRange.isValid` (`to.plusDays(1)`, throws on 999999999-12-31) | `from <= to` |
+| `MpClosedLocalDateRange.contains(MpClosedLocalDateRange)` (`:164`) | through `isValid` | unchanged code, `isValid` is direct now |
+| `MpClosedLocalDateRange.touches` (`:186`) | `asOpenRange.touches(other.asOpenRange)` | `from <= to && other.from <= other.to && daysBetween(other.from, to) >= -1 && daysBetween(from, other.to) >= -1` |
+| `MpClosedLocalDateRange.isAdjacentTo` (`:196`) | `asOpenRange.isAdjacentTo(other.asOpenRange)` | both in order and `daysBetween(to, other.from) == 1 \|\| daysBetween(other.to, from) == 1` |
+| `MpClosedLocalDateRange.intersects(MpLocalDateRange)` (`:176`) | `asOpenRange.intersects(other)` | `from <= to && other.isValid && other.from <= to && from < other.to` |
+| `MpLocalDateRange.intersects(MpClosedLocalDateRange)` (`:215`) | `intersects(other.asOpenRange)` | `isValid && other.from <= other.to && other.from < to && from <= other.to` |
+| `MpClosedLocalDateRange.compareTo(MpDatePeriod)` (`:151` since `f523c2c5`) | `asOpenRange.compareTo(other)` | `(to.value.toEpochDays() + 1).compareTo(epochDayOfPlus(from, other))`: no date built, never throws (review round 1; first built as `daysBetween(from.plus(other), to) + 1`, which threw past the last date) |
+| `MpClosedLocalDateRange.numberOfDays` / `numberOfNights` (`:119-123`) | through `asOpenRange` | direct (item 2) |
+| `MpLocalDateRange.numberOfDays` (`:149`) | `toZonedTimeRange(UTC).fromNoonToNoon` (the converter and the zone engine) | direct (item 2) |
+| `MpClosedLocalDateRange.asListOfDates` (`:138`) | `asOpenRange.asListOfDates()` | direct |
+| `MpZonedDateTimeRange.isAdjacentTo` (`:275`) | equality of `MpZonedDateTime` | by instant (D2) |
+| `MpClosedLocalDateRange.Partial.asValidRange()` | threw on the last date through `isValid` | fixed by the direct `isValid` (the batch B carry-over) |
+
+Built new, not converting any more (they build ranges, so not required, but they threw on the last date):
+
+- `MpClosedLocalDateRange.mergeWith` (`:206`): `touches` (closed, direct), then `min` / `max` of the inclusive ends. Through
+  `asOpenRange` it would also have merged a reversed range (its half-open form is empty and touches as a point).
+- `MpClosedLocalDateRange.cutAway` (`:228`): written on the inclusive ends. A piece ends `other.from.minusDays(1)` or
+  begins `other.to.plusDays(1)` only where that day lies inside this range, so no date past the platform's is built.
+
+Still converting, with KDoc:
+
+- `MpZonedDateTimeRange.cutAway` (instant ranges, pieces in `from`'s zone).
+- `MpClosedLocalDateRange.asDatePeriod` (`:113`, through `asOpenRange`: throws on the last date).
+
+Found and not changed:
+
+- The predicates of `MpInstantRange` and `MpLocalDateRange` (same type, own ends) and of `MpZonedDateTimeRange` (each
+  end's own instant, `toInstant()` of an `MpZonedDateTime`, not a range conversion).
+- `MpLocalTimeSlot.Partial` answers through `resolved = of(from ?: 00:00, to ?: 24:00)`: S1 defines its answers as
+  those of that slot, the Partial's own two-ended type. It cannot throw. Rewriting the clock-face arcs for the Partial
+  would duplicate them; left for the coordinator to confirm.
+- `asValidRange()` of the instant, zoned and half-open date `Partial`s builds the range and asks `isValid`: a
+  conversion member, not a predicate, and it cannot throw.
+- `MpZonedDateTimeRange.compareTo(MpTemporalPeriod)` (batch C check, F1): throws `DateTimeArithmeticException` when
+  `from` plus the period lies past the platform's dates. An exact answer needs zone offsets past them, which region
+  zones do not have. Kept, stated in KDoc, pinned; revisited in ULTRA-00362.
+
+### Conversions that need a date the platform does not have (decided by the rule)
+
+"Throw when no correct answer exists, fall back when the answer is still right for everything the platform can
+express." `MpClosedLocalDateRange.asOpenRange` and `MpClosedLocalDateRange.Partial.asOpenRange` on a `to` of
+999999999-12-31 need the day after it; `MpLocalDateRange.asClosedRange` and its `Partial` on a `to` of
+-999999999-01-01 need the day before. No value of the target type is right: a null end would contain the same days,
+but `hasEnd`, `isOpen` and the round trip would differ. So they throw `DateTimeArithmeticException` (kotlinx's own),
+stated in the KDoc of all four (`MpClosedLocalDateRange.kt:60-64, 104-107`, `MpLocalDateRange.kt:60-64, 104-107`) and
+pinned in `MpClosedLocalDateRangeSpec` (both directions, and one day inside the edge still converts).
+
+`compareTo(MpDatePeriod)` on both date types threw when `from` plus the period lay past the last date. The review
+showed a correct answer always exists; fixed in round 1 (section "Batch C review round 1").
+
+### Tests
+
+- `RangeEquivalenceSpec` (new, commonTest, 90 tests per platform): nine families (`isValid`, `contains(point)`,
+  `contains(range)`, `intersects`, `touches`, `isAdjacentTo`, `mergeWith`, `cutAway`, `duration` / `numberOfDays`)
+  run the same rows on `MpInstantRange`, `MpZonedDateTimeRange` (a fixed-offset zone per role: +02:00, -05:00, +09:00,
+  UTC), `MpLocalDateRange`, `MpClosedLocalDateRange` and `MpLocalTimeSlot`, each row with its answer per shape
+  (half-open, closed, slot). Rows: plain, empty, reversed, shared boundary, adjacent, the next day, an empty range at
+  the end. Every row runs twice: at 2024 and with `10` = the last date (999999999-12-31, or 00:00Z on it). A row that
+  throws fails with "threw X".
+- `NoSentinelsSpec` (new, 10 tests): the factories give the `Partial`; `forever == Partial.empty` on all four; the
+  planner's counts, checked by hand: 2024-01-01 to 12000-01-01 is 9976 * 365 + 2419 leap days = 3 643 659 (closed
+  3 643 660, nights 3 643 658, from 01-02: 3 643 658); -12000-01-01 to 2024-01-01 is 35 cycles of 146 097 days
+  (to 2000) + 8 766 = 5 122 161, the list ending 2023-12-31; -12000-03-15 to -12000-03-20 is 5 (closed 6) with the
+  dates; -10001-12-30 to -10000-01-01 is 2; invalid is 0 with an empty list; the cap at `Int.MAX_VALUE` (exactly, one
+  more, closed, -3 000 000 to 3 000 000 with the list cut there); the converter keeps -12000 / 12000 and the old
+  Doomsday tie; a range stored with the old sentinel `ts` reads as a two-ended range of those instants (also into a
+  `Partial`: both ends set, no translation).
+- `MpClosedLocalDateRangeSpec` (+5): a range ending on the last date (predicates, lengths, list, `compareTo`, the
+  cross-type `intersects` both ways), its `mergeWith` / `cutAway`, `Partial.asValidRange()` on the last date, the
+  conversions that throw, and the cross-type `intersects` at its boundaries (added for MD7k).
+- `MpZonedDateTimeRangeZoneSpec`: D2 (one instant in two zones is adjacent, both directions) replaces the "current
+  behaviour" pin; D6 (nothing to cut, a reversed side: `listOf(this)` with both zones; something cut: pieces in
+  `from`'s zone).
+- Rewritten for the removed API: `MpInstantSpec`, `MpLocalDateSpec`, `MpLocalDateTimeSpec`, `MpZonedDateTimeSpec`
+  (the +/-10000 rows as literals: they pin five-digit-year text for ULTRA-00347), `MpInstantRangeSpec`,
+  `MpZonedDateTimeRangeSpec`, `MpLocalDateRangeSpec`, `MpClosedLocalDateRangeSpec`, `MpLocalDateRangeLazySpec`
+  (`(-10000-01-01, 10000-01-01)`: 7 304 850 dates, the same literals; closed 7 304 851, last 10000-01-01),
+  `MpZonedDateTimeRangeZoneSpec` (the converter rows: no clamp), the slot specs (`asValidSlot`). Deleted:
+  `GenesisDoomsdaySpec`, `jvmTest/ConstantsSpec`. A reversed instant range's `duration` row is now `Duration.ZERO`.
+- Item 8: `karango/core/src/test/kotlin/e2e/E2E-OpenRangeQuery-Spec.kt` (7 tests, entity `TestOpenRange` with
+  `period: MpInstantRange.Partial` in `testdomain/testOpenRange.kt`, repository registered in `e2e/common.kt`) and
+  `monko/core/src/test/kotlin/io/peekandpoke/monko/MonkoOpenRangeQuerySpec.kt` (7 tests). Each stores `forever`,
+  `beginningAt(4)`, `endingAt(8)`, `4 to 8`, a reversed and an empty `Partial`, then runs exactly the documented query
+  for t = 2, 4, 6, 8, 10 hours and expects the documents whose `period.contains(t)` is true (and the answers written
+  out). Karango uses the generated paths `r.period.from.ts`; monko builds the same paths with `MongoPropertyPath` and
+  `Filters.eq(path.toFieldPath(), null)`. Both read the documents back with their null ends.
+
+### RED on the unchanged code
+
+Run against the batch B code with only the new and changed tests in place (`:ultra:datetime:jvmTest`): 3044 tests,
+46 failed, each for the right reason (messages from the XML):
+
+- `NoSentinelsSpec` 8 of 10: the factories gave `MpInstantRange(from, +10000-01-01T00:00:00.000Z)` and `forever` the
+  sentinel range; counts 2 913 175 (want 3 643 659), 4 391 677 (5 122 161), -730 405 (5), 1 (2), 2 913 175 for the cap
+  (clamped); the converter gave -10000-01-01T00:00Z. Green on master already: "invalid range" and "stored old
+  values" (pins).
+- `MpClosedLocalDateRangeSpec` 3: `DateTimeArithmeticException` "adding 1 of DAY to +999999999-12-31".
+- `MpZonedDateTimeRangeZoneSpec` 2: D2 `expected true but was false`; D6 `to` re-zoned to Berlin.
+- `RangeEquivalenceSpec` 33 of 90: `touches` with a reversed range true (all four types, both bases; closed also
+  `R(8, 4) rev touches R(5, 7)` through `asOpenRange`); `isAdjacentTo` true with `R(8, 8)` empty and `R(8, 4)` rev
+  (instant, date), zoned false for `R(4, 8)` / `R(8, 10)` in two zones (D2), closed true with `R(9, 8)` rev;
+  `mergeWith` swallowed `R(7, 5)` rev (`[(4, 8)]`); a reversed instant or zoned `duration` -4 h; half-open
+  `numberOfDays` at the last date -2147483647; and every closed family at the last date "threw
+  DateTimeArithmeticException". No slot row failed: the slot already behaved so.
+- `asValidSlot` and the factories' `Partial` return types do not compile against the old code (a rename and a type
+  change); the rows above that use untyped `shouldBe` show the old values.
+
+### Mutants (each: `cp` backup named after the full path, one edit, run, restore from the backup, `cmp` equal)
+
+Runner: `console/wt-gradle.sh :ultra:datetime:jvmTest -x generateDocs` (karango:
+`:karango:core:kspTestKotlin --rerun :karango:core:test`, see the side finding; monko: `:monko:core:test`), the
+module's test-results deleted first, failing names from the console, counts from the XML. All 40 restored equal
+(`cmp`); `git status` clean after each batch. Each datetime run had 3029 tests (3030 for the second batch).
+
+| # | Mutation | Result (JVM) |
+|---|---|---|
+| MC1 | closed `numberOfDays` without `+ 1` | RED 14 (`MpClosedLocalDateRangeSpec` numberOfDays, nights, list, compareTo, the last date; `RangeEquivalenceSpec` closed lengths, ...) |
+| MC2 | half-open `numberOfDays` without the `isNotValid -> 0` guard | RED 3 (`NoSentinelsSpec` invalid range; date lengths at both bases) |
+| MC3 | half-open cap removed (`toInt()` wraps) | RED 1 (the cap row) |
+| MC3c | closed cap removed | RED 1 (the cap row) |
+| MC4 | half-open back to noon-to-noon in UTC through the converter (`round(..) + 1`) | RED 1: only the cap row kills it, as the planner expected. Without the clamp noon-to-noon equals the calendar count on UTC except where `Double.toInt()` saturates and `+ 1` overflows |
+| MC5i / MC5z / MC5d / MC5c | `isAdjacentTo` without the validity check (instant, zoned, date, closed) | RED 2 each (`isAdjacentTo` at both bases) |
+| MD2 | zoned `isAdjacentTo` back to equality | RED 3 (the D2 test, zoned `isAdjacentTo` at both bases) |
+| MD3i / MD3z / MD3d / MD3c | `touches` without the order guards | RED 4 each (`touches` and `mergeWith` at both bases) |
+| MD3e | instant `touches`: `from <= to` to `from < to` (an empty range no longer touches) | RED 2 (`mergeWith`: `R(4, 4) empty mergeWith R(2, 6)`) |
+| MD5i / MD5z | `duration` without the validity check | RED 3 each (`MpInstantRangeSpec` / `MpZonedDateTimeRangeSpec` duration, lengths at both bases) |
+| MD6 | zoned `cutAway` without the no-cut branch | RED 1 (the D6 test) |
+| MD7a | closed `isValid` back to `asOpenRange.isValid` | RED 5 (the last date: predicates, `Partial.asValidRange`, `isValid`, `contains(range)`, lengths) |
+| MD7b | closed `touches` back through `asOpenRange` | RED 4 |
+| MD7c | closed `isAdjacentTo` back through `asOpenRange` | RED 2 |
+| MD7d | closed `intersects(MpLocalDateRange)` back through `asOpenRange` | RED 1 (the last date) |
+| MD7e | `MpLocalDateRange.intersects(MpClosedLocalDateRange)` back through `other.asOpenRange` | RED 1 (the last date) |
+| MD7f | closed `compareTo` back through `asOpenRange` | RED 1 (the last date) |
+| MD7g | closed `asListOfDates` back through `asOpenRange` | RED 1 (the last date) |
+| MD7h | closed `mergeWith` deciding by `asOpenRange.touches` | RED 2 |
+| MD7i | closed `cutAway` right side: the piece ends on `other.from` instead of the day before | RED 4 |
+| MD7j | closed `cutAway` left side: `from <= other.to` to `from < other.to` | first SURVIVED: no row cut exactly the first day. Killed by the new row `R(4, 8) cutAway R(2, 4), shared boundary` (closed `[(5, 8)]`): RED 2 |
+| MD7k | `MpLocalDateRange.intersects(MpClosedLocalDateRange)`: `from <= other.to` to `<` | first SURVIVED: no cross-type boundary row. Killed by the new test "intersects across the two date types": RED 1 |
+| MD7l / MD7m | closed `intersects(MpLocalDateRange)`: `other.from <= to` to `<`; `from < other.to` to `<=` | RED 2 each |
+| MD7n | half-open `intersects(closed)`: `other.from < to` to `<=` | RED 2 |
+| MD7o / MD7p | the cross-type `intersects` without this side's / the other side's order check | RED 1 each |
+| MQ1 | karango: `(IS_NULL(r.period.to) OR ...)` dropped, only `r.period.to.ts GT t` (query building) | RED 6 of 7 (`forever` and `beginningAt` never match) |
+| MQ3k | karango: `(IS_NULL(r.period.from) OR ...)` dropped, only `r.period.from.ts LTE t` | SURVIVED, equivalent, as the planner expected: in AQL `null.ts` is null and null sorts below every number, so `null <= t` is true. The `IS_NULL` branch on `from` states the intent and keeps the query right should the comparison change; it changes no result |
+| MQ2 | monko: `Filters.eq(to, null)` dropped (query building) | RED 6 of 7 (`$gt` never matches null) |
+| MQ3 | monko: `Filters.eq(from, null)` dropped | RED 6 of 7 (`$lte` never matches null): the monko twin of MQ3k dies |
+
+### Counts (from the test-results XML, fresh timestamps)
+
+From the full suite (`console/wt-gradle.sh --full-suite`, i.e. `clean build --continue` under the machine-wide lock,
+on `db03bf89`): BUILD SUCCESSFUL in 21m 36s, exit 0, 0 `e:` lines, no failed task. It compiles and tests every
+module of the repo (kraft, funktor, funktor-demo, karango, monko, codegen and the rest), so it is also the compile
+sweep. Every XML below carries a timestamp of that run.
+
+| Run | JVM | JS (ChromeHeadless) | linuxX64 |
+|---|---|---|---|
+| `:ultra:datetime` all | 3030 / 0 failed | 2373 / 0 | 2365 / 0 |
+| of which `RangeEquivalenceSpec` | 90 / 0 | 90 / 0 | 90 / 0 |
+| of which `NoSentinelsSpec` | 10 / 0 | 10 / 0 | 10 / 0 |
+| of which `MpClosedLocalDateRangeSpec` | 47 / 0 | 47 / 0 | 47 / 0 |
+| of which `MpZonedDateTimeRangeZoneSpec` | 19 / 0 | 19 / 0 | 19 / 0 |
+| of which `OpenRangeSpec` | 41 / 0 | 41 / 0 | 41 / 0 |
+| `:ultra:slumber:jvmTest` | 1279 / 0 (`MpZonedDateTimeRangeCodecSpec` 1) | - | - |
+| `:karango:core:test` (Arango, the worktree's own database) | 1659 / 0 (`E2E-OpenRangeQuery-Spec` 7) | - | - |
+| `:monko:core:test` (Mongo, the worktree's own database) | 282 / 0 (`MonkoOpenRangeQuerySpec` 7) | - | - |
+| `:ultra:codegen:test` | 331 / 0 | - | - |
+
+Batch B ended at datetime JVM 2939, JS 2281, linuxX64 2273: +92 on JS and native (new `RangeEquivalenceSpec` 90 and
+`NoSentinelsSpec` 10, `MpClosedLocalDateRangeSpec` +5, D5 / D6 rows; less `GenesisDoomsdaySpec` 10 and the removed
+two-ended `hasStart` / `hasEnd` / `isOpen` / `isNotOpen` tests), +91 on the JVM (also less `ConstantsSpec`).
+
+### Side finding (not in scope)
+
+Karango's KSP on an incremental run (a test source added or changed) dropped the generated paths of classpath types
+(`MpInstant$$karango.kt`, `MpInstantRange.Partial$$karango.kt`), so `:karango:core:compileTestKotlin` failed with
+"Unresolved reference 'from' / 'ts'" until `:karango:core:kspTestKotlin --rerun`. A clean build is not affected. Worth
+a ticket of its own.
+
+### Changelog text (batches B and C together; plain ASCII)
+
+#### New
+
+- `ultra/datetime`: the five `Partial`s (`MpInstantRange.Partial`, `MpZonedDateTimeRange.Partial`,
+  `MpLocalDateRange.Partial`, `MpClosedLocalDateRange.Partial`, `MpLocalTimeSlot.Partial`) answer queries:
+  `hasStart`, `hasEnd`, `isOpen`, `isNotOpen`, `contains(point)`, `contains(range)`, `contains(partial)`,
+  `intersects(range)`, `intersects(partial)`. A null end is unbounded; ends in the wrong order contain nothing, no
+  exception. The zoned Partial compares by instant and also has `contains(MpLocalDateTime, zone)`. On the slot Partial
+  a null `from` is 00:00 and a null `to` is 24:00 (`Partial()` is the whole day, `Partial(from = 22:00)` is 22:00 to
+  24:00), and `to` before `from` runs overnight (ULTRA-00343).
+- `ultra/datetime`: conversions keep a null end null: `atZone` on the instant and zoned Partials, `toInstantRange` on
+  the zoned one, `asOpenRange` / `asClosedRange` on the date Partials. No arithmetic on a Partial (ULTRA-00343).
+- `ultra/datetime`: `MpLocalTimeSlot.beginningAt(time)` and `endingAt(time)` return the slot Partial;
+  `completeDay` stays the whole day (ULTRA-00343).
+
+#### Breaking changes
+
+- `ultra/datetime`: `Genesis` and `Doomsday` are removed from `MpInstant`, `MpLocalDate`, `MpLocalDateTime` and
+  `MpZonedDateTime`, together with `GENESIS_TIMESTAMP`, `DOOMSDAY_TIMESTAMP` and the JVM helpers `GenesisInstant`,
+  `DoomsdayInstant`, `GenesisLocalDateTime`, `DoomsdayLocalDateTime`, `GenesisLocalDate`, `DoomsdayLocalDate`
+  (ULTRA-00343).
+  - An open range is a `Partial` with a null end: `forever`, `beginningAt(x)` and `endingAt(x)` of the four range
+    types return the `Partial` of their type (`from = null` is no start, `to = null` no end). `forever` equals
+    `Partial.empty`.
+  - `hasStart`, `hasEnd`, `isOpen` and `isNotOpen` are removed from the two-ended ranges; a two-ended range always
+    has both ends. Code that stored `beginningAt(..)` in a field of a two-ended type changes the field to the Partial.
+  - Dates BC and beyond year 9999 work in ranges with no edge.
+- `ultra/datetime`: `MpLocalTimeSlot.Partial.asValidRange()` is renamed `asValidSlot()` (ULTRA-00343).
+- `ultra/datetime`, behaviour change (no compile signal): `from` and `to` of the five Partials default to null.
+  kotlinx `Json` (default settings) no longer writes a null end: `{}` instead of `{"from":null,"to":null}`, and
+  `{"from":{...}}` instead of `{"from":{...},"to":null}`. A missing key reads as null (it was an error), so a reader
+  built before this change (e.g. a cached old JS bundle) throws `MissingFieldException` on the missing key. Slumber
+  still writes `to: null`. Generated TypeScript marks both ends optional (`from?: ... | null`); regenerate clients
+  (ULTRA-00343).
+- `ultra/datetime`, stored data: nothing translates the old values. A range stored with -10000-01-01 /
+  +10000-01-01 (ts -377736739200000 / 253402300800000) reads as a two-ended range of those dates, also into a
+  `Partial` field. Querying an open range needs the null case. For the half-open ranges (instant, zoned,
+  `MpLocalDateRange`), "contains t": karango
+  `(IS_NULL(r.p.from) OR r.p.from.ts LTE t) AND (IS_NULL(r.p.to) OR r.p.to.ts GT t)`, monko
+  `and(or(Filters.eq(from, null), from.ts lte t), or(Filters.eq(to, null), to.ts gt t))`. The closed
+  `MpClosedLocalDateRange.Partial` includes its `to`, stored as the `ts` of that day's start in UTC, so its end uses
+  GTE / `gte` with `t` the `ts` of the day asked for; GT would drop the last day (ULTRA-00343).
+- `ultra/datetime`, behaviour change: `numberOfDays` of `MpLocalDateRange` and `MpClosedLocalDateRange` counts
+  calendar days: `to` minus `from`, plus 1 for the closed range, 0 when invalid, at most `Int.MAX_VALUE`.
+  `numberOfNights` and `asListOfDates()` follow. Ordinary ranges count as before; 2024-01-01 to 12000-01-01 is
+  3,643,659 days (was 2,913,175); -12000-03-15 to -12000-03-20 is 5 days (was -730,405 with an empty list); a span of
+  `Int.MAX_VALUE` days or more gives `Int.MAX_VALUE` and a list cut there. Removing the clamp also removed its
+  incidental bound: a crafted range can now ask `asListOfDates()` for up to `Int.MAX_VALUE` dates, so with user input
+  check `size` before `map` or `toList()` (ULTRA-00343).
+- `ultra/datetime`, behaviour change: `DateTimeRangeConverter` (`toZonedTimeRange`) no longer clamps to
+  -10000-01-01 / +10000-01-01 (ULTRA-00343).
+- `ultra/datetime`, behaviour change: the four range types answer the same edge cases alike (ULTRA-00343):
+  - `isAdjacentTo` is false when either range is empty or reversed (`10:00-11:00` and `11:00-11:00` were adjacent;
+    slots behave so since 0.119.0). `MpZonedDateTimeRange.isAdjacentTo` compares by instant: one instant in two zones
+    is adjacent now.
+  - `touches` is false when either range is reversed (`from` after `to`); an empty range still touches as a point.
+    `mergeWith` follows: a reversed range is no longer swallowed, both ranges come back sorted.
+  - `duration` of a reversed `MpInstantRange` or `MpZonedDateTimeRange` is `Duration.ZERO` (was negative).
+  - `MpClosedLocalDateRange.asOpenRange` (and its Partial's) throws `DateTimeArithmeticException` on a `to` of
+    999999999-12-31, `MpLocalDateRange.asClosedRange` (and its Partial's) on a `to` of -999999999-01-01: no day
+    after / before exists.
+
+#### Fixes
+
+- `ultra/datetime`: `MpClosedLocalDateRange.intersects(MpClosedLocalDateRange)` is true for two ranges that share
+  only a boundary day (2024-01-01..2024-01-05 and 2024-01-05..2024-01-09); it was false while the half-open overload
+  said true (ULTRA-00343).
+- `ultra/datetime`: `MpClosedLocalDateRange` no longer throws on a range ending on 999999999-12-31 in `isValid`,
+  `contains`, `intersects` (both overloads), `touches`, `isAdjacentTo`, `numberOfDays`, `numberOfNights`,
+  `asListOfDates`, `compareTo`, `mergeWith`, `cutAway` and `Partial.asValidRange()`; nor does
+  `MpLocalDateRange.intersects(MpClosedLocalDateRange)` (ULTRA-00343).
+- `ultra/datetime`: `MpZonedDateTimeRange.cutAway` with nothing to cut returns the range itself; it returned a copy
+  with `to` moved into `from`'s zone (ULTRA-00343).
+- `ultra/datetime`: `compareTo(MpDatePeriod)` of `MpLocalDateRange` and `MpClosedLocalDateRange` no longer throws
+  when `from` plus the period lies past the platform's dates; it compares by calendar day (ULTRA-00343).
+- `ultra/datetime`: `MpLocalDate.numDaysInMonth`, `atLastOfMonth()`, `toEnclosingMonthRange()` and
+  `getDatesInMonth(..)` work in the last month the platform has (999999999-12); they threw (ULTRA-00343).
+
+### Batch C review round 1 (2026-11-26)
+
+Standard gate, rung 1: reviewer-opus-high x2 (implementation and code style; domain and security), on `4c417716`,
+`db03bf89`, `2943cb75`. Both CLEAN (no CRITICAL, no MAJOR). As relayed by the coordinator.
+
+The implementer's calls:
+
+| Call | Verdict |
+|---|---|
+| 1. `asOpenRange` / `asClosedRange` past the edge throw (no correct answer) | right |
+| 2. `compareTo(MpDatePeriod)` may throw when `from` plus the period lies past the last date | WRONG: a correct answer always exists, so by "throw when no correct answer exists" and D7 it must not throw. Fixed (finding 1) |
+| 3. the slot `Partial` answers through its resolved slot (S1), not changed | right |
+| 4. `duration` a plain getter; the batch B gate line in History | right |
+
+| # | Finding | Disposition and evidence |
+|---|---|---|
+| 1 | `compareTo(MpDatePeriod)` on both date types throws past the last date | FIXED in `f523c2c5`. `MpLocalDateRange.kt` `compareTo` and `MpClosedLocalDateRange.kt` `compareTo` compare epoch days: `to` (closed: `to` + 1) with `epochDayOfPlus(from, period)`, a new internal function that counts `from` plus the period as `MpLocalDate.plus` does (the years, then the months, each keeping the day within its month, then the days) in Long arithmetic, with the days-from-civil formula, for any year. This goes further than the reviewer's sketch (years / months through the platform, overflow read as "negative"): that reading is wrong for a closed range at the edge, e.g. `(999999999-12-01, 999999999-12-31)` vs 1 month is 0, and it says nothing for a negative day part. RED first: `DateTimeArithmeticException` ("adding 10 of DAY to +999999999-12-22", "adding 1 of MONTH to +999999999-12-01"). Pins: closed `(last-9, last)` vs 10 days 0, vs 11 days negative; half-open the same range vs 10 days negative, vs 9 days 0; the month edge both ways and with `days = -1`; `years = Int.MAX_VALUE` (also with `days = Int.MIN_VALUE`) and `Int.MIN_VALUE`; negative periods at the first date. A second test checks the sign against `to.compareTo(from.plus(period))` for 6 start dates (month ends, 29 February, BC, 1900) x 8 periods (mixed signs, `years = -1, months = 13`) x 5 offsets, closed and half-open, and the epoch day of 6 dates (both edges) against kotlinx |
+| 2 | `numDaysInMonth` and `atLastOfMonth` (and with them `toEnclosingMonthRange`, `getDatesInMonth`) throw in 999999999-12 (`plusMonths(1)`) | FIXED in `f523c2c5`: `MpLocalDate.numDaysInMonth` = internal `daysInMonth(year, month)` (month table and the leap rule; kotlinx 0.8.0 has `YearMonth.numberOfDays`, but the same function serves `epochDayOfPlus`), `atLastOfMonth()` = `atNthOfMonth(numDaysInMonth)` (its KDoc said "start of the month"; corrected). RED first: "adding 1 of MONTH to +999999999-12-01". New test in `MpLocalDateSpec`: 999999999-12 (31, last day, the enclosing range, dates by day and by Monday), 999999999-02 (28), -999999999-01 (31, Mondays), -999999999-02 (28), -999999996-02 (29), 2100-02 (28), 2000-02 (29), 2024-04 (30) |
+| 3 | the documented open-range query is for half-open ranges; the closed date Partial needs GTE on `to` | FIXED: the changelog text says so. Pinned on both databases: `TestOpenRange` / `Booking` got `days: MpClosedLocalDateRange.Partial` with the same six shapes (6 to 6 is one day there); karango `(IS_NULL(r.days.from) OR r.days.from.ts LTE d) AND (IS_NULL(r.days.to) OR r.days.to.ts GTE d)`, monko the `gte` twin; probes days 2 to 10 against `days.contains(d)` and the answers written out (day 8, day 6, day 9). Mutation-checked (MQ4 to MQ7 below) |
+| 4 | `asListOfDates` lost the clamp's incidental bound | FIXED: KDoc on both date types ("with user input, check `size` (or `numberOfDays`) before `map` or `toList()`"); the changelog clause added |
+| 5 | test literals and a first-date base | FIXED: `NoSentinelsSpec` expects the literal `MpLocalDate.of(2_879_610, 7, 10)` (-3000000-01-01 plus 2 147 483 646 days, by days from civil); karango and monko assert t = 6 (the empty instant `Partial(6, 6)` is not found); `RangeEquivalenceSpec` runs a third base, "the first date is 0" (dates from -999999999-01-01, instants a day later for the -05:00 role), with four new rows starting at 0 (`touches` and `isAdjacentTo`). Mirror mutants R8 / R9 go RED only on that base |
+
+Mutants of the round (runner in the implementer's own scratchpad subfolder; `cp` backup, one edit, run, restore,
+`cmp` equal for all 14; `git status` showed only the round's edits):
+
+| # | Mutation | Result |
+|---|---|---|
+| R1 | half-open `compareTo` back to `to.compareTo(from.plus(other))` | RED 1 (the edges test) |
+| R2 | closed `compareTo` without `+ 1` | RED 5 |
+| R3 | `epochDayOfPlus` without keeping the day within the month | RED 1 (agreement with `from.plus`) |
+| R4 | years and months in one step (no clamp in between) | RED 1 (agreement: 2024-02-29 plus 1 year 1 month is 2025-03-28) |
+| R5 | leap rule without the 400-year term | RED 3 |
+| R6 | days from civil: `month <= 2` to `month < 2` | RED 1 (the epoch day checks) |
+| R7 | `atLastOfMonth` back to `plusMonths(1).minusDays(1)` | RED 1 (the edge months) |
+| R10 | `numDaysInMonth` back through `plusMonths(1)` | RED 1 (the edge months) |
+| R8 | closed `touches` mirror: `from.minusDays(1) <= other.to` | RED 1, only `MpClosedLocalDateRange (the first date is 0): touches` |
+| R9 | closed `isAdjacentTo` mirror: `other.to == from.minusDays(1)` | RED 1, only `MpClosedLocalDateRange (the first date is 0): isAdjacentTo` |
+| MQ4 | karango closed query: GTE to GT (query building) | RED 3 (days 6 and 8, the written-out answers) |
+| MQ6 | karango closed query without `IS_NULL(r.days.to)` | RED 6 |
+| MQ5 | monko closed query: `gte` to `gt` | RED 3 |
+| MQ7 | monko closed query without `Filters.eq(to, null)` | RED 6 |
+
+Counts after the round (from the XML of the full suite on `f523c2c5`: `console/wt-gradle.sh --full-suite`, BUILD
+SUCCESSFUL in 20m 43s, exit 0, no `e:` line, no failed task; every XML timestamped in that run):
+
+| Run | JVM | JS (ChromeHeadless) | linuxX64 |
+|---|---|---|---|
+| `:ultra:datetime` all | 3078 / 0 failed | 2421 / 0 | 2413 / 0 |
+| of which `RangeEquivalenceSpec` (three bases) | 135 / 0 | 135 / 0 | 135 / 0 |
+| of which `MpClosedLocalDateRangeSpec` | 49 / 0 | 49 / 0 | 49 / 0 |
+| of which `NoSentinelsSpec` | 10 / 0 | 10 / 0 | 10 / 0 |
+| `:ultra:slumber:jvmTest` | 1279 / 0 | - | - |
+| `:karango:core:test` | 1665 / 0 (`E2E-OpenRangeQuery-Spec` 13) | - | - |
+| `:monko:core:test` | 288 / 0 (`MonkoOpenRangeQuerySpec` 13) | - | - |
+| `:ultra:codegen:test` | 331 / 0 | - | - |
+
+### Batch C check (2026-11-26)
+
+Check of `f523c2c5` (as relayed by the coordinator): CLEAN, 0 CRITICAL, 0 MAJOR. `epochDayOfPlus` verified exact
+against `MpLocalDate.plus`; the leap rule for negative years correct. Items, handled in `008066c0`:
+
+| # | Finding | Disposition and evidence |
+|---|---|---|
+| F1 | `MpZonedDateTimeRange.compareTo(MpTemporalPeriod)` throws `DateTimeArithmeticException` when `from` plus the period lies past the platform's dates, where the date ranges now answer | Decided by the coordinator: kept. KDoc says so (`MpZonedDateTimeRange.kt:185-188`); pinned in `MpZonedDateTimeRangeSpec` "compareTo(period) throws when from plus the period lies past the platform's dates (found, not changed)": a one-day UTC range vs `years = 1_000_000_000` throws `DateTimeArithmeticException` on JVM, JS and linuxX64 (green on the unchanged code: a pin), vs `years = 1_000` it answers negative. Listed under "Found and not changed"; ULTRA-00362 has the line to revisit it |
+| F2 | the D7 table showed the old closed `compareTo` formula | FIXED: the row shows `(to.value.toEpochDays() + 1).compareTo(epochDayOfPlus(from, other))` at `:151` and what it was |
+| F3 | `epochDayOfPlus` took `MpTemporalPeriod` but ignores the time units | FIXED: the parameter is `MpDatePeriod` (both callers pass one) |
+| 4 | `MpLocalTime.parse` failed with "Could not parse MpLocalDate" (found by the docs pass) | FIXED: "Could not parse MpLocalTime from '<input>'" (`MpLocalTime.kt:41`). RED first on all three platforms (the message test failed: 1 on JVM, JS and linuxX64); the test `MpLocalTimeSpec` "parse: a string that is no time fails naming MpLocalTime and the input" checks the whole message for `noon`, `25:00`, `12`, `12:00:00:00` |
+| 5 | `datetime.ts`: say that 24:00 is 86400000 | FIXED: "24:00 (`MpLocalTime.EndOfDay`) is 86400000." Checked against the code: `EndOfDay = MpLocalTime(milliSeconds = MILLIS_PER_DAY)`, kotlinx `MpLocalTimeSerializer` encodes `inWholeMilliSeconds()` and reads 86400000 back as `EndOfDay`, slumber `MpLocalTimeCodec` the same (pinned in `MpLocalTimeEndOfDayCodecSpec`). A comment; no codegen test reads it (codegen run anyway) |
+
+No mutants this round: F1 and F2 change no behaviour, F3 is a type narrowing the compiler checks, item 4 is a message
+whose test was RED first, item 5 a comment.
+
+Counts (XML, fresh timestamps, `console/wt-gradle.sh` on `008066c0`'s code): datetime JVM 3080 / 0, JS 2423 / 0,
+linuxX64 2415 / 0 (`MpLocalTimeSpec` 20, `MpZonedDateTimeRangeSpec` 63 on each); codegen 331 / 0. The RED run before
+the fix: JVM 3080 / 1, JS 2423 / 1, linuxX64 2415 / 1, the message test each time.

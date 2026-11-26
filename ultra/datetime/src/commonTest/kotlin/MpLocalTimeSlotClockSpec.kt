@@ -97,10 +97,10 @@ class MpLocalTimeSlotClockSpec : StringSpec({
     }
 
     "Partial is the two-picker form helper: from and to, an empty slot is not valid" {
-        MpLocalTimeSlot.Partial(t(22), t(2)).asValidRange() shouldBe night
-        MpLocalTimeSlot.Partial(t(10), t(10)).asValidRange() shouldBe null
-        MpLocalTimeSlot.Partial(MpLocalTime.EndOfDay, MpLocalTime.EndOfDay).asValidRange() shouldBe null
-        MpLocalTimeSlot.Partial(null, t(10)).asValidRange() shouldBe null
+        MpLocalTimeSlot.Partial(t(22), t(2)).asValidSlot() shouldBe night
+        MpLocalTimeSlot.Partial(t(10), t(10)).asValidSlot() shouldBe null
+        MpLocalTimeSlot.Partial(MpLocalTime.EndOfDay, MpLocalTime.EndOfDay).asValidSlot() shouldBe null
+        MpLocalTimeSlot.Partial(null, t(10)).asValidSlot() shouldBe null
         night.asPartialRange() shouldBe MpLocalTimeSlot.Partial(t(22), t(2))
     }
 

@@ -26,12 +26,12 @@ class MpInstantSpec : StringSpec({
         MpInstant.fromEpochSeconds(TestConstants.tsUTC_20220405_000000 / 1_000) shouldBe
                 MpInstant.parse("2022-04-05T00:00:00.000Z")
 
-        MpInstant.fromEpochMillis(DOOMSDAY_TIMESTAMP) shouldBe MpInstant.Doomsday
+        MpInstant.fromEpochMillis(253_402_300_800_000) shouldBe MpInstant.parse("+10000-01-01T00:00:00.000Z")
 
-        MpInstant.fromEpochMillis(GENESIS_TIMESTAMP) shouldBe MpInstant.Genesis
+        MpInstant.fromEpochMillis(-377_736_739_200_000) shouldBe MpInstant.parse("-10000-01-01T00:00:00.000Z")
 
-        MpInstant.fromEpochSeconds((DOOMSDAY_TIMESTAMP / 1000), 0) shouldBe
-                MpInstant.Doomsday
+        MpInstant.fromEpochSeconds(253_402_300_800, 0) shouldBe
+                MpInstant.parse("+10000-01-01T00:00:00.000Z")
 
         MpInstant.parse("2022-04-05T12:00:00Z").toEpochSeconds() shouldBe 1649160000L
     }
@@ -62,15 +62,15 @@ class MpInstantSpec : StringSpec({
         MpInstant.Epoch shouldBe MpInstant.parse("1970-01-01T00:00:00.000")
     }
 
-    "Genesis and Doomsday" {
+    "five-digit years: -10000-01-01 and +10000-01-01" {
 
-        MpInstant.Genesis.toIsoString() shouldBe "-10000-01-01T00:00:00.000Z"
+        MpInstant.fromEpochMillis(-377_736_739_200_000).toIsoString() shouldBe "-10000-01-01T00:00:00.000Z"
 
-        MpInstant.Genesis.toEpochMillis() shouldBe GENESIS_TIMESTAMP
+        MpInstant.parse("-10000-01-01T00:00:00.000Z").toEpochMillis() shouldBe -377_736_739_200_000
 
-        MpInstant.Doomsday.toIsoString() shouldBe "+10000-01-01T00:00:00.000Z"
+        MpInstant.fromEpochMillis(253_402_300_800_000).toIsoString() shouldBe "+10000-01-01T00:00:00.000Z"
 
-        MpInstant.Doomsday.toEpochMillis() shouldBe DOOMSDAY_TIMESTAMP
+        MpInstant.parse("+10000-01-01T00:00:00.000Z").toEpochMillis() shouldBe 253_402_300_800_000
     }
 
     "Equality" {

@@ -38,9 +38,16 @@ val fromMillis = MpLocalTime.ofMilliSeconds(52_215_000)  // 14:30:15
 val fromSeconds = MpLocalTime.ofSecondOfDay(52_215)       // 14:30:15
 
 // Constants
-val midnight = MpLocalTime.Min   // 00:00:00.000
-val endOfDay = MpLocalTime.Max   // 23:59:59.999
-val noon = MpLocalTime.Noon      // 12:00:00.000`} lang="kotlin" theme="vitesse-dark"/>
+val midnight = MpLocalTime.Min       // 00:00:00.000
+val lastMilli = MpLocalTime.Max      // 23:59:59.999
+val noon = MpLocalTime.Noon          // 12:00:00.000
+val endOfDay = MpLocalTime.EndOfDay  // 24:00:00.000, also MpLocalTime.parse("24:00")`} lang="kotlin" theme="vitesse-dark"/>
+
+    <p><code>EndOfDay</code> is 24:00, one millisecond after <code>Max</code>, for the end of a half-open slot: its
+        <code>hour</code> is 24 and <code>formatHhMm()</code> gives <code>"24:00"</code>. In arithmetic it counts as
+        00:00 of the next day, and <code>date.atTime(MpLocalTime.EndOfDay)</code> is the start of the next day.
+        <code>of</code>, <code>ofMilliSeconds</code> and <code>ofSecondOfDay</code> never return it: they wrap, so
+        <code>MpLocalTime.of(24, 0)</code> is 00:00.</p>
 
     <h2>Properties</h2>
 

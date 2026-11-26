@@ -150,16 +150,6 @@ class MpZonedDateTime private constructor(
         private fun parseInternal(isoString: String): MpZonedDateTime {
             return MpDateTimeParser.parseZonedDateTime(isoString)
         }
-
-        /**
-         * The Genesis, a date in the distant past: -10000-01-01T00:00:00Z
-         */
-        val Genesis: MpZonedDateTime = MpInstant.Genesis.atZone(MpTimezone.UTC)
-
-        /**
-         * The Doomsday, a date in the distant future: +10000-01-01T00:00:00Z
-         */
-        val Doomsday: MpZonedDateTime = MpInstant.Doomsday.atZone(MpTimezone.UTC)
     }
 
     /** The wall-clock time of the instant in the [timezone]. */

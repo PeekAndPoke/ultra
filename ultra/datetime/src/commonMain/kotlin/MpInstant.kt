@@ -58,20 +58,6 @@ data class MpInstant(
          * Instant at the start of the unix epoch 1970-01-01T00:00:00.000Z
          */
         val Epoch: MpInstant = fromEpochMillis(0)
-
-        /**
-         * The Genesis, a date in the distant past: -10000-01-01T00:00:00Z
-         */
-        val Genesis: MpInstant = MpInstant(
-            Instant.fromEpochMilliseconds(GENESIS_TIMESTAMP)
-        )
-
-        /**
-         * The Doomsday, a date in the distant future: +10000-01-01T00:00:00Z
-         */
-        val Doomsday: MpInstant = MpInstant(
-            Instant.fromEpochMilliseconds(DOOMSDAY_TIMESTAMP)
-        )
     }
 
     /**

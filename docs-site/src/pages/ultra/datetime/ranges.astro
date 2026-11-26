@@ -11,58 +11,141 @@ import {Code} from 'astro:components';
     <h1>Ranges &amp; Time Slots</h1>
 
     <p class="text-xl text-gray-400 !mt-2 !mb-8">
-        Time intervals at every level — from calendar date ranges to intra-day time slots —
-        with containment checks, intersection tests, and set operations.
+        Time intervals from calendar date ranges to slots of the day, with containment checks, intersection tests,
+        and set operations.
     </p>
 
-    <p>All range types (except MpLocalTimeSlot) have a <strong>Partial</strong> variant for when only one boundary is
-        known.
-        This is common in search filters, open-ended subscriptions, and "from now on" queries.
-        Convert to a concrete range via <code>asValidRange()</code>, which returns <code>null</code> unless BOTH boundaries are present &mdash; it does not fill in a default for the missing
-        boundary.</p>
+    <p>A range has two ends, <code>from</code> and <code>to</code>, and always both. A range with an end that is not
+        there, or not known yet, is the type's <strong>Partial</strong>: <code>from = null</code> has no start,
+        <code>to = null</code> no end.</p>
+
+    <h2>Open ranges: Partial</h2>
+
+    <Code code={`import io.peekandpoke.ultra.datetime.MpLocalDate
+import io.peekandpoke.ultra.datetime.MpLocalDateRange
+
+val fromMarch = MpLocalDateRange.beginningAt(MpLocalDate.of(2025, 3, 1))  // Partial(from = 2025-03-01, to = null)
+val untilJune = MpLocalDateRange.endingAt(MpLocalDate.of(2025, 6, 1))     // Partial(from = null, to = 2025-06-01)
+val forever = MpLocalDateRange.forever                                    // Partial(), equal to Partial.empty
+
+fromMarch.contains(MpLocalDate.of(2030, 1, 1))  // true: no end
+untilJune.contains(MpLocalDate.of(2025, 6, 1))  // false: to is excluded
+fromMarch.intersects(untilJune)                 // true
+fromMarch.hasStart                              // true
+fromMarch.hasEnd                                // false
+fromMarch.isOpen                                // true (isNotOpen: both ends set)
+
+// Ends in the wrong order contain nothing; no exception
+MpLocalDateRange.Partial(from = MpLocalDate.of(2025, 6, 1), to = MpLocalDate.of(2025, 3, 1))
+    .contains(MpLocalDate.of(2025, 4, 1))       // false
+
+// A form that needs both ends: null unless both are set and in order
+fromMarch.asValidRange()                        // null`} lang="kotlin" theme="vitesse-dark"/>
+
+    <ul>
+        <li>The same on all four range types (<code>MpLocalDateRange</code>, <code>MpClosedLocalDateRange</code>,
+            <code>MpInstantRange</code>, <code>MpZonedDateTimeRange</code>): <code>forever</code>,
+            <code>beginningAt(x)</code> and <code>endingAt(x)</code> return the Partial, and its <code>from</code> and
+            <code>to</code> default to null.
+        </li>
+        <li>A Partial answers <code>contains(point)</code>, <code>contains(range)</code>,
+            <code>contains(partial)</code>, <code>intersects(range)</code> and <code>intersects(partial)</code>,
+            reading a null end as unbounded. The zoned Partial compares by instant and also has
+            <code>contains(MpLocalDateTime, zone)</code>.
+        </li>
+        <li>Conversions keep a null end null: <code>atZone</code> on the instant and zoned Partials,
+            <code>toInstantRange()</code> on the zoned one, <code>asClosedRange</code> / <code>asOpenRange</code> on
+            the date Partials. The open and closed date Partials do not query each other: convert with
+            <code>asOpenRange</code>.
+        </li>
+        <li>A Partial has no arithmetic (<code>plus</code>, <code>mergeWith</code>, <code>cutAway</code>) and no
+            length (<code>numberOfDays</code>, <code>asListOfDates()</code>, <code>duration</code>): those belong to the
+            two-ended ranges.
+        </li>
+    </ul>
+
+    <h3>Storing and querying an open range</h3>
+
+    <p>kotlinx <code>Json</code> with default settings writes no key for a null end: <code>forever</code> is
+        <code>{'{}'}</code>, <code>beginningAt(x)</code> has only <code>"from"</code>. A missing key reads as null;
+        <code>Json {'{'} encodeDefaults = true {'}'}</code> writes <code>"to":null</code>, which reads the same. Slumber
+        (karango, monko) writes the null: <code>"to": null</code>.</p>
+
+    <p>A database query for "the open range contains <code>t</code>" needs the null case of each end. For the
+        half-open types (instant, zoned, <code>MpLocalDateRange</code>), with <code>t</code> in epoch milliseconds:</p>
+
+    <Code code={`// karango
+bookings.findList {
+    FOR(bookings) { r ->
+        FILTER(
+            (IS_NULL(r.period.from) OR (r.period.from.ts LTE t)) AND
+                    (IS_NULL(r.period.to) OR (r.period.to.ts GT t))
+        )
+        RETURN(r)
+    }
+}
+
+// monko, inside find { r -> ... }
+val period = MongoPropertyPath.start(r).append<MpInstantRange.Partial, MpInstantRange.Partial>("period")
+val from = period.property<MpInstant>("from")
+val to = period.property<MpInstant>("to")
+
+filter(
+    and(
+        or(Filters.eq(from.toFieldPath(), null), from.property<Long>("ts") lte t),
+        or(Filters.eq(to.toFieldPath(), null), to.property<Long>("ts") gt t),
+    )
+)`} lang="kotlin" theme="vitesse-dark"/>
+
+    <p><code>MpClosedLocalDateRange.Partial</code> includes its <code>to</code>, stored as the <code>ts</code> of that
+        day's start in UTC: compare the end with <code>GTE</code> / <code>gte</code>, with <code>t</code> the
+        <code>ts</code> of the day asked for. <code>GT</code> would drop the last day.</p>
 
     <h2>MpLocalDateRange</h2>
 
-    <p>An open-ended date range <code>[from, to)</code> — the end date is <em>excluded</em>. This is the natural model
-        for hotel stays, billing periods, and date iteration:</p>
+    <p>A half-open date range <code>[from, to)</code>: the end date is <em>excluded</em>.</p>
 
-    <Code code={`import io.peekandpoke.ultra.datetime.MpLocalDateRange
-import io.peekandpoke.ultra.datetime.MpLocalDate
+    <Code code={`import io.peekandpoke.ultra.datetime.MpLocalDate
+import io.peekandpoke.ultra.datetime.MpLocalDateRange
+import io.peekandpoke.ultra.datetime.MpTimezone
 
 val range = MpLocalDateRange(
     from = MpLocalDate.of(2025, 3, 10),
     to = MpLocalDate.of(2025, 3, 15),
 )
 
-println(range.numberOfDays)    // 5
-println(range.numberOfNights)  // 5
-
-// Iterate over all dates in the range
-val dates = range.asListOfDates()
-// [2025-03-10, 2025-03-11, 2025-03-12, 2025-03-13, 2025-03-14]
-
-// Properties
-range.asDatePeriod     // MpDatePeriod(0y, 0m, 5d)
-range.asClosedRange    // MpClosedLocalDateRange [2025-03-10, 2025-03-14]
-range.hasStart         // true (from is after Genesis)
-range.hasEnd           // true (to is before Doomsday)
-range.isOpen           // false (both boundaries set)
+range.numberOfDays     // 5: the 10th to the 14th
+range.numberOfNights   // 4
+range.asListOfDates()  // [2025-03-10, 2025-03-11, 2025-03-12, 2025-03-13, 2025-03-14]
+range.asDatePeriod     // MpDatePeriod(years=0, months=0, days=5)
+range.asClosedRange    // MpClosedLocalDateRange 2025-03-10 to 2025-03-14
 range.isValid          // true (from < to)
 
-// Factory methods
-val forever = MpLocalDateRange.forever        // Genesis to Doomsday
-val from = MpLocalDateRange.beginningAt(date) // date to Doomsday
-val until = MpLocalDateRange.endingAt(date)   // Genesis to date
+// Zoned: noon of the first day to noon of the last day (the 14th)
+val zoned = range.toZonedTimeRange(MpTimezone.of("Europe/Berlin")).fromNoonToNoon
 
-// Convert to timezone-aware range
-val zoned = range.toZonedTimeRange(MpTimezone.of("Europe/Berlin"))
-    .fromNoonToNoon  // MpZonedDateTimeRange
+// The form shape
+val partial = range.asPartialRange()  // Partial(from = 2025-03-10, to = 2025-03-15)`} lang="kotlin"
+          theme="vitesse-dark"/>
 
-// Convert to Partial
-val partial = range.asPartialRange()  // Partial(from, to)`} lang="kotlin" theme="vitesse-dark"/>
+    <ul>
+        <li><code>numberOfDays</code> counts calendar days, <code>to</code> minus <code>from</code>; 0 when the range
+            is not valid, at most <code>Int.MAX_VALUE</code> (a span of about 5.9 million years counts as that).
+            <code>numberOfNights</code> is one less, never below 0.
+        </li>
+        <li><code>asListOfDates()</code> is a lazy view, a <code>ComputedList</code> from <code>ultra:common</code>:
+            each date is computed when read, nothing is stored. <code>size</code>, <code>get</code>,
+            <code>first</code>, <code>last</code> and iteration are cheap at any length; <code>toList()</code>,
+            <code>map</code> and <code>filter</code> build a list of every date. Read-only; each read computes again.
+        </li>
+        <li>A range can ask for up to <code>Int.MAX_VALUE</code> dates: with user input, check <code>size</code> (or
+            <code>numberOfDays</code>) before <code>map</code> or <code>toList()</code>.
+        </li>
+    </ul>
 
-    <Aside>Open-ended ranges are the right default for most business logic. A 3-night hotel stay from March 10 to March
-        13 has <code>from=10, to=13</code> — you check out on the 13th, not stay through it.
+    <Aside>„A guest who arrives on the 10th and leaves on the 15th slept five nights. <code>numberOfNights</code>
+        says four: it counts the nights between the first and the last day of the range. For the hotel,
+        <code>numberOfDays</code> is the number you want."
     </Aside>
 
     <h3>Set operations</h3>
@@ -88,36 +171,16 @@ a.isAdjacentTo(b)                             // false (they overlap)
 // Merge overlapping ranges
 a.mergeWith(b)  // [MpLocalDateRange(2024-01-01, 2024-09-30)]
 
-// Cut — subtract one range from another
+// Cut: subtract one range from another
 a.cutAway(b)    // [MpLocalDateRange(2024-01-01, 2024-03-01)]
 
-// Also works with closed ranges
+// Also with a closed range, its to included
 a.intersects(closedRange)`} lang="kotlin" theme="vitesse-dark"/>
-
-    <h3>MpLocalDateRange.Partial</h3>
-
-    <Code code={`// Only a start — open-ended into the future
-val fromMarch = MpLocalDateRange.Partial(
-    from = MpLocalDate.of(2025, 3, 1),
-    to = null,
-)
-
-// Only an end — open-ended into the past
-val untilJune = MpLocalDateRange.Partial(
-    from = null,
-    to = MpLocalDate.of(2025, 6, 1),
-)
-
-// Both null — represents "any time"
-val anytime = MpLocalDateRange.Partial(from = null, to = null)
-
-// asValidRange() needs BOTH boundaries — an open end yields null
-val concrete = fromMarch.asValidRange()
-// null`} lang="kotlin" theme="vitesse-dark"/>
 
     <h2>MpClosedLocalDateRange</h2>
 
-    <p>A closed date range <code>[from, to]</code> — the end date is <em>included</em>:</p>
+    <p>A closed date range <code>[from, to]</code>: the end date is <em>included</em>, and <code>from == to</code> is
+        one day.</p>
 
     <Code code={`import io.peekandpoke.ultra.datetime.MpClosedLocalDateRange
 
@@ -126,90 +189,74 @@ val closed = MpClosedLocalDateRange(
     to = MpLocalDate.of(2025, 3, 14),
 )
 
-println(closed.numberOfDays)    // 5 (includes both endpoints)
-println(closed.numberOfNights)  // 4
+closed.numberOfDays     // 5 (both ends included)
+closed.numberOfNights   // 4
+closed.asOpenRange      // MpLocalDateRange 2025-03-10 to 2025-03-15 (excluded)
+closed.asDatePeriod     // MpDatePeriod(years=0, months=0, days=5)
+closed.isValid          // true (from <= to)
+closed.asListOfDates()  // [2025-03-10, ..., 2025-03-14], a lazy view as above
 
-// Properties
-closed.asOpenRange      // MpLocalDateRange [2025-03-10, 2025-03-15)
-closed.asDatePeriod     // MpDatePeriod(0y, 0m, 5d)
-closed.hasStart         // true
-closed.hasEnd           // true
-closed.isOpen           // false
-closed.isValid          // true
+// Zoned: from the start of the first day to the end of the last (00:00 on the 15th)
+val zoned = closed.toZonedTimeRange(MpTimezone.of("Europe/Berlin")).fromMorningToEvening
 
-// Factory methods
-val forever = MpClosedLocalDateRange.forever
-val from = MpClosedLocalDateRange.beginningAt(date) // date to Doomsday
-val until = MpClosedLocalDateRange.endingAt(date)   // Genesis to date
+// A shared boundary day intersects
+val next = MpClosedLocalDateRange(MpLocalDate.of(2025, 3, 14), MpLocalDate.of(2025, 3, 20))
+closed.intersects(next)        // true
 
-// Convert to timezone-aware range
-val zoned = closed.toZonedTimeRange(MpTimezone.of("Europe/Berlin"))
-
-// Iterate dates
-closed.asListOfDates()  // [2025-03-10, ..., 2025-03-14]
-
-// Set operations (same as MpLocalDateRange)
+// Set operations (as for MpLocalDateRange)
 closed.contains(date)
 closed.contains(otherClosed)
-closed.intersects(otherClosed)
-closed.intersects(openRange)   // works with open ranges too
+closed.intersects(openRange)   // with a half-open range too
 closed.touches(otherClosed)
 closed.isAdjacentTo(otherClosed)
 closed.mergeWith(otherClosed)
 closed.cutAway(otherClosed)`} lang="kotlin" theme="vitesse-dark"/>
 
-    <h3>MpClosedLocalDateRange.Partial</h3>
-
-    <Code code={`val partial = MpClosedLocalDateRange.Partial(
-    from = MpLocalDate.of(2025, 3, 10),
-    to = null,
-)
-
-val concrete = partial.asValidRange()
-// null — the 'to' boundary is missing`} lang="kotlin" theme="vitesse-dark"/>
+    <p><code>asOpenRange</code> needs the day after <code>to</code>, and <code>MpLocalDateRange.asClosedRange</code> the
+        day before: on the last (999999999-12-31) and the first (-999999999-01-01) date the platform has, they throw
+        <code>DateTimeArithmeticException</code>, also on the Partials; so do <code>asDatePeriod</code> of the closed
+        range and <code>fromMorningToEvening</code>, which need the day after as well. The predicates,
+        <code>numberOfDays</code> and <code>asListOfDates()</code> work on those dates.</p>
 
     <h2>MpInstantRange</h2>
 
-    <p>A range of absolute timestamps. Supports containment checks, intersection tests, set subtraction, and
-        timezone-aware arithmetic:</p>
+    <p>A half-open range of instants. Containment checks, intersection tests, set subtraction, and timezone-aware
+        arithmetic:</p>
 
     <Code code={`import io.peekandpoke.ultra.datetime.MpInstantRange
 import io.peekandpoke.ultra.datetime.MpInstant
+import kotlin.time.Duration.Companion.hours
 
 val start = MpInstant.parse("2025-03-15T08:00:00Z")
 val end = MpInstant.parse("2025-03-15T17:00:00Z")
 
 val workday = MpInstantRange(from = start, to = end)
 
-// Properties
-workday.duration    // 9 hours (kotlin.time.Duration)
-workday.hasStart    // true (from is after Genesis)
-workday.hasEnd      // true (to is before Doomsday)
-workday.isOpen      // false
+workday.duration    // 9h (kotlin.time.Duration)
 workday.isValid     // true (from < to)
 
-// Factory methods
 val fromDuration = MpInstantRange.of(start, 2.hours)  // start + 2h
-val forever = MpInstantRange.forever
-val from = MpInstantRange.beginningAt(start)           // start to Doomsday
-val until = MpInstantRange.endingAt(end)               // Genesis to end
 
 // Convert to zoned
 val zoned = workday.atZone(MpTimezone.of("Europe/Berlin"))
 val utc = workday.atZone(MpTimezone.UTC)
 val local = workday.atSystemDefaultZone()
 
-// Convert to Partial
-val partial = workday.asPartialRange()`} lang="kotlin" theme="vitesse-dark"/>
+// The form shape
+val partial = workday.asPartialRange()
+
+// A Partial as a closed date Partial in a zone
+MpInstantRange.beginningAt(start).asDateRange(MpTimezone.of("Europe/Berlin"))  // Partial(from = 2025-03-15, to = null)`}
+          lang="kotlin" theme="vitesse-dark"/>
 
     <h3>Set operations</h3>
 
-    <Code code={`// Containment — is a specific instant inside this range?
+    <Code code={`// Containment: is an instant inside this range?
 val noon = MpInstant.parse("2025-03-15T12:00:00Z")
 workday.contains(noon)   // true
 
-// Also works with MpZonedDateTime and other MpAbsoluteDateTime types
-workday.contains(zonedDateTime)  // true/false
+// Also with MpZonedDateTime and other MpAbsoluteDateTime types
+workday.contains(zonedDateTime)
 
 // Range containment
 workday.contains(otherRange)     // true if other is fully inside
@@ -224,9 +271,9 @@ workday.touches(afternoon)       // true
 workday.isAdjacentTo(afternoon)  // false (they overlap)
 
 // Merge
-workday.mergeWith(afternoon)     // one merged range
+workday.mergeWith(afternoon)     // [08:00-20:00]
 
-// Cut — subtract one range from another
+// Cut: subtract one range from another
 workday.cutAway(afternoon)       // [08:00-13:00]`} lang="kotlin" theme="vitesse-dark"/>
 
     <h3>Arithmetic</h3>
@@ -239,28 +286,14 @@ val shifted = workday.plus(2.hours)
 val earlier = workday.minus(1.hours)
 
 // Shift by calendar unit (DST-aware, requires timezone)
-val tomorrow = workday.plus(1, DateTimeUnit.DAY, MpTimezone.of("Europe/Berlin").kotlinx)
-val lastWeek = workday.minus(7, DateTimeUnit.DAY, MpTimezone.of("Europe/Berlin").kotlinx)`} lang="kotlin"
+val tomorrow = workday.plus(1, DateTimeUnit.DAY, MpTimezone.of("Europe/Berlin"))
+val lastWeek = workday.minus(7, DateTimeUnit.DAY, MpTimezone.of("Europe/Berlin"))`} lang="kotlin"
           theme="vitesse-dark"/>
-
-    <h3>MpInstantRange.Partial</h3>
-
-    <Code code={`val partial = MpInstantRange.Partial(
-    from = MpInstant.parse("2025-03-15T08:00:00Z"),
-    to = null,  // open-ended
-)
-
-val concrete = partial.asValidRange()
-// null — the 'to' boundary is missing
-
-// Convert partial to a date range in a specific timezone
-val dateRange = partial.asDateRange(MpTimezone.of("Europe/Berlin"))
-// MpClosedLocalDateRange.Partial`} lang="kotlin" theme="vitesse-dark"/>
 
     <h2>MpZonedDateTimeRange</h2>
 
-    <p>A timezone-aware datetime range. Knows its duration, supports set operations, and can be shifted with
-        DST-aware arithmetic:</p>
+    <p>A half-open range of zoned date-times. Its ends compare by instant, in every predicate and in
+        <code>duration</code>, whatever their zones. Shifting by a calendar unit is DST-aware:</p>
 
     <Code code={`import io.peekandpoke.ultra.datetime.MpZonedDateTimeRange
 import io.peekandpoke.ultra.datetime.MpTimezone
@@ -272,124 +305,170 @@ val range = MpZonedDateTimeRange(
     to = MpInstant.parse("2025-03-15T17:00:00Z").atZone(berlin),
 )
 
-// Properties
-range.duration      // 9 hours
-range.hasStart      // true
-range.hasEnd        // true
-range.isOpen        // false — both boundaries present
-range.isValid       // true — from is before to
+range.duration      // 9h
+range.isValid       // true: from is before to
 
 // Factory methods
 val fromDuration = MpZonedDateTimeRange.of(zonedStart, 2.hours)
-val fromPeriod = MpZonedDateTimeRange.of(zonedStart, MpDateTimePeriod.of(months = 1))
-val forever = MpZonedDateTimeRange.forever
-val from = MpZonedDateTimeRange.beginningAt(zonedStart)
-val until = MpZonedDateTimeRange.endingAt(zonedEnd)
+val fromPeriod = MpZonedDateTimeRange.of(zonedStart, MpDateTimePeriod(months = 1))
 
 // Conversions
 range.asDateRange()         // MpClosedLocalDateRange
 range.toInstantRange()      // MpInstantRange (drops timezone)
 range.atZone(otherTimezone) // re-zone to different timezone
-range.asPartialRange()      // Partial(from, to)`} lang="kotlin" theme="vitesse-dark"/>
+range.asPartialRange()      // Partial(from, to)
 
-    <h3>Set operations</h3>
-
-    <Code code={`// Containment
+// Set operations
 range.contains(zonedDateTime)                // MpAbsoluteDateTime
 range.contains(localDateTime, timezone)      // MpLocalDateTime + timezone
-range.contains(otherRange)                   // full range containment
-
-// Intersection and touching
+range.contains(otherRange)
 range.intersects(otherRange)
 range.touches(otherRange)
-range.isAdjacentTo(otherRange)
-
-// Merge and cut
+range.isAdjacentTo(otherRange)               // by instant: the same instant in two zones is adjacent
 range.mergeWith(otherRange)
-range.cutAway(otherRange)`} lang="kotlin" theme="vitesse-dark"/>
+range.cutAway(otherRange)                    // the pieces get the zone of from
 
-    <h3>Arithmetic</h3>
-
-    <Code code={`// Shift by absolute Duration
+// Shift by absolute Duration, or by calendar unit in the range's own zones
 val shifted = range.plus(2.hours)
-val earlier = range.minus(1.hours)
-
-// Shift by calendar unit (DST-aware — uses the range's own timezone)
 val tomorrow = range.plus(1, DateTimeUnit.DAY)
-val nextMonth = range.plus(1, DateTimeUnit.MONTH)
 val lastWeek = range.minus(7, DateTimeUnit.DAY)`} lang="kotlin" theme="vitesse-dark"/>
 
-    <h3>MpZonedDateTimeRange.Partial</h3>
+    <h2>The same rules on every range type</h2>
 
-    <Code code={`val partial = MpZonedDateTimeRange.Partial(
-    from = MpInstant.parse("2025-03-15T08:00:00Z").atZone(berlin),
-    to = null,  // open-ended
-)
-
-val concrete = partial.asValidRange()
-
-// Convert to a date range partial
-val datePartial = partial.asDateRange()  // MpClosedLocalDateRange.Partial`} lang="kotlin" theme="vitesse-dark"/>
+    <ul>
+        <li><code>isValid</code> is <code>from &lt; to</code>; for the closed date range <code>from &lt;= to</code>.
+        </li>
+        <li><code>isAdjacentTo</code> needs both ranges valid: an empty or reversed range is never adjacent (time slots
+            too).
+        </li>
+        <li><code>touches</code> is false when either range is reversed (<code>from</code> after <code>to</code>);
+            an empty range touches as a point. <code>mergeWith</code> follows: a reversed range is not merged, both
+            come back sorted.
+        </li>
+        <li>An invalid range has <code>duration</code> <code>Duration.ZERO</code> (instant, zoned),
+            <code>numberOfDays</code> 0 and an empty <code>asListOfDates()</code> (dates).
+        </li>
+    </ul>
 
     <h2>MpLocalTimeSlot</h2>
 
-    <p>A time range within a single day. Purpose-built for scheduling, availability calendars, and business hours:</p>
+    <p>A slot of the day: a start, <code>from</code>, and a <code>duration</code>. <code>to</code> is derived: the clock
+        time of the end, <code>MpLocalTime.EndOfDay</code> (24:00) for an end at midnight. A slot may cross midnight
+        and may be longer than a day.</p>
 
     <Code code={`import io.peekandpoke.ultra.datetime.MpLocalTimeSlot
 import io.peekandpoke.ultra.datetime.MpLocalTime
+import kotlin.time.Duration.Companion.hours
 
-val morning = MpLocalTimeSlot(
-    from = MpLocalTime.of(9, 0),
-    to = MpLocalTime.of(12, 0),
-)
+val morning = MpLocalTimeSlot.of(from = MpLocalTime.of(9, 0), to = MpLocalTime.of(12, 0))
+val fromDuration = MpLocalTimeSlot.of(MpLocalTime.of(9, 0), 3.hours)  // the same slot
+val fromSeconds = MpLocalTimeSlot.ofSecondsOfDay(32400, 43200)          // the same slot
+val wholeDay = MpLocalTimeSlot.completeDay                              // 00:00 for 24 hours, to = 24:00
 
-// Properties
-morning.duration    // 3 hours
-morning.isValid     // true (duration > 0)
+morning.duration       // 3h
+morning.isValid        // true (not empty)
 
-// Factory methods
-val fromDuration = MpLocalTimeSlot.of(MpLocalTime.of(9, 0), 3.hours)
-val fromSeconds = MpLocalTimeSlot.ofSecondsOfDay(32400, 43200)  // 9:00-12:00
-val wholeDay = MpLocalTimeSlot.completeDay  // 00:00 to 23:59:59.999
+// to before from runs overnight
+val night = MpLocalTimeSlot.of(from = MpLocalTime.of(22, 0), to = MpLocalTime.of(6, 0))
+night.duration         // 8h
+night.crossesMidnight  // true
+night.endDayOffset     // 1: the end lies on the next day
 
 // Formatting
 morning.formatHhMm()    // "09:00 - 12:00"
-morning.formatHhMmSs()  // "09:00:00 - 12:00:00"`} lang="kotlin" theme="vitesse-dark"/>
+morning.formatHhMmSs()  // "09:00:00 - 12:00:00"
+night.formatHhMm()      // "22:00 - 06:00"`} lang="kotlin" theme="vitesse-dark"/>
+
+    <p>There is no public constructor. The factories normalise: the start wraps into the day (24:00 is 00:00), the
+        duration is cut to whole milliseconds, below zero is an empty slot, and every length from
+        <code>MAX_DURATION_MILLIS</code> (2^53 - 1 ms, about 285,000 years) on, <code>Duration.INFINITE</code> included,
+        is cut to it. A slot is always finite.</p>
 
     <h3>Set operations</h3>
 
-    <Code code={`val afternoon = MpLocalTimeSlot(
-    from = MpLocalTime.of(13, 0),
-    to = MpLocalTime.of(17, 0),
-)
+    <p>Without a date a slot is a daily pattern on the 24-hour clock: the set operations work across midnight, and a
+        slot of 24 hours or more covers the whole clock.</p>
+
+    <Code code={`import kotlin.time.Duration.Companion.minutes
+
+val afternoon = MpLocalTimeSlot.of(from = MpLocalTime.of(13, 0), to = MpLocalTime.of(17, 0))
 
 // Containment
 morning.contains(MpLocalTime.of(10, 30))  // true
 morning.contains(afternoon)                // false
+night.contains(MpLocalTime.of(2, 0))       // true
 
 // Intersection and touching
 morning.intersects(afternoon)              // false (gap between them)
 morning.touches(afternoon)                 // false (12:00 to 13:00 gap)
 
-val extended = MpLocalTimeSlot(
-    from = MpLocalTime.of(11, 0),
-    to = MpLocalTime.of(14, 0),
-)
+val extended = MpLocalTimeSlot.of(from = MpLocalTime.of(11, 0), to = MpLocalTime.of(14, 0))
 morning.intersects(extended)               // true
 morning.touches(extended)                  // true
 morning.isAdjacentTo(extended)             // false (they overlap)
 
 // Merge overlapping slots
-morning.mergeWith(extended)
-// [MpLocalTimeSlot(09:00, 14:00)]
+morning.mergeWith(extended).map { it.formatHhMm() }   // [09:00 - 14:00]
 
-// Cut — remove one slot from another
-afternoon.cutAway(extended)
-// [MpLocalTimeSlot(14:00, 17:00)]
+// Cut: remove one slot from another
+afternoon.cutAway(extended).map { it.formatHhMm() }   // [14:00 - 17:00]
 
-// Split into fixed-duration slots with gaps
-morning.splitWithGaps(duration = 1.hours, gap = 15.minutes)
-// [09:00-10:00, 10:15-11:15]`} lang="kotlin" theme="vitesse-dark"/>
+// Split into fixed-duration parts with gaps
+morning.splitWithGaps(duration = 1.hours, gap = 15.minutes).map { it.formatHhMm() }
+// [09:00 - 10:00, 10:15 - 11:15]`} lang="kotlin" theme="vitesse-dark"/>
+
+    <p><code>splitWithGaps</code> returns a lazy view (<code>ComputedList</code>) of at most <code>Int.MAX_VALUE</code>
+        parts: with user input, check <code>size</code> before <code>map</code> or <code>toList()</code>.</p>
+
+    <h3>On a date</h3>
+
+    <Code code={`val berlin = MpTimezone.of("Europe/Berlin")
+
+// By the clock: 22:00 to 06:00 on the night clocks spring forward is 7 real hours
+MpLocalDate.of(2025, 3, 29).toRange(night, berlin).duration  // 7h
+
+// A start or end in a skipped hour moves to the transition: 02:30 becomes 03:00
+val early = MpLocalTimeSlot.of(from = MpLocalTime.of(2, 30), to = MpLocalTime.of(4, 0))
+MpLocalDate.of(2025, 3, 30).toRange(early, berlin)  // 03:00 to 04:00 (+02:00)`} lang="kotlin"
+          theme="vitesse-dark"/>
+
+    <p><code>toRange(slot, zone)</code> always returns a two-ended <code>MpZonedDateTimeRange</code>. A time in a
+        skipped hour moves to the first existing time (<code>MpLocalDate.atTime</code> and
+        <code>MpZonedDateTime.of</code> move it by the length of the gap instead, to 03:30); a time in a repeated hour
+        takes its first occurrence. A start the platform cannot represent throws
+        <code>IllegalArgumentException</code>; an end past it stops at the last representable time. The limits are far
+        out, so platforms differ only there: in a region zone, local times from -271821-04-22T00:00 to
+        +275760-09-11T00:00 on JS (on its last date only 00:00) and from -999999999-01-04T00:00 to
+        +999999999-12-29T00:00 on native; none on the JVM or for fixed offsets, where an end past 999999999-12-31
+        stops at that date's last instant.</p>
+
+    <h3>MpLocalTimeSlot.Partial</h3>
+
+    <Code code={`// Two time pickers in a form; a null end is the edge of the day
+val all = MpLocalTimeSlot.Partial()                            // 00:00 to 24:00
+val late = MpLocalTimeSlot.beginningAt(MpLocalTime.of(22, 0))   // Partial(from = 22:00): 22:00 to 24:00
+val dawn = MpLocalTimeSlot.endingAt(MpLocalTime.of(6, 0))       // Partial(to = 06:00): 00:00 to 06:00
+
+late.contains(MpLocalTime.of(23, 0))  // true
+late.contains(MpLocalTime.of(1, 0))   // false: no wrap past midnight
+
+// Both ends set: the slot of(from, to), overnight when to is before from
+MpLocalTimeSlot.Partial(from = MpLocalTime.of(22, 0), to = MpLocalTime.of(6, 0)).asValidSlot()  // 22:00 for 8h
+late.asValidSlot()  // null: an end is missing (also null for an empty slot)`} lang="kotlin" theme="vitesse-dark"/>
+
+    <p>The slot Partial has the members of the range Partials (<code>hasStart</code>, <code>hasEnd</code>,
+        <code>isOpen</code>, <code>isNotOpen</code>, <code>contains</code>, <code>intersects</code>), with null defaults.
+        There is no <code>forever</code>: <code>Partial()</code> is already the whole day, and
+        <code>completeDay</code> the two-ended one.</p>
+
+    <h3>Stored shape</h3>
+
+    <Code code={`// MpLocalTimeSlot.of(22:00, 06:00) as JSON (kotlinx and slumber), in milliseconds
+{"from":79200000,"duration":28800000,"to":21600000}`} lang="json" theme="vitesse-dark"/>
+
+    <p><code>duration</code> decides; <code>to</code> is derived and written for queries: an overnight slot has
+        <code>to &lt; from</code>, a slot ending at midnight has 86400000, a slot longer than a day only the clock time
+        of its end. Query <code>duration</code> for the length.</p>
 
     <h2>Range operations summary</h2>
 
@@ -495,12 +574,12 @@ morning.splitWithGaps(duration = 1.hours, gap = 15.minutes)
                 <td class="py-2 text-center">-</td>
             </tr>
             <tr>
-                <td class="py-2">Partial variant</td>
+                <td class="py-2">Partial (null ends; slot: null = 00:00 / 24:00)</td>
                 <td class="py-2 text-center text-green-400">yes</td>
                 <td class="py-2 text-center text-green-400">yes</td>
                 <td class="py-2 text-center text-green-400">yes</td>
                 <td class="py-2 text-center text-green-400">yes</td>
-                <td class="py-2 text-center">-</td>
+                <td class="py-2 text-center text-green-400">yes</td>
             </tr>
             </tbody>
         </table>

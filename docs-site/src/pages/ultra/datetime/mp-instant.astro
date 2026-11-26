@@ -45,17 +45,15 @@ val maybe = MpInstant.tryParse("not-valid")  // null
 val fromMillis = MpInstant.fromEpochMillis(1710499800000L)
 val fromSeconds = MpInstant.fromEpochSeconds(1710499800L)
 
-// Boundary constants
-val beginning = MpInstant.Genesis   // -10000-01-01T00:00:00Z
-val end = MpInstant.Doomsday        // +10000-01-01T00:00:00Z
-val epoch = MpInstant.Epoch          // 1970-01-01T00:00:00Z`} lang="kotlin" theme="vitesse-dark"/>
+// Constant
+val epoch = MpInstant.Epoch  // 1970-01-01T00:00:00Z`} lang="kotlin" theme="vitesse-dark"/>
 
     <h2>Converting</h2>
 
     <Code code={`val instant = MpInstant.parse("2025-06-15T12:00:00Z")
 
 // To ISO string and epoch
-instant.toIsoString()     // "2025-06-15T12:00:00Z"
+instant.toIsoString()     // "2025-06-15T12:00:00.000Z"
 instant.toEpochMillis()   // epoch milliseconds
 instant.toEpochSeconds()  // epoch seconds
 
@@ -113,15 +111,15 @@ val diff = other - instant  // 24 hours exactly`} lang="kotlin" theme="vitesse-d
         The first adds exactly 24 hours. The second adds one calendar day in the given timezone — which is DST-aware and
         may be 23 or 25 hours:</p>
 
-    <Code code={`val instant = MpInstant.parse("2025-03-09T07:00:00Z")
+    <Code code={`val instant = MpInstant.parse("2025-03-08T17:00:00Z")  // 12:00 in New York
 val nyTz = MpTimezone.of("America/New_York")
 
 // plus(1.days) — exactly 24 hours, always, no timezone needed
-val exactly24h = instant + 1.days
+val exactly24h = instant + 1.days                             // 2025-03-09T17:00:00Z
 
 // plus(1, DateTimeUnit.DAY, tz) — one calendar day, DST-aware
-val oneCalendarDay = instant.plus(1, DateTimeUnit.DAY, nyTz)
-// On this date in New York, DST springs forward — so "one day" is only 23 real hours`} lang="kotlin"
+val oneCalendarDay = instant.plus(1, DateTimeUnit.DAY, nyTz)  // 2025-03-09T16:00:00Z
+// New York springs forward on March 9, so "one day" is only 23 real hours`} lang="kotlin"
           theme="vitesse-dark"/>
 
     <p>More calendar arithmetic examples:</p>
@@ -135,7 +133,7 @@ val nyTz = MpTimezone.of("America/New_York")
 val threeMonths = instant.plus(3, DateTimeUnit.MONTH, nyTz)
 
 // Using a period
-val period = MpDateTimePeriod.of(months = 1, days = 15, hours = 6)
+val period = MpDateTimePeriod(months = 1, days = 15, hours = 6)
 val future = instant.plus(period, nyTz)
 
 // Subtraction works the same way
@@ -151,7 +149,7 @@ val range = instant.toRange(2.hours)  // MpInstantRange
 
 // Range from a period (requires timezone for calendar math)
 val monthRange = instant.toRange(
-    MpDateTimePeriod.of(months = 1),
+    MpDateTimePeriod(months = 1),
     MpTimezone.of("Europe/Berlin"),
 )`} lang="kotlin" theme="vitesse-dark"/>
 

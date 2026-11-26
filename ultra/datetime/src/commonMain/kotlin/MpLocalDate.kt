@@ -11,10 +11,8 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.minus
 import kotlinx.datetime.number
 import kotlinx.datetime.plus
-import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.Serializable
 import kotlin.jvm.JvmName
-import kotlin.time.Instant
 
 @Suppress("Detekt:TooManyFunctions")
 @Serializable(with = MpLocalDateSerializer::class)
@@ -24,20 +22,6 @@ data class MpLocalDate(
 ) : ComparableTo<MpLocalDate> {
 
     companion object {
-        /**
-         * The Genesis, a date in the distant past: -10000-01-01T00:00:00Z
-         */
-        val Genesis: MpLocalDate = MpLocalDate(
-            Instant.fromEpochMilliseconds(GENESIS_TIMESTAMP).toLocalDateTime(TimeZone.UTC).date
-        )
-
-        /**
-         * The Doomsday, a date in the distant future: +10000-01-01T00:00:00Z
-         */
-        val Doomsday: MpLocalDate = MpLocalDate(
-            Instant.fromEpochMilliseconds(DOOMSDAY_TIMESTAMP).toLocalDateTime(TimeZone.UTC).date
-        )
-
         /**
          * Creates an [MpLocalDate] from [year], [month] and [day].
          */
@@ -121,10 +105,8 @@ data class MpLocalDate(
     /** The day of the year */
     val dayOfYear: Int get() = value.dayOfYear
 
-    /** The number of days of the current month, from the calendar (no range, so no Genesis / Doomsday clamp). */
-    val numDaysInMonth: Int by lazy {
-        atLastOfMonth().day
-    }
+    /** The number of days of the current month, from the calendar. */
+    val numDaysInMonth: Int get() = daysInMonth(year.toLong(), monthNumber)
 
     /**
      * Compares to the [other].
@@ -211,10 +193,11 @@ data class MpLocalDate(
     }
 
     /**
-     * Gets the start of the month that this date is in.
+     * Gets the last day of the month that this date is in; computed within the month, so it works in the last month
+     * the platform has.
      */
     fun atLastOfMonth(): MpLocalDate {
-        return atFirstOfMonth().plusMonths(1).minusDays(1)
+        return atNthOfMonth(numDaysInMonth)
     }
 
     /**
@@ -560,4 +543,11 @@ data class MpLocalDate(
  */
 fun MpLocalDate.formatDdMmmYyyy(): String {
     return format("dd MMM yyyy")
+}
+
+/** The number of days of [month] (1 to 12) in [year], by the proleptic Gregorian calendar. */
+internal fun daysInMonth(year: Long, month: Int): Int = when (month) {
+    2 -> if (year % 4 == 0L && (year % 100 != 0L || year % 400 == 0L)) 29 else 28
+    4, 6, 9, 11 -> 30
+    else -> 31
 }

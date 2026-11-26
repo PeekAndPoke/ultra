@@ -498,9 +498,9 @@ class TypeWalker(
             )
             .distinctBy { (prop, _) -> prop }
 
-        // A constructor parameter with a default may be omitted by a client sending this type as a
-        // request body. Responses always carry every key, so treating it as optional only loosens
-        // parsing, never tightens it.
+        // A constructor parameter with a default may be omitted: by a client sending this type as a
+        // request body, and by kotlinx Json (default settings), which does not write a value equal to
+        // its default. Slumber writes every key. Treating it as optional only loosens parsing.
         val optionalNames = reified.ctor?.parameters
             ?.filter { it.isOptional }
             ?.mapNotNull { it.name }

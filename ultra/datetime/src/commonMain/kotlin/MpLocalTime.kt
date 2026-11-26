@@ -38,7 +38,7 @@ data class MpLocalTime(
             val parts = input.split(":")
 
             fun ex(): Nothing {
-                throw IllegalArgumentException("Could not parse MpLocalDate from '$input'")
+                throw IllegalArgumentException("Could not parse MpLocalTime from '$input'")
             }
 
             if (parts.size < 2 || parts.size > 3) {

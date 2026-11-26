@@ -31,19 +31,17 @@ import {Code} from 'astro:components';
 
     <p>Datetime provides a set of <code>Mp*</code> types — <code>MpInstant</code>, <code>MpLocalDate</code>,
         <code>MpLocalDateTime</code>, <code>MpLocalTime</code>, <code>MpZonedDateTime</code>, <code>MpTimezone</code> —
-        that wrap kotlinx-datetime internally but expose a much richer API. They work identically on JVM and JS.</p>
+        that wrap kotlinx-datetime internally but expose a much richer API, the same on JVM, JS and Native.</p>
 
-    <Code code={`val now = kronos.instantNow()
+    <Code code={`val berlin = MpTimezone.of("Europe/Berlin")
+val now = kronos.instantNow()
 
-val nextWeek = now.plusDays(7)
-val startOfMonth = now.atStartOfMonth()
-val formatted = now.atZone(MpTimezone.of("Europe/Berlin"))
-    .format("dd MMM yyyy HH:mm")
+val today = now.toLocalDate(berlin)
+val nextWeek = today.plusDays(7)
+val startOfMonth = today.atFirstOfMonth()
+val formatted = now.atZone(berlin).format("dd MMM yyyy HH:mm")
 
-val range = MpLocalDateRange(
-    from = now.toLocalDate(),
-    to = nextWeek.toLocalDate(),
-)
+val range = MpLocalDateRange(from = today, to = nextWeek)
 println(range.numberOfDays)  // 7`} lang="kotlin" theme="vitesse-dark"/>
 
     <h2>What you get</h2>
@@ -86,12 +84,13 @@ println(range.numberOfDays)  // 7`} lang="kotlin" theme="vitesse-dark"/>
     <Code code={`import io.peekandpoke.ultra.datetime.MpInstant
 import io.peekandpoke.ultra.datetime.MpLocalDate
 import io.peekandpoke.ultra.datetime.MpTimezone
+import io.peekandpoke.ultra.datetime.MpDayOfWeek
 import io.peekandpoke.ultra.datetime.Kronos
 
 // Parse and manipulate
 val date = MpLocalDate.parse("2025-03-15")
 val nextMonth = date.plusMonths(1)           // 2025-04-15
-val startOfWeek = date.atStartOfPrevious(DayOfWeek.MONDAY)
+val startOfWeek = date.atStartOfPrevious(MpDayOfWeek.MONDAY)  // 2025-03-10
 
 // Timezone-aware
 val instant = MpInstant.parse("2025-03-15T10:30:00Z")
@@ -100,7 +99,7 @@ val tokyo = instant.atZone(MpTimezone.of("Asia/Tokyo"))
 
 // Testable clock
 val kronos = Kronos.fixed(MpInstant.parse("2025-01-01T00:00:00Z"))
-println(kronos.instantNow())  // always 2025-01-01T00:00:00Z`} lang="kotlin" theme="vitesse-dark"/>
+kronos.instantNow()  // always 2025-01-01T00:00:00Z`} lang="kotlin" theme="vitesse-dark"/>
 
     <div class="not-prose mt-8">
         <a href="/ultra/datetime/getting-started"
