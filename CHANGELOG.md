@@ -113,6 +113,17 @@
   - `MpClosedLocalDateRange.asOpenRange` (and its Partial's) throws `DateTimeArithmeticException` on a `to` of
     999999999-12-31, `MpLocalDateRange.asClosedRange` (and its Partial's) on a `to` of -999999999-01-01: no day
     after / before exists.
+- `karango/core`, `monko/core`, behaviour change: `remove(entity)` fires the `OnAfterDelete` hooks only when the
+  delete removed something (`RemoveResult.count > 0`). Removing an entity that is already gone, for example the second
+  of two concurrent deletes, returns count 0 and runs no hook; before, the hooks ran on every call. Hooks that relied
+  on running for a missing document must now check before deleting (ULTRA-00366).
+- `karango/core`, behaviour change: `remove(idOrKey)`, and so `remove(entity)`, return count 0 only when the document
+  is already gone (Arango error 1202). Every other Arango error is now thrown as `KarangoQueryException`: a lock
+  conflict with another transaction (1200), a timeout, a permission error or a connection failure, as Monko does; also
+  a missing collection (1203), where Monko reports 0. An empty key (e.g. `"collection/"`) gives count 0 without a
+  query, as on Monko. Before, every query error was reported as count 0. Callers that relied on a quiet 0 must catch
+  the exception; a 1200 means the delete did not happen and may be retried. The bulk `remove(entities)` stays
+  best-effort (ULTRA-00367; ULTRA-00369 follows).
 
 ### New
 
