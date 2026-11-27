@@ -29,6 +29,12 @@ not happen and can retry, as on Monko. Reason (from the first build): the 1200 A
 "timeout waiting to lock key", meaning another transaction holds the document; that holder may be an update, or may
 abort, so the document can still be there after a quiet count 0. This revision supersedes "and 1200" above.
 
+### Revised (maintainer, 2026-11-27): empty key
+
+"Count 0, like Monko". An EMPTY key (after `ensureKey`, e.g. `""` or `"collection/"`) gives count 0 on Karango, as
+on Monko: it can never match a document. Built narrowly: checked before the query; 1205 is NOT added to the quiet
+set, since 1205 can mean other illegal identifiers. `remove(entity)` follows (no hook, count 0).
+
 ## The work
 
 - Tests first against Arango: a missing document gives count 0 and no exception; a concurrent delete (or a forced
@@ -43,7 +49,9 @@ abort, so the document can still be there after a quiet count 0. This revision s
 
 ## Implementation notes
 
-- `karango/core/src/main/kotlin/vault/EntityRepository.kt:349-357`: `remove(idOrKey)` still catches
+- `karango/core/src/main/kotlin/vault/EntityRepository.kt:351-368`: `remove(idOrKey)` computes `ensureKey` once;
+  an empty key returns `RemoveResult(count = 0, query = null)` before any query (`:354-356`, empty-key decision).
+  Otherwise it still catches
   `KarangoQueryException`, but returns count 0 only when the Arango `errorNum` is 1202 (`nothingRemovedErrorNums`,
   `:43`); anything else, 1200 included, is rethrown unchanged (revised decision).
 - `EntityRepository.kt:46-48`: `arangoErrorNum()` walks the cause chain and takes the first `ArangoDBException` that
@@ -84,15 +92,18 @@ document in place). The maintainer revised the decision on 2026-11-27: 1200 thro
 
 - New `karango/core/src/test/kotlin/e2e/crud/E2E-Crud-RemoveErrors-Spec.kt`, against the worktree's Arango, no test
   hook needed; every error is a real Arango error:
-  - `:77` missing document (1202): `remove(idOrKey)` and `remove(entity)` give count 0, no exception, no hook.
-  - `:88` lock conflict (1200): a stream transaction deletes the document and stays open; `remove(idOrKey)` and
+  - `:80` missing document (1202): `remove(idOrKey)` and `remove(entity)` give count 0, no exception, no hook.
+  - `:91` empty key: `remove("")`, `remove("test-persons/")` and `remove(Stored(..., _id = "test-persons/"))` give
+    count 0, no exception, no hook; the real document stays. RED before the check: 1 failed, thrown
+    `KarangoQueryException` "Error: 1205 - AQL: illegal document identifier".
+  - `:103` lock conflict (1200): a stream transaction deletes the document and stays open; `remove(idOrKey)` and
     `remove(entity)` from outside both THROW `KarangoQueryException` with `errorNum` 1200, no hook runs, and the
     document is still there outside the transaction; after the commit it is gone and a remove gives count 0 (1202).
-  - `:116` connection failure (review M2): a `KarangoDriver` on 127.0.0.1:1 (nothing listens; fails in about 20 ms
+  - `:131` connection failure (review M2): a `KarangoDriver` on 127.0.0.1:1 (nothing listens; fails in about 20 ms
     with "Cannot contact any host!", an `ArangoDBException` without `errorNum` over `ArangoDBMultipleException`):
     `remove(idOrKey)` and `remove(entity)` throw `KarangoQueryException`, `arangoErrorNum()` is null, no hook, the real
     document is untouched.
-  - `:129`, `:140` other error (1203, a repository whose collection was never created): `remove(idOrKey)` and
+  - `:144`, `:155` other error (1203, a repository whose collection was never created): `remove(idOrKey)` and
     `remove(entity)` throw `KarangoQueryException` with `errorNum` 1203; no hook; the real document is untouched.
 - ULTRA-00366 hook pins (`E2E-Crud-RemoveHook-Spec`) still green.
 - RED on unchanged production code: 2 of 4 failed, both 1203 cases, "Expected exception
@@ -116,6 +127,11 @@ document in place). The maintainer revised the decision on 2026-11-27: 1200 thro
 | M9 catch widened back (always count 0) | RED, 3 failed (the 1200 case, both 1203 cases) |
 | M10 1202 dropped (empty set) | RED, 5 failed (1202 case, 1200 case at its post-commit count 0, `E2E-Crud-Remove-Spec` "Trying to delete a non-existing", both ULTRA-00366 already-gone cases) |
 
+- Mutant of the empty-key decision: M12 check removed: RED, 1 failed (the empty-key case); restored, cmp clean.
+- After the empty-key decision: `:karango:core:test` 1676 tests, 0 failures, 0 errors, 0 skipped (147 files);
+  `:ultra:vault:jvmTest` 287 tests, 0 failures, 0 errors, 0 skipped (25 files). Full suite (`--full-suite`, BUILD SUCCESSFUL): 75 test tasks, 20012
+  tests, 0 failures, 0 errors, 4 skipped (pre-existing).
+  Docs build 118 pages, no errors.
 - After review round 1: `:karango:core:test` 1675 tests, 0 failures, 0 errors, 0 skipped (147 files);
   `:ultra:vault:jvmTest` 287 tests, 0 failures, 0 errors, 0 skipped (25 files). No full suite: production changed only
   in KDoc. Docs build 118 pages, no errors.
@@ -132,9 +148,9 @@ Breaking (behaviour change, no compile signal):
 - Karango: `remove(idOrKey)`, and so `remove(entity)`, return count 0 only when the document is already gone (Arango
   error 1202). Every other Arango error is now thrown as `KarangoQueryException`: a lock conflict with another
   transaction (1200), a timeout, a permission error or a connection failure, as Monko does; also a missing collection
-  (1203), where Monko reports 0, and an empty key such as `"collection/"` (1205). Before, every query error was
-  reported as count 0. Callers that relied on a quiet 0 must catch the exception; a 1200 means the delete did not
-  happen and may be retried. (ULTRA-00367)
+  (1203), where Monko reports 0. An empty key (e.g. `"collection/"`) gives count 0 without a query, as on Monko.
+  Before, every query error was reported as count 0. Callers that relied on a quiet 0 must catch the exception; a
+  1200 means the delete did not happen and may be retried. (ULTRA-00367)
 
 ## Review round 1 (2026-11-27): CLEAN
 
@@ -158,8 +174,9 @@ M3 codes (`ensureKey` is `substringAfter('/')`, vault `helpers.kt:12`):
 | `"a?b"` | `"a?b"` | 1202 | count 0 |
 | `"x/y/z"` | `"y/z"` | 1202 | count 0 |
 
-So an empty key throws 1205; keys with illegal characters (space, `#`, `?`, a second slash) are reported by Arango as
-not found and give count 0. For the maintainer to decide whether either should change.
+So an empty key threw 1205; keys with illegal characters (space, `#`, `?`, a second slash) are reported by Arango as
+not found and give count 0. Decided by the maintainer on 2026-11-27: an empty key gives count 0 (see Decided). The
+illegal-character keys are unchanged; they already give count 0 through 1202.
 
 Build note: every edit of a karango test file needed `:karango:core:kspTestKotlin --rerun` before the test compile
 (otherwise "Unresolved reference 'from'" in `E2E-OpenRangeQuery-Spec`), which is ULTRA-00368.
@@ -180,3 +197,5 @@ Build note: every edit of a karango test file needed `:karango:core:kspTestKotli
   throw (RED first), 3 mutants RED, karango, vault and full suite green, docs build green.
 - 2026-11-27: review round 1 CLEAN, four MINORs fixed (Changelog text, connection-failure test with mutant M11,
   invalid-key codes 1205 and 1202 recorded and documented, `RemoveResult` KDoc).
+- 2026-11-27: maintainer decided an empty key gives count 0, like Monko. Checked before the query; test RED first,
+  mutant M12 RED, karango, vault and full suite green, docs build green.
