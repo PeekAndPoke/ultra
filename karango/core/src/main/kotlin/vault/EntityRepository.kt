@@ -345,16 +345,25 @@ abstract class EntityRepository<T : Any>(
      *
      * Returns count 0 when the document is already gone (1202). Any other error is thrown as [KarangoQueryException],
      * including a lock conflict (1200) with another transaction: the delete did not happen and may be retried.
-     * An empty key (e.g. from `"collection/"`) throws (1205); a key with illegal characters is not found (1202).
+     * An empty key (e.g. from `"collection/"`) matches nothing and gives count 0 without a query, as on Monko; a key
+     * with illegal characters is not found (1202).
      */
-    override suspend fun remove(idOrKey: String): RemoveResult = try {
-        query {
-            REMOVE(idOrKey.ensureKey) IN repo
-        }.let {
-            RemoveResult(count = it.count, query = it.query)
+    override suspend fun remove(idOrKey: String): RemoveResult {
+        val key = idOrKey.ensureKey
+
+        if (key.isEmpty()) {
+            return RemoveResult(count = 0, query = null)
         }
-    } catch (e: KarangoQueryException) {
-        if (e.arangoErrorNum() in nothingRemovedErrorNums) RemoveResult(count = 0, query = e.query) else throw e
+
+        return try {
+            query {
+                REMOVE(key) IN repo
+            }.let {
+                RemoveResult(count = it.count, query = it.query)
+            }
+        } catch (e: KarangoQueryException) {
+            if (e.arangoErrorNum() in nothingRemovedErrorNums) RemoveResult(count = 0, query = e.query) else throw e
+        }
     }
 
     /**

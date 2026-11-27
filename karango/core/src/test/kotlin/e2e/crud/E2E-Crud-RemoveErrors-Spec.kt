@@ -26,7 +26,10 @@ import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.slumber.VaultSlumberModule
 import kotlinx.coroutines.future.await
 
-/** `remove` reports count 0 only when the document is already gone (1202); every other Arango error is thrown. */
+/**
+ * `remove` reports count 0 only when the document is already gone (1202) or the key is empty; every other Arango
+ * error is thrown.
+ */
 @Suppress("ClassName")
 class `E2E-Crud-RemoveErrors-Spec` : StringSpec() {
 
@@ -83,6 +86,18 @@ class `E2E-Crud-RemoveErrors-Spec` : StringSpec() {
             repo.remove(stored._key).count shouldBe 0
             repo.remove(stored).count shouldBe 0
             repo.deleteHookCalls() shouldBe listOf(0, 0)
+        }
+
+        "an empty key gives count 0, no exception and no hook, like Monko" {
+            val (repo, _) = createRepo()
+            repo.removeAll()
+            val stored = repo.insert(JonBonJovi)
+
+            repo.remove("").count shouldBe 0
+            repo.remove("test-persons/").count shouldBe 0
+            repo.remove(Stored(JonBonJovi, _id = "test-persons/")).count shouldBe 0
+            repo.deleteHookCalls() shouldBe listOf(0, 0)
+            repo.findById(stored._id).shouldNotBeNull()
         }
 
         "a delete blocked by another transaction's lock throws and runs no hook (1200)" {
