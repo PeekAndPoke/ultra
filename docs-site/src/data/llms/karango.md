@@ -549,6 +549,11 @@ repo.remove("blog_posts/abc123")
 repo.removeAll()
 ```
 
+`remove(stored)` and `remove(idOrKey)` return count 0 when the document is already gone (Arango error 1202). Any other
+Arango error is thrown as `KarangoQueryException`, including 1200 when another transaction holds the document: the
+delete did not happen and may be retried. An empty key (e.g. from `"collection/"`) gives count 0, as on Monko; a key
+with illegal characters is not found (1202). `remove(entities)` skips a document it cannot remove.
+
 ## Batch insert
 
 ```kotlin
@@ -789,8 +794,8 @@ class NormalizeHook : Hooks.OnBeforeSave<Article> {
 
 - **insert()**: OnBeforeSave -> persist -> OnAfterSave
 - **save()**: OnBeforeSave -> persist -> OnAfterSave
-- **remove(stored)**: delete -> OnAfterDelete (removing by id or key, a list of entities, or `removeAll()` runs no
-  hooks)
+- **remove(stored)**: delete -> OnAfterDelete, only when something was deleted (removing an entity that is already
+  gone runs none; removing by id or key, a list of entities, or `removeAll()` runs no hooks)
 - **batchInsert()**: OnBeforeSave (each) -> persist all -> OnAfterSave (each)
 
 ---

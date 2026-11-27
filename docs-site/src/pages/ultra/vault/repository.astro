@@ -101,6 +101,10 @@ repo.remove("persons/abc123")
 // Remove all documents
 repo.removeAll()`} lang="kotlin" theme="vitesse-dark"/>
 
+    <p>Each returns a <code>RemoveResult</code> whose <code>count</code> is the number of documents actually removed.
+        A count of 0 means the document was already gone. Every other database error is thrown, including a lock
+        conflict with another transaction, so a delete that did not happen is never reported as done.</p>
+
     <h2>Lifecycle hooks</h2>
 
     <p>Repositories support three hook types that run at specific points in the entity lifecycle.
@@ -128,8 +132,9 @@ repo.removeAll()`} lang="kotlin" theme="vitesse-dark"/>
             </tr>
             <tr>
                 <td class="px-3 py-2 border border-white/10"><code>OnAfterDelete&lt;T&gt;</code></td>
-                <td class="px-3 py-2 border border-white/10">After <code>remove(entity)</code> completes; not after
-                    <code>remove(idOrKey)</code> or <code>removeAll()</code>.</td>
+                <td class="px-3 py-2 border border-white/10">After <code>remove(entity)</code> deleted the entity;
+                    not when it was already gone, and not after <code>remove(idOrKey)</code> or
+                    <code>removeAll()</code>.</td>
                 <td class="px-3 py-2 border border-white/10">Yes</td>
             </tr>
             </tbody>

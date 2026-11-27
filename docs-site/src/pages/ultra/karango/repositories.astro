@@ -112,6 +112,13 @@ repo.remove("blog_posts/abc123")
 // Remove all documents
 repo.removeAll()`} lang="kotlin" theme="vitesse-dark"/>
 
+    <p><code>remove(stored)</code> and <code>remove(idOrKey)</code> return count 0 when the document is already gone
+        (Arango error 1202). Any other Arango error is thrown as <code>KarangoQueryException</code>, including 1200
+        when another transaction holds the document: the delete did not happen and may be retried. An empty key
+        (e.g. from <code>"collection/"</code>) gives count 0, as on Monko; a key with illegal characters is not found
+        (1202).
+        <code>remove(entities)</code> skips a document it cannot remove.</p>
+
     <h2>Batch insert</h2>
 
     <Code code={`val posts = listOf(

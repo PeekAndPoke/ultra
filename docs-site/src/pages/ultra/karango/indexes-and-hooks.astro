@@ -159,7 +159,8 @@ hooks = Hooks.of<Article>()
     <ul>
         <li><strong>insert()</strong>: OnBeforeSave → persist → OnAfterSave</li>
         <li><strong>save()</strong>: OnBeforeSave → persist → OnAfterSave</li>
-        <li><strong>remove(stored)</strong>: delete → OnAfterDelete (removing by id or key, a list of entities, or
+        <li><strong>remove(stored)</strong>: delete → OnAfterDelete, only when something was deleted (removing an
+            entity that is already gone runs none; removing by id or key, a list of entities, or
             <code>removeAll()</code> runs no hooks)</li>
         <li><strong>batchInsert()</strong>: OnBeforeSave (each) → persist all → OnAfterSave (each)</li>
     </ul>

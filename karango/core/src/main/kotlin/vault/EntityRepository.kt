@@ -39,14 +39,22 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
 import kotlin.time.Duration.Companion.milliseconds
 
+/** Arango errors after which a remove reports count 0: document not found (1202). */
+private val nothingRemovedErrorNums = setOf(1202)
+
+/** The `errorNum` of the first [ArangoDBException] in the cause chain that carries one. */
+private fun KarangoQueryException.arangoErrorNum(): Int? = generateSequence(cause) { it.cause }
+    .filterIsInstance<ArangoDBException>()
+    .firstNotNullOfOrNull { it.errorNum }
+
 /**
  * Full-featured ArangoDB repository with CRUD operations, batch inserts, hooks, and index management.
  *
  * Extend this class and provide a collection name, stored type, and driver.
  * Override [KarangoIndexBuilder.buildIndexes] to define persistent and TTL indexes.
  *
- * Lifecycle hooks ([Hooks.OnBeforeSaveHook], [Hooks.OnAfterSaveHook], [Hooks.OnAfterDeleteHook])
- * are called on insert, save, and remove operations.
+ * Lifecycle hooks ([Hooks.OnBeforeSave], [Hooks.OnAfterSave], [Hooks.OnAfterDelete]) are called on insert, save,
+ * and `remove(entity)`; the after-delete hooks only when something was deleted.
  */
 abstract class EntityRepository<T : Any>(
     name: String,
@@ -299,16 +307,24 @@ abstract class EntityRepository<T : Any>(
     }
 
     /**
-     * Removes the given entity
+     * Removes the given entity and fires the OnAfterDelete hooks, only when something was deleted.
+     *
+     * Errors as for `remove(idOrKey)`: count 0 when the entity is already gone, else thrown.
      */
     override suspend fun <X : T> remove(entity: Stored<X>): RemoveResult {
-        return remove(entity._id).also {
+        val result = remove(entity._id)
+
+        if (result.count > 0) {
             fireOnAfterDeleteHooks(entity)
         }
+
+        return result
     }
 
     /**
-     * Removes multiple entities
+     * Removes multiple entities and fires no hooks.
+     *
+     * Runs with `ignoreErrors`, so a document that cannot be removed is skipped and not counted.
      */
     suspend fun <X : T> remove(entities: Iterable<Stored<X>>): RemoveResult {
         return query {
@@ -325,16 +341,29 @@ abstract class EntityRepository<T : Any>(
     }
 
     /**
-     * Remove the document with the given id or key
+     * Removes the document with the given id or key.
+     *
+     * Returns count 0 when the document is already gone (1202). Any other error is thrown as [KarangoQueryException],
+     * including a lock conflict (1200) with another transaction: the delete did not happen and may be retried.
+     * An empty key (e.g. from `"collection/"`) matches nothing and gives count 0 without a query, as on Monko; a key
+     * with illegal characters is not found (1202).
      */
-    override suspend fun remove(idOrKey: String): RemoveResult = try {
-        query {
-            REMOVE(idOrKey.ensureKey) IN repo
-        }.let {
-            RemoveResult(count = it.count, query = it.query)
+    override suspend fun remove(idOrKey: String): RemoveResult {
+        val key = idOrKey.ensureKey
+
+        if (key.isEmpty()) {
+            return RemoveResult(count = 0, query = null)
         }
-    } catch (e: KarangoQueryException) {
-        RemoveResult(count = 0, query = e.query)
+
+        return try {
+            query {
+                REMOVE(key) IN repo
+            }.let {
+                RemoveResult(count = it.count, query = it.query)
+            }
+        } catch (e: KarangoQueryException) {
+            if (e.arangoErrorNum() in nothingRemovedErrorNums) RemoveResult(count = 0, query = e.query) else throw e
+        }
     }
 
     /**
