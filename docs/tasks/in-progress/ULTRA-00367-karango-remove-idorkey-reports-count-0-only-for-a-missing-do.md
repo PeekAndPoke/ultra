@@ -34,13 +34,88 @@ with ULTRA-00366, before the release.
   mirrors (vault, karango) where they describe what remove returns on errors.
 - Mutants: the catch widened back, 1202 dropped, 1200 dropped.
 
+## Implementation notes
+
+- `karango/core/src/main/kotlin/vault/EntityRepository.kt:349-357`: `remove(idOrKey)` still catches
+  `KarangoQueryException`, but returns count 0 only when the Arango `errorNum` is 1200 or 1202
+  (`nothingRemovedErrorNums`, `:43`); anything else is rethrown unchanged.
+- `EntityRepository.kt:46-48`: `arangoErrorNum()` walks the cause chain and takes the first `ArangoDBException` that
+  carries an `errorNum`. The chain is nested: the driver's wrapper at `KarangoDriver.kt:142-151` holds an
+  `ArangoDBException` (`ArangoDBException.of`) whose own cause is the `ArangoDBException` from `ResponseUtils` (seen in
+  the M7 stack trace), so reading only `e.cause` is not guaranteed to hit the one with the number.
+- `remove(entity)` goes through `remove(idOrKey)`, so it gets the same contract, and the ULTRA-00366 rule (hooks only
+  when count > 0) holds: a thrown error fires no hook.
+- KDoc: `remove(idOrKey)` (`:343-348`), `remove(entity)` (`:309-314`), `remove(entities)` (`:324-328`),
+  `RemoveResult` (`ultra/vault/src/jvmMain/kotlin/results.kt:6-8`).
+- Docs: `vault/repository.astro` and `llms/vault.md` (what a remove returns, count 0 meaning, errors thrown);
+  `karango/repositories.astro` and `llms/karango.md` (1202 and 1200 give count 0, the rest is thrown as
+  `KarangoQueryException`, `remove(entities)` skips). Neither page described remove errors before.
+- Callers: no test in karango, vault or the full suite relied on the silent 0 (see counts). funktor's own
+  `KarangoQueryException` handlers (`KarangoAuthRecordsRepo.kt:242` 1200 retry, `KarangoGlobalLocksRepo.kt:113` 1200,
+  `KarangoBackgroundJobsQueueRepo.kt:143` 1210) already read the `errorNum` and are unaffected.
+
+### Other quiet catches in karango (reported, not changed)
+
+| Where | What it does | Note |
+|---|---|---|
+| `EntityRepository.kt:329-339` `remove(entities)` | AQL `REMOVE ... OPTIONS { ignoreErrors: true }`: a document that cannot be removed is skipped and not counted | Not through `remove(idOrKey)`; any per-document error (not only 1200/1202) is silent. Query-level errors (e.g. 1203) still throw. Now documented. |
+| `EntityRepository.kt:249` `recreateIndexes()` | logs a failed `deleteIndex` and continues | admin path, logged |
+| `KarangoIndexBuilder.kt:132`, `:163` | an index error becomes `EnsureResult.Error` (1005 name clash recovers) | an explicit result, not a silent one |
+| `utils/ArangoDbRequestUtils.kt:40` explain | returns `"ERROR: <stack trace>"` as the explain text | debug output only |
+| `aql/printer.kt:36` `render` | degrades a bind value to raw JSON or `toString()` | debug printer, by design |
+| `ultra/vault Repository.kt:266` `tryInsert` (applies to Karango) | swallows every `Throwable`, returns null | documented in its KDoc; vault, not karango |
+
+### Observation for the maintainer (not a finding against the decision)
+
+The forced 1200 in the test is Arango's "timeout waiting to lock key": another transaction held the document. Under
+the decision that is count 0. The holder need not be a delete: if it was an update, or it aborts, the document is
+still there after `remove` returned 0 (and, since ULTRA-00366, no hook ran). Same as before this ticket (everything
+was 0); the decision names 1200 as "a concurrent delete won".
+
+## Test evidence
+
+- New `karango/core/src/test/kotlin/e2e/crud/E2E-Crud-RemoveErrors-Spec.kt`, against the worktree's Arango, no test
+  hook needed; every error is a real Arango error:
+  - `:61` missing document (1202): `remove(idOrKey)` and `remove(entity)` give count 0, no exception, no hook.
+  - `:72` concurrent delete (1200): a stream transaction deletes the document and stays open; `remove(idOrKey)` and
+    `remove(entity)` from outside give count 0 and no hook; after the commit the document is gone.
+  - `:95`, `:106` other error (1203, a repository whose collection was never created): `remove(idOrKey)` and
+    `remove(entity)` throw `KarangoQueryException` with `errorNum` 1203; no hook; the real document is untouched.
+- ULTRA-00366 hook pins (`E2E-Crud-RemoveHook-Spec`) still green.
+- RED on unchanged production code: 2 of 4 failed, both 1203 cases, "Expected exception
+  io.peekandpoke.karango.KarangoQueryException but no exception was thrown". The 1202 and 1200 cases passed (the old
+  catch-all already gave 0); the mutants below prove they guard the narrowed set.
+- Mutants (cp backup, cmp after restore):
+
+| Mutant | Result |
+|---|---|
+| M5 catch widened back (always count 0) | RED, 2 failed (both 1203 cases) |
+| M6 1202 dropped | RED, 4 failed (missing-document case, `E2E-Crud-Remove-Spec` "Trying to delete a non-existing", both ULTRA-00366 already-gone cases) |
+| M7 1200 dropped | RED, 1 failed (concurrent-delete case; thrown: "Response: 409, Error: 1200 - AQL: timeout waiting to lock key", which also proves the test produces a real 1200) |
+
+- Counts from XML: `:karango:core:test` 1674 tests, 0 failures, 0 errors, 0 skipped (147 files);
+  `:ultra:vault:jvmTest` 287 tests, 0 failures, 0 errors, 0 skipped (25 files). Full suite (`console/wt-gradle.sh --full-suite`, BUILD SUCCESSFUL): 75 test tasks, 20010 tests, 0 failures, 0
+  errors, 4 skipped (pre-existing: funktor/core 2, kraft/addons/threejs 1, ultra/common js 1).
+- Docs: `pnpm install --frozen-lockfile` and `pnpm astro build`: 118 pages, no errors.
+
+## Changelog text
+
+Breaking (behaviour change, no compile signal):
+
+- Karango: `remove(idOrKey)`, and so `remove(entity)`, return count 0 only when the document is already gone (Arango
+  error 1202) or a concurrent write won (1200). Every other Arango error (timeout, permission, missing collection,
+  connection failure) is now thrown as `KarangoQueryException`, as Monko does. Before, every query error was reported
+  as count 0. Callers that relied on a quiet 0 must catch the exception. (ULTRA-00367)
+
 ## Acceptance
 
-- [ ] Tests on Arango, RED first; mutants RED; karango and vault suites green.
-- [ ] Docs true; docs build green.
+- [x] Tests on Arango, RED first; mutants RED; karango and vault suites green.
+- [x] Docs true; docs build green.
 - [ ] Review gate passed; CHANGELOG written by the coordinator; ULTRA-00140 C8 marked resolved.
 
 ## History
 
 - 2026-11-27: created.
 - 2026-11-26: decided by the maintainer; built on `wt/delete-hooks` with ULTRA-00366.
+- 2026-11-27: implemented on `wt/delete-hooks`: catch narrowed to 1200 and 1202, tests RED first, 3 mutants RED,
+  karango, vault and full suite green, docs build green; review gate next.
