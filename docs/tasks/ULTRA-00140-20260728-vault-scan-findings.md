@@ -59,7 +59,8 @@ and both halves now say why in the code. `Ref` gains the precise path (`root.own
 
 ### Deferred to the driver scans ⏸
 
-A6 (`MonkoCursor.timeMs` always 0.0), C4/C8/C9 (delete-path hooks and cache invalidation),
+A6 (`MonkoCursor.timeMs` always 0.0), C4/C8/C9 (delete-path hooks and cache invalidation; C8 is taken: first half
+resolved by ULTRA-00366, second half in ULTRA-00367),
 B4 (`totalNs` double-count — the fix is per driver), C16, and the `MonkoWorkerHistoryRepo`
 batch-insert claim.
 
@@ -177,6 +178,8 @@ the slumber cache at `maxMemory/10`.
   `EntityRepository.kt:301`. A retried delete that removes nothing still fires cascades. And
   `EntityRepository.kt:332` maps every `KarangoQueryException` to `count = 0`, so a write conflict is
   indistinguishable from "already gone".
+  First half (hooks fire unconditionally): **resolved** by ULTRA-00366 (hooks fire only when `count > 0`, both
+  drivers). Second half (every `KarangoQueryException` mapped to `count = 0`): **taken** by ULTRA-00367.
 - **C9** `remove(entities: Iterable<...>)` fires **no** after-delete hooks while `remove(entity)`
   does (`EntityRepository.kt:309`) — switching to the bulk overload silently disables them.
 - **C10** Containment is per repository operation, not per hook (`Repository.kt:89` plain `forEach`):
@@ -290,3 +293,4 @@ Agents pushed back on four things during the documentation pass. All four checke
 ## History
 
 - 2026-10-21: numbered ULTRA-00140 (was `docs/tasks/20260728-vault-scan-findings.md`).
+- 2026-11-27: C8 first half resolved by ULTRA-00366; second half taken by ULTRA-00367.

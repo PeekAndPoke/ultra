@@ -33,8 +33,11 @@ both drivers, built before the release. CHANGELOG under Breaking (behaviour chan
 - `monko/core/src/main/kotlin/MonkoRepository.kt:181-190`: `remove(entity)` deletes by `entity._key` and fires the
   after-delete hooks only when `result.count > 0` (`deleteOne(...).deletedCount`).
 - `karango/core/src/main/kotlin/vault/EntityRepository.kt:301-312`: same guard on `remove(entity._id)`. Its count is
-  the cursor count of `REMOVE ... IN repo RETURN OLD` (1 when deleted); a missing document throws in Arango and is
-  caught into `count = 0` (`EntityRepository.kt:334-342`). Class KDoc (`:48-49`) now names the real hook types (the
+  the cursor count of `REMOVE ... IN repo RETURN OLD` (1 when deleted). `remove(idOrKey)` catches EVERY
+  `KarangoQueryException` into `count = 0` (`EntityRepository.kt:334-342`), and `KarangoDriver.kt:142-151` wraps
+  every `ArangoDBException` of a query into one, so not only a missing document (1202) but also a timeout, a
+  permission error or a dropped connection after a committed delete reads as count 0 and now skips the hook.
+  ULTRA-00367 narrows that catch (ULTRA-00140 C8, second half). Class KDoc (`:48-49`) now names the real hook types (the
   old `[Hooks.OnBeforeSaveHook]` etc. did not resolve) and says the after-delete hooks need a deletion.
 - Both drivers still fire through the driver's `VaultHookScope`; nothing else changed.
 
@@ -91,6 +94,15 @@ Breaking (behaviour change, no compile signal):
   deletes, returns count 0 and runs no hook. Before, the hooks ran on every call. Hooks that relied on running for
   a missing document must now check before deleting. (ULTRA-00366)
 
+## Review round 1 (2026-11-26): CLEAN
+
+0 CRITICAL, 0 MAJOR, two MINORs:
+
+| # | Finding | Disposition |
+|---|---|---|
+| m1 | The implementation note said a missing document is caught into count 0; in fact every `KarangoQueryException` is (`KarangoDriver.kt:142-151` wraps every `ArangoDBException`) | Fixed: note corrected; the catch itself is narrowed in ULTRA-00367 |
+| m2 | ULTRA-00140 C8 still listed the unconditional hooks as open | Fixed: C8 first half marked resolved by ULTRA-00366, second half taken by ULTRA-00367 |
+
 ## Acceptance
 
 - [x] Tests on both backends, RED first; mutants RED; module suites green.
@@ -103,3 +115,4 @@ Breaking (behaviour change, no compile signal):
 - 2026-11-26: decided by the maintainer; built on `wt/delete-hooks`.
 - 2026-11-26: implemented on both drivers, tests RED first, 4 mutants RED, suites and docs build green; review gate
   next.
+- 2026-11-27: review round 1 CLEAN, two MINORs fixed (note on the Karango catch-all, ULTRA-00140 C8 pointer).
