@@ -20,10 +20,7 @@ import io.peekandpoke.ultra.vault.Repository.Hooks
 import io.peekandpoke.ultra.vault.Stored
 import kotlinx.coroutines.future.await
 
-/**
- * `remove` reports count 0 only when the document is already gone (1202) or a concurrent write won (1200); every
- * other Arango error is thrown.
- */
+/** `remove` reports count 0 only when the document is already gone (1202); every other Arango error is thrown. */
 @Suppress("ClassName")
 class `E2E-Crud-RemoveErrors-Spec` : StringSpec() {
 
@@ -69,7 +66,7 @@ class `E2E-Crud-RemoveErrors-Spec` : StringSpec() {
             repo.deleteHookCalls() shouldBe listOf(0, 0)
         }
 
-        "a delete that loses to a concurrent delete gives count 0 and runs no hook (1200)" {
+        "a delete blocked by another transaction's lock throws and runs no hook (1200)" {
             val (repo, driver) = createRepo()
             repo.removeAll()
             val stored = repo.insert(JonBonJovi)
@@ -82,14 +79,19 @@ class `E2E-Crud-RemoveErrors-Spec` : StringSpec() {
                     .deleteDocument(stored._key, DocumentDeleteOptions().streamTransactionId(tx.id))
                     .await()
 
-                repo.remove(stored._key).count shouldBe 0
-                repo.remove(stored).count shouldBe 0
+                shouldThrow<KarangoQueryException> { repo.remove(stored._key) }.arangoErrorNum() shouldBe 1200
+                shouldThrow<KarangoQueryException> { repo.remove(stored) }.arangoErrorNum() shouldBe 1200
                 repo.deleteHookCalls() shouldBe listOf(0, 0)
+
+                // Outside the transaction the document is still there until it commits
+                repo.findById(stored._id).shouldNotBeNull()
             } finally {
                 db.commitStreamTransaction(tx.id).await()
             }
 
             repo.findById(stored._id).shouldBeNull()
+            repo.remove(stored).count shouldBe 0
+            repo.deleteHookCalls() shouldBe listOf(0, 0)
         }
 
         "any other query error is thrown by remove(idOrKey) (1203)" {

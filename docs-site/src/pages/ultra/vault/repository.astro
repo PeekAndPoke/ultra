@@ -102,8 +102,8 @@ repo.remove("persons/abc123")
 repo.removeAll()`} lang="kotlin" theme="vitesse-dark"/>
 
     <p>Each returns a <code>RemoveResult</code> whose <code>count</code> is the number of documents actually removed.
-        A count of 0 means nothing was removed: the document was already gone, or (Karango) a concurrent write won.
-        Every other database error is thrown.</p>
+        A count of 0 means the document was already gone. Every other database error is thrown, including a lock
+        conflict with another transaction, so a delete that did not happen is never reported as done.</p>
 
     <h2>Lifecycle hooks</h2>
 

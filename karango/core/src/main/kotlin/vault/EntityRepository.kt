@@ -39,8 +39,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
 import kotlin.time.Duration.Companion.milliseconds
 
-/** Arango errors after which a remove reports count 0: write-write conflict (1200), document not found (1202). */
-private val nothingRemovedErrorNums = setOf(1200, 1202)
+/** Arango errors after which a remove reports count 0: document not found (1202). */
+private val nothingRemovedErrorNums = setOf(1202)
 
 /** The `errorNum` of the first [ArangoDBException] in the cause chain that carries one. */
 private fun KarangoQueryException.arangoErrorNum(): Int? = generateSequence(cause) { it.cause }
@@ -309,7 +309,7 @@ abstract class EntityRepository<T : Any>(
     /**
      * Removes the given entity and fires the OnAfterDelete hooks, only when something was deleted.
      *
-     * Errors as for `remove(idOrKey)`: count 0 when the entity is already gone or a concurrent write won, else thrown.
+     * Errors as for `remove(idOrKey)`: count 0 when the entity is already gone, else thrown.
      */
     override suspend fun <X : T> remove(entity: Stored<X>): RemoveResult {
         val result = remove(entity._id)
@@ -343,8 +343,8 @@ abstract class EntityRepository<T : Any>(
     /**
      * Removes the document with the given id or key.
      *
-     * Returns count 0 when the document is already gone (1202) or a concurrent write won (1200); any other error is
-     * thrown as [KarangoQueryException].
+     * Returns count 0 when the document is already gone (1202). Any other error is thrown as [KarangoQueryException],
+     * including a lock conflict (1200) with another transaction: the delete did not happen and may be retried.
      */
     override suspend fun remove(idOrKey: String): RemoveResult = try {
         query {
