@@ -217,6 +217,10 @@ repo.remove(id)                    // remove by ID
 repo.removeAll()                   // remove all documents
 ```
 
+A remove returns a `RemoveResult` whose `count` is the number of documents actually removed. A count of 0 means
+nothing was removed: the document was already gone, or (Karango) a concurrent write won. Every other database error
+is thrown.
+
 ## Lifecycle hooks
 
 Hooks run during entity lifecycle events. Three hook interfaces:

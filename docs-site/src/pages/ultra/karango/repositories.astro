@@ -112,6 +112,10 @@ repo.remove("blog_posts/abc123")
 // Remove all documents
 repo.removeAll()`} lang="kotlin" theme="vitesse-dark"/>
 
+    <p><code>remove(stored)</code> and <code>remove(idOrKey)</code> return count 0 when the document is already gone
+        (Arango error 1202) or a concurrent write won (1200). Any other Arango error is thrown as
+        <code>KarangoQueryException</code>. <code>remove(entities)</code> skips a document it cannot remove.</p>
+
     <h2>Batch insert</h2>
 
     <Code code={`val posts = listOf(

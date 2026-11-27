@@ -549,6 +549,10 @@ repo.remove("blog_posts/abc123")
 repo.removeAll()
 ```
 
+`remove(stored)` and `remove(idOrKey)` return count 0 when the document is already gone (Arango error 1202) or a
+concurrent write won (1200). Any other Arango error is thrown as `KarangoQueryException`. `remove(entities)` skips a
+document it cannot remove.
+
 ## Batch insert
 
 ```kotlin

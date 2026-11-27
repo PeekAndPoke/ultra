@@ -101,6 +101,10 @@ repo.remove("persons/abc123")
 // Remove all documents
 repo.removeAll()`} lang="kotlin" theme="vitesse-dark"/>
 
+    <p>Each returns a <code>RemoveResult</code> whose <code>count</code> is the number of documents actually removed.
+        A count of 0 means nothing was removed: the document was already gone, or (Karango) a concurrent write won.
+        Every other database error is thrown.</p>
+
     <h2>Lifecycle hooks</h2>
 
     <p>Repositories support three hook types that run at specific points in the entity lifecycle.
