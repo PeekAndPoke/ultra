@@ -1,6 +1,6 @@
 # ULTRA-00366: Vault: OnAfterDelete hooks fire only when something was deleted
 
-> **Status (2026-11-26): IN PROGRESS.** 
+> **Status (2026-11-27): DONE.** Gate PASS in round 1; merged into master (4288a7c8) with ULTRA-00367; full suite on the branch 20 012 tests, 0 failures.
 
 **Security-critical:** no (persistence: mutation-checked per the testing rule)
 
@@ -116,3 +116,6 @@ Breaking (behaviour change, no compile signal):
 - 2026-11-26: implemented on both drivers, tests RED first, 4 mutants RED, suites and docs build green; review gate
   next.
 - 2026-11-27: review round 1 CLEAN, two MINORs fixed (note on the Karango catch-all, ULTRA-00140 C8 pointer).
+- 2026-11-27: merged into master (4288a7c8); CHANGELOG written. Docs changed in the same branch: no DOCS
+  follow-up needed. DONE.
+- 2026-11-27: DONE.

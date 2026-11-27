@@ -1,6 +1,6 @@
 # ULTRA-00367: Karango: remove(idOrKey) reports count 0 only for a missing document
 
-> **Status (2026-11-27): IN PROGRESS.** 
+> **Status (2026-11-27): DONE.** Gate PASS in round 1; merged into master (4288a7c8) with ULTRA-00366; full suite on the branch 20 012 tests, 0 failures.
 
 **Security-critical:** no (persistence: mutation-checked per the testing rule)
 
@@ -199,3 +199,6 @@ Build note: every edit of a karango test file needed `:karango:core:kspTestKotli
   invalid-key codes 1205 and 1202 recorded and documented, `RemoveResult` KDoc).
 - 2026-11-27: maintainer decided an empty key gives count 0, like Monko. Checked before the query; test RED first,
   mutant M12 RED, karango, vault and full suite green, docs build green.
+- 2026-11-27: merged into master (4288a7c8); CHANGELOG written. Docs changed in the same branch: no DOCS
+  follow-up needed. DONE.
+- 2026-11-27: DONE.
