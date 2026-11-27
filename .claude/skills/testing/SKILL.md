@@ -78,3 +78,9 @@ These make a suite look green while the feature is broken. Treat them as precond
 - **Local DBs run in docker:** `docker start mongodb arangodb`. They match `application.test.conf`;
   Arango must already have `funktor-demo-test` (Karango creates collections and indexes, never a
   database — a missing one surfaces as an opaque Arango 1228).
+- **A JVM test run rewrites two tracked files.** `:mutator:core` and `:ultra:kontainer` run `generateDocs` before
+  their JVM tests, which rewrites `mutator/core/docs/mutator::docs/index.md` and
+  `ultra/kontainer/common/docs/ultra::docs/index.md`. A run cut short (crash, kill) can leave one deleted; it
+  regenerates identically. Rerun the module's `generateDocs` (`console/wt-gradle.sh :mutator:core:generateDocs`)
+  instead of committing the deletion or restoring it with git. While mutants are in place, build with
+  `-x generateDocs`.
