@@ -345,6 +345,7 @@ abstract class EntityRepository<T : Any>(
      *
      * Returns count 0 when the document is already gone (1202). Any other error is thrown as [KarangoQueryException],
      * including a lock conflict (1200) with another transaction: the delete did not happen and may be retried.
+     * An empty key (e.g. from `"collection/"`) throws (1205); a key with illegal characters is not found (1202).
      */
     override suspend fun remove(idOrKey: String): RemoveResult = try {
         query {

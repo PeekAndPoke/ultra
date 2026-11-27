@@ -1,5 +1,6 @@
 package io.peekandpoke.karango.e2e.crud
 
+import com.arangodb.ArangoDB
 import com.arangodb.ArangoDBException
 import com.arangodb.model.DocumentDeleteOptions
 import com.arangodb.model.StreamTransactionOptions
@@ -10,14 +11,19 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.peekandpoke.karango.KarangoQueryException
 import io.peekandpoke.karango.e2e.createDatabase
+import io.peekandpoke.karango.slumber.KarangoCodec
 import io.peekandpoke.karango.testdomain.TestPerson
 import io.peekandpoke.karango.testdomain.TestPersonsRepository
 import io.peekandpoke.karango.vault.EntityRepository
 import io.peekandpoke.karango.vault.KarangoDriver
 import io.peekandpoke.ultra.reflection.kType
+import io.peekandpoke.ultra.slumber.SlumberConfig
+import io.peekandpoke.ultra.vault.Database
+import io.peekandpoke.ultra.vault.DefaultEntityCache
 import io.peekandpoke.ultra.vault.Repository
 import io.peekandpoke.ultra.vault.Repository.Hooks
 import io.peekandpoke.ultra.vault.Stored
+import io.peekandpoke.ultra.vault.slumber.VaultSlumberModule
 import kotlinx.coroutines.future.await
 
 /** `remove` reports count 0 only when the document is already gone (1202); every other Arango error is thrown. */
@@ -46,6 +52,19 @@ class `E2E-Crud-RemoveErrors-Spec` : StringSpec() {
         }
 
         return TestPersonsRepository(driver = driver).apply { testHooks.reset() } to driver
+    }
+
+    /** A driver whose Arango is unreachable (nothing listens on port 1): every query fails without an errorNum. */
+    private fun createUnreachableDriver(): KarangoDriver {
+        val unreachable = ArangoDB.Builder().host("127.0.0.1", 1).timeout(2000).build().async().db("unreachable")
+
+        val codec = KarangoCodec(
+            config = SlumberConfig.default.prependModules(VaultSlumberModule),
+            database = Database.withNoRepos,
+            entityCache = DefaultEntityCache(),
+        )
+
+        return KarangoDriver(lazyCodec = lazy { codec }, lazyArangoDb = lazy { unreachable })
     }
 
     private fun TestPersonsRepository.deleteHookCalls(): List<Int> =
@@ -92,6 +111,19 @@ class `E2E-Crud-RemoveErrors-Spec` : StringSpec() {
             repo.findById(stored._id).shouldBeNull()
             repo.remove(stored).count shouldBe 0
             repo.deleteHookCalls() shouldBe listOf(0, 0)
+        }
+
+        "a connection failure (no errorNum) is thrown and runs no hook" {
+            val (persons, _) = createRepo()
+            persons.removeAll()
+            val stored = persons.insert(JonBonJovi)
+
+            val repo = TestPersonsRepository(driver = createUnreachableDriver())
+
+            shouldThrow<KarangoQueryException> { repo.remove(stored._key) }.arangoErrorNum().shouldBeNull()
+            shouldThrow<KarangoQueryException> { repo.remove(stored) }.arangoErrorNum().shouldBeNull()
+            repo.deleteHookCalls() shouldBe listOf(0, 0)
+            persons.findById(stored._id).shouldNotBeNull()
         }
 
         "any other query error is thrown by remove(idOrKey) (1203)" {

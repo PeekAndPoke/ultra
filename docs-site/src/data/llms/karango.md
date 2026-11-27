@@ -551,7 +551,8 @@ repo.removeAll()
 
 `remove(stored)` and `remove(idOrKey)` return count 0 when the document is already gone (Arango error 1202). Any other
 Arango error is thrown as `KarangoQueryException`, including 1200 when another transaction holds the document: the
-delete did not happen and may be retried. `remove(entities)` skips a document it cannot remove.
+delete did not happen and may be retried. An empty key (e.g. from `"collection/"`) throws (1205); a key with illegal
+characters is not found (1202). `remove(entities)` skips a document it cannot remove.
 
 ## Batch insert
 
