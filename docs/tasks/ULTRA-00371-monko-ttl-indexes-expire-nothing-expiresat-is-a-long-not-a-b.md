@@ -30,6 +30,15 @@ The maintainer (2026-11-29): "Ticket, this round (Recommended)".
 - Old documents: they carry no Date field. Options: a one-off cleanup at boot (delete where `expiresAt < now`), a
   backfill, or accept that only new documents expire. A migration-free path is preferred.
 
+## Decided (maintainer, 2026-11-29)
+
+1. **Shape** ("Date field beside the Long (Recommended)"): the Monko repos write a BSON Date copy of `expiresAt`
+   (e.g. `_ttl`) on every insert and save, through ONE shared Monko mechanism used by all four repos (a `ttlIndex`
+   form or a repo write hook); the TTL index moves to the Date field. Entities and Karango unchanged.
+2. **Old documents** ("Leave old rows"): rows written before the fix keep no Date field and are not cleaned up or
+   backfilled; only rows written after the upgrade expire. Say so in the CHANGELOG and docs (how to delete the old
+   ones by hand, e.g. `deleteMany({_ttl: {$exists: false}, expiresAt: {$lt: <now>}})`).
+
 ## The work
 
 - Per index: write the Date, move the TTL index to it (the stricter index check of ULTRA-00141 sees the change; what
@@ -50,3 +59,4 @@ The maintainer (2026-11-29): "Ticket, this round (Recommended)".
 ## History
 
 - 2026-11-29: created.
+\n- 2026-11-29: shape and old-document handling decided by the maintainer; starts after wt/vault-small merges.\n
