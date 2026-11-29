@@ -1,5 +1,6 @@
 package io.peekandpoke.monko
 
+import com.mongodb.client.model.IndexOptions
 import com.mongodb.kotlin.client.coroutine.MongoClient
 import io.kotest.core.spec.style.FreeSpec
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -14,6 +15,7 @@ import io.peekandpoke.ultra.vault.Database
 import io.peekandpoke.ultra.vault.NullEntityCache
 import io.peekandpoke.ultra.vault.VaultHookScope
 import org.bson.Document
+import java.util.concurrent.TimeUnit
 
 /**
  * Index definitions are compared by their full shape against a real MongoDB: validateIndexes() reports a changed
@@ -71,7 +73,7 @@ class MonkoIndexShapeSpec : FreeSpec() {
     init {
         "on a pre-existing collection" - {
 
-            "a definition that became unique is reported by validateIndexes() and rebuilt" {
+            "a definition that became unique is reported by validateIndexes(), KEPT by ensure with its differences" {
                 val repo = freshRepo("monko_index_shape_unique") {
                     persistentIndex { name("idx-email"); field { it.property<String>("email") } }
                 }
@@ -85,72 +87,111 @@ class MonkoIndexShapeSpec : FreeSpec() {
                     it.excessIndexes.map { i -> i.name } shouldContainExactly listOf("idx-email")
                 }
 
-                repo.ensureShapes().single().shouldBeInstanceOf<MonkoIndexBuilder.EnsureResult.ReCreated>()
+                // Kept, with the differences (MonkoRepository logs them as a WARNING)
+                repo.ensureShapes().single().shouldBeInstanceOf<MonkoIndexBuilder.EnsureResult.Kept>()
+                    .differences shouldContainExactly listOf("unique: defined true, deployed false")
+                repo.deployed("idx-email")["unique"] shouldBe null
+
+                // Rebuilding is explicit
+                repo.recreateIndexes()
                 repo.deployed("idx-email")["unique"] shouldBe true
                 repo.validateIndexes().missingIndexes.shouldBeEmpty()
 
                 repo.drop()
             }
 
-            "a definition with another TTL is reported by validateIndexes() and rebuilt" {
+            "a definition with another TTL is reported by validateIndexes() and kept by ensure" {
                 val repo = freshRepo("monko_index_shape_ttl") { ttlIndex { field { it.property<Long>("expiresAt") } } }
                 repo.ensureShapes().single().shouldBeInstanceOf<MonkoIndexBuilder.EnsureResult.Ensured>()
-                (repo.deployed("ttl-expiresAt")["expireAfterSeconds"] as Number).toLong() shouldBe 0L
 
                 repo.definition = { ttlIndex { field { it.property<Long>("expiresAt") }; expireAfter(3600) } }
 
                 repo.validateIndexes().missingIndexes.map { it.name } shouldContainExactly listOf("ttl-expiresAt")
-
-                repo.ensureShapes().single().shouldBeInstanceOf<MonkoIndexBuilder.EnsureResult.ReCreated>()
-                (repo.deployed("ttl-expiresAt")["expireAfterSeconds"] as Number).toLong() shouldBe 3600L
-                repo.validateIndexes().missingIndexes.shouldBeEmpty()
+                repo.ensureShapes().single().shouldBeInstanceOf<MonkoIndexBuilder.EnsureResult.Kept>()
+                    .differences shouldContainExactly listOf("expireAfterSeconds: defined 3600, deployed 0")
+                (repo.deployed("ttl-expiresAt")["expireAfterSeconds"] as Number).toLong() shouldBe 0L
 
                 repo.drop()
             }
 
-            "a rebuild the server refuses puts the old index back" {
-                val repo = freshRepo("monko_index_shape_refused") {
-                    persistentIndex { name("idx-email"); field { it.property<String>("email") } }
+            "a definition whose KEYS changed is rebuilt by ensure, as before" {
+                val repo = freshRepo("monko_index_shape_keys") {
+                    persistentIndex { name("idx"); field { it.property<String>("email") } }
                 }
                 repo.ensureShapes()
-                // Two documents with the same email: a unique index cannot be built over them.
-                val coll = driver.database.getCollection<Document>("monko_index_shape_refused")
-                coll.insertOne(Document("email", "twin@example.com"))
-                coll.insertOne(Document("email", "twin@example.com"))
 
-                repo.definition = { uniqueIndex { name("idx-email"); field { it.property<String>("email") } } }
+                repo.definition = { persistentIndex { name("idx"); field { it.property<String>("tag") } } }
+                repo.ensureShapes().single().shouldBeInstanceOf<MonkoIndexBuilder.EnsureResult.ReCreated>()
+                (repo.deployed("idx")["key"] as Document).keys.toList() shouldBe listOf("tag")
+
+                repo.drop()
+            }
+
+            "a keys rebuild the server refuses puts the old index back" {
+                val repo = freshRepo("monko_index_shape_refused") {
+                    persistentIndex { name("idx"); field { it.property<String>("email") } }
+                }
+                repo.ensureShapes()
+                // Two documents with the same tag: a unique index cannot be built over them.
+                val coll = driver.database.getCollection<Document>("monko_index_shape_refused")
+                coll.insertOne(Document("tag", "twin"))
+                coll.insertOne(Document("tag", "twin"))
+
+                repo.definition = { uniqueIndex { name("idx"); field { it.property<String>("tag") } } }
 
                 repo.ensureShapes().single().shouldBeInstanceOf<MonkoIndexBuilder.EnsureResult.Error>().let {
-                    it.restoredIndex.shouldNotBeNull()["name"] shouldBe "idx-email"
+                    it.restoredIndex.shouldNotBeNull()["name"] shouldBe "idx"
                     it.restoreError shouldBe null
                 }
 
                 // ensureIndexes() as well: the old index survives, validateIndexes() reports the new one missing.
                 repo.ensureIndexes()
-                repo.deployed("idx-email").let {
-                    it["unique"] shouldBe null
-                    (it["key"] as Document).keys.toList() shouldBe listOf("email")
+                (repo.deployed("idx")["key"] as Document).keys.toList() shouldBe listOf("email")
+                repo.validateIndexes().missingIndexes.map { it.name } shouldContainExactly listOf("idx")
+
+                repo.drop()
+            }
+
+            "the restore puts an index back exactly as listIndexes reported it" {
+                val repo = freshRepo("monko_index_shape_restore") {}
+                val name = "monko_index_shape_restore"
+                driver.createIndex(name, Document("email", 1), IndexOptions().name("u").unique(true).sparse(true))
+                driver.createIndex(
+                    name, Document("tag", 1),
+                    IndexOptions().name("p").unique(true).partialFilterExpression(Document("tag", Document("\$type", "string"))),
+                )
+                driver.createIndex(name, Document("expiresAt", 1), IndexOptions().name("t").expireAfter(3600, TimeUnit.SECONDS))
+                val reported = repo.deployed()
+
+                val def = MonkoIndexBuilder(repo).apply { persistentIndex { field { it.property<String>("email") } } }
+                    .getIndexDefinitions().single()
+                reported.forEach { old ->
+                    driver.dropIndex(name, old["name"].toString())
+                    def.restore(driver, name, old)
                 }
-                repo.validateIndexes().missingIndexes.map { it.name } shouldContainExactly listOf("idx-email")
+
+                fun specs(indexes: List<Document>) = indexes.map { Document(it).apply { remove("v") } }.toSet()
+                specs(repo.deployed()) shouldBe specs(reported)
+                reported.map { it["name"] } shouldContainExactlyInAnyOrder listOf("u", "p", "t")
 
                 repo.drop()
             }
 
             "a re-create whose old index is already gone (a concurrent start dropped it) goes on" {
                 val repo = freshRepo("monko_index_shape_gone") {
-                    persistentIndex { name("idx-email"); field { it.property<String>("email") } }
+                    persistentIndex { name("idx"); field { it.property<String>("email") } }
                 }
                 repo.ensureShapes()
-                val stale = repo.deployed("idx-email")
-                driver.dropIndex("monko_index_shape_gone", "idx-email")
+                val stale = repo.deployed("idx")
+                driver.dropIndex("monko_index_shape_gone", "idx")
 
                 val def = MonkoIndexBuilder(repo).apply {
-                    uniqueIndex { name("idx-email"); field { it.property<String>("email") } }
+                    persistentIndex { name("idx"); field { it.property<String>("tag") } }
                 }.getIndexDefinitions().single()
 
                 def.reCreate(driver, "monko_index_shape_gone", stale)
                     .shouldBeInstanceOf<MonkoIndexBuilder.EnsureResult.ReCreated>()
-                repo.deployed("idx-email")["unique"] shouldBe true
+                (repo.deployed("idx")["key"] as Document).keys.toList() shouldBe listOf("tag")
 
                 repo.drop()
             }

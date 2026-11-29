@@ -95,6 +95,36 @@ Since this ticket was written, `OrgMembersStorage.add()` is documented as throwi
   rebuilt. Monko's `matches()` (name only, while `differsFrom()` compares the shape) is checked for the same.
 - ULTRA-00141 and ULTRA-00142 close together with this; built on `wt/vault-small` with ULTRA-00173.
 
+## Decided (maintainer, 2026-11-29), after review gate round 2
+
+Recorded verbatim (relayed by the coordinator; round 2 ended without a clean round, so the maintainer decided):
+
+1. "Detect, don't rebuild (Recommended)": ensureIndexes() no longer drops and rebuilds an index whose options differ.
+   It keeps the deployed index and logs a WARNING naming the index and the differing options (both drivers; also on
+   the 1005 and TTL error-10 conflict paths, and on the success path where the server hands back an index of our name
+   that differs). validateIndexes() reports every option difference (the stricter comparison stays). Rebuilding is
+   explicit: recreateIndexes(), run by the operator. A definition whose FIELDS changed: say what happens now and keep
+   the old behaviour for it only if the old code rebuilt it (it did: "Before, only a change of fields reached
+   reCreate"); if keeping that rebuild needs the restore, keep the restore for that path only, else remove the drop /
+   restore / retry machinery you added in 0f52b8e1 (restoredIdx, restoreError, retryable, notApplied, the post-create
+   shape check) wherever it is no longer reached. Keep the concurrency fix (1212 / 27 on a drop counts as dropped)
+   wherever a drop remains, including recreateIndexes. State in the ticket exactly which paths still drop. Docs
+   (karango kontainer-integration + indexes-and-hooks, monko indexes-and-hooks, mirrors): ensure keeps a differing
+   index and warns; validateIndexes shows it; recreateIndexes rebuilds (and what recreateIndexes does if the new
+   definition is refused: say it plainly).
+2. "Check caller in DB (Recommended)": in B2bMembersApi, add, changeRoles and remove load the CALLER's own membership
+   inside the per-org lock (findByOrgAndUser(org, callerId), notDeleted); gone means 403 (the API's forbidden
+   outcome), and the owner check (callerIsOwner and any other role check that today reads the token) uses the stored
+   roles, not the token. The SelfAdd rule becomes unnecessary: remove it if the new check covers it (a removed caller
+   is refused before anything else), keep its test as a regression test (removed owner adds itself: 403, row stays
+   removed). New tests: a removed owner's stale token calls add for a SECOND account with roles {owner}: 403; a
+   DEMOTED owner's stale token (owner in the token, member in the DB) tries to grant owner or change roles: refused
+   as owner-only; a live owner still works. Correct the class KDoc (:44-49): on this API the stale window is closed
+   for removed and demoted callers; other APIs that act on token roles stay as they are until ULTRA-00136.
+
+The sections "Implementation", "Rollout check" and "Review gate round 1 fixes" below describe the state before
+this decision where they say option changes are rebuilt; "Review gate round 2 fixes" is the current state.
+
 ## Spec
 
 Ticked against the decision above; items it dropped are struck, not done.
@@ -275,36 +305,129 @@ Mutants (`cp` backup, `cmp` clean), with M1, M2, M3, M8 re-run on the restructur
 The non-converging Error (`notApplied`) has no test: ArangoDB 3.12.6 applies every option the builder can set
 (the kept test shows it), so no server at hand produces the case.
 
+### Review gate round 2 fixes (2026-11-29), current state
+
+Round 2: domain + security CLEAN (7 MINOR), implementation NOT clean (R2-I1: an option the server does not apply
+made every later start drop and rebuild; R2-I2: the uniqueness test passed on `add()`'s own pre-check, so the unique
+index was unpinned). Fixed per the decisions above.
+
+**Decision 1, `KarangoIndexBuilder.kt`:**
+- `create()` (`:178`): on a 1005 / TTL error-10 conflict, and on the success path when the server hands back an
+  index with our name that differs, `keepOrReCreate()` (`:206`) decides: same FIELDS means `Kept` with
+  `differences` (new property, `:79`, from `differencesTo()`, `:155`); `EntityRepository.kt:194` logs a non-empty
+  list as a WARNING naming the index and the options, pointing to `validateIndexes()` / `recreateIndexes()`. Other
+  fields means `reCreate()` (`:217`), as before 0f52b8e1.
+- The type is part of the "options": an index of our name with the same fields and another type is kept and
+  warned about. With other fields and a type that cannot be restored (not persistent / hash / skiplist / ttl) it is
+  not dropped: an Error, logged as ERROR.
+- Removed: `notApplied`, the post-create shape check, the `isNewlyCreated` branch. Kept, for the fields path only:
+  the restore (`restore`, `:255`), `restoredIdx`, `restoreError`, `retryable` (a refused fields rebuild is not retried).
+  A failed restore leaves the collection with NEITHER index; it is logged as an ERROR (`restoreError`, not retryable).
+- `validateIndexes()` keeps the strict comparison: a differing index is missing AND excess.
+
+**Decision 1, `MonkoIndexBuilder.kt`:** `create()` (`:142`): same keys means `Kept` with `differences` (`:230`,
+`differencesTo()`, `:108`), logged as a WARNING by `MonkoRepository.kt:67`; other keys (`:157`) means `reCreate()`
+(`:175`). NOTE: before this track Monko DID rebuild a changed unique / sparse / partial filter automatically
+(`differsFrom()`); per decision 1 (both drivers) it now keeps and warns. `restore()` (`:203`) is used on the keys path
+only. A failed restore is logged as an ERROR, a refused rebuild with the old index back as a WARNING.
+
+**Which paths still drop:**
+1. Karango `reCreate()`: an index with the definition's name and OTHER FIELDS (from 1005, from TTL error 10, or
+   from the success path). Restore on refusal. Under `withContext(NonCancellable)`; 1212 on the drop counts as dropped.
+2. Monko `reCreate()`: an index with the definition's name and OTHER KEYS (from 85 / 86). Restore on refusal.
+   Under `NonCancellable`; 27 on the drop counts as dropped. `create()` rethrows `CancellationException`.
+3. `recreateIndexes()`, both drivers, run explicitly: drops every index (but `_id_` / primary), then ensures. No
+   restore there: a definition the server refuses is MISSING afterwards, logged (Karango ERROR after the retries,
+   Monko warning). Under `NonCancellable`; 1212 / 27 on a drop count as dropped.
+4. `ensureIndexes()` drops nothing else.
+
+**Decision 2, `B2bMembersApi.kt`:** `storedCallerRoles()` (`:158`) loads the caller's membership inside the per-org
+lock (`findByOrgAndUser`, notDeleted) and returns its roles only when it is an owner or admin; add (`:91`),
+changeRoles (`:109`) and remove (`:136`) return `CallerNotAllowed` (403 Forbidden, `:225`, "you are not an owner or
+admin of this organisation") otherwise, and take `callerIsOwner` from the STORED roles. `SelfAdd` is removed (the
+caller check refuses a removed caller first). Class KDoc `:45` corrected. Observable changes: a removed or demoted
+caller with a stale token gets 403 where it used to succeed; an owner who removed itself and then calls again gets
+403 (was 404 for its own target); a live member adding itself gets 409 again.
+
+**R2-I2:** `OrgMembersStorageBaseSpec.kt:98` writes the second row with `members.save(New(...))`, past `add()`'s
+check, and expects the backend's error; `:110` is the separate `AlreadyMemberException` case.
+
+**Tests (round 2):**
+
+| Test | Evidence |
+|---|---|
+| `E2E-IndexShape-Spec.kt:172` made unique: validate reports, ensure KEEPS (`Kept.differences`, same id), `recreateIndexes()` rebuilds | RED under mutant D1 (round-1 behaviour: rebuild) |
+| `:205` sparse, deduplicate, TTL changes kept with their differences | RED under D1 |
+| `:235` fields changed: rebuilt (new id) | green from the start (old behaviour); RED under F1 |
+| `:268` fields rebuild refused (1210): old index back, not retryable, validate reports missing | RED under RS1 |
+| `:296` restore fidelity: unique + sparse + storedValues persistent, TTL 3600 | asserts the restored shape |
+| `:330` stale `IndexEntity` (1212) | RED under G1 |
+| `MonkoIndexShapeSpec.kt:76`, `:103`, `:117`, `:130`, `:155`, `:180`: the same on MongoDB (restore fidelity: unique + sparse, unique + partial filter, TTL 3600) | RED under D2, F2, RS2, G2 |
+| `OrgMembersStorageBaseSpec.kt:98` unique index pinned past `add()` | RED under U1 / U2 |
+| `B2bMembersApiTest.kt:329` removed owner adds a SECOND account: 403; back as owner, the same token works | RED against 0f52b8e1 (200) |
+| `B2bMembersApiTest.kt:381` demoted owner (token owner): as admin, granting owner is 403; as member, any change is 403 | RED against 0f52b8e1 |
+| `B2bMembersApiTest.kt:297` removed owner adds itself: 403 (kept as regression) | green; now refused by the caller check |
+| `B2bMembersApiTest.kt:473` updated: owner@ after removing itself gets 403; a removed target is still 404 for a live caller | |
+
+The index-half tests were written after the code this round; their RED evidence is the round-1 behaviour put back
+as a mutant (D1, D2, F1, F2). The B2b tests were run RED against the committed 0f52b8e1 API first.
+`NonCancellable` and the `CancellationException` rethrow have no test.
+
+Mutants, round 3 (each from a `cp` backup, `cmp` clean, all RED):
+
+| Mutant | Result |
+|---|---|
+| U1 `unique(true)` removed (`KarangoOrgMembersRepo.kt:46`) | RED: Karango uniqueness test |
+| U2 `uniqueIndex` made a `persistentIndex` (`MonkoOrgMembersRepo.kt:40`) | RED: Monko uniqueness test |
+| D1 Karango rebuilds a differing index again (round-1 behaviour) | RED: 2 (made unique; other options) |
+| D2 Monko rebuilds a differing index again | RED: 2 (made unique; TTL) |
+| F1 Karango keeps an index whose fields changed | RED: 2 (fields rebuild; refused fields rebuild) |
+| F2 Monko keeps an index whose keys changed | RED: 2 |
+| RS1 / RS2 no restore after a refused rebuild | RED: the refused-rebuild test, each driver |
+| G1 / G2 1212 / 27 on the drop not tolerated | RED: the stale-index test, each driver |
+| C1 `storedCallerRoles` trusts the token (always owner) | RED: 7 `B2bMembersApiTest` cases, incl. the three stale-token cases |
+
+Not killable any more: the round-2 R7 mutant (own-name guard on the success path) only changes the result type now,
+as both outcomes keep the index; no test pins it.
+
 ### Suite counts
 
-Final run after the round-1 gate fixes, counted from `.build-claude/<module>/test-results` XML (0 failures, 0 errors
+Final run after the round-2 decisions, counted from `.build-claude/<module>/test-results` XML (0 failures, 0 errors
 everywhere): `:ultra:vault:jvmTest` 287, `:karango:core:test` 1696 (`E2E-IndexShape-Spec` 17),
-`:monko:core:test` 305 (`MonkoIndexShapeSpec` 5), `:funktor:saas:jvmTest` 56, `:funktor-demo:server:test` 53,
+`:monko:core:test` 307 (`MonkoIndexShapeSpec` 7), `:funktor:saas:jvmTest` 58, `:funktor-demo:server:test` 55,
 `:funktor:cluster:jvmTest` 162, `:funktor:auth:jvmTest` 322, `:funktor:logging:jvmTest` 14,
 `:funktor:messaging:jvmTest` 67. `:funktor:all:compileTestKotlinJvm` compiles. Docs site builds (119 pages).
+KSP trap seen twice more: after a change to a `karango/core` MAIN file (a mutant) the incremental `kspTestKotlin`
+dropped the generated `ultra.datetime` accessors; cleared with `rm -rf .build-claude/karango/core/kspCaches/test
+.build-claude/karango/core/generated/ksp/test` and `kspTestKotlin --rerun --no-build-cache`.
 
 ### Changelog text
 
 ```
 ### Fixes
-- karango: `validateIndexes()` and `ensureIndexes()` compare an index by its full shape (type, fields, unique,
-  sparse, deduplicate, estimates, cacheEnabled, storedValues, TTL expireAfter), not by name and fields only. A
-  changed unique, sparse or TTL definition was reported healthy and never rebuilt; it is now reported as missing
-  and dropped and re-created on the next start. An option a definition leaves unset counts as the ArangoDB
-  default, so indexes that already match are kept. (ULTRA-00141)
+- karango: `validateIndexes()` compares an index by its full shape (type, fields, unique, sparse, deduplicate,
+  estimates, cacheEnabled, storedValues, TTL expireAfter), not by name and fields only; a changed definition was
+  reported healthy. An option a definition leaves unset counts as the ArangoDB default. (ULTRA-00141)
+- karango: a fields rebuild the server refuses (a unique index over duplicate values, say) puts the old index back
+  and logs an error instead of leaving the collection without it; an index already dropped by another instance no
+  longer fails the rebuild. (ULTRA-00141)
 
-- karango: a rebuild the server refuses (a unique index over duplicate values, say) puts the old index back and logs
-  an error instead of leaving the collection without it. Run `validateIndexes()` before an upgrade that tightens an
-  index. (ULTRA-00141)
+### Changed
+- karango: `ensureIndexes()` keeps an index whose type or options differ from its definition and logs a warning
+  naming them (it used to keep it silently); `validateIndexes()` reports it, `recreateIndexes()` rebuilds it. An
+  index whose fields changed is still dropped and re-created. (ULTRA-00141)
+- funktor-demo: `B2bMembersApi` decides add, change roles and remove on the caller's STORED membership: a removed or
+  demoted caller with a still-valid token gets 403 Forbidden where it used to succeed. (ULTRA-00141)
 
 ### Breaking changes
 - funktor/saas, behaviour change (no compile signal): `OrgMembersStorage.add()` reactivates a removed
   (soft-deleted) membership: the retained row, same `_id`, comes back live with the given roles and branchIds, and
   the record of the removal is overwritten. It used to fail on the unique (org, userId) index. Adding a member that
-  is already live throws `OrgMembersStorage.AlreadyMemberException` instead of the backend's unique-index error.
-  (ULTRA-00141, ULTRA-00142)
-- karango: `KarangoIndexBuilder.EnsureResult.Error` has three more properties (`restoredIdx`, `restoreError`,
-  `retryable`), which changes its `copy` / `componentN`. (ULTRA-00141)
+  is already live throws `OrgMembersStorage.AlreadyMemberException` instead of the backend's unique-index error;
+  under concurrent adds of the same pair the backend's unique error (or Arango 1200, write-write conflict) can still
+  come. (ULTRA-00141, ULTRA-00142)
+- karango: `KarangoIndexBuilder.EnsureResult.Kept` has `differences`, `EnsureResult.Error` has `restoredIdx`,
+  `restoreError` and `retryable`, which changes their `copy` / `componentN`. (ULTRA-00141)
 ```
 
 ## History
@@ -314,3 +437,4 @@ everywhere): `:ultra:vault:jvmTest` 287, `:karango:core:test` 1696 (`E2E-IndexSh
 - 2026-11-29: IN PROGRESS.
 - 2026-11-29: implemented with ULTRA-00142 on `wt/vault-small`: add() reactivates, full-shape index comparison, mutation-checked. Review gate next.
 - 2026-11-29: review gate round 1 fixes (M-1 restore, M-2 self-add, MINORs); add() under Breaking.
+- 2026-11-29: maintainer decisions after round 2 (detect, do not rebuild; check the caller in the DB); implemented.

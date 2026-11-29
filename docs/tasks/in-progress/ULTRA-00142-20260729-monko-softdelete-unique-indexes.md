@@ -51,6 +51,18 @@ Since this ticket was written, `OrgMembersStorage.add()` is documented as throwi
   rebuilt. Monko's `matches()` (name only, while `differsFrom()` compares the shape) is checked for the same.
 - ULTRA-00141 and ULTRA-00142 close together with this; built on `wt/vault-small` with ULTRA-00173.
 
+## Decided (maintainer, 2026-11-29), after review gate round 2
+
+Recorded verbatim in ULTRA-00141 ("Decided (maintainer, 2026-11-29), after review gate round 2"). Decision 1
+("Detect, don't rebuild") applies to Monko as well: "ensureIndexes() no longer drops and rebuilds an index whose
+options differ. It keeps the deployed index and logs a WARNING naming the index and the differing options (both
+drivers ...). validateIndexes() reports every option difference (the stricter comparison stays). Rebuilding is
+explicit: recreateIndexes(), run by the operator."
+
+The sections "Implementation" and "Review gate round 1 fixes" below describe the state before this decision where
+they say a changed index is rebuilt; ULTRA-00141 "Review gate round 2 fixes" is the current state for both drivers,
+including which paths still drop.
+
 ## Spec
 
 Ticked against the decision above; items it dropped are struck, not done.
@@ -147,6 +159,16 @@ Recorded in full in ULTRA-00141 ("Review gate round 1 fixes"); the Monko parts:
   with a stale spec, index already dropped: ReCreated; RED before: `MongoCommandException 27` thrown).
 - Mutants: see ULTRA-00141.
 
+### Review gate round 2 fixes (2026-11-29)
+
+- `MonkoIndexBuilder.create()` (`:142`): same keys means `Kept` with `differences` (`:230`), a WARNING in
+  `MonkoRepository.kt:67`; other keys (`:157`) means `reCreate()` (`:175`, restore on refusal, `restore()` `:203`).
+  Behaviour change against the code before this track: a changed unique / sparse / partial filter used to be rebuilt
+  automatically; now it is kept with a warning, and `recreateIndexes()` rebuilds it.
+- `recreateIndexes()` (`MonkoRepository.kt:127`): under `NonCancellable`, 27 on a drop counts as dropped; a
+  definition MongoDB refuses is then missing (warning logged, nothing put back).
+- Tests and mutants: see ULTRA-00141 ("Review gate round 2 fixes").
+
 Suite counts: see ULTRA-00141 "Suite counts".
 
 ### Changelog text
@@ -154,17 +176,21 @@ Suite counts: see ULTRA-00141 "Suite counts".
 ```
 ### Fixes
 - monko: `validateIndexes()` compares an index by name AND shape (keys, unique, sparse, partial filter, TTL); it
-  compared the name only, so a changed index was reported healthy. `ensureIndexes()` also rebuilds an index whose
-  TTL `expireAfter` changed (it was kept). (ULTRA-00142)
+  compared the name only, so a changed index was reported healthy. (ULTRA-00142)
 - monko: `ensureIndexes()` no longer throws `CodecConfigurationException` when an index with a partial filter
   clashes by name with an existing one. (ULTRA-00142)
-- monko: a rebuild MongoDB refuses (a unique index over duplicate values, say) puts the old index back instead of
-  leaving the collection without it; an index already dropped by another instance no longer fails the rebuild.
+- monko: a keys rebuild MongoDB refuses (a unique index over duplicate values, say) puts the old index back instead
+  of leaving the collection without it; an index already dropped by another instance no longer fails the rebuild.
   (ULTRA-00142)
 
+### Changed
+- monko: `ensureIndexes()` keeps an index whose unique, sparse, partial filter or TTL differ from its definition and
+  logs a warning naming them; it used to drop and rebuild a changed unique, sparse or partial filter, and kept a
+  changed TTL silently. `validateIndexes()` reports it, `recreateIndexes()` rebuilds it. (ULTRA-00142)
+
 ### Breaking changes
-- monko: `MonkoIndexBuilder.EnsureResult.Error` has two more properties (`restoredIndex`, `restoreError`), which
-  changes its `copy` / `componentN`. (ULTRA-00142)
+- monko: `MonkoIndexBuilder.EnsureResult.Kept` has `differences`, `EnsureResult.Error` has `restoredIndex` and
+  `restoreError`, which changes their `copy` / `componentN`. (ULTRA-00142)
 ```
 
 The `OrgMembersStorage.add()` entry is in ULTRA-00141 (one entry for both).
@@ -176,3 +202,4 @@ The `OrgMembersStorage.add()` entry is in ULTRA-00141 (one entry for both).
 - 2026-11-29: IN PROGRESS.
 - 2026-11-29: implemented with ULTRA-00141 on `wt/vault-small`: Monko matches() compares the shape, TTL compared, codec registry fixed; mutation-checked. Review gate next.
 - 2026-11-29: review gate round 1 fixes (M-1 restore, IndexNotFound, catch-block try, docs m-5).
+- 2026-11-29: maintainer decision 1 after round 2 (detect, do not rebuild) implemented for Monko.

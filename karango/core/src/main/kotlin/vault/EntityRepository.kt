@@ -35,8 +35,10 @@ import io.peekandpoke.ultra.vault.VaultModels
 import io.peekandpoke.ultra.vault.ensureKey
 import io.peekandpoke.ultra.vault.firstOrNull
 import io.peekandpoke.ultra.vault.map
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
+import kotlinx.coroutines.withContext
 import kotlin.time.Duration.Companion.milliseconds
 
 /** Arango errors after which a remove reports count 0: document not found (1202). */
@@ -189,9 +191,15 @@ abstract class EntityRepository<T : Any>(
                         )
                     }
 
-                    is KarangoIndexBuilder.EnsureResult.Kept -> {
-                        driver.log.info(
+                    is KarangoIndexBuilder.EnsureResult.Kept -> when (r.differences.isEmpty()) {
+                        true -> driver.log.info(
                             "[OK] Kept index '${r.qualifiedName()}' (${r.idx.type}) on fields ${r.fields}"
+                        )
+
+                        false -> driver.log.warning(
+                            "[WARNING] Kept index '${r.qualifiedName()}' although it differs from its definition " +
+                                    "(${r.differences.joinToString("; ")}). validateIndexes() reports it, " +
+                                    "recreateIndexes() rebuilds it."
                         )
                     }
 
@@ -235,7 +243,7 @@ abstract class EntityRepository<T : Any>(
         }
     }
 
-    override suspend fun recreateIndexes() {
+    override suspend fun recreateIndexes() = withContext(NonCancellable) {
         // Delete all indexes
         val coll = getArangoCollection()
 
@@ -248,11 +256,15 @@ abstract class EntityRepository<T : Any>(
                 val deleted: String = coll.deleteIndex(it.id).await()
                 driver.log.info("[OK] Deleted index '$deleted'")
             } catch (e: ArangoDBException) {
-                driver.log.error("[Error] Deleting index '$name' failed: ${e.message}")
+                // Already gone (another instance recreating at the same time) is fine
+                if (e.errorNum != 1212) {
+                    driver.log.error("[Error] Deleting index '$name' failed: ${e.message}")
+                }
             }
         }
 
-        // Create the indexes
+        // Create the indexes. One the server refuses (a unique index over duplicate values, say) is then
+        // missing: nothing is put back here, the failure is logged as an ERROR.
         ensureIndexes()
     }
 

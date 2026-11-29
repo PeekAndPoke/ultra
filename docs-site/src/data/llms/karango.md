@@ -670,9 +670,10 @@ class PersonsRepo(driver: KarangoDriver) : EntityRepository<Person>(
 }
 ```
 
-Indexes are automatically created when the repository is ensured. If an index with the same name exists but with other
-fields, type or options (`unique`, `sparse`, TTL `expireAfter`, ...), Karango drops and recreates it. An option left
-unset means the ArangoDB default.
+Indexes are automatically created when the repository is ensured. If an index with the same name exists with other
+fields, Karango drops and recreates it. With the same fields but another type or other options (`unique`, `sparse`, TTL
+`expireAfter`, ...) it is kept and a warning names the differences; `validateIndexes()` reports it and
+`recreateIndexes()` rebuilds it. An option left unset means the ArangoDB default.
 
 ## TTL indexes
 
@@ -934,11 +935,13 @@ val report: List<VaultModels.IndexesInfo> = database.ensureIndexes()
 database.validateIndexes()
 ```
 
-`ensureIndexes()` creates missing indexes. An index with the same name but other fields, type or options is dropped and
-re-created, so it is briefly missing; `validateIndexes()` reports it as missing until then. A rebuild the server refuses
-(a unique index over duplicate values, say) puts the old index back and logs an error, so run `validateIndexes()`
-before an upgrade that tightens an index. Indexes that are not defined are kept; they show in `excessIndexes`, and only
-`recreateIndexes()` removes them.
+`ensureIndexes()` creates missing indexes. An index with the same name but other fields is dropped and re-created, so
+it is briefly missing; if the server refuses the new one (a unique index over duplicate values, say), the old one is
+put back and an error is logged. An index with the same name and fields but another type or other options is kept,
+with a warning; `validateIndexes()` reports it as missing and excess. `recreateIndexes()` drops every index and
+creates the definitions: one the server refuses is then missing (an error is logged, nothing is put back), so run
+`validateIndexes()` before tightening an index. Indexes that are not defined are kept by `ensureIndexes()`; they show
+in `excessIndexes`, and only `recreateIndexes()` removes them.
 
 ## Real-world example: Funktor app setup
 

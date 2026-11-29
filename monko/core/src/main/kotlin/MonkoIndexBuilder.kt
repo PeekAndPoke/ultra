@@ -7,11 +7,14 @@ import io.peekandpoke.monko.lang.MongoIterableExpr
 import io.peekandpoke.monko.lang.MongoPropertyPath
 import io.peekandpoke.monko.lang.dsl.toFieldPath
 import io.peekandpoke.ultra.vault.VaultModels
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import org.bson.BsonDocument
 import org.bson.Document
 import org.bson.codecs.configuration.CodecRegistry
 import org.bson.conversions.Bson
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * DSL builder for defining MongoDB indexes on a [MonkoRepository].
@@ -95,54 +98,67 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
         /** Check if this definition matches an existing MongoDB index: same name and same shape. */
         fun matches(existing: Document): Boolean {
             val existingName = existing["name"]?.toString() ?: return false
-            return existingName == getEffectiveName() && !differsFrom(existing)
+            return existingName == getEffectiveName() && differencesTo(existing).isEmpty()
         }
 
         /**
-         * True when [existing] differs from this definition in fields, uniqueness, sparse, partial-filter
-         * expression or TTL. An absent flag is false, as MongoDB does not store a false one. Used to decide
-         * whether to drop and recreate.
+         * How [existing] differs from this definition in fields, uniqueness, sparse, partial-filter expression
+         * or TTL, empty when it does not. An absent flag is false, as MongoDB does not store a false one.
          */
-        private fun differsFrom(existing: Document): Boolean {
-            val existingKeys = (existing["key"] as? Document)?.keys?.toList() ?: emptyList()
-            if (existingKeys != fields) return true
-
+        fun differencesTo(existing: Document): List<String> {
             val desired = buildOptions()
-            if ((existing["unique"] as? Boolean ?: false) != (desired.isUnique)) return true
-            if ((existing["sparse"] as? Boolean ?: false) != (desired.isSparse)) return true
 
             val existingFilter = existing["partialFilterExpression"] as? Document
             val desiredFilter = desired.partialFilterExpression?.toBsonDocument(BsonDocument::class.java, codecRegistry)
-            if ((existingFilter?.toBsonDocument(BsonDocument::class.java, codecRegistry)) != desiredFilter) return true
 
-            // The server stores expireAfterSeconds as an int or a long
-            val existingTtl = (existing["expireAfterSeconds"] as? Number)?.toLong()
-            if (existingTtl != desired.getExpireAfter(TimeUnit.SECONDS)) return true
-
-            return false
+            return listOfNotNull(
+                difference("fields", fields, (existing["key"] as? Document)?.keys?.toList() ?: emptyList<String>()),
+                difference("unique", desired.isUnique, existing["unique"] as? Boolean ?: false),
+                difference("sparse", desired.isSparse, existing["sparse"] as? Boolean ?: false),
+                difference(
+                    "partialFilterExpression",
+                    desiredFilter,
+                    existingFilter?.toBsonDocument(BsonDocument::class.java, codecRegistry),
+                ),
+                // The server stores expireAfterSeconds as an int or a long
+                difference(
+                    "expireAfterSeconds",
+                    desired.getExpireAfter(TimeUnit.SECONDS),
+                    (existing["expireAfterSeconds"] as? Number)?.toLong(),
+                ),
+            )
         }
 
-        /** Create this index on the given driver/collection. */
+        private fun difference(option: String, defined: Any?, deployed: Any?): String? =
+            if (defined == deployed) null else "$option: defined $defined, deployed $deployed"
+
+        /**
+         * Create this index on the given driver/collection.
+         *
+         * An existing index with this definition's name is kept, also when its options differ: then the
+         * result carries the differences, for a warning, and only `recreateIndexes()` rebuilds it. Only an
+         * index whose KEYS differ is dropped and re-created (see [reCreate]).
+         */
         internal suspend fun create(driver: MonkoDriver, collection: String): EnsureResult {
             return try {
                 driver.createIndex(collection, buildKeys(), buildOptions())
                 EnsureResult.Ensured(repo, getEffectiveName(), getFieldPaths())
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: MongoCommandException) {
                 // Index already exists with same name — check if it still matches what we want.
                 try {
-                    val indexes = driver.listIndexes(collection)
-                    val existing = indexes.firstOrNull { it["name"] == getEffectiveName() }
+                    val existing = driver.listIndexes(collection).firstOrNull { it["name"] == getEffectiveName() }
+                    val existingKeys = (existing?.get("key") as? Document)?.keys?.toList()
 
-                    if (existing != null) {
-                        if (!differsFrom(existing)) {
-                            EnsureResult.Kept(repo, getEffectiveName(), getFieldPaths())
-                        } else {
-                            // Fields, uniqueness, sparse, partial filter or TTL differ — drop and recreate.
-                            reCreate(driver, collection, existing)
-                        }
-                    } else {
-                        EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e)
+                    when {
+                        existing == null -> EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e)
+                        // Other keys: drop and recreate
+                        existingKeys != fields -> reCreate(driver, collection, existing)
+                        else -> EnsureResult.Kept(repo, getEffectiveName(), getFieldPaths(), differencesTo(existing))
                     }
+                } catch (e2: CancellationException) {
+                    throw e2
                 } catch (e2: Exception) {
                     EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e2)
                 }
@@ -154,43 +170,43 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
         /**
          * Drops the index with this definition's name ([existing]) and creates this definition in its place.
          * When the server refuses the new index (a unique index over duplicate values, say), [existing] is put
-         * back from its spec.
+         * back from its spec. Not cancellable once started, so a cancelled start cannot leave it in between.
          */
-        internal suspend fun reCreate(driver: MonkoDriver, collection: String, existing: Document): EnsureResult {
-            // One already gone (dropped by another instance starting at the same time) counts as dropped
-            try {
-                driver.dropIndex(collection, getEffectiveName())
-            } catch (e: MongoCommandException) {
-                if (e.errorCode != INDEX_NOT_FOUND) return EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e)
-            }
-
-            try {
-                driver.createIndex(collection, buildKeys(), buildOptions())
-            } catch (e: Exception) {
-                // Refused: put the dropped index back, so the collection keeps the index it had
-                val spec = Document(existing).apply {
-                    remove("v")
-                    remove("ns")
+        internal suspend fun reCreate(driver: MonkoDriver, collection: String, existing: Document): EnsureResult =
+            withContext(NonCancellable) {
+                // One already gone (dropped by another instance starting at the same time) counts as dropped
+                try {
+                    driver.dropIndex(collection, getEffectiveName())
+                } catch (e: MongoCommandException) {
+                    if (e.errorCode != INDEX_NOT_FOUND) {
+                        return@withContext EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e)
+                    }
                 }
 
-                return try {
-                    driver.database.runCommand(Document("createIndexes", collection).append("indexes", listOf(spec)))
-                    EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e, restoredIndex = spec)
-                } catch (restoreError: Exception) {
-                    EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e, restoreError = restoreError)
+                try {
+                    driver.createIndex(collection, buildKeys(), buildOptions())
+                    EnsureResult.ReCreated(repo, getEffectiveName(), getFieldPaths())
+                } catch (e: Exception) {
+                    // Refused: put the dropped index back, so the collection keeps the index it had
+                    try {
+                        EnsureResult.Error(
+                            repo, getEffectiveName(), getFieldPaths(), e,
+                            restoredIndex = restore(driver, collection, existing),
+                        )
+                    } catch (restoreError: Exception) {
+                        EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e, restoreError = restoreError)
+                    }
                 }
             }
 
-            // Created; the server keeps what it was given, but say so when it does not
-            val created = driver.listIndexes(collection).firstOrNull { it["name"] == getEffectiveName() }
-
-            return when (created != null && !differsFrom(created)) {
-                true -> EnsureResult.ReCreated(repo, getEffectiveName(), getFieldPaths())
-                false -> EnsureResult.Error(
-                    repo, getEffectiveName(), getFieldPaths(),
-                    IllegalStateException("The server keeps index '${getEffectiveName()}' other than defined: $created"),
-                )
+        /** Creates the index of [spec] (as `listIndexes` reports it) again, verbatim but `v` and `ns`. */
+        internal suspend fun restore(driver: MonkoDriver, collection: String, spec: Document): Document {
+            val clean = Document(spec).apply {
+                remove("v")
+                remove("ns")
             }
+            driver.database.runCommand(Document("createIndexes", collection).append("indexes", listOf(clean)))
+            return clean
         }
     }
 
@@ -210,6 +226,8 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
             override val repo: MonkoRepository<*>,
             override val name: String,
             override val fields: List<String>,
+            /** How the kept index differs from its definition; not empty means it is kept anyway (a warning). */
+            val differences: List<String> = emptyList(),
         ) : EnsureResult()
 
         data class ReCreated(
@@ -225,7 +243,7 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
             val error: Exception,
             /** The spec of the dropped index, put back after the server refused the re-create. */
             val restoredIndex: Document? = null,
-            /** Why putting the dropped index back failed; the collection then has neither index. */
+            /** Why putting the dropped index back failed; the collection then has neither index (an ERROR). */
             val restoreError: Exception? = null,
         ) : EnsureResult() {
             /** One line for the log: the error and, after a refused re-create, what became of the old index. */

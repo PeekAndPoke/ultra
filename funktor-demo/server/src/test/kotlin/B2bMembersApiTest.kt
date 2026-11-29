@@ -325,6 +325,51 @@ class B2bMembersApiTest : AppSpec<FunktorDemoConfig>(testApp) {
                 // Cleanup: put the fixture owner back (reactivates the same row), for the blocks below.
                 orgMembers.add(acme, UserId(ownerId), roles = setOf(OrgRole.OWNER))
             }
+
+            "a removed owner's stale token cannot add ANOTHER account (403); once back, the same token works" {
+                val acme = org("acme")
+                val ownerId = b2bUsers.findByEmail(EmailAddress("owner@b2b.test"))!!._id
+                val noorgId = b2bUsers.findByEmail(EmailAddress("noorg@b2b.test"))!!._id
+
+                apiApp {
+                    var token = ""
+                    anonymous {
+                        signInRoute(RealmParam(RealmId("b2b")), body = signIn("owner@b2b.test")) {
+                            token = apiResponseData<AuthSignInResponse>()
+                                .shouldBeInstanceOf<AuthSignInResponse.Success>().bearerToken
+                        }
+                    }
+
+                    // Removed after sign-in: the token still carries the owner role.
+                    orgMembers.remove(b2bMember("acme", "owner@b2b.test"))
+
+                    authenticate(token) {
+                        add(
+                            B2bMembersApi.OrgParam(org = acme),
+                            AddMemberRequest(email = "noorg@b2b.test", roles = setOf(OrgRole.OWNER)),
+                        ) {
+                            status shouldBe HttpStatusCode.Forbidden
+                        }
+                    }
+
+                    orgMembers.findByOrgAndUser(acme.asRef, UserId(noorgId)) shouldBe null
+
+                    // Back as an owner (stored): the same token is accepted again.
+                    orgMembers.add(acme, UserId(ownerId), roles = setOf(OrgRole.OWNER))
+
+                    authenticate(token) {
+                        add(
+                            B2bMembersApi.OrgParam(org = acme),
+                            AddMemberRequest(email = "noorg@b2b.test", roles = setOf("member")),
+                        ) {
+                            status shouldBe HttpStatusCode.OK
+                        }
+                    }
+                }
+
+                // Cleanup: leave acme's active set as the fixtures made it.
+                orgMembers.remove(b2bMember("acme", "noorg@b2b.test"))
+            }
         }
 
         api.members.changeRoles { changeRoles ->
@@ -332,6 +377,49 @@ class B2bMembersApiTest : AppSpec<FunktorDemoConfig>(testApp) {
             // `remove` route directly and invoke it via the request DSL.
             val remove = api.members.remove
             val signInRoute = authApi.authLogin.signIn
+
+            "a demoted owner's stale token (owner in the token) is judged by its STORED roles" {
+                val acme = org("acme")
+                val single = b2bMember("acme", "single@b2b.test") // an admin
+
+                apiApp {
+                    var token = ""
+                    anonymous {
+                        signInRoute(RealmParam(RealmId("b2b")), body = signIn("owner@b2b.test")) {
+                            token = apiResponseData<AuthSignInResponse>()
+                                .shouldBeInstanceOf<AuthSignInResponse.Success>().bearerToken
+                        }
+                    }
+
+                    // Demoted to admin after sign-in: granting ownership is owner-only.
+                    b2bMember("acme", "owner@b2b.test").let { orgMembers.save(it.modify { m -> m.copy(roles = setOf(OrgRole.ADMIN)) }) }
+
+                    authenticate(token) {
+                        changeRoles(
+                            B2bMembersApi.MemberParam(org = acme, member = single),
+                            ChangeMemberRolesRequest(roles = setOf(OrgRole.OWNER)),
+                        ) {
+                            status shouldBe HttpStatusCode.Forbidden
+                        }
+                    }
+
+                    // Demoted to member: no member management at all.
+                    b2bMember("acme", "owner@b2b.test").let { orgMembers.save(it.modify { m -> m.copy(roles = setOf("member")) }) }
+
+                    authenticate(token) {
+                        changeRoles(
+                            B2bMembersApi.MemberParam(org = acme, member = single),
+                            ChangeMemberRolesRequest(roles = setOf("member")),
+                        ) {
+                            status shouldBe HttpStatusCode.Forbidden
+                        }
+                    }
+                }
+
+                // Nothing changed for single@; owner@ is put back as the fixtures made it.
+                b2bMember("acme", "single@b2b.test").value().roles shouldBe setOf(OrgRole.ADMIN)
+                b2bMember("acme", "owner@b2b.test").let { orgMembers.save(it.modify { m -> m.copy(roles = setOf(OrgRole.OWNER)) }) }
+            }
 
             "an ADMIN cannot grant the OWNER role (owner-only ownership → 403)" {
                 val acme = org("acme")
@@ -424,8 +512,26 @@ class B2bMembersApiTest : AppSpec<FunktorDemoConfig>(testApp) {
                             status shouldBe HttpStatusCode.OK
                         }
 
-                        // The now-removed member cannot be re-mutated — the target is re-loaded inside
-                        // the lock (notDeleted-filtered), so it is a 404, never resurrected.
+                        // owner@ removed ITSELF: its token is now refused outright (the caller's stored
+                        // membership is gone), before the target is even looked at, so 403, never resurrected.
+                        changeRoles(
+                            B2bMembersApi.MemberParam(org = acme, member = owner),
+                            ChangeMemberRolesRequest(roles = setOf(OrgRole.ADMIN)),
+                        ) {
+                            status shouldBe HttpStatusCode.Forbidden
+                        }
+                    }
+
+                    // A removed TARGET is still a 404 for a live caller (re-loaded inside the lock, notDeleted).
+                    var singleToken = ""
+                    anonymous {
+                        signInRoute(RealmParam(RealmId("b2b")), body = signIn("single@b2b.test")) {
+                            singleToken = apiResponseData<AuthSignInResponse>()
+                                .shouldBeInstanceOf<AuthSignInResponse.Success>().bearerToken
+                        }
+                    }
+
+                    authenticate(singleToken) {
                         changeRoles(
                             B2bMembersApi.MemberParam(org = acme, member = owner),
                             ChangeMemberRolesRequest(roles = setOf(OrgRole.ADMIN)),

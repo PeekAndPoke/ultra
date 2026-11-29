@@ -11,8 +11,10 @@ import io.peekandpoke.karango.aql.AqlPrinter.Companion.printQuery
 import io.peekandpoke.karango.aql.AqlPropertyPath
 import io.peekandpoke.ultra.vault.Repository
 import io.peekandpoke.ultra.vault.VaultModels
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
+import kotlinx.coroutines.withContext
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -73,6 +75,8 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
         data class Kept(
             override val repo: Repository<*>,
             val idx: IndexEntity,
+            /** How the kept index differs from its definition; not empty means it is kept anyway (a warning). */
+            val differences: List<String> = emptyList(),
         ) : EnsureResult() {
             override val name: String = idx.name
             override val fields: List<String> = idx.fields.toList()
@@ -94,7 +98,7 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
             val error: ArangoDBException,
             /** The dropped index, put back after the server refused the re-create. */
             val restoredIdx: IndexEntity? = null,
-            /** Why putting the dropped index back failed; the collection then has neither index. */
+            /** Why putting the dropped index back failed; the collection then has neither index (an ERROR). */
             val restoreError: ArangoDBException? = null,
             /** False when trying again cannot change the outcome. */
             val retryable: Boolean = true,
@@ -167,8 +171,9 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
         /**
          * Creates the index.
          *
-         * An existing index with this definition's name is kept when it has this definition's shape, and
-         * dropped and re-created when it does not.
+         * An existing index with this definition's name is kept, also when its type or options differ: then
+         * the result carries the differences, for a warning, and only `recreateIndexes()` rebuilds it. Only
+         * an index whose FIELDS differ is dropped and re-created (see [reCreate]).
          */
         internal suspend fun create(): EnsureResult {
             val effectiveName = getEffectiveName()
@@ -186,34 +191,34 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
                 val existing = coll.indexes.await().firstOrNull { it.name == effectiveName }
                     ?: return error(e)
 
-                return when (hasShapeOf(existing)) {
-                    true -> EnsureResult.Kept(repo = repo, idx = existing)
-                    false -> reCreate(existing)
-                }
+                return keepOrReCreate(existing)
             }
 
             // The server hands back an EXISTING index when it deems the definition equal, comparing only
-            // part of the options (not deduplicate, estimates, cacheEnabled, storedValues). An index with
-            // our name that differs in those is re-created. One under another name is left alone.
-            val differences = differencesTo(ensured)
-
-            return when {
-                ensured.name != effectiveName || differences.isEmpty() -> EnsureResult.Ensured(repo = repo, idx = ensured)
-                // Just created, yet not as defined: the server does not apply an option; a rebuild would loop
-                ensured.isNewlyCreated == true -> notApplied(ensured, differences)
-                else -> reCreate(ensured)
+            // part of the options (not deduplicate, estimates, cacheEnabled, storedValues). One under another
+            // name is left alone; one with our name is checked like a clash.
+            return when (ensured.name == effectiveName && !hasShapeOf(ensured)) {
+                true -> keepOrReCreate(ensured)
+                false -> EnsureResult.Ensured(repo = repo, idx = ensured)
             }
         }
+
+        private suspend fun keepOrReCreate(existing: IndexEntity): EnsureResult =
+            when (getFieldPaths() == existing.fields.toList()) {
+                true -> EnsureResult.Kept(repo = repo, idx = existing, differences = differencesTo(existing))
+                false -> reCreate(existing)
+            }
 
         /**
          * Drops [existing] and creates this definition's index in its place. When the server refuses the new
          * index (a unique index over duplicate values, say), [existing] is put back from its reported shape.
+         * Not cancellable once started, so a cancelled start cannot leave the collection between the two.
          */
-        internal suspend fun reCreate(existing: IndexEntity): EnsureResult {
+        internal suspend fun reCreate(existing: IndexEntity): EnsureResult = withContext(NonCancellable) {
             val coll = repo.getArangoCollection()
 
             if (existing.type !in restorableTypes) {
-                return error(
+                return@withContext error(
                     ArangoDBException(
                         "Index '${existing.name}' of type ${existing.type} is in the way; it is not dropped, " +
                                 "as it could not be put back if the new index were refused"
@@ -227,33 +232,27 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
             try {
                 coll.deleteIndex(existing.id).await()
             } catch (e: ArangoDBException) {
-                if (e.errorNum != ERROR_INDEX_NOT_FOUND) return error(e)
+                if (e.errorNum != ERROR_INDEX_NOT_FOUND) return@withContext error(e)
             }
 
             // Wait for the index actually being deleted on the cluster
             delay(1000.milliseconds)
 
-            val created = try {
-                coll.ensureIndex()
+            try {
+                EnsureResult.ReCreated(repo = repo, idx = coll.ensureIndex(), old = existing)
             } catch (e: ArangoDBException) {
-                // Refused: put the dropped index back, so the collection keeps the index it had
-                return try {
+                // Refused: put the dropped index back, so the collection keeps the index it had. Trying again
+                // cannot change either outcome.
+                try {
                     error(e, restoredIdx = coll.restore(existing), retryable = false)
                 } catch (restoreError: ArangoDBException) {
-                    error(e, restoreError = restoreError)
+                    error(e, restoreError = restoreError, retryable = false)
                 }
-            }
-
-            val differences = differencesTo(created)
-
-            return when (differences.isEmpty()) {
-                true -> EnsureResult.ReCreated(repo = repo, idx = created, old = existing)
-                false -> notApplied(created, differences)
             }
         }
 
         /** Creates [old] again, from the shape the server reported for it. */
-        private suspend fun ArangoCollectionAsync.restore(old: IndexEntity): IndexEntity = when (old.type) {
+        internal suspend fun ArangoCollectionAsync.restore(old: IndexEntity): IndexEntity = when (old.type) {
             IndexType.ttl -> ensureTtlIndex(
                 old.fields,
                 TtlIndexOptions().name(old.name).expireAfter(old.expireAfter),
@@ -267,14 +266,6 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
                     .apply { old.storedValues?.takeIf { it.isNotEmpty() }?.let { storedValues(*it.toTypedArray()) } },
             ).await()
         }
-
-        /** The server keeps [index] other than defined; reported once instead of rebuilt on every start. */
-        private fun notApplied(index: IndexEntity, differences: List<String>) = error(
-            ArangoDBException(
-                "The server keeps index '${index.name}' other than defined (${differences.joinToString("; ")})"
-            ),
-            retryable = false,
-        )
 
         private fun error(
             e: ArangoDBException,

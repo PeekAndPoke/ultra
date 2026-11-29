@@ -3,6 +3,7 @@ package io.peekandpoke.karango.e2e
 import com.arangodb.entity.IndexEntity
 import com.arangodb.entity.IndexType
 import com.arangodb.model.PersistentIndexOptions
+import com.arangodb.model.TtlIndexOptions
 import io.kotest.core.spec.style.FreeSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
@@ -12,6 +13,8 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.peekandpoke.karango.testdomain.TestPerson
+import io.peekandpoke.karango.testdomain.TestPersonDetails
+import io.peekandpoke.karango.testdomain.addresses
 import io.peekandpoke.karango.testdomain.details
 import io.peekandpoke.karango.testdomain.middleName
 import io.peekandpoke.karango.testdomain.name
@@ -166,7 +169,7 @@ class `E2E-IndexShape-Spec` : FreeSpec() {
 
         "on a pre-existing collection" - {
 
-            "a definition that became unique is reported by validateIndexes() and rebuilt by ensureIndexes()" {
+            "a definition that became unique is reported by validateIndexes(), KEPT by ensureIndexes() with a warning" {
                 val repo = freshRepo("index_shape_unique") { persistentIndex { field { name } } }
                 repo.ensureIndexes()
                 val before = repo.deployed("persistent-name")
@@ -180,75 +183,71 @@ class `E2E-IndexShape-Spec` : FreeSpec() {
                     it.excessIndexes.map { i -> i.name } shouldContainExactly listOf("persistent-name")
                 }
 
-                repo.ensureIndexes()
+                // The ensure step keeps it and says how it differs (EntityRepository logs that as a WARNING).
+                definitionsOf(repo, repo.definition).single().create()
+                    .shouldBeInstanceOf<KarangoIndexBuilder.EnsureResult.Kept>()
+                    .differences shouldContainExactly listOf("unique: defined true, deployed false")
 
-                val after = repo.deployed("persistent-name")
-                after.unique shouldBe true
-                after.id shouldNotBe before.id
-                repo.validateIndexes().let {
-                    it.healthyIndexes.map { i -> i.name } shouldContainExactly listOf("persistent-name")
-                    it.missingIndexes.shouldBeEmpty()
-                    it.excessIndexes.shouldBeEmpty()
+                repo.ensureIndexes()
+                repo.deployed("persistent-name").let {
+                    it.id shouldBe before.id
+                    it.unique shouldBe false
                 }
+
+                // Rebuilding is explicit
+                repo.recreateIndexes()
+                repo.deployed("persistent-name").unique shouldBe true
+                repo.validateIndexes().missingIndexes.shouldBeEmpty()
 
                 repo.drop()
             }
 
-            "a definition that became sparse is rebuilt by ensureIndexes()" {
-                val repo = freshRepo("index_shape_sparse") {
+            "other option changes (sparse, TTL, deduplicate) are kept by ensureIndexes() too" {
+                val repo = freshRepo("index_shape_options") {
                     persistentIndex { field { name }; options { unique(true) } }
+                    persistentIndex { field { details.title } }
+                    ttlIndex { field { addresses } }
                 }
                 repo.ensureIndexes()
-                val before = repo.deployed("persistent-name")
-                before.sparse shouldBe false
+                val before = repo.deployed().associate { it.name to it.id }
 
-                repo.definition = { persistentIndex { field { name }; options { unique(true); sparse(true) } } }
+                repo.definition = {
+                    persistentIndex { field { name }; options { unique(true); sparse(true) } }
+                    persistentIndex { field { details.title }; options { deduplicate(false) } }
+                    ttlIndex { field { addresses }; options { expireAfter(3600) } }
+                }
+
+                KarangoIndexBuilder(repo).apply(repo.definition).create().map { result ->
+                    result.shouldBeInstanceOf<KarangoIndexBuilder.EnsureResult.Kept>().differences
+                } shouldBe listOf(
+                    listOf("sparse: defined true, deployed false"),
+                    listOf("deduplicate: defined false, deployed true"),
+                    listOf("expireAfter: defined 3600, deployed 0"),
+                )
+
                 repo.ensureIndexes()
-
-                val after = repo.deployed("persistent-name")
-                after.sparse shouldBe true
-                after.unique shouldBe true
-                after.id shouldNotBe before.id
+                repo.deployed().associate { it.name to it.id } shouldBe before
+                repo.validateIndexes().missingIndexes.map { it.name } shouldContainExactlyInAnyOrder before.keys
 
                 repo.drop()
             }
 
-            "a definition with another TTL is rebuilt by ensureIndexes()" {
-                val repo = freshRepo("index_shape_ttl") { ttlIndex { field { name } } }
+            "a definition whose FIELDS changed is rebuilt by ensureIndexes(), as before" {
+                val repo = freshRepo("index_shape_fields") { persistentIndex { name("idx"); field { name } } }
                 repo.ensureIndexes()
-                val before = repo.deployed("ttl-name")
-                before.expireAfter shouldBe 0
+                val before = repo.deployed("idx")
 
-                repo.definition = { ttlIndex { field { name }; options { expireAfter(3600) } } }
+                repo.definition = { persistentIndex { name("idx"); field { details.title } } }
                 repo.ensureIndexes()
 
-                val after = repo.deployed("ttl-name")
-                after.expireAfter shouldBe 3600
-                after.id shouldNotBe before.id
+                repo.deployed("idx").let {
+                    it.fields.toList() shouldBe listOf("details.title")
+                    it.id shouldNotBe before.id
+                }
 
                 repo.drop()
             }
 
-            "a definition with another deduplicate flag is rebuilt by ensureIndexes()" {
-                // The server answers this one without an error: it hands back the existing index unchanged.
-                val repo = freshRepo("index_shape_dedup") { persistentIndex { field { name } } }
-                repo.ensureIndexes()
-                val before = repo.deployed("persistent-name")
-                before.deduplicate shouldBe true
-
-                repo.definition = { persistentIndex { field { name }; options { deduplicate(false) } } }
-                repo.ensureIndexes()
-
-                val after = repo.deployed("persistent-name")
-                after.deduplicate shouldBe false
-                after.id shouldNotBe before.id
-
-                // Converged: the next start keeps it.
-                repo.ensureIndexes()
-                repo.deployed("persistent-name").id shouldBe after.id
-
-                repo.drop()
-            }
 
             "an index under another name with the same definition is left alone" {
                 val repo = freshRepo("index_shape_foreign_name") {}
@@ -266,45 +265,79 @@ class `E2E-IndexShape-Spec` : FreeSpec() {
                 repo.drop()
             }
 
-            "a rebuild the server refuses puts the old index back" {
-                val repo = freshRepo("index_shape_refused") { persistentIndex { field { name } } }
+            "a fields rebuild the server refuses puts the old index back" {
+                val repo = freshRepo("index_shape_refused") { persistentIndex { name("idx"); field { name } } }
                 repo.ensureIndexes()
-                // Two documents with the same name: a unique index cannot be built over them.
-                repo.insert(TestPerson(name = "twin"))
-                repo.insert(TestPerson(name = "twin"))
-                repo.deployed("persistent-name").unique shouldBe false
+                // Two documents with the same title: a unique index cannot be built over them.
+                repo.insert(TestPerson(name = "a", details = TestPersonDetails(title = "twin")))
+                repo.insert(TestPerson(name = "b", details = TestPersonDetails(title = "twin")))
 
-                repo.definition = { persistentIndex { field { name }; options { unique(true) } } }
+                repo.definition = { persistentIndex { name("idx"); field { details.title }; options { unique(true) } } }
                 val result = definitionsOf(repo, repo.definition).single().create()
 
                 result.shouldBeInstanceOf<KarangoIndexBuilder.EnsureResult.Error>().let {
                     it.error.errorNum shouldBe 1210
-                    it.restoredIdx.shouldNotBeNull().unique shouldBe false
+                    it.restoredIdx.shouldNotBeNull().fields.toList() shouldBe listOf("name")
                     it.restoreError shouldBe null
+                    it.retryable shouldBe false
                 }
 
                 // ensureIndexes() as well: the old index survives, validateIndexes() reports the new one missing.
                 repo.ensureIndexes()
-                repo.deployed("persistent-name").let {
+                repo.deployed("idx").let {
+                    it.fields.toList() shouldBe listOf("name")
                     it.unique shouldBe false
-                    it.deduplicate shouldBe true
                 }
-                repo.validateIndexes().missingIndexes.map { it.name } shouldContainExactly listOf("persistent-name")
+                repo.validateIndexes().missingIndexes.map { it.name } shouldContainExactly listOf("idx")
+
+                repo.drop()
+            }
+
+            "the restore puts an index back with the shape the server reported" {
+                val repo = freshRepo("index_shape_restore") {}
+                val coll = repo.getArangoCollection()
+                coll.ensurePersistentIndex(
+                    listOf("name"),
+                    PersistentIndexOptions().name("p").unique(true).sparse(true).storedValues("books"),
+                ).await()
+                coll.ensureTtlIndex(listOf("addresses"), TtlIndexOptions().name("t").expireAfter(3600)).await()
+                val reported = repo.deployed().associateBy { it.name }
+
+                val builder = definitionsOf(repo) { persistentIndex { field { name } } }.single()
+                reported.values.forEach { old ->
+                    coll.deleteIndex(old.id).await()
+                    with(builder) { coll.restore(old) }
+                }
+
+                repo.deployed("p").let {
+                    it.fields.toList() shouldBe listOf("name")
+                    it.unique shouldBe true
+                    it.sparse shouldBe true
+                    it.storedValues.toList() shouldBe listOf("books")
+                    it.deduplicate shouldBe reported.getValue("p").deduplicate
+                    it.estimates shouldBe reported.getValue("p").estimates
+                    it.cacheEnabled shouldBe reported.getValue("p").cacheEnabled
+                }
+                repo.deployed("t").let {
+                    it.type shouldBe IndexType.ttl
+                    it.fields.toList() shouldBe listOf("addresses")
+                    it.expireAfter shouldBe 3600
+                }
 
                 repo.drop()
             }
 
             "a re-create whose old index is already gone (a concurrent start dropped it) goes on" {
-                val repo = freshRepo("index_shape_gone") { persistentIndex { field { name } } }
+                val repo = freshRepo("index_shape_gone") { persistentIndex { name("idx"); field { name } } }
                 repo.ensureIndexes()
-                val stale = repo.deployed("persistent-name")
+                val stale = repo.deployed("idx")
                 repo.getArangoCollection().deleteIndex(stale.id).await()
 
-                val result = definitionsOf(repo) { persistentIndex { field { name }; options { unique(true) } } }
+                val result = definitionsOf(repo) { persistentIndex { name("idx"); field { details.title } } }
                     .single().reCreate(stale)
 
                 result.shouldBeInstanceOf<KarangoIndexBuilder.EnsureResult.ReCreated>()
-                repo.deployed("persistent-name").unique shouldBe true
+                repo.deployed("idx").fields.toList() shouldBe listOf("details.title")
 
                 repo.drop()
             }
@@ -352,7 +385,8 @@ class `E2E-IndexShape-Spec` : FreeSpec() {
 
                 // A TTL other than 0, kept as well.
                 repo.definition = { ttlIndex { field { name }; options { expireAfter(2592000) } } }
-                repo.ensureIndexes()
+                repo.recreateIndexes()
+                repo.deployed("ttl-name").expireAfter shouldBe 2592000
                 val ttlBefore = repo.deployed("ttl-name").id
                 repo.ensureIndexes()
                 repo.deployed("ttl-name").id shouldBe ttlBefore

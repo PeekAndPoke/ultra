@@ -1,5 +1,6 @@
 package io.peekandpoke.monko
 
+import com.mongodb.MongoCommandException
 import com.mongodb.client.model.Filters.eq
 import io.peekandpoke.monko.lang.MongoExpression
 import io.peekandpoke.monko.lang.MongoIterableExpr
@@ -15,7 +16,9 @@ import io.peekandpoke.ultra.vault.Repository.Hooks
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.VaultModels
 import io.peekandpoke.ultra.vault.ensureKey
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.withContext
 import org.bson.Document
 
 abstract class MonkoRepository<T : Any>(
@@ -61,14 +64,21 @@ abstract class MonkoRepository<T : Any>(
                 is MonkoIndexBuilder.EnsureResult.Ensured -> { /* created */
                 }
 
-                is MonkoIndexBuilder.EnsureResult.Kept -> { /* already exists */
+                is MonkoIndexBuilder.EnsureResult.Kept -> if (result.differences.isNotEmpty()) {
+                    driver.log.warning(
+                        "Kept index ${result.name} on $name although it differs from its definition " +
+                                "(${result.differences.joinToString("; ")}). validateIndexes() reports it, " +
+                                "recreateIndexes() rebuilds it."
+                    )
                 }
 
                 is MonkoIndexBuilder.EnsureResult.ReCreated -> { /* recreated with new fields */
                 }
 
-                is MonkoIndexBuilder.EnsureResult.Error -> {
-                    driver.log.warning("Failed to create index ${result.name} on $name: ${result.describe()}")
+                is MonkoIndexBuilder.EnsureResult.Error -> when (result.restoreError) {
+                    // Neither the old nor the new index is there
+                    null -> driver.log.warning("Failed to create index ${result.name} on $name: ${result.describe()}")
+                    else -> driver.log.error("Failed to create index ${result.name} on $name: ${result.describe()}")
                 }
             }
         }
@@ -114,17 +124,24 @@ abstract class MonkoRepository<T : Any>(
         )
     }
 
-    override suspend fun recreateIndexes() {
+    override suspend fun recreateIndexes() = withContext(NonCancellable) {
         val indexes = driver.listIndexes(collection = name)
 
         indexes.forEach { index ->
             val indexName = index["name"].toString()
             // MongoDB forbids dropping the _id_ index
             if (indexName != "_id_") {
-                driver.dropIndex(collection = name, indexName = indexName)
+                try {
+                    driver.dropIndex(collection = name, indexName = indexName)
+                } catch (e: MongoCommandException) {
+                    // Already gone (another instance recreating at the same time) is fine
+                    if (e.errorCode != 27) throw e
+                }
             }
         }
 
+        // One the server refuses (a unique index over duplicate values, say) is then missing: nothing is put
+        // back here, the failure is logged.
         ensureIndexes()
     }
 

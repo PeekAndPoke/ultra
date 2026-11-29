@@ -8,6 +8,7 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.peekandpoke.funktor.saas.domain.OrgMember
 import io.peekandpoke.funktor.saas.domain.Organisation
 import io.peekandpoke.funktor.saas.storage.OrgMembersStorage
 import io.peekandpoke.funktor.saas.storage.OrgsStorage
@@ -15,6 +16,7 @@ import io.peekandpoke.ultra.kontainer.KontainerBuilder
 import io.peekandpoke.ultra.security.user.OrgId
 import io.peekandpoke.ultra.security.user.OrgMembership
 import io.peekandpoke.ultra.security.user.UserId
+import io.peekandpoke.ultra.vault.New
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -93,12 +95,24 @@ abstract class OrgMembersStorageBaseSpec : FreeSpec() {
             reread.org._key shouldBe acme._key
         }
 
-        "(org, userId) is unique — a second row for the same pair is rejected" {
+        "(org, userId) is unique: the backend index rejects a second row for the same pair" {
             val (orgs, members) = setup()
             val acme = orgs.create(Organisation(slug = "acme", name = "Acme"))
             members.add(acme, UserId("b2b_users/u1"), roles = setOf("owner"))
 
+            // Past add()'s own check, straight to the repository: only the unique index can refuse this.
             shouldThrowAny {
+                members.save(New(OrgMember(org = acme.asRef, userId = UserId("b2b_users/u1"), roles = setOf("admin"))))
+            }
+            members.findByOrg(acme.asRef) shouldHaveSize 1
+        }
+
+        "add() of a live pair throws AlreadyMemberException" {
+            val (orgs, members) = setup()
+            val acme = orgs.create(Organisation(slug = "acme", name = "Acme"))
+            members.add(acme, UserId("b2b_users/u1"), roles = setOf("owner"))
+
+            shouldThrow<OrgMembersStorage.AlreadyMemberException> {
                 members.add(acme, UserId("b2b_users/u1"), roles = setOf("admin"))
             }
         }
