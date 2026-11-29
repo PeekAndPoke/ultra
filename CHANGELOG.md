@@ -138,6 +138,27 @@
   the zoned one, `asOpenRange` / `asClosedRange` on the date Partials. No arithmetic on a Partial (ULTRA-00343).
 - `ultra/datetime`: `MpLocalTimeSlot.beginningAt(time)` and `endingAt(time)` return the slot Partial;
   `completeDay` stays the whole day (ULTRA-00343).
+- `kraft/testing`: pointer helpers (`pointerDown`, `pointerMove`, `pointerUp`, `pointerCancel`, enter / leave / over /
+  out) dispatch a real `PointerEvent` with `x` / `y` (default: the element's centre), `pointerType`, `pointerId`,
+  `isPrimary`, `button` and `buttons`; mouse helpers take `x` / `y`, `button`, `buttons`; both take `ctrlKey`,
+  `shiftKey`, `altKey`, `metaKey`. `click(...)` with arguments dispatches a `MouseEvent`; `click()` stays
+  `HTMLElement.click()` (ULTRA-00279).
+- `kraft/testing`: `dragTo(target)` and `dragTo(x, y)` drive a pointer drag of the first matched element, such as a
+  `DndManager` one: pointer capture modelled (`setPointerCapture`, and a touch captured by the pressed element), else
+  the element under the pointer; the target measured again once the drag started; waiting for re-renders. It fails
+  before any event when the source or the end lies outside the viewport or an element is detached or not rendered,
+  and cancels the drag (`pointercancel`) when the end leaves the viewport midway (ULTRA-00279).
+- `kraft/testing`: `keyDown`, `keyUp` and `dispatchKeyboard` take `ctrlKey`, `shiftKey`, `altKey`, `metaKey` and
+  `altGraphKey` (ULTRA-00279).
+
+### Changed
+
+- `kraft/testing`: the pointer helpers dispatch a `PointerEvent` (was a plain `Event`) at the element's centre, of
+  pointer 1 of the mouse, primary; `buttons` 1 on `pointerDown` only, `button` -1 on moves and enter / leave / over /
+  out, `pressure` 0.5 while a button is held. Mouse helpers carry the element's centre as `clientX` / `clientY`, and
+  `detail` (1 on click, mousedown, mouseup; 2 on dblclick). Mouse helpers and `keyDown` / `keyUp` are now
+  cancelable; mouse, pointer and keyboard events are composed when they bubble. A bare `mouseMove()` or
+  `pointerMove()` stays a hover (`buttons` 0): pass `buttons = 1` for a held move (ULTRA-00279).
 
 ### Performance
 
