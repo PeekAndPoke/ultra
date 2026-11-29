@@ -59,4 +59,5 @@ The maintainer (2026-11-29): "Ticket, this round (Recommended)".
 ## History
 
 - 2026-11-29: created.
-\n- 2026-11-29: shape and old-document handling decided by the maintainer; starts after wt/vault-small merges.\n
+
+- 2026-11-29: shape and old-document handling decided by the maintainer; starts after wt/vault-small merges.
