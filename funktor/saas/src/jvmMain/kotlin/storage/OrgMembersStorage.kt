@@ -66,9 +66,21 @@ interface OrgMembersStorage {
             userId: UserId,
             roles: Set<String>,
             branchIds: Set<String>,
-        ): Stored<OrgMember> = repo.insert(
-            OrgMember(org = org.asRef, userId = userId, roles = roles, branchIds = branchIds)
-        )
+        ): Stored<OrgMember> {
+            val retained = repo.findByOrgAndUserIncludingDeleted(org.asRef, userId)
+
+            // A soft-deleted row still holds the unique (org, userId) slot: reactivate it rather than insert.
+            if (retained != null && retained.value().softDelete != null) {
+                return repo.save(
+                    retained.modify { it.copy(roles = roles, branchIds = branchIds, softDelete = null) }
+                )
+            }
+
+            // No row, or a LIVE one: insert, and the unique index rejects a duplicate of a live member.
+            return repo.insert(
+                OrgMember(org = org.asRef, userId = userId, roles = roles, branchIds = branchIds)
+            )
+        }
 
         override suspend fun remove(member: Stored<OrgMember>) {
             // Soft-delete: retain the row as an audit record. Reads exclude it (the repos' notDeleted filter).
@@ -93,13 +105,11 @@ interface OrgMembersStorage {
     suspend fun findByOrgAndUserIncludingDeleted(org: Ref<Organisation>, userId: UserId): Stored<OrgMember>?
 
     /**
-     * Adds a NEW membership row for [userId] in [org] with the given [roles]/[branchIds].
+     * Adds [userId] to [org] with the given [roles] and [branchIds].
      *
-     * COLLISION: this throws (the unique `(org, userId)` index) when a row for the pair already
-     * exists — INCLUDING a soft-deleted one (the retained slot from a prior [remove]). To re-add a
-     * previously-removed member, look the slot up with [findByOrgAndUserIncludingDeleted] and
-     * REACTIVATE it via [save] (clear its `softDelete`); do NOT call [add] blindly on a pair that may
-     * have been removed, or you get an opaque unique-index error instead of a clean reactivate.
+     * A pair removed earlier is REACTIVATED: the retained row (same `_id`) gets its `softDelete`
+     * cleared and the given roles and branchIds, so there is still one row per pair. Its `createdAt`
+     * is kept. A pair that is already a LIVE member throws (the unique `(org, userId)` index).
      */
     suspend fun add(
         org: Stored<Organisation>,

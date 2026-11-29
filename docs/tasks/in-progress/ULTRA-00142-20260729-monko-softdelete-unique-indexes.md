@@ -1,6 +1,6 @@
 # ULTRA-00142: Monko: exclude soft-deleted rows from unique indexes
 
-> **Status (2026-11-29): IN PROGRESS.**
+> **Status (2026-11-29): IN PROGRESS.** Built on `wt/vault-small`; review gate next.
 >
 > **Part of:** ULTRA-00254 (Persistence epic)
 
@@ -53,16 +53,15 @@ Since this ticket was written, `OrgMembersStorage.add()` is documented as throwi
 
 ## Spec
 
-- [ ] `MonkoOrgMembersRepo` unique index gains a partial filter excluding soft-deleted documents
-- [ ] Decide and document the filter shape — the marker is `SoftDelete.deletedAt`, so something like
-      `Document("softDelete", Document("\$type", "null"))` or an `\$exists: false` form. Verify against
-      what `StoredSlumberer` actually writes for an absent `SoftDelete`; do not guess the field name
-      or its serialized shape
-- [ ] Invert `OrgMembersStorageBaseSpec.kt:127` — re-adding a soft-deleted member must SUCCEED
-- [ ] Audit every other `uniqueIndex { }` in the repo for the same exposure. `KarangoOrgsRepo`
-      has a unique index too — check whether `Org` is `SoftDeletable`
-- [ ] Verify the index is actually re-created on an existing database, not just on a fresh one:
-      changing the definition must make `ensureIndexes()` drop and rebuild it
+Ticked against the decision above; items it dropped are struck, not done.
+
+- [ ] ~~`MonkoOrgMembersRepo` unique index gains a partial filter~~ (dropped: `add()` reactivates)
+- [ ] ~~Decide and document the filter shape~~ (dropped with it)
+- [x] Invert `OrgMembersStorageBaseSpec.kt:127`: re-adding a soft-deleted member SUCCEEDS
+- [x] Audit every other `uniqueIndex { }`: `Organisation` is not `SoftDeletable`; `OrgMember` is the only
+      `SoftDeletable` entity with a unique index.
+- [x] A changed definition is re-created on an existing database (`MonkoIndexShapeSpec`), and `validateIndexes()`
+      now sees it too
 
 ## Careful with
 
@@ -80,8 +79,74 @@ or a louder failure.
 - [ ] Mutation-check: drop the partial filter → the re-add test must fail
 - [ ] `./gradlew :monko:core:test :funktor:saas:jvmTest :funktor-demo:server:test`
 
+## Implementation (2026-11-29, `wt/vault-small`)
+
+The `add()` reactivation, the B2bMembersApi simplification, the race analysis and the saas tests are shared with
+ULTRA-00141 and recorded there ("Implementation"). This ticket holds the Monko index half.
+
+### `MonkoIndexBuilder` (`monko/core/src/main/kotlin/MonkoIndexBuilder.kt`)
+
+- `matches()` (`:93`) compared the NAME only, so `validateIndexes()` reported an index healthy whatever its shape.
+  It now also requires `!differsFrom()`, the comparison `ensureIndexes()` already used.
+- `differsFrom()` (`:103`) did not compare the TTL: a changed `expireAfter` got error 85 (IndexOptionsConflict),
+  was judged equal, and was Kept. It now compares `expireAfterSeconds` (`:116`), as a `Number`, since the server may
+  store an int or a long. An absent `unique` / `sparse` stays `false`: MongoDB 8.2 stores no `false` flag (observed).
+- Found on the way, confirmed by an experiment (M9 below): the codec registry `differsFrom` used
+  (`DocumentCodecProvider` only) cannot encode a partial filter holding a String, so for any index with a partial
+  filter (`MonkoBackgroundJobsQueueRepo`'s `unique-dedupeKey`) a name conflict threw
+  `CodecConfigurationException` out of the catch block of `create()`, i.e. out of `ensureIndexes()`. It now uses
+  `MongoClientSettings.getDefaultCodecRegistry()` (`:42`).
+
+### Rollout check: would an existing database rebuild anything on upgrade? No.
+
+- Unchanged definitions never reach `differsFrom()` in `ensureIndexes()`: MongoDB accepts an identical spec without
+  error. The only new rebuild trigger there is a changed TTL; every TTL declared is `expireAfter(0)` and every TTL
+  index found on the local server (read-only, all databases, 50 TTL indexes) has `expireAfterSeconds: 0`.
+- `validateIndexes()` gets stricter. All 322 indexes on the local server have one of the shapes `{key, name}`,
+  `{.., unique: true}`, `{.., expireAfterSeconds: 0}`, `{.., unique: true, partialFilterExpression}`, which match the
+  declarations. A temporary `funktor/cluster` probe (funktor cluster on Monko: 8 repositories, 9 indexes including
+  the partial-filter one) ran ensure twice and `validateIndexes()`: `$indexStats` `since` unchanged (no rebuild), no
+  missing, no excess. (Probe not committed.)
+
+### Test evidence
+
+- `monko/core/src/test/kotlin/io/peekandpoke/monko/MonkoIndexBuilderSpec.kt` "matches": 6 new cases (unique either
+  way, sparse with an absent flag, partial filter, TTL as int and long, keys).
+- `monko/core/src/test/kotlin/io/peekandpoke/monko/MonkoIndexShapeSpec.kt` (new, real MongoDB): a definition made
+  unique and one with another TTL are reported by `validateIndexes()` and `ReCreated` on a pre-existing collection;
+  every shape in use (persistent, compound, unique, unique + sparse, unique + partial filter, TTL) is kept
+  (`Ensured` twice, healthy, no excess).
+
+RED before the fix: 8 failures (6 unit `expected false but was true`; e2e: the changed index listed as healthy,
+the TTL change not listed as missing).
+
+Mutants (each restored from a `cp` backup, `cmp` clean):
+
+| Mutant | Result |
+|---|---|
+| M4 `matches()` back to name only | RED: 8 (6 unit, both rebuild e2e) |
+| M5 TTL comparison removed from `differsFrom()` | RED: 2 (TTL unit, TTL e2e) |
+| M6 absent unique / sparse no longer `false` | RED: 7, incl. "unchanged definitions ... are kept" |
+| M9 old registry (`DocumentCodecProvider` only) | RED: 2, `CodecConfigurationException` (partial-filter unit, kept e2e) |
+
+Suite counts: see ULTRA-00141 "Suite counts".
+
+### Changelog text
+
+```
+### Fixes
+- monko: `validateIndexes()` compares an index by name AND shape (keys, unique, sparse, partial filter, TTL); it
+  compared the name only, so a changed index was reported healthy. `ensureIndexes()` also rebuilds an index whose
+  TTL `expireAfter` changed (it was kept). (ULTRA-00142)
+- monko: `ensureIndexes()` no longer throws `CodecConfigurationException` when an index with a partial filter
+  clashes by name with an existing one. (ULTRA-00142)
+```
+
+The `OrgMembersStorage.add()` entry is in ULTRA-00141 (one entry for both).
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00142 (was `docs/tasks/20260729-monko-softdelete-unique-indexes.md`).
 - 2026-11-29: approach decided by the maintainer (add() reactivates); built on `wt/vault-small`.
 - 2026-11-29: IN PROGRESS.
+- 2026-11-29: implemented with ULTRA-00141 on `wt/vault-small`: Monko matches() compares the shape, TTL compared, codec registry fixed; mutation-checked. Review gate next.

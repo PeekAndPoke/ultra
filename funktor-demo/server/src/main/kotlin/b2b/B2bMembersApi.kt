@@ -167,8 +167,8 @@ class B2bMembersApi(
     /**
      * Adds an EXISTING b2b user (resolved by [AddMemberRequest.email]) to [org]. b2b-scoped: an email
      * that does not resolve to a b2b user is [Outcome.NotFound], symmetric with the rest of the
-     * surface. Reactivates a soft-deleted `(org, userId)` slot rather than colliding on the unique
-     * index. Called INSIDE the per-org lock so the resolve-then-write is atomic.
+     * surface. A removed member is reactivated (`OrgMembersStorage.add` reuses the soft-deleted
+     * `(org, userId)` row). Called INSIDE the per-org lock so the resolve-then-write is atomic.
      *
      * NOTE (v1): reactivation is a DESTRUCTIVE overwrite — it clears the retained `SoftDelete` and the
      * prior roles/branchIds, so the "who-was-removed-and-when" record is lost, and `createdAt` is kept
@@ -183,23 +183,11 @@ class B2bMembersApi(
         // Owner-only ownership — granting OWNER on add requires the caller to be an owner.
         if (body.roles.isOrgOwner && !callerIsOwner) return Outcome.OwnerOnly
 
-        val existing = services.orgMembers.findByOrgAndUserIncludingDeleted(org.asRef, UserId(u._id))
-        return when {
-            existing == null ->
-                Outcome.Ok(services.orgMembers.add(org = org, userId = UserId(u._id), roles = body.roles))
+        // A live member is a clean conflict; add() would throw on the unique index.
+        if (services.orgMembers.findByOrgAndUser(org.asRef, UserId(u._id)) != null) return Outcome.AlreadyMember
 
-            existing.value().softDelete == null ->
-                Outcome.AlreadyMember
-
-            else ->
-                // Reactivate the retained slot: clear the soft-delete and apply the requested roles
-                // (a re-add behaves like a fresh add — branchIds reset to empty).
-                Outcome.Ok(
-                    services.orgMembers.save(
-                        existing.modify { it.copy(roles = body.roles, branchIds = emptySet(), softDelete = null) }
-                    )
-                )
-        }
+        // A removed member is reactivated by add() itself (a re-add behaves like a fresh add: branchIds empty).
+        return Outcome.Ok(services.orgMembers.add(org = org, userId = UserId(u._id), roles = body.roles))
     }
 
     /** Serializes all owner-affecting mutations for one org so the check-then-act is atomic. */

@@ -1,6 +1,6 @@
 # ULTRA-00141: Karango: exclude soft-deleted rows from unique indexes
 
-> **Status (2026-11-29): IN PROGRESS.**
+> **Status (2026-11-29): IN PROGRESS.** Built on `wt/vault-small`; review gate next.
 >
 > **Part of:** ULTRA-00254 (Persistence epic)
 
@@ -97,13 +97,16 @@ Since this ticket was written, `OrgMembersStorage.add()` is documented as throwi
 
 ## Spec
 
-- [ ] Confirm what ArangoDB (version in use) actually supports for conditional/partial indexes
-- [ ] `matches()` and `createHelper` compare the full index shape, not just name + fields
-- [ ] `validateIndexes()` reports a sparse/unique mismatch as unhealthy
-- [ ] `KarangoIndexBuilder` can declare a sparse unique index first-class
-- [ ] `KarangoOrgMembersRepo` excludes soft-deleted rows from its unique index
-- [ ] Invert `OrgMembersStorageBaseSpec.kt:127` — re-adding a soft-deleted member must SUCCEED
-- [ ] Audit `KarangoOrgsRepo.kt:37` and any other `unique(true)` for the same exposure
+Ticked against the decision above; items it dropped are struck, not done.
+
+- [x] ~~Confirm what ArangoDB supports for conditional/partial indexes~~ (moot: no partial index). Server in use: 3.12.6.
+- [x] `matches()` and `createHelper` compare the full index shape, not just name + fields
+- [x] `validateIndexes()` reports a sparse/unique mismatch as unhealthy
+- [ ] ~~`KarangoIndexBuilder` can declare a sparse unique index first-class~~ (dropped; `options { sparse(true) }` works)
+- [ ] ~~`KarangoOrgMembersRepo` excludes soft-deleted rows from its unique index~~ (dropped: `add()` reactivates)
+- [x] Invert `OrgMembersStorageBaseSpec.kt:127`: re-adding a soft-deleted member SUCCEEDS
+- [x] Audit other `unique(true)`: `Organisation` is not `SoftDeletable`, so `KarangoOrgsRepo`'s unique slug has no
+      tombstone exposure; no other unique index sits on a `SoftDeletable` entity.
 
 ## Careful with
 
@@ -125,8 +128,116 @@ Since this ticket was written, `OrgMembersStorage.add()` is documented as throwi
 - [ ] Mutation-check both the analyzer change and the index change
 - [ ] `./gradlew :karango:core:test :funktor:saas:jvmTest :funktor-demo:server:test`
 
+## Implementation (2026-11-29, `wt/vault-small`)
+
+Shared with ULTRA-00142 (the `add()` half is one change for both backends).
+
+### `add()` reactivates
+
+- `funktor/saas/src/jvmMain/kotlin/storage/OrgMembersStorage.kt:64` (`Vault.add`): looks the pair up with
+  `findByOrgAndUserIncludingDeleted`; a soft-deleted row is saved back with `softDelete = null` and the given roles
+  and branchIds (same `_id`, `createdAt` kept by the Timestamped hook). No row or a LIVE row: `insert` as before, so a
+  live duplicate still throws on the unique index. KDoc at `:107`. `Null.add` (`:29`) still fails loudly
+  (`notConfigured()`); nothing to change.
+- `funktor-demo/server/src/main/kotlin/b2b/B2bMembersApi.kt:187`: `addMember` now checks for a LIVE member
+  (`findByOrgAndUser`, `AlreadyMember` = 409 as before) and otherwise calls `add()`. Observable behaviour unchanged:
+  the reactivated row gets the requested roles and empty branchIds (add's default), exactly as the removed branch
+  did. `B2bMembersApiTest` "... a removed member reactivates" stays green and goes RED with the M1 mutant.
+- Race (two `add()` for a removed pair at once): both may read the tombstone and save the same `_id` (last write
+  wins on roles, one row), or the second sees the first one's live row and its `insert` fails on the unique index.
+  No second row is possible: an `insert` is the only way to create one, and the unique index guards it. Pinned by
+  `OrgMembersStorageBaseSpec` "two concurrent add() of a removed pair leave ONE live row" (both backends; asserts
+  at least one success, every success has the tombstone's `_id`, exactly one row).
+
+### Index shape comparison (`karango/core/src/main/kotlin/vault/KarangoIndexBuilder.kt`)
+
+- `matches()` (`:47`): name plus `hasShapeOf()` (`:126`): fields plus `hasOptionsOf()`, per builder:
+  - persistent (`:255`): type persistent (or the legacy `hash` / `skiplist`), `unique`, `sparse`, `deduplicate`,
+    `estimates`, `cacheEnabled`, `storedValues`.
+  - TTL (`:304`): type ttl and `expireAfter`.
+  - An option unset on EITHER side is compared as the server default (unique, sparse, cacheEnabled false;
+    deduplicate, estimates true; storedValues empty; expireAfter 0).
+- `createHelper` (`:143`): an existing index WITH THE DEFINITION'S NAME is kept when its shape matches and dropped
+  and re-created when not (`reCreate`, `:181`, the old drop / 1 s wait / create). Three server answers lead there,
+  all observed on 3.12.6 with a probe:
+  - 1005 (duplicate name): fields, unique or sparse differ. Before, only fields were compared, so it was Kept.
+  - 10 (bad parameter, "there can only be one ttl index per collection"): a changed TTL. Before this was an Error
+    on every boot (retried 3 times, logged). Only the TTL builder treats 10 as a conflict.
+  - success with an EXISTING index: the server deems the definition equal and does not compare deduplicate,
+    estimates, cacheEnabled, storedValues; it hands back the old index unchanged. Checked after the call (`:175`).
+    An index returned under ANOTHER name (same definition, other name) is left alone, as before.
+
+### Rollout check: would an existing database rebuild anything on upgrade? No.
+
+- Declared indexes (main source sets): only `unique`, `sparse` (one, `KarangoBackgroundJobsQueueRepo` dedupeKey)
+  and TTL `expireAfter` are ever set. Git history: each option was added in the same commit as its index, never
+  changed under the same name.
+- What ArangoDB 3.12.6 reports for an index created without options: `unique=false sparse=false deduplicate=true
+  estimates=true cacheEnabled=false storedValues=null`; a TTL index: `sparse=true unique=false estimates=false
+  expireAfter=n`. Read (read-only) from every database on the local server, including `aktor-dev` and `ctb-dev`
+  written by older versions: all persistent and TTL indexes report exactly these defaults.
+- Real declarations: a temporary `funktor-demo` probe booted the demo app (20 repositories, 27 indexes, every shape
+  in the repo: plain, compound, nested, `[*]`, unique, unique + sparse, TTL 0, TTL 2592000), ran `ensureIndexes()`
+  again and compared index ids: all unchanged, `validateIndexes()` no missing, no excess. The same probe goes RED
+  under the M3 mutant, so it can see a rebuild. (Probe not committed.)
+- Residual: a future definition setting an option the server silently ignores would be rebuilt on every boot. No
+  definition does today.
+
+### Test evidence
+
+New and changed tests:
+
+- `karango/core/src/test/kotlin/e2e/E2E-IndexShape-Spec.kt` (new, 14 cases): unit cases for `matches()` on
+  `IndexEntity`s as the server reports them (unique, sparse, deduplicate / estimates / cacheEnabled / storedValues,
+  type, TTL, legacy type names, unreported options), and e2e on a real Arango: a definition made unique, made
+  sparse, with another TTL, with another deduplicate flag is reported by `validateIndexes()` and REBUILT by
+  `ensureIndexes()` on a pre-existing collection (new index id); every shape in use is KEPT (same ids) and healthy.
+- `funktor/saas/src/jvmTest/kotlin/OrgMembersStorageBaseSpec.kt:115` (the old `:127` expectation, inverted),
+  `:133` reactivation (same `_id`, live, new roles and branchIds, `createdAt` kept), `:157` a live duplicate still
+  throws, `:171` the race. Both backends via the Karango and Monko subclasses.
+
+RED before the fix (unchanged main code): `E2E-IndexShape-Spec` 9 failures (`expected false but was true` for the
+shape cases; `validateIndexes` reported the changed index healthy; sparse `expected true but was false`; TTL
+`expected 3600 but was 0`; dedup `expected false but was true`). Saas: 6 failures (3 per backend), Arango
+`1210 unique constraint violated - in index persistent-org-userId` and `List should not be empty` for the race.
+
+Mutants (each restored from a `cp` backup, `cmp` clean):
+
+| Mutant | Result |
+|---|---|
+| M1 `add()` reactivation block removed | RED: saas 6 (3 per backend), `B2bMembersApiTest` reactivation case |
+| M2 `hasShapeOf` back to fields only (name + fields) | RED: 9 (5 unit, all 4 rebuild e2e) |
+| M3 default handling removed (`options.x == index.x`) | RED: 5, incl. "unchanged definitions ... are kept"; and the demo rollout probe |
+| M7 TTL builder does not treat error 10 as a conflict | RED: "a definition with another TTL is rebuilt" |
+| M8 no check of an index the server hands back | RED: "a definition with another deduplicate flag is rebuilt" |
+
+### Suite counts
+
+Final run, all on the final code, counted from `.build-claude/<module>/test-results` XML (0 failures, 0 errors
+everywhere): `:ultra:vault:jvmTest` 287, `:karango:core:test` 1693 (`E2E-IndexShape-Spec` 14),
+`:monko:core:test` 303 (`MonkoIndexShapeSpec` 3), `:funktor:saas:jvmTest` 56, `:funktor-demo:server:test` 52,
+`:funktor:cluster:jvmTest` 162, `:funktor:auth:jvmTest` 322, `:funktor:logging:jvmTest` 14,
+`:funktor:messaging:jvmTest` 67. `:funktor:all:compileTestKotlinJvm` compiles. Docs site builds (119 pages).
+
+### Changelog text
+
+```
+### Fixes
+- karango: `validateIndexes()` and `ensureIndexes()` compare an index by its full shape (type, fields, unique,
+  sparse, deduplicate, estimates, cacheEnabled, storedValues, TTL expireAfter), not by name and fields only. A
+  changed unique, sparse or TTL definition was reported healthy and never rebuilt; it is now reported as missing
+  and dropped and re-created on the next start. An option a definition leaves unset counts as the ArangoDB
+  default, so indexes that already match are kept. (ULTRA-00141)
+
+### Changed
+- funktor/saas: `OrgMembersStorage.add()` reactivates a removed (soft-deleted) membership: the retained row, same
+  `_id`, comes back live with the given roles and branchIds. It used to fail on the unique (org, userId) index.
+  Adding a member that is already live still throws. (ULTRA-00141, ULTRA-00142)
+```
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00141 (was `docs/tasks/20260729-karango-softdelete-unique-indexes.md`).
 - 2026-11-29: approach decided by the maintainer (add() reactivates); built on `wt/vault-small`.
 - 2026-11-29: IN PROGRESS.
+- 2026-11-29: implemented with ULTRA-00142 on `wt/vault-small`: add() reactivates, full-shape index comparison, mutation-checked. Review gate next.

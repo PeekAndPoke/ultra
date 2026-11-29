@@ -3,6 +3,7 @@ package io.peekandpoke.funktor.saas
 import io.kotest.assertions.throwables.shouldThrowAny
 import io.kotest.core.spec.style.FreeSpec
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.peekandpoke.funktor.saas.domain.Organisation
@@ -12,6 +13,10 @@ import io.peekandpoke.ultra.kontainer.KontainerBuilder
 import io.peekandpoke.ultra.security.user.OrgId
 import io.peekandpoke.ultra.security.user.OrgMembership
 import io.peekandpoke.ultra.security.user.UserId
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 
 abstract class OrgMembersStorageBaseSpec : FreeSpec() {
 
@@ -120,11 +125,69 @@ abstract class OrgMembersStorageBaseSpec : FreeSpec() {
             members.findByOrgAndUser(acme.asRef, UserId("b2b_users/u1")) shouldBe null
             // The other member survives — remove targets one row, not the collection.
             members.findByOrg(acme.asRef).map { it.value().userId } shouldBe listOf(UserId("b2b_users/u2"))
-            // Soft-delete (not hard): the (org,userId) row is retained as an audit record, so a raw
-            // add() of the SAME pair still collides with the unique index (a hard delete would free the
-            // slot). Reactivation is done at the LEAF via findByOrgAndUserIncludingDeleted + save(), NOT
-            // by add() — see the findByOrgAndUserIncludingDeleted test below.
-            shouldThrowAny { members.add(acme, UserId("b2b_users/u1"), roles = setOf("member")) }
+            // Soft-delete (not hard): the (org,userId) row is retained as an audit record.
+            members.findByOrgAndUserIncludingDeleted(acme.asRef, UserId("b2b_users/u1")).shouldNotBeNull()
+                .value().softDelete.shouldNotBeNull()
+        }
+
+        "add() of a removed pair reactivates the retained row: same _id, live, the new roles and branchIds" {
+            val (orgs, members) = setup()
+            val acme = orgs.create(Organisation(slug = "acme", name = "Acme"))
+            val first = members.add(acme, UserId("b2b_users/u1"), roles = setOf("owner"), branchIds = setOf("berlin"))
+            members.remove(first)
+
+            val again = members.add(acme, UserId("b2b_users/u1"), roles = setOf("member"), branchIds = setOf("paris"))
+
+            again._id shouldBe first._id
+            again.value().softDelete shouldBe null
+            again.value().roles shouldBe setOf("member")
+            again.value().branchIds shouldBe setOf("paris")
+            // Kept, at the precision the backend stores (Mongo keeps milliseconds, add() returns nanoseconds).
+            again.value().createdAt.toEpochMillis() shouldBe first.value().createdAt.toEpochMillis()
+
+            // Live on every read, and still ONE row for the pair.
+            members.findByOrgAndUser(acme.asRef, UserId("b2b_users/u1")).shouldNotBeNull().let {
+                it._id shouldBe first._id
+                it.value().roles shouldBe setOf("member")
+                it.value().branchIds shouldBe setOf("paris")
+            }
+            members.findByOrg(acme.asRef).map { it._id } shouldBe listOf(first._id)
+        }
+
+        "add() of a LIVE pair still throws, also after a reactivation" {
+            val (orgs, members) = setup()
+            val acme = orgs.create(Organisation(slug = "acme", name = "Acme"))
+            val first = members.add(acme, UserId("b2b_users/u1"), roles = setOf("owner"))
+            members.remove(first)
+            members.add(acme, UserId("b2b_users/u1"), roles = setOf("member"))
+
+            shouldThrowAny { members.add(acme, UserId("b2b_users/u1"), roles = setOf("admin")) }
+
+            // The failed add() changed nothing.
+            members.findByOrgAndUser(acme.asRef, UserId("b2b_users/u1")).shouldNotBeNull().value().roles shouldBe
+                    setOf("member")
+        }
+
+        "two concurrent add() of a removed pair leave ONE live row for the pair" {
+            // Both may read the soft-deleted row and reactivate it (two saves of the same _id), or the second may
+            // see the first one's live row and fail on the unique index. Either way there is no second row.
+            val (orgs, members) = setup()
+            val acme = orgs.create(Organisation(slug = "acme", name = "Acme"))
+            val first = members.add(acme, UserId("b2b_users/u1"), roles = setOf("owner"))
+            members.remove(first)
+
+            val results = coroutineScope {
+                listOf(setOf("member"), setOf("admin")).map { roles ->
+                    async(Dispatchers.IO) { runCatching { members.add(acme, UserId("b2b_users/u1"), roles = roles) } }
+                }.awaitAll()
+            }
+
+            val succeeded = results.mapNotNull { it.getOrNull() }
+            succeeded.shouldNotBeEmpty()
+            succeeded.map { it._id }.toSet() shouldBe setOf(first._id)
+
+            members.findByOrg(acme.asRef).map { it._id } shouldBe listOf(first._id)
+            members.findByOrgAndUser(acme.asRef, UserId("b2b_users/u1")).shouldNotBeNull().value().softDelete shouldBe null
         }
 
         "findByOrgAndUserIncludingDeleted sees a soft-deleted row that findByOrgAndUser hides" {
@@ -139,7 +202,7 @@ abstract class OrgMembersStorageBaseSpec : FreeSpec() {
             members.remove(m) // soft-delete
 
             // The notDeleted read hides it; the including-deleted read still returns the retained slot
-            // (carrying the soft-delete marker) — this is what the leaf reactivation path relies on.
+            // (carrying the soft-delete marker) — this is what add()'s reactivation relies on.
             members.findByOrgAndUser(acme.asRef, UserId("b2b_users/u1")) shouldBe null
             members.findByOrgAndUserIncludingDeleted(acme.asRef, UserId("b2b_users/u1")).shouldNotBeNull().value().let {
                 it.userId shouldBe UserId("b2b_users/u1")
