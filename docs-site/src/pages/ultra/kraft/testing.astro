@@ -324,7 +324,7 @@ root.selectCss("#canvas").pointerDown()
 root.selectCss("#canvas").pointerMove()
 root.selectCss("#canvas").pointerUp()
 
-// Drag events
+// HTML5 drag events (a DndManager drag is a pointer drag: see dragTo below)
 root.selectCss("#draggable").dragStart()
 root.selectCss("#dropzone").dragEnter()
 root.selectCss("#dropzone").drop()
@@ -347,6 +347,36 @@ root.selectCss(".scrollable").scroll()
 
 // Low-level (any event type)
 root.selectCss("#target").dispatch("customevent", bubbles = true)`} lang="kotlin" theme="vitesse-dark"/>
+
+    <h3>Coordinates, buttons and modifiers</h3>
+
+    <p>Mouse and pointer helpers dispatch a real <code>MouseEvent</code> / <code>PointerEvent</code>. They take
+        <code>x</code> / <code>y</code> in client coordinates (default: the element's centre), <code>button</code>,
+        <code>buttons</code> and the modifiers <code>ctrlKey</code>, <code>shiftKey</code>, <code>altKey</code>,
+        <code>metaKey</code>. Pointer helpers add <code>pointerType</code> (default <code>"mouse"</code>),
+        <code>pointerId</code> (1) and <code>isPrimary</code> (true). <code>buttons</code> holds the button on down and
+        move, and is 0 otherwise. Keyboard helpers take the same four modifiers and <code>altGraphKey</code>, which a
+        handler reads with <code>getModifierState("AltGraph")</code>.</p>
+
+    <Code code={`root.selectCss(".row").click(ctrlKey = true)
+root.selectCss("#canvas").pointerDown(x = 10, y = 20, pointerType = "pen")
+root.selectCss("#canvas").pointerMove(buttons = 3)   // a chord: primary and secondary held
+root.selectCss("#editor").keyDown(key = "z", ctrlKey = true, shiftKey = true)`} lang="kotlin" theme="vitesse-dark"/>
+
+    <Aside><code>click()</code> without arguments calls <code>HTMLElement.click()</code>, as before. With any
+        argument it dispatches a <code>MouseEvent</code> instead. Checkboxes, links and submit buttons react to
+        both.</Aside>
+
+    <h3>Dragging with dragTo</h3>
+
+    <p><code>dragTo</code> drives a pointer drag, such as one started with <code>DndManager.startDrag</code>. It sends a
+        <code>pointerdown</code> at the source's centre, a few <code>pointermove</code>s (the first past the 4 px
+        threshold), and a <code>pointerup</code> at the target's centre. Each move and the release go to the element
+        under the pointer, and each event waits for a re-render. No mouse events and no click follow.</p>
+
+    <Code code={`root.selectCss(".card").dragTo(root.selectCss(".column-done"))
+root.selectCss(".card").dragTo(x = 400, y = 120, pointerType = "touch")
+root.selectCss(".card").dragTo(root.selectCss(".column-done"), altKey = true)`} lang="kotlin" theme="vitesse-dark"/>
 
     <h2>Waiting for async content</h2>
 

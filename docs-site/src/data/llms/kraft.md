@@ -2994,6 +2994,25 @@ eventually { root.selectCss(".item").size shouldBe 3 }
 val stage = eventually { findStage().shouldNotBeNull() }   // returns the passing run's value
 ```
 
+### Events: coordinates, buttons, modifiers, dragTo
+
+```kotlin
+// Mouse and pointer helpers dispatch a real MouseEvent / PointerEvent: x / y in client coordinates (default: the
+// element's centre), button, buttons (the button held on down and move, 0 otherwise), ctrlKey, shiftKey, altKey,
+// metaKey; pointer helpers add pointerType ("mouse"), pointerId (1), isPrimary (true)
+root.selectCss(".row").click(ctrlKey = true)        // click() without arguments stays HTMLElement.click()
+root.selectCss("#canvas").pointerDown(x = 10, y = 20, pointerType = "pen")
+root.selectCss("#canvas").pointerMove(buttons = 3)
+
+// Keyboard: the same four modifiers, and altGraphKey (getModifierState("AltGraph"))
+root.selectCss("#editor").keyDown(key = "z", ctrlKey = true, shiftKey = true)
+
+// A pointer drag (DndManager): pointerdown at the source's centre, moves past the 4 px threshold, pointerup at the
+// target's centre; moves and release on the element under the pointer, a re-render awaited after each event
+root.selectCss(".card").dragTo(root.selectCss(".column-done"), altKey = true)
+root.selectCss(".card").dragTo(x = 400, y = 120, pointerType = "touch")
+```
+
 The test block runs in a `TestBedScope`: `app` (the rendered app) and `router` (its router).
 
 ```kotlin

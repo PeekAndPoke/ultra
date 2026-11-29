@@ -19,7 +19,7 @@ import org.w3c.dom.HTMLDivElement
 import kotlin.coroutines.resume
 
 /** Suspends until the next browser animation frame. */
-private suspend fun awaitAnimationFrame() = suspendCancellableCoroutine { cont ->
+internal suspend fun awaitAnimationFrame() = suspendCancellableCoroutine { cont ->
     window.requestAnimationFrame { cont.resume(Unit) }
 }
 
