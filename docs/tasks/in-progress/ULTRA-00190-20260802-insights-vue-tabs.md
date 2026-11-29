@@ -850,6 +850,60 @@ refusal. The Kraft GUI now says what a 404 means (record: missing or insights of
 runtime comments `ultra/codegen/src/main/resources/ts/runtime/client.ts:210-211` and `apiResponse.ts:64-65` carry the
 same premise; their conclusion holds through `noContent()`.
 
+### The fix (2026-11-29, branch `wt/insights-404`), awaiting its review gate
+
+Kraft's wording, verbatim (`funktor/inspect/src/jsMain/kotlin/insights/graphs.kt:288-298`,
+`InsightsDetailPage.kt:61`, `InsightsListPage.kt:65`): a 404 is said as `<meaning> (<refusal>)`, any other refusal as
+`<status> <description> -- <messages>`.
+
+- `funktor/codegen/src/main/resources/ts/insights/graphs.ts:296-309`: the private `refusal()` became the exported
+  `insightsRefusal(response, meaning)` plus `INSIGHTS_OFF`, the port of Kraft's `refusal(meaning)` and constant (blank
+  messages dropped, as in Kraft). `:366`, `:374`: both graph fetches pass `INSIGHTS_OFF`.
+- `InsightsDetailPage.vue:118-127`: a refusal says "This record does not exist, or insights are not active on this
+  server." on a 404. The dead `data === null` branch keeps its guard with Kraft's text "The server sent no record."
+  and a comment that no longer claims `okOrNotFound()` sends null.
+- `InsightsListPage.vue:24`, `:65`: a refusal says `INSIGHTS_OFF` on a 404.
+- Text only: every message still lands in `{{ problem }}` / `{{ graphProblem }}`; no `v-html` added.
+- Runtime comments, no behaviour change: `ultra/codegen/src/main/resources/ts/runtime/client.ts:210-212`,
+  `apiResponse.ts:64-65`, and the same premise in the test comment `ultra/codegen/ts-verify/verifyRuntime.ts:376`:
+  `noContent()` sends null, `okOrNotFound()` turns a null into a 404.
+- One visible change beyond the 404: a non-404 refusal on the Vue list and detail pages now reads
+  `401 Unauthorized -- <messages>` (Kraft's format, and the Vue graphs' already) instead of the messages alone.
+
+Tests, `funktor/codegen/vue-verify/tests/refusals.spec.ts` (new, 11): record 404 without a message
+(`okOrNotFound`) and with one (`ApiStatusPages`), record 401, record 2xx without data, list 404, list 401, kontainer
+and database graph 404, graph 401, the kontainer tab's notice. The 404 envelopes are written in the test in the
+shape `ApiStatusPages.kt:81-87` sends; the 401 is the recorded fixture.
+
+- **RED** against the unchanged pages: vitest 9 failed, 99 passed (XML `tests="108" failures="9"`). Each for the
+  right reason, e.g. record 404: expected "This record does not exist, ... (404 Not Found)", received "404 Not
+  Found"; list 404: received the bare "The Resource '/_/funktor/insights/records' was not found". The graph 401 case
+  passed: the graphs already used Kraft's format, it guards that.
+- **GREEN**: `:funktor:codegen:vueVerify` vue-tsc clean, vite build, vitest 9 files, 108 tests, 0 failures (XML
+  `tests="108" failures="0"`).
+- `:funktor:codegen:check :ultra:codegen:check`: BUILD SUCCESSFUL. XML: `:funktor:codegen:test` 9 specs 104 tests,
+  `:ultra:codegen:test` 22 specs 331 tests, 0 failures; `tsVerify` "All TypeScript verification passed (11 fixtures)".
+
+| Mutant (cp backup, restored, `cmp` clean) | Result |
+|---|---|
+| 404 branch removed (`return refusal`) | KILLED by vue-tsc (TS6133, `meaning` unused) before vitest ran |
+| 404 branch never taken (`=== -1`), compiles | KILLED: 6 failed (record x2, list, graph x2, kontainer tab) |
+| Record page says the list meaning (`INSIGHTS_OFF`) | KILLED: 2 failed (record 404 x2) |
+| List page says the record meaning | KILLED: 1 failed (list 404) |
+
+Changelog text:
+
+```
+### Fixes
+- funktor:codegen (Vue insights): a 404 now says what it means, worded like the Kraft GUI. The detail page says
+  "This record does not exist, or insights are not active on this server.", the list page and the graphs say
+  "Insights are not active on this server: it answers 404 to every insights call.", each followed by the refusal
+  itself. Before, a missing record showed the bare refusal: the "This record no longer exists." branch was dead,
+  because okOrNotFound(null) answers 404, not a 2xx with null. Other refusals now read "<status> -- <messages>" on
+  the list and detail pages too, as the graphs already did.
+- ultra:codegen (TS runtime): the unwrap() and ApiResponse comments no longer claim okOrNotFound() sends null.
+```
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00190 (was `docs/tasks/20260802-insights-vue-tabs.md`).
@@ -864,3 +918,6 @@ same premise; their conclusion holds through `noContent()`.
   no disabled link in `DevtoolsRequestHistoryPage`). Left: the 404 branch above. The maintainer chose to finish it
   (wave 1, `wt/insights-404`): the Vue detail page says what a 404 means, as the Kraft GUI does, the two runtime
   comments get the premise right, then the ticket closes.
+- 2026-11-29: the 404 fix implemented on `wt/insights-404` (section "The fix" above): Vue record, list and graph
+  refusals say what a 404 means in Kraft's wording, the runtime comments corrected. Vue checks 108/108, four mutants
+  killed. IN PROGRESS until its review gate.

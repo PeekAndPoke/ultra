@@ -21,6 +21,7 @@ import { toDate } from '../runtime/datetime.ts'
 import FactList from '../ui/FactList.vue'
 import { toneAbove, toneForStatus } from '../ui/types.ts'
 import type { Fact, FkTone } from '../ui/types.ts'
+import { INSIGHTS_OFF, insightsRefusal } from './graphs.ts'
 import { buildFacts, serverBuildInfo } from './slices.ts'
 
 defineOptions({ name: 'InsightsListPage' })
@@ -61,9 +62,7 @@ async function load(): Promise<void> {
 
         // A non-2xx is a VALUE here, not a throw -- branch on it rather than wrapping in try/catch.
         if (!isSuccess(response)) {
-            problem.value =
-                response.messages?.map((message) => message.text).join('; ') ??
-                `${response.status.value} ${response.status.description}`
+            problem.value = insightsRefusal(response, INSIGHTS_OFF)
             items.value = []
             return
         }

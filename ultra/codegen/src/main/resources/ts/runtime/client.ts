@@ -207,9 +207,9 @@ export async function request<T>(
 /**
  * Returns the payload, throwing [ApiError] when the envelope is not 2xx.
  *
- * The return type stays `T | null` on purpose: `data` is nullable on success too — `noContent()` and
- * `okOrNotFound()` both send `null` — so throwing on failure does not remove the null check, and
- * pretending otherwise would push a lie into every call site.
+ * The return type stays `T | null` on purpose: `data` is nullable on success too (`noContent()` sends
+ * `null`; `okOrNotFound()` never does, it turns a `null` into a 404), so throwing on failure does not
+ * remove the null check, and pretending otherwise would push a lie into every call site.
  */
 export function unwrap<T>(response: ApiResponse<T>): T | null {
     if (response.status.value < 200 || response.status.value > 299) {
