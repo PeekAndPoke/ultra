@@ -42,7 +42,7 @@ import RoutingTab from './RoutingTab.vue'
 import RuntimeTab from './RuntimeTab.vue'
 import UserTab from './UserTab.vue'
 import VaultTab from './VaultTab.vue'
-import { createGraphSource, provideInsightsGraphs, useInsightsGraphsOrNull } from './graphs.ts'
+import { createGraphSource, insightsRefusal, provideInsightsGraphs, useInsightsGraphsOrNull } from './graphs.ts'
 import { buildFacts, readBuildInfo, readResponse, readRuntime, readVault, runtimeCells, vaultCells } from './slices.ts'
 
 defineOptions({ name: 'InsightsDetailPage' })
@@ -115,17 +115,16 @@ async function load(): Promise<void> {
     try {
         const response = await props.client.insights.getRecord({ bucket: props.bucket, file: props.file })
 
+        // A missing record is a 404 (`okOrNotFound(null)`), and so is every call while insights are off
         if (!isSuccess(response)) {
-            problem.value =
-                response.messages?.map((message) => message.text).join('; ') ??
-                `${response.status.value} ${response.status.description}`
+            problem.value = insightsRefusal(response, 'This record does not exist, or insights are not active on this server.')
             record.value = null
             return
         }
 
-        // `data` is nullable even on 2xx -- `okOrNotFound()` sends null, which is what a missing record is.
+        // `data` is nullable on every envelope; this endpoint never sends a 2xx without a record
         record.value = response.data
-        if (response.data === null) problem.value = 'This record no longer exists.'
+        if (response.data === null) problem.value = 'The server sent no record.'
 
         // The Overview first, when the record has figures for it; else the first collector
         activeKey.value = hasOverview.value ? OVERVIEW_TAB : collectors.value[0]?.key ?? null

@@ -373,7 +373,7 @@ async function checkRequest(report: Report): Promise<void> {
             'unwrap: returns the payload on 2xx',
         )
 
-        // Nullable on success too — noContent() and okOrNotFound() both send null.
+        // Nullable on success too: noContent() sends null (okOrNotFound() turns a null into a 404).
         report(
             unwrap({ status: { value: 204, description: 'No Content' }, data: null }) === null,
             'unwrap: returns null for a 2xx envelope with no data',
