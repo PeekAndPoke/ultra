@@ -19,3 +19,4 @@ ticket each.
 
 - 2026-10-26: created; ULTRA-00243 (Klang's TestBed/Router wishes) filed under it, ULTRA-00240 (TestBed unmounts,
   failing awaits, KQuery members; done) linked as its first child.
+- 2026-11-29: ULTRA-00279 done; no open children. The epic stays open as the intake for new Kraft testing wishes.

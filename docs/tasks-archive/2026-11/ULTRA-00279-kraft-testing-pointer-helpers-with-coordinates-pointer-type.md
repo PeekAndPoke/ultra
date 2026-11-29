@@ -1,7 +1,6 @@
 # ULTRA-00279: Kraft testing: pointer helpers with coordinates, pointer type and buttons, to drive drag and drop
 
-> **Status (2026-11-29): IN PROGRESS.** Built on `wt/kraft-pointer`; review round 2 CLEAN, its MINORs fixed. From
-> the ULTRA-00265 review gate.
+> **Status (2026-11-29): DONE.** Gate PASS in round 2; merged into master (6ddb5b63); full suite on the branch 20 129 tests, 0 failures; CHANGELOG 7acbfb30. the ULTRA-00265 review gate.
 >
 > **Part of:** ULTRA-00244 (Epic: Kraft testing (TestBed, KQuery and friends))
 
@@ -373,3 +372,6 @@ Changed:
 - 2026-11-29: review round 2 CLEAN (0 CRITICAL / MAJOR); its five MINORs fixed (capture registry, removal ends the
   capture, midway cancel, detached / unrendered elements fail, stale note), round-1 ledger reason corrected. RED
   first, 6 mutants killed; kraft modules and the full suite green; IN PROGRESS.
+- 2026-11-29: merged into master (6ddb5b63); CHANGELOG written (New and Changed). Docs changed in the same branch
+  (testing page and LLM mirror): no DOCS follow-up needed. Klang's KLANG-00325 step 4 is unblocked. DONE.
+- 2026-11-29: DONE.
