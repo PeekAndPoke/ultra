@@ -1,7 +1,7 @@
 # ULTRA-00279: Kraft testing: pointer helpers with coordinates, pointer type and buttons, to drive drag and drop
 
-> **Status (2026-11-29): IN PROGRESS.** Built on `wt/kraft-pointer`; review round 1 fixed, round 2 next. From the
-> ULTRA-00265 review gate.
+> **Status (2026-11-29): IN PROGRESS.** Built on `wt/kraft-pointer`; review round 2 CLEAN, its MINORs fixed. From
+> the ULTRA-00265 review gate.
 >
 > **Part of:** ULTRA-00244 (Epic: Kraft testing (TestBed, KQuery and friends))
 
@@ -74,44 +74,53 @@ C. pointermove and pointerover/out/enter/leave default to button = -1 ("Yes, -1 
 
 ## Implementation notes
 
-All in `kraft/testing/src/jsMain/kotlin/kquery_events.kt` (line numbers after review round 1):
+All in `kraft/testing/src/jsMain/kotlin/kquery_events.kt` (line numbers after review round 2):
 
-- `mouseInit` (:37) builds the init of every mouse and pointer event: `clientX` / `clientY` (default: the element's
+- `mouseInit` (:41) builds the init of every mouse and pointer event: `clientX` / `clientY` (default: the element's
   `getBoundingClientRect()` centre), `button`, `buttons`, the four modifiers, `view = window`, `composed` = bubbles
-  (:54; enter / leave are not composed), `detail` 1 on click / mousedown / mouseup and 2 on dblclick (:56). `x` / `y`
+  (:58; enter / leave are not composed), `detail` 1 on click / mousedown / mouseup and 2 on dblclick (:60). `x` / `y`
   are `Number?`, so `x = 10` and `x = 10.5` both compile. Chrome and Firefox keep fractions on a PointerEvent and
   truncate them on a MouseEvent (probe below).
-- `dispatchMouse` (:78) gained `cancelable`, `x`, `y`, `button`, `buttons` and the modifiers after its old
-  parameters; `dispatchPointer` (:98) is new and dispatches a real `PointerEvent`, `pressure` 0.5 while a button is
-  held and 0 otherwise (:120); `dispatchKeyboard` (:126) gained `cancelable`, the modifiers and `altGraphKey`
-  (`modifierAltGraph`), composed = bubbles (:139). Existing positional calls keep compiling.
-- Defaults (decisions B and C): `buttons` is `held(button)` (:25, the bit of a held button: 0 to 1, 1 to 4, 2 to 2)
+- `dispatchMouse` (:82) gained `cancelable`, `x`, `y`, `button`, `buttons` and the modifiers after its old
+  parameters; `dispatchPointer` (:102) is new and dispatches a real `PointerEvent`, `pressure` 0.5 while a button is
+  held and 0 otherwise (:124); `dispatchKeyboard` (:130) gained `cancelable`, the modifiers and `altGraphKey`
+  (`modifierAltGraph`), composed = bubbles (:143). Existing positional calls keep compiling.
+- Defaults (decisions B and C): `buttons` is `held(button)` (:29, the bit of a held button: 0 to 1, 1 to 4, 2 to 2)
   on `pointerDown` and `mouseDown` only, 0 on every other helper, so a bare `pointerMove()` / `mouseMove()` is a
-  hover; `button` is -1 on `pointerMove` (:422) and pointer enter / leave / over / out, 0 on pointer down / up /
+  hover; `button` is -1 on `pointerMove` (:426) and pointer enter / leave / over / out, 0 on pointer down / up /
   cancel and on all mouse helpers.
 - Bubbles / cancelable as the browser: down, up, move, over, out, click, dblclick, contextmenu bubble and are
   cancelable; pointercancel bubbles and is not cancelable; enter and leave do neither; keydown / keyup via
   `keyDown` / `keyUp` are now cancelable (they were not).
-- `click()` (:156) is unchanged and still calls `HTMLElement.click()`; the overload `click(x, y, button, ...)` (:165)
+- `click()` (:160) is unchanged and still calls `HTMLElement.click()`; the overload `click(x, y, button, ...)` (:169)
   dispatches a `MouseEvent` "click". Kotlin picks the overload without defaults for `click()`.
-- `dragTo(target)` (:534) and `dragTo(x, y)` (:561) run `pointerDrag` (:575):
-  - both ends must lie in the viewport (`requireInViewport`, :654), checked before any event, and the re-measured
-    end again; the error names the point and the viewport;
+- `dragTo(target)` (:538) and `dragTo(x, y)` (:569) run `pointerDrag` (:583):
+  - the source and the target must be in the document and rendered (`centre`, :664, fails on an empty box), and
+    the source's centre and the end in the viewport (`requireInViewport`, :680), all checked before any event; the
+    re-measured end is checked again after the first move, and a failure from then on is answered with a
+    `pointercancel` (buttons 0, not cancelable) to the capture target or the element under the last point before
+    it is rethrown (:653), so no `DndManager` drag stays behind;
   - the press goes to the element under the source's centre when it lies inside the source (a text field), else to
-    the source (:618), so `DndManager`'s form-field guard acts as in a browser;
-  - a first move of 5 px towards the end (`DRAG_START_DISTANCE`, :528, past the 4 px default of
-    `DndManager.startDrag`; to the right for a drag onto its own spot) (:629); then the end is measured again
-    (:632; `dragTo(target)` re-reads the target's centre) and `steps` (default 5) even moves go on to it; the
+    the source (:631), so `DndManager`'s form-field guard acts as in a browser;
+  - a first move of 5 px towards the end (`DRAG_START_DISTANCE`, :532, past the 4 px default of
+    `DndManager.startDrag`; to the right for a drag onto its own spot) (:642); then the end is measured again
+    (:645; `dragTo(target)` re-reads the target's centre) and `steps` (default 5) even moves go on to it; the
     pointerup at the end. Moves have `button` -1 and the held `buttons`; the press and release `button`;
-  - pointer capture (decision A): `PointerCapture` (:667) wraps `Element.prototype.setPointerCapture`,
-    `releasePointerCapture` and `hasPointerCapture` for the drag's pointer id (other ids reach the browser), and
-    restores them in a `finally` (:641). A touch is captured by the pressed element before its listeners run (:619).
-    Moves and the release go to the capturing element, while it is connected, else to `document.elementFromPoint`
-    (`underPointer`, :650). Not modelled: `gotpointercapture` / `lostpointercapture`, the spec's "pending" capture
+  - pointer capture (decision A): `PointerCapture` (:694) keeps one registry of the running drags by pointer id; the
+    wrappers of `Element.prototype.setPointerCapture`, `releasePointerCapture` and `hasPointerCapture` are installed
+    with the first running drag (:705, :713) and the browser's functions put back with the last (:780, :734), so
+    overlapping drags end in any order; other pointer ids reach the browser. A touch is captured by the pressed
+    element before its listeners run (:632). A `MutationObserver` (childList, subtree; :746, :769) ends the capture
+    when the capturing element or an ancestor is removed, also when it is moved within the page (a removal first),
+    as in a browser; the getter takes pending records first, so a removal in the handler of the previous event
+    counts; the observer is disconnected in `close()`. Moves and the release go to the capturing element, else to
+    `document.elementFromPoint` (`underPointer`, :676). Not modelled: `gotpointercapture` / `lostpointercapture`, the spec's "pending" capture
     (taking effect at the next event; here at once, which is the same for a drag whose next event is a move), mouse
     compatibility events and the click after the release;
-  - after every event it awaits an animation frame (:611), the TestBed's own settle (`awaitAnimationFrame` in
-    `TestBed.kt:22`, now `internal`); Preact redraws in a microtask, so one frame covers it.
+  - after every event it awaits an animation frame (:619), the TestBed's own settle (`awaitAnimationFrame` in
+    `TestBed.kt:22`, now `internal`); Preact redraws in a microtask, so one frame covers it. Line numbers in this
+    bullet list are after review round 2: `pointerDrag` :583, press :631, first move :642, re-measure :645, pointerup
+    :652, moves :626.
 - Not changed: `wheel()` (still a plain `Event`; a `WheelEvent` wants deltas, which no decision covers), the touch
   helpers, `contextMenu()`'s default `button = 0` (the decided default; a browser's contextmenu has 2).
 - Choices left to the gate (not covered by decisions A to C): `buttons` from `held(button)` rather than a fixed 1;
@@ -122,8 +131,7 @@ All in `kraft/testing/src/jsMain/kotlin/kquery_events.kt` (line numbers after re
   KQuery, `down` / `move` / `up` use `pointerDown` / `pointerMove` / `pointerUp`, `move` with `buttons = 1` (:461,
   decision B); every other call uses the helpers with `x`, `y`, `pointerId`, `pointerType`, `button`, `buttons`,
   `isPrimary`. Through `dragTo`: "every app has drag and drop" (:499), "a drag onto a zone: start, enter, drop, stop
-  in order" (:517) and Klang's equip grid (:769-783; its fixed `delay(20)` between drags is gone, and the drag of
-  slot 0 onto itself exercises the within-threshold path). `DropZoneStateSpec` (kraft/semanticui): `pointer()` gone,
+  in order" (:517) and Klang's equip grid (:769-783; its fixed `delay(20)` between drags is gone). `DropZoneStateSpec` (kraft/semanticui): `pointer()` gone,
   same `at()`, moves with `buttons = 1`.
 
 ### AltGraph probe (2026-11-29)
@@ -216,7 +224,7 @@ fixed on `wt/kraft-pointer`; the loop goes on to round 2.
 | 1 | MINOR | `kquery_events.kt` (was :531) | `dragTo(target)` measured the target once, before the press | fix | end re-measured after the first threshold move (:632); test "a list that hides the dragged row drops on the intended row" (was `a onto d`, now `a onto c`) |
 | 1 | MINOR | `kquery_events.kt` `mouseInit` | fidelity: composed on enter / leave, no `detail`, no `pressure` | fix | composed = bubbles (:54, :139), `detail` (:56), `pressure` (:120); pinned in the default tests |
 | 1 | MINOR | `kquery_events.kt` dragTo KDoc (was :549) | the move count in the KDoc was wrong | fix | KDoc now: a first move past the threshold, then `steps` moves on (exactly `steps` since the re-measure, no filtering) |
-| 1 | MINOR | `kquery_events.kt` (was :604-605) | an end outside the viewport silently hit the document element | fix (fail, not scroll) | `requireInViewport` (:654) fails before any event, naming the point and the viewport; also the source's centre and the re-measured end. Test "fails naming the point, before any event" |
+| 1 | MINOR | `kquery_events.kt` (was :604-605) | an end outside the viewport silently hit the document element | fix (fail, not scroll) | `requireInViewport` fails, naming the point and the viewport, before any event for the source's centre and the first measured end. CORRECTED in round 2: the reason said "before any event" also for the re-measured end, which is checked after the pointerdown and the first move; that case now cancels the drag (round 2, MINOR 3). Test "fails naming the point, before any event" covers the first measure only |
 | 1 | MINOR | `testing.astro`, `llms/kraft.md` | "Events fire on all matched elements" is not true for dragTo | fix | page and mirror: dragTo drags the first matched element |
 | 1 | MINOR | ticket, Changelog text | no "Changed" entry for what existing callers see | fix | "Changed" block below |
 | 1 | MINOR | docs | `click(...)` / `contextMenu()` send a `MouseEvent` while Chrome sends `PointerEvent` | fix | one line in the page's Aside and the mirror. Verified: headless Chrome 158, `button.click()` gives a `PointerEvent` (pointerType "", pointerId -1) |
@@ -268,6 +276,62 @@ Per-module counts after round 1 (XML, `.build-claude/<module>/test-results/jsBro
 Docs after round 1: page and mirror updated together; `pnpm install --frozen-lockfile` and `pnpm astro build` complete,
 no errors; the built page and mirror carry the new text.
 
+## Review round 2 (2026-11-29): CLEAN
+
+0 CRITICAL, 0 MAJOR; five MINORs, all fixed on `wt/kraft-pointer` (line numbers after the fix).
+
+| Round | Sev | `path:line` | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 2 | MINOR | `kquery_events.kt` `PointerCapture` (was :672-696) | each drag saved and restored the prototype blindly: overlapping drags ending in start order left a dead drag's wrappers on `Element.prototype` | fix | one registry of running drags by pointer id; wrappers installed with the first (:705, :713), originals back with the last (:780, :734). Test "overlapping drags of two pointers ...": touch id 1 (1 step) and pen id 2 (8 steps) launched together, the first ends first; each pointer's events reach its own element, the pen's `hasPointerCapture` is true on all 9 moves, and the three functions are the originals afterwards |
+| 2 | MINOR | `kquery_events.kt` (was :669-670) | a capturing element removed and put back kept the capture | fix (MutationObserver) | chosen over "not modelled" because it is small and exact: childList + subtree on the document, cleared when the element or an ancestor is in `removedNodes` (a move by `appendChild` removes first), pending records taken in the getter, disconnected in `close()` (:746, :769). Test "a capturing element taken out of the document loses the capture for good, also when it is put back" |
+| 2 | MINOR | `kquery_events.kt` (was :632), KDoc, `testing.astro`, `kraft.md`, round-1 ledger | "fails before any event" was wrong for the re-measured end, and a midway failure left a live `DndManager` drag | fix | a `catch` sends `pointercancel` (buttons 0, not cancelable) to the capture target or the element under the last point, then rethrows (:653); KDoc, page and mirror now say "fails before any event if the source or the end lies outside the viewport ...; if the end leaves it once the drag has started, the drag is cancelled". The round-1 row's reason is corrected: it claimed "before any event" for the re-measured end too, which is checked after the pointerdown and the first move. Test "a drag whose end leaves the viewport midway is cancelled": the last event is a pointercancel to the source and `dnd.current` is null |
+| 2 | MINOR | `kquery_events.kt` `centre` (was :547, :587, :646-647) | a detached or `display: none` element has an empty box at (0, 0), which passed the viewport check | fix | `centre` fails for an element not connected or with an empty box (:664-668): "dragTo: the target (the source) is no longer in the document or not rendered; query it again". Test with a stale target after a keyed re-render (`key = "target-<generation>"`) and a `display: none` source: both fail before any event |
+| 2 | MINOR | ticket notes (was :125-126) | stale clause about slot 0 onto itself exercising the within-threshold path | fix | dropped (since round 1 the first move always goes 5 px out, so no path is "within the threshold") |
+
+Also new: a second drag of a pointer id already dragging fails at once (`PointerCapture.open`), as no browser
+reports one pointer twice.
+
+**Tests first, RED** (round-2 tests against the round-1 code `abebdaf3`): `:kraft:core-tests:jsTest` 618 tests, 4
+failures, exactly the four new tests: the overlap test (capture functions not the originals afterwards), the removal
+test (moves after the re-append still on the source), the midway test ("expected pointercancel ... but was
+pointermove ... buttons 1": no cancel), the stale test ("Expected exception IllegalStateException but no exception was
+thrown"). The overlap test was strengthened afterwards (pen with `setPointerCapture` and `hasPointerCapture` on every
+move) because mutant S1b survived the first version; its RED reason on the round-1 code stays the restore.
+
+**Mutants round 2** (`cp` backup in my scratchpad, restored and `cmp`-checked; `:kraft:core-tests:jsTest`, 618 tests):
+
+| Mutant | Failures | Killed by |
+|---|---|---|
+| S1 wrappers installed on every open | 1 | overlap |
+| S1b originals put back on every close | 0, then 1 | survived the first overlap test (the pen's capture was recorded before the first drag ended); killed after `hasPointerCapture` was pinned on every move |
+| S2 removal ignored while the element is back in the page | 1 | removal |
+| S3 no pointercancel on a midway failure | 1 | midway |
+| S4 no detached / empty-box check | 1 | stale target / hidden source |
+| S5 the pointercancel cancelable | 1 | midway |
+
+None fails a DndSpec test (as in round 1: `DndManager` listens on the window).
+
+Counts after round 2 (XML), the kraft modules and every module using kraft:testing:
+
+| Module (`jsTest`) | tests | failures | errors | skipped |
+|---|---|---|---|---|
+| kraft/core-tests (KQueryEventsSpec 24, DndSpec 56) | 618 | 0 | 0 | 0 |
+| kraft/semanticui (DropZoneStateSpec 1) | 31 | 0 | 0 | 0 |
+| kraft/addons: avatars 4, browserdetect 3, chartjs 20, jwtdecode 3, marked 3, pdfjs 10, pixijs 21, prismjs 10, signaturepad 4, threejs 24, visnetwork 4 | 106 | 0 | 0 | 1 (threejs, existing) |
+| funktor/auth | 37 | 0 | 0 | 0 |
+| funktor/inspect | 19 | 0 | 0 | 0 |
+
+Full suite (`console/wt-gradle.sh --full-suite`, machine-wide lock), all modules from the XML:
+
+`BUILD SUCCESSFUL in 12m 25s` (`clean build --continue`, commit `6190df9b`). All `TEST-*.xml` under
+`.build-claude/**/test-results/` (a clean build, so all from this run): 75 module test tasks, **20129 tests, 0
+failures, 0 errors, 4 skipped** (funktor/core jvmTest 2, kraft/addons/threejs 1, ultra/common jsBrowserTest 1; all
+existing disabled tests). The kraft rows: kraft/core-tests 618, kraft/core js 217 and jvm 210, kraft/semanticui 31,
+kraft/addons 108 (datetime 2 included), funktor/auth js 37 and jvm 322, funktor/inspect js 19; all 0 failures.
+
+Docs after round 2: page and mirror together; `pnpm install --frozen-lockfile` and `pnpm astro build` complete, no
+errors; the built page and mirror carry the new failure wording.
+
 ## Changelog text
 
 New:
@@ -279,8 +343,9 @@ New:
   `HTMLElement.click()` (ULTRA-00279).
 - `kraft/testing`: `dragTo(target)` and `dragTo(x, y)` drive a pointer drag of the first matched element, such as a
   `DndManager` one: pointer capture modelled (`setPointerCapture`, and a touch captured by the pressed element), else
-  the element under the pointer; the target measured again once the drag started; waiting for re-renders; both ends
-  must lie in the viewport (ULTRA-00279).
+  the element under the pointer; the target measured again once the drag started; waiting for re-renders. It fails
+  before any event when the source or the end lies outside the viewport or an element is detached or not rendered,
+  and cancels the drag (`pointercancel`) when the end leaves the viewport midway (ULTRA-00279).
 - `kraft/testing`: `keyDown`, `keyUp` and `dispatchKeyboard` take `ctrlKey`, `shiftKey`, `altKey`, `metaKey` and
   `altGraphKey` (ULTRA-00279).
 
@@ -305,3 +370,6 @@ Changed:
 - 2026-11-29: review round 1 NOT CLEAN (1 MAJOR, maintainer decisions A to C; MINORs 1 to 8). All fixed: capture model,
   hover defaults, button -1, press under the pointer, target re-measured, viewport check, composed / detail /
   pressure, docs and changelog. RED first, 16 mutants (1 equivalent, replaced); IN PROGRESS, round 2 next.
+- 2026-11-29: review round 2 CLEAN (0 CRITICAL / MAJOR); its five MINORs fixed (capture registry, removal ends the
+  capture, midway cancel, detached / unrendered elements fail, stale note), round-1 ledger reason corrected. RED
+  first, 6 mutants killed; kraft modules and the full suite green; IN PROGRESS.
