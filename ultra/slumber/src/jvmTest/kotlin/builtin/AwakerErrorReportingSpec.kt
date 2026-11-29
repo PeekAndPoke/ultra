@@ -1,14 +1,67 @@
 package io.peekandpoke.ultra.slumber.builtin
 
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
+import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
 import io.peekandpoke.ultra.slumber.awake
 import kotlin.reflect.typeOf
 
+/** A sealed root, as an auth record is: its `_type` picks the subtype. */
+sealed class ReportedRecord {
+    data class Password(val ownerId: String, val token: String) : ReportedRecord()
+}
+
 class AwakerErrorReportingSpec : StringSpec({
+
+    "The message names path, root type and input type, but never quotes the input (ULTRA-00300)" {
+
+        val secret = "awaker-secret-\$2b\$10\$hash-of-the-password"
+
+        data class Simple(
+            val a: Int,
+            val token: String,
+        )
+
+        val input = mapOf("token" to secret)
+
+        val ex = shouldThrow<AwakerException> {
+            Codec.default.awake(Simple::class, input)
+        }
+
+        println("ULTRA-00300 experiment C1 (missing field):\n${ex.stackTraceToString()}")
+
+        ex.stackTraceToString() shouldNotContain secret
+        ex.message shouldContain "Value at path 'root' must not be null"
+        ex.message shouldContain "Root Type: ${typeOf<Simple>()}"
+        ex.message shouldContain "Input type: ${input::class.qualifiedName}"
+        ex.message shouldContain "'root': ${typeOf<Simple>()} misses parameters 'a'"
+
+        withClue("the input stays on the exception for code that wants it") {
+            ex.input shouldBe input
+        }
+    }
+
+    "A record whose _type was removed is not quoted either (ULTRA-00300)" {
+
+        val secret = "awaker-secret-\$2b\$10\$hash-of-the-password"
+
+        val stored = mapOf("ownerId" to "users/1", "token" to secret)
+
+        val ex = shouldThrow<AwakerException> {
+            Codec.default.awake(ReportedRecord::class, stored)
+        }
+
+        println("ULTRA-00300 experiment C2 (_type removed):\n${ex.stackTraceToString()}")
+
+        ex.stackTraceToString() shouldNotContain secret
+        ex.message shouldContain "Value at path 'root' must not be null"
+        ex.input shouldBe stored
+    }
 
     "Missing parameters must be reported for simple data class" {
 

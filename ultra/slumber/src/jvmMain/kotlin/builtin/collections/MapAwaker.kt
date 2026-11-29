@@ -59,8 +59,8 @@ class MapAwaker(
         return data
             .map { (k, v) ->
                 // TODO(scan): the RAW key goes into the path unbounded and unescaped. AwakerException
-                //  truncates the input value to 8192 chars but not the path, so a huge attacker-chosen
-                //  key is echoed in full into the message and into every tracking log line.
+                //  quotes no input value (ULTRA-00300) but does quote the path, so a key, attacker-chosen
+                //  or a stored secret, is echoed in full into the message and into every tracking log line.
                 context.stepInto("$k[KEY]").awake(keyType, k) to
                         context.stepInto("$k[VAL]").awake(valueType, v)
             }

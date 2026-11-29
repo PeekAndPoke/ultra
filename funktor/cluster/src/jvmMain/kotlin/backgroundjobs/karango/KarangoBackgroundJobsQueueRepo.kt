@@ -1,6 +1,5 @@
 package io.peekandpoke.funktor.cluster.backgroundjobs.karango
 
-import com.arangodb.ArangoDBException
 import io.peekandpoke.funktor.cluster.backgroundjobs.BackgroundJobs
 import io.peekandpoke.funktor.cluster.backgroundjobs.domain.BackgroundJobQueued
 import io.peekandpoke.funktor.cluster.backgroundjobs.domain.dataHash
@@ -9,6 +8,7 @@ import io.peekandpoke.funktor.cluster.backgroundjobs.domain.dueAt
 import io.peekandpoke.funktor.cluster.backgroundjobs.domain.state
 import io.peekandpoke.funktor.cluster.backgroundjobs.domain.type
 import io.peekandpoke.funktor.core.fixtures.RepoFixtureLoader
+import io.peekandpoke.karango.KarangoQueryException
 import io.peekandpoke.karango.aql.ASC
 import io.peekandpoke.karango.aql.AqlExpression
 import io.peekandpoke.karango.aql.AqlValueExpr
@@ -139,16 +139,10 @@ class KarangoBackgroundJobsQueueRepo(
         return try {
             insert(job)
             true
-        } catch (e: Throwable) {
-            // Karango wraps the driver error in KarangoQueryException; unwrap to find the
-            // ArangoDBException with its errorNum. 1210 = unique constraint violated, which
-            // means our sparse unique index on dedupeKey rejected the insert because another
-            // JVM already enqueued the same (type, dataHash). Treat as no-op.
-            val arango = generateSequence<Throwable>(e) { it.cause }
-                .filterIsInstance<ArangoDBException>()
-                .firstOrNull()
-
-            if (arango?.errorNum == UNIQUE_CONSTRAINT_VIOLATED) false else throw e
+        } catch (e: KarangoQueryException) {
+            // 1210 = unique constraint violated: our sparse unique index on dedupeKey rejected the
+            // insert because another JVM already enqueued the same (type, dataHash). Treat as no-op.
+            if (e.errorNum == UNIQUE_CONSTRAINT_VIOLATED) false else throw e
         }
     }
 

@@ -18,6 +18,7 @@ open class SlumberException(message: String) : Throwable(message)
  *
  * Raised by [Awaker.Context.reportNullError], i.e. by [NonNullAwaker] when an inner awaker yields null
  * for a non-nullable type. [logs] holds the second-pass diagnostic trail, empty on the first pass.
+ * [input] is the value that failed; the message never quotes it, as it may be a stored secret.
  */
 class AwakerException(
     message: String,

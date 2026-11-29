@@ -104,6 +104,18 @@ people.forEach { repo.insert(it) }`} lang="kotlin" theme="vitesse-dark"/>
     <Code code={`val stats = repo.getStats()
 // stats.storage.count, stats.indexes, stats.custom`} lang="kotlin" theme="vitesse-dark"/>
 
+    <h2>Errors</h2>
+
+    <p>A failed write or find throws <code>MonkoQueryException</code> with the <code>collection</code>, the
+        <code>operation</code> and Mongo's error <code>code</code> and <code>category</code>, e.g.
+        <code>ErrorCategory.DUPLICATE_KEY</code> for E11000. Its message holds no server text and it chains no cause:
+        that text quotes values, such as the duplicate key. Code that uses <code>driver.database</code> directly wraps
+        the call, so its errors are thrown the same way:</p>
+
+    <Code code={`driver.sanitisingErrors(collection = name, operation = "findOneAndUpdate") {
+    driver.database.getCollection<Document>(name).findOneAndUpdate(filter, update)
+}`} lang="kotlin" theme="vitesse-dark"/>
+
     <Aside>Repositories are the access layer. Domain logic stays in services.
         A repository handles persistence &mdash; queries, indexes, and hooks. Nothing more.
     </Aside>

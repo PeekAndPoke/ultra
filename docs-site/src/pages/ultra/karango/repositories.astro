@@ -178,6 +178,15 @@ val modified = stored.modify { it.copy(title = "New Title") }
 // Save it back
 repo.save(modified)`} lang="kotlin" theme="vitesse-dark"/>
 
+    <h2>Query errors</h2>
+
+    <p>A failed query throws <code>KarangoQueryException</code>. It carries the <code>query</code> and Arango's
+        <code>errorNum</code> and <code>responseCode</code> (null when the server did not answer): test those, e.g.
+        <code>e.errorNum == 1210</code> for a unique constraint violation. Its message holds the AQL with the bind
+        parameter names, but not the server's error text, and it chains no cause: that text quotes values, such as
+        the conflicting <code>_key</code>. Raw AQL from <code>AqlTypedQuery.of</code> may hold literals and is left
+        out of the message.</p>
+
     <h2>Accessing the repository from Database</h2>
 
     <p>Use extension properties to access repositories through the Database:</p>

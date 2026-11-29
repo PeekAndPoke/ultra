@@ -490,6 +490,19 @@ val stats = repo.getStats()
 // stats.storage.count, stats.indexes, etc.
 ```
 
+## Errors
+
+A failed write or find throws `MonkoQueryException` with the `collection`, the `operation` and Mongo's error `code` and
+`category`, e.g. `ErrorCategory.DUPLICATE_KEY` for E11000. Its message holds no server text and it chains no cause:
+that text quotes values, such as the duplicate key. Code that uses `driver.database` directly wraps the call, so its
+errors are thrown the same way:
+
+```kotlin
+driver.sanitisingErrors(collection = name, operation = "findOneAndUpdate") {
+    driver.database.getCollection<Document>(name).findOneAndUpdate(filter, update)
+}
+```
+
 ---
 
 ### Indexes & Hooks {#monko-indexes-and-hooks}

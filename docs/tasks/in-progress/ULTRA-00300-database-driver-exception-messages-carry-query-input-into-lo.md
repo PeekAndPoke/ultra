@@ -1,6 +1,7 @@
 # ULTRA-00300: Database driver exception messages carry query input into logs and insights
 
-> **Status (2026-11-29): IN PROGRESS.** The maintainer, 2026-11-10: "keep a ticket for that, we need to review the security implications". Step one is that review; the fix is decided after it.
+> **Status (2026-11-29): IN PROGRESS.** Review done, fix decided (sanitise at the boundary) and implemented on
+> `wt/driver-errors`, tests first and mutation-checked. Next: the review gate.
 >
 > **Part of:** ULTRA-00253 (Epic: Insights)
 
@@ -21,14 +22,14 @@ The same may hold for ArangoDB (an AQL error quoting a bind value) and for other
 
 ## Decide before implementing (the security review)
 
-- [ ] Which paths carry a driver exception message: the app log, the insights `log` slice, the error answer, the
+- [x] Which paths carry a driver exception message: the app log, the insights `log` slice, the error answer, the
       logging module's persisted log (`funktor/logging`, Karango or Monko backed), and anything else. Production and
       development separately: in production insights is off (ULTRA-00225), but the app log is not.
-- [ ] Which inputs reach a driver message in practice: Mongo's `unknown operator`, a duplicate-key error (it quotes
+- [x] Which inputs reach a driver message in practice: Mongo's `unknown operator`, a duplicate-key error (it quotes
       the key value, so a unique index on a token hash or an email would print it), AQL parse and bind errors.
-- [ ] Who can trigger it: an anonymous caller who controls the input (a lookup by a hash it supplies) is worse than a
+- [x] Who can trigger it: an anonymous caller who controls the input (a lookup by a hash it supplies) is worse than a
       superuser.
-- [ ] Then pick: catch-and-rewrap at the repository boundary, a redacting log formatter for known driver exceptions,
+- [x] Then pick: catch-and-rewrap at the repository boundary, a redacting log formatter for known driver exceptions,
       or treat the log as sensitive and keep it out of insights. Record the reason.
 
 ## The review (2026-11-29, reviewer-opus-high, read-only, master e7f297d7)
@@ -76,14 +77,207 @@ Findings, verified by the coordinator against the code where marked (v):
 
 Built on `wt/driver-errors`.
 
+### Implementation notes
+
+- **Codec.** `ultra/slumber/src/jvmMain/kotlin/Awaker.kt:63-73`: the `Input value:` line is gone; the message keeps the
+  path, `Root Type`, `Input type` and the tracking log. `AwakerException.input` keeps the value
+  (`ultra/slumber/src/jvmMain/kotlin/exceptions.kt:22`). Slumberer side confirmed CLEAN (`Slumberer.kt:43-46`: path
+  only). The tracking log lines (`DataClassAwaker.kt:137`) carry type and parameter names and the path, no values.
+  Residual, kept by the decision ("keeps path"): a MAP KEY is part of the path (`MapAwaker.kt:64-65`, also
+  `MapSlumberer.kt:21-22`), so a map keyed by a secret still prints that key; the TODO there is corrected.
+  `SlumberRestCodec.kt:107-140` comments and `SlumberRestCodecSpec` updated: the non-production trace of a rejected
+  body no longer carries the input either (the spec asserted it did).
+- **Karango.** `karango/core/src/main/kotlin/exceptions.kt:20-53`: `KarangoQueryException(query, errorNum,
+  responseCode, message)`, no cause; `KarangoQueryException.of(query, error)` builds it. Message: `Error while querying
+  (errorNum N, responseCode R):` + the AQL + `with params [names]`. The AQL is shown only when the DSL printed it
+  (`queryLanguage == aql`, the rule `VaultCollector` already trusts); raw AQL (`aql-raw`, `AqlTypedQuery.of`) is
+  replaced by `<raw AQL, not shown: it may hold literal values>`. No errorNum (connection failure): the root cause's
+  class name. Raised at `KarangoDriver.kt:144` and at the lock heartbeat, which bypasses the driver
+  (`KarangoGlobalLocksRepo.kt:66-72`). Callers moved to the field: `EntityRepository.kt:360` (1202),
+  `KarangoAuthRecordsRepo.kt:242` (1200), `KarangoBackgroundJobsQueueRepo.kt:142-146` (1210, now catches
+  `KarangoQueryException` instead of `Throwable`), `KarangoGlobalLocksRepo.kt:117-119` (1200, not in the review's
+  list), tests `E2E-Crud-RemoveErrors-Spec`, `E2E-Crud-Insert-Spec` (asserted the server text, now asserts it is gone).
+- **Monko.** New `monko/core/src/main/kotlin/exceptions.kt`: `MonkoException : RuntimeException` (as the Mongo errors it
+  stands in for, so a `catch (e: Exception)` such as `OrgsStorage.kt:52` behaves as before) and
+  `MonkoQueryException(collection, operation, code)` with `category` (`ErrorCategory.fromErrorCode`). Message: `MongoDB
+  failed <op> on '<collection>' (<driver exception class>, code N, CATEGORY)`, no cause. `MonkoDriver.sanitisingErrors`
+  (`MonkoDriver.kt:333`) wraps insertOne, replaceOne, deleteOne, deleteMany, updateMany, removeAll and the whole find
+  (query, count, explain; `:459`). Index management (createIndex, dropIndex, listIndexes) is not wrapped:
+  `MonkoIndexBuilder.kt:117` catches `MongoCommandException` from it. The direct `driver.database` uses are WRAPPED in
+  `driver.sanitisingErrors`, not routed through new driver methods (routing would need a driver method per Mongo call:
+  findOneAndUpdate, updateOne, a projected find): `MonkoAuthRecordsRepo.kt:164,179,216,225`,
+  `MonkoBackgroundJobsQueueRepo.kt:102`, and beyond the review's list `MonkoRandomCacheRepository.kt:96` and
+  `MonkoGlobalLocksRepo.kt:61,75,91`. `MonkoRepository.getStats` (`collStats`) left as is: no value in its errors.
+  Dedupe catch moved: `MonkoBackgroundJobsQueueRepo.kt:138-141` catches `MonkoQueryException`, `e.code == 11000`. No
+  other `11000` / `DUPLICATE_KEY` / `MongoWriteException` catch exists repo-wide (funktor and funktor-demo included).
+- **MINORs.** `MonkoRepository.kt:71-76` logs the index-build error's class and code, not its text (A6 below).
+  `EmailAndPasswordAuth.kt:415` logs `${e.message}`: CLEAN now, every store error it can see is one of the sanitised
+  types. Karango's index-build log (`EntityRepository.kt:203-213`, `errorMessage`) is left alone (the vault-small track
+  edits that code): a 1210 there quotes a conflicting `_key`, not the indexed value (B2).
+- **Docs.** `docs-site/src/pages/ultra/slumber/error-handling.astro`, `karango/repositories.astro` ("Query errors"),
+  `monko/repositories.astro` ("Errors") and the mirrors `docs-site/src/data/llms/{slumber,karango,monko}.md`. The
+  slumber example no longer prints `e.input`. Site built clean (119 pages).
+
+### Experiments (RED evidence, unchanged code, 2026-11-29, worktree databases)
+
+Run as specs, since mongosh and arangosh are not reachable from this account; the specs stay as regression tests.
+Values are per-JVM UUIDs.
+- **A (Mongo 8.2.1)**, `MonkoDriverErrorMessagesSpec`:
+  - A1 insert E11000: `com.mongodb.MongoWriteException: Write operation error on MongoDB server localhost:27017. Write
+    error: WriteError{code=11000, message='E11000 duplicate key error collection: <db>.monko_driver_error_messages_spec
+    index: unique-email dup key: { email: "monko-secret-<uuid>@example.com" }', details={}}.`
+  - A2 save (replaceOne) E11000: the same, prefixed `Plan executor error during update :: caused by ::`.
+  - A3 find, hash as operator: `com.mongodb.MongoQueryException: Command execution failed on MongoDB server with error 2
+    (BadValue): 'unknown operator: $2b$10$<hash>' on server localhost:27017. The full response is {"ok": 0.0,
+    "errmsg": "unknown operator: $2b$10$<hash>", "code": 2, "codeName": "BadValue"}`.
+  - A4 deleteMany, A5 updateMany: `MongoWriteException ... WriteError{code=2, message='unknown operator:
+    $2b$10$<hash>'}`.
+  - A6 unique index build over stored duplicates, the `MonkoRepository` warning: `Failed to create index unique-email on
+    monko_driver_error_messages_spec: Write failed with error code 11000 and error message 'Index build failed: ... ::
+    caused by :: E11000 duplicate key error collection: ... dup key: { email: "monko-secret-<uuid>@example.com" }'`.
+- **B (ArangoDB, Java driver 7.28.0)**, `E2E-Crud-ErrorMessages-Spec`:
+  - B1 duplicate `_key`: `KarangoQueryException: Error while querying 'Response: 409, Error: 1210 - AQL: unique
+    constraint violated - in index primary of type primary over '_key'; conflicting key: karango-secret-<uuid> [node #3:
+    InsertNode] ...'` plus `Caused by: com.arangodb.ArangoDBException:` the same text, twice. **1210 quotes the
+    `_key`**, so a key that is a secret leaks.
+  - B2 duplicate VALUE under a unique persistent index: `... in index unique-name of type persistent over 'name';
+    conflicting key: 90660185 ...`: **the `_key` of the existing document, not the value**. This case did not leak.
+  - B3 parse error in raw AQL: `Error while querying 'Response: 400, Error: 1501 - syntax error, unexpected end of query
+    string near 'RETURN' at position 1:96':` followed by the raw query text, the literal included.
+- **C (Slumber)**, `AwakerErrorReportingSpec`: C1 missing field: `Value at path 'root' must not be null / Root Type:
+  ...Simple / Input type: java.util.Collections.SingletonMap / Input value: {token=awaker-secret-$2b$10$...}`; C2 a
+  sealed record with `_type` removed: `... Input value: {ownerId=users/1, token=awaker-secret-...}`. The same through a
+  real endpoint on both backends: the e2e below.
+- Side finding, out of scope: without a logback config (tests) the Mongo and Arango drivers log every command at DEBUG,
+  values included. `funktor-demo/server/src/main/resources/logback.xml` runs root at INFO and `com.arangodb` at INFO.
+
+### After the fix
+
+`AwakerException: Value at path 'root' must not be null / Root Type: ... / Input type: java.util.LinkedHashMap`;
+`KarangoQueryException: Error while querying (errorNum 1210, responseCode 409):` then the DSL text (`INSERT @v_1 INTO
+test-persons RETURN NEW`) and `with params [v_1]`; raw: `(errorNum 1501, responseCode 400): <raw AQL, not shown: it may hold literal values>`;
+`MonkoQueryException: MongoDB failed insertOne on 'monko_driver_error_messages_spec' (MongoWriteException, code 11000,
+DUPLICATE_KEY)`, find: `(MongoQueryException, code 2, UNCATEGORIZED)`; index log: `Failed to create index unique-email
+on monko_driver_error_messages_spec: DuplicateKeyException, code 11000`.
+
+### Test evidence
+
+- E2e `funktor/all/src/jvmTest/kotlin/DriverErrorsLeakE2eSpec.kt`: its own app (insights recording on the `insights.*`
+  host, persisted log on Karango, its own depot), `matrixTest2d` over {KARANGO, MONKO} x {DUPLICATE_KEY, MISSING_TYPE,
+  MISSING_FIELD}. DUPLICATE_KEY: Karango a second insert under a secret `_key` (1210), Monko the secret email twice
+  under a unique index (E11000). MISSING_*: a raw auth record (`AuthRecord.Password`, token = the secret) with `_type`
+  or `ownerId` removed, read through `findById` in a handler. Per case, softly: the error answer (non-production, with
+  the trace), the app log (a capturing `LogAppender`, formatted as an appender writes it), the insights record (the
+  served record, log slice included) and the persisted log carry no trace of the secret; then that the error reached
+  each of them (exception class present), so the checks cannot pass vacuously.
+- **RED before the fix** (every main source put back to master for one run, restored from a cp backup, cmp clean):
+  6 of 6 cases failed, each with `MultiAssertionError: The following 4 assertions failed` (all four sinks leaked).
+  Green after: 6 of 6.
+- Driver and codec specs, RED on the unchanged code: `AwakerErrorReportingSpec` 2 of 7 failed (C1, C2),
+  `E2E-Crud-ErrorMessages-Spec` 2 of 3 (B1, B3; B2 green, see above), `MonkoDriverErrorMessagesSpec` 4 of 4 (A1 to
+  A4; A5 and A6 were added with the field assertions, A6 RED through mutant M5).
+
+### Suites on the final tree (counts from the test-results XML, 2026-11-29)
+
+| Module | Specs | Tests | Failures | Errors |
+|---|---|---|---|---|
+| `:ultra:slumber:jvmTest` | 84 | 1281 | 0 | 0 |
+| `:ultra:vault:jvmTest` | 25 | 287 | 0 | 0 |
+| `:karango:core:test` | 148 | 1679 | 0 | 0 |
+| `:monko:core:test` | 30 | 297 | 0 | 0 |
+| `:funktor:auth:jvmTest` | 27 | 322 | 0 | 0 |
+| `:funktor:cluster:jvmTest` | 11 | 162 | 0 | 0 |
+| `:funktor:insights:jvmTest` | 17 | 119 | 0 | 0 |
+| `:funktor:logging:jvmTest` | 2 | 14 | 0 | 0 |
+| `:funktor:rest:jvmTest` | 16 | 126 | 0 | 0 |
+| `:funktor:all:jvmTest` | 30 | 295 | 0 | 0 |
+| `:funktor-demo:server:test` | 9 | 52 | 0 | 0 |
+
+`:karango:core:test` was rerun alone after the KSP trap below hit the combined run a second time.
+
+### Mutants (each alone on the final tree, cp backup, restored and cmp identical)
+
+| Mutant | RED in |
+|---|---|
+| M1 `Input value:` back in `Awaker.kt` | slumber 2 failures (C1, C2); e2e 4 of 6 (all MISSING_*) |
+| M2 cause chained again in `KarangoQueryException` | karango 3 (B1, B2, B3: `cause` not null); e2e 1 (KARANGO / DUPLICATE_KEY) |
+| M3 `sanitisingErrors` body without the catch (Monko wrap removed) | monko 5 (A1 to A5); e2e 1 (MONKO / DUPLICATE_KEY) |
+| M4 raw AQL text shown in the message | karango 1 (B3) |
+| M5 index-build log with the error text | monko 1 (A6) |
+| M6 remove's 1202 read from `e.cause` | karango 5 (RemoveErrors, Remove, RemoveHook specs) |
+| M7 Karango dedupe 1210 read from `e.cause` | cluster 2 (`BackgroundJobWithKarangoSpec` dedupe cases) |
+| M8 Monko dedupe catching `MongoWriteException` | cluster 2 (`BackgroundJobWithMonkoSpec` dedupe cases) |
+| M9 auth 1200 read from `e.cause` | auth 4 (`AuthRecordStorageKarangoSpec` burst cases) |
+| M10 lock 1200 via `ArangoDBException` | cluster 2 (`KarangoGlobalLockProviderSpec` contention cases) |
+
+Not mutation-checked: the wraps on the direct Mongo uses (`MonkoAuthRecordsRepo`, `MonkoBackgroundJobsQueueRepo
+.claimNextDue`, `MonkoRandomCacheRepository`, `MonkoGlobalLocksRepo`) and the Karango heartbeat wrap. Their filters are
+built from typed values and none of their collections has a unique index over a value, so no test can make the server
+quote a value there; removing one of these wraps survives every suite.
+
+Trap met on the way, for the testing skill: after an edit to a karango test file, `:karango:core:kspTestKotlin` produced
+an incomplete output (9 of 14 generated files) and the build cache stored it; deleting the output restored it from the
+cache (`FROM-CACHE`, same compile errors). Fixed by deleting `generated/ksp/test` and `kspCaches/test` and running once
+with `--no-build-cache`. The bad entry may still sit in the shared build cache. It came back after the mutant runs
+(a change and restore of a karango main file), so it looks like KSP incremental processing, not a one-off.
+
+### Changelog text
+
+```
+Breaking
+- Karango: KarangoQueryException(query, errorNum, responseCode, message) replaces (query, message, cause). It no longer
+  chains the ArangoDBException: read e.errorNum and e.responseCode instead of e.cause. Its message no longer carries
+  the server's error text, and raw AQL (AqlTypedQuery.of) is left out of it. Build one with
+  KarangoQueryException.of(query, arangoDbException).
+- Monko: MonkoDriver's writes and finds throw MonkoQueryException (collection, operation, code, category) instead of
+  MongoWriteException, MongoCommandException or MongoQueryException. A catch on a Mongo exception type, e.g. for
+  E11000, catches MonkoQueryException and tests e.code == 11000 or e.category == ErrorCategory.DUPLICATE_KEY. Code
+  that uses driver.database directly wraps the call in driver.sanitisingErrors(collection, operation) { ... }.
+- Slumber: the AwakerException message no longer contains "Input value: ...". Read e.input for the value.
+
+Security
+- A driver or codec error no longer carries a stored or queried value into the app log, the persisted log, the
+  insights record or a non-production error answer (ULTRA-00300). Before: a stored record that failed to decode was
+  quoted whole (a password hash included), Mongo's E11000 quoted the duplicate value, "unknown operator" quoted a hash
+  used as a key, Arango's 1210 quoted a conflicting _key, and a raw AQL parse error quoted the query with its literals.
+- Monko: a unique index that cannot be built logs the error class and code, not the duplicate value.
+```
+
+### Proposed red-team scenarios (for ULTRA-00161 or a new ticket; to file)
+
+- An anonymous sign-in against an account whose stored password record fails to decode (field removed by a model
+  change, `_type` lost in a migration): does any sink (app log, persisted log, insights, the error answer on a host
+  that is not on the production deny-list) show the hash? (E1, `EmailAndPasswordAuth.kt:360-363`.)
+- A caller-controlled value that reaches a Mongo filter as a KEY (`$`-prefixed: a hash, `$where`): the error text, the
+  insights query text and the explain plan.
+- A duplicate-key race on a unique index over a value (email, slug, dedupe key) on either backend: the error and the
+  index-build log at boot.
+- A map keyed by a secret that fails to decode: the path (kept by the decision) prints the key.
+- A raw AQL query (`AqlTypedQuery.of`) with an inlined literal that fails: message, profiler, insights.
+- The persisted log as a store of secrets: who reads `LoggingApi` and how long entries live (Monko TTL, out of scope
+  here).
+- A Mongo or Arango call that bypasses the sanitising wrap (a new direct `driver.database` or `arangoDb` use).
+
+### Out of scope (noted)
+
+- A redacting log formatter (not chosen).
+- ULTRA-00052 (`isProduction` deny-list): still decides whether an error answer carries a trace.
+- The Monko persisted-log TTL (`expiresAt` is a Long): to be asked.
+- Driver DEBUG logging of commands with values (see Experiments).
+- Cursor batches fetched after the first (`KarangoCursor`) and Monko index management still throw the raw driver
+  exceptions; their texts carry no value as far as the review saw (cursor not found, index options).
+
 ## Acceptance
 
-- [ ] E2e: a query that the driver rejects with the input in its message leaves no trace of that input in the app
+- [x] E2e: a query that the driver rejects with the input in its message leaves no trace of that input in the app
       log capture, the insights record, or the error answer, on both backends where both apply.
-- [ ] Mutation-checked.
+      (`DriverErrorsLeakE2eSpec`, plus the persisted log.)
+- [x] Mutation-checked (M1 to M10 above).
 
 ## History
 
 - 2026-11-10: created.
 - 2026-11-29: security review done (read-only); fix decided by the maintainer: sanitise at the boundary.
 - 2026-11-29: IN PROGRESS.
+- 2026-11-29: implemented on `wt/driver-errors` (codec, Karango, Monko, the MINORs, docs); experiments A, B, C recorded;
+  e2e RED before and green after; ten mutants killed. Review gate next.

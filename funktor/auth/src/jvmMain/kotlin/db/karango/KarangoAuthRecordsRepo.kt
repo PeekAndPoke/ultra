@@ -1,6 +1,5 @@
 package io.peekandpoke.funktor.auth.db.karango
 
-import com.arangodb.ArangoDBException
 import io.peekandpoke.funktor.auth.AuthRecordStorage
 import io.peekandpoke.funktor.auth.domain.AuthRecord
 import io.peekandpoke.funktor.auth.domain.createdAt
@@ -240,7 +239,7 @@ class KarangoAuthRecordsRepo(
             try {
                 return block()
             } catch (e: KarangoQueryException) {
-                val conflict = (e.cause as? ArangoDBException)?.errorNum == WRITE_WRITE_CONFLICT
+                val conflict = e.errorNum == WRITE_WRITE_CONFLICT
                 if (!conflict || attempt >= CONFLICT_ATTEMPTS) throw e
                 delay(Random.nextLong(1, 5L * attempt + 1))
                 attempt++

@@ -1,7 +1,6 @@
 package io.peekandpoke.karango.e2e.crud
 
 import com.arangodb.ArangoDB
-import com.arangodb.ArangoDBException
 import com.arangodb.model.DocumentDeleteOptions
 import com.arangodb.model.StreamTransactionOptions
 import io.kotest.assertions.throwables.shouldThrow
@@ -73,9 +72,6 @@ class `E2E-Crud-RemoveErrors-Spec` : StringSpec() {
     private fun TestPersonsRepository.deleteHookCalls(): List<Int> =
         testHooks.onAfterDelete.map { it.received.size }
 
-    private fun KarangoQueryException.arangoErrorNum(): Int? =
-        generateSequence(cause) { it.cause }.filterIsInstance<ArangoDBException>().firstNotNullOfOrNull { it.errorNum }
-
     init {
         "a missing document gives count 0 and no exception (1202)" {
             val (repo, _) = createRepo()
@@ -113,8 +109,8 @@ class `E2E-Crud-RemoveErrors-Spec` : StringSpec() {
                     .deleteDocument(stored._key, DocumentDeleteOptions().streamTransactionId(tx.id))
                     .await()
 
-                shouldThrow<KarangoQueryException> { repo.remove(stored._key) }.arangoErrorNum() shouldBe 1200
-                shouldThrow<KarangoQueryException> { repo.remove(stored) }.arangoErrorNum() shouldBe 1200
+                shouldThrow<KarangoQueryException> { repo.remove(stored._key) }.errorNum shouldBe 1200
+                shouldThrow<KarangoQueryException> { repo.remove(stored) }.errorNum shouldBe 1200
                 repo.deleteHookCalls() shouldBe listOf(0, 0)
 
                 // Outside the transaction the document is still there until it commits
@@ -135,8 +131,8 @@ class `E2E-Crud-RemoveErrors-Spec` : StringSpec() {
 
             val repo = TestPersonsRepository(driver = createUnreachableDriver())
 
-            shouldThrow<KarangoQueryException> { repo.remove(stored._key) }.arangoErrorNum().shouldBeNull()
-            shouldThrow<KarangoQueryException> { repo.remove(stored) }.arangoErrorNum().shouldBeNull()
+            shouldThrow<KarangoQueryException> { repo.remove(stored._key) }.errorNum.shouldBeNull()
+            shouldThrow<KarangoQueryException> { repo.remove(stored) }.errorNum.shouldBeNull()
             repo.deleteHookCalls() shouldBe listOf(0, 0)
             persons.findById(stored._id).shouldNotBeNull()
         }
@@ -149,7 +145,7 @@ class `E2E-Crud-RemoveErrors-Spec` : StringSpec() {
                 repo.remove("some-key")
             }
 
-            error.arangoErrorNum() shouldBe 1203
+            error.errorNum shouldBe 1203
         }
 
         "any other query error is thrown by remove(entity) and runs no hook (1203)" {
@@ -164,7 +160,7 @@ class `E2E-Crud-RemoveErrors-Spec` : StringSpec() {
                 repo.remove(stored)
             }
 
-            error.arangoErrorNum() shouldBe 1203
+            error.errorNum shouldBe 1203
             hook.received.size shouldBe 0
             persons.findById(stored._id).shouldNotBeNull()
         }

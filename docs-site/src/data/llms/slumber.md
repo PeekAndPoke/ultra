@@ -872,6 +872,9 @@ class SlumbererException(
 ) : SlumberException(message)
 ```
 
+The message names the path, the root type and the input's type, never the input itself: read from a database, the
+input may be a stored document holding a password hash. `input` keeps it for code that needs it; do not log it.
+
 ## Catching and handling errors
 
 ```kotlin
@@ -880,7 +883,7 @@ try {
 } catch (e: AwakerException) {
     println("Deserialization failed at: extracted from message")
     println("Root type: ${e.rootType}")
-    println("Input: ${e.input}")
+    println("Input type: ${e.input?.let { it::class.simpleName }}")
     println("Diagnostics: ${e.logs.joinToString("\n")}")
 }
 ```

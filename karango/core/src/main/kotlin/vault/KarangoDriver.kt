@@ -140,15 +140,8 @@ class KarangoDriver(
                                 /* options = */ options,
                             ).await()
                         } catch (e: ArangoDBException) {
-                            throw KarangoQueryException(
-                                query = query,
-                                message = "Error while querying '${e.message}':\n\n${query.query}\nwith params [${
-                                    vars.keys.joinToString(
-                                        ", "
-                                    )
-                                }]",
-                                cause = e,
-                            )
+                            // Not chained: the server's text quotes values (ULTRA-00300).
+                            throw KarangoQueryException.of(query = query, error = e)
                         }
                     }
                 }

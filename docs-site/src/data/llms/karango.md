@@ -618,6 +618,14 @@ val modified = stored.modify { it.copy(title = "New Title") }
 repo.save(modified)
 ```
 
+## Query errors
+
+A failed query throws `KarangoQueryException`. It carries the `query` and Arango's `errorNum` and `responseCode` (null
+when the server did not answer): test those, e.g. `e.errorNum == 1210` for a unique constraint violation. Its message
+holds the AQL with the bind parameter names, but not the server's error text, and it chains no cause: that text quotes
+values, such as the conflicting `_key`. Raw AQL from `AqlTypedQuery.of` may hold literals and is left out of the
+message.
+
 ## Accessing the repository from Database
 
 Use extension properties to access repositories through the Database:

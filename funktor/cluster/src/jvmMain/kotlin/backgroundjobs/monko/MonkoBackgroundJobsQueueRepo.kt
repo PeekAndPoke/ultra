@@ -1,6 +1,5 @@
 package io.peekandpoke.funktor.cluster.backgroundjobs.monko
 
-import com.mongodb.MongoWriteException
 import com.mongodb.client.model.Filters
 import com.mongodb.client.model.FindOneAndUpdateOptions
 import com.mongodb.client.model.ReturnDocument
@@ -14,6 +13,7 @@ import io.peekandpoke.funktor.cluster.backgroundjobs.domain.type
 import io.peekandpoke.funktor.core.fixtures.RepoFixtureLoader
 import io.peekandpoke.monko.MonkoDriver
 import io.peekandpoke.monko.MonkoIndexBuilder
+import io.peekandpoke.monko.MonkoQueryException
 import io.peekandpoke.monko.MonkoRepository
 import io.peekandpoke.monko.lang.dsl.and
 import io.peekandpoke.monko.lang.dsl.asc
@@ -99,7 +99,7 @@ class MonkoBackgroundJobsQueueRepo(
             .returnDocument(ReturnDocument.AFTER)
             .sort(Document(repoExpr.dueAt.ts.toFieldPath(), 1))
 
-        val result = coll.findOneAndUpdate(filter, update, options)
+        val result = driver.sanitisingErrors(name, "findOneAndUpdate") { coll.findOneAndUpdate(filter, update, options) }
 
         return result?.let { doc ->
             val key = "" + doc["_id"]
@@ -135,10 +135,10 @@ class MonkoBackgroundJobsQueueRepo(
         return try {
             insert(job)
             true
-        } catch (e: MongoWriteException) {
+        } catch (e: MonkoQueryException) {
             // Code 11000 = duplicate key — sparse unique index on dedupeKey rejected the insert
             // because another JVM already enqueued the same (type, dataHash). Treat as no-op.
-            if (e.error.code == DUPLICATE_KEY_ERROR_CODE) false else throw e
+            if (e.code == DUPLICATE_KEY_ERROR_CODE) false else throw e
         }
     }
 
