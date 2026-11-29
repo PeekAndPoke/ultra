@@ -9,6 +9,7 @@ import io.peekandpoke.kraft.components.Ctx
 import io.peekandpoke.kraft.components.NoProps
 import io.peekandpoke.kraft.components.PureComponent
 import io.peekandpoke.kraft.components.comp
+import io.peekandpoke.kraft.dnd.DndManager
 import io.peekandpoke.kraft.dnd.DndManager.Companion.dnd
 import io.peekandpoke.kraft.dnd.dropZone
 import io.peekandpoke.kraft.testing.KQuery
@@ -38,11 +39,15 @@ import io.peekandpoke.kraft.testing.pointerOver
 import io.peekandpoke.kraft.testing.pointerUp
 import io.peekandpoke.kraft.testing.selectCss
 import io.peekandpoke.kraft.vdom.VDom
+import io.peekandpoke.ultra.html.key
 import io.peekandpoke.ultra.html.onPointerDown
 import io.peekandpoke.ultra.html.onPointerMove
 import io.peekandpoke.ultra.html.onPointerUp
+import io.peekandpoke.ultra.streams.StreamSource
 import kotlinx.browser.document
 import kotlinx.browser.window
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.html.Tag
 import kotlinx.html.div
 import kotlinx.html.input
@@ -241,6 +246,24 @@ private class Slider(ctx: Ctx<Props>) : Component<Slider.Props>(ctx) {
             }
             onPointerMove { props.log.events.add("move") }
             onPointerUp { props.log.events.add("up") }
+        }
+    }
+}
+
+@Suppress("TestFunctionName")
+private fun Tag.KeyedBoard(generation: StreamSource<Int>) = comp(KeyedBoard.Props(generation)) { KeyedBoard(it) }
+
+/** A source at (0, 0) and a target at (200, 100), both 40x40; the target is keyed by the generation: a new one each. */
+private class KeyedBoard(ctx: Ctx<Props>) : Component<KeyedBoard.Props>(ctx) {
+    data class Props(val generation: StreamSource<Int>)
+
+    private val generation by subscribingTo(props.generation)
+
+    override fun VDom.render() {
+        div(classes = "source") { style = box(0, 0, 40, 40) }
+        div(classes = "target") {
+            key = "target-$generation"
+            style = box(200, 100, 40, 40)
         }
     }
 }
@@ -652,6 +675,108 @@ class KQueryEventsSpec : StringSpec({
 
         val after = listOf(prototype.setPointerCapture, prototype.releasePointerCapture, prototype.hasPointerCapture)
         after.indices.all { after[it] === before[it] } shouldBe true
+    }
+
+    "overlapping drags of two pointers each keep their own capture, and put the capture functions back whichever ends first" {
+        val prototype = js("Element.prototype")
+        val before = listOf(prototype.setPointerCapture, prototype.releasePointerCapture, prototype.hasPointerCapture)
+
+        withDragBoard {
+            // The second drag's pen is captured on each of its moves, and asks for it: also after the first drag ended
+            val target = selectCss(".target")[0]
+            val held = mutableListOf<Boolean>()
+            target.addEventListener("pointermove", { event ->
+                val id = (event as PointerEvent).pointerId
+
+                try {
+                    target.setPointerCapture(id)
+                } catch (_: Throwable) {
+                }
+
+                held.add(target.hasPointerCapture(id))
+            })
+
+            val seen = recording(pointerTypes) {
+                // The first drag starts first and, with fewer steps, ends first
+                coroutineScope {
+                    launch { selectCss(".source").dragTo(x = 300, y = 200, pointerType = "touch", pointerId = 1, steps = 1) }
+                    launch { selectCss(".target").dragTo(x = 300, y = 250, pointerType = "pen", pointerId = 2, steps = 8) }
+                }
+            }
+
+            seen.filter { it.event.asDynamic().pointerId == 1 }.map { it.targetClass }.toSet() shouldBe setOf("source")
+            seen.filter { it.event.asDynamic().pointerId == 2 }.map { it.targetClass }.toSet() shouldBe setOf("target")
+            held shouldBe List(9) { true }
+        }
+
+        val after = listOf(prototype.setPointerCapture, prototype.releasePointerCapture, prototype.hasPointerCapture)
+        after.indices.all { after[it] === before[it] } shouldBe true
+    }
+
+    "a capturing element taken out of the document loses the capture for good, also when it is put back" {
+        withDragBoard {
+            val source = selectCss(".source")[0]
+            var moved = false
+
+            source.addEventListener("pointerdown", { event -> source.setPointerCapture((event as PointerEvent).pointerId) })
+            source.addEventListener("pointermove", {
+                // Moved within the page (appendChild removes it first): in a browser that ends the capture
+                if (!moved) {
+                    moved = true
+                    source.parentNode!!.appendChild(source)
+                }
+            })
+
+            val seen = recording(pointerTypes) {
+                selectCss(".source").dragTo(x = 300, y = 200)
+            }
+
+            seen[1].targetClass shouldBe "source"
+            seen.drop(2).none { it.targetClass == "source" } shouldBe true
+            seen.drop(2).all { it.event.target === it.under } shouldBe true
+        }
+    }
+
+    "a drag whose end leaves the viewport midway is cancelled with a pointercancel: no drag stays behind" {
+        val log = Log()
+
+        TestBed.preact(view = { DndSource(log); LogZone("zone", log, box(100, 0, 100, 100)) }) { root ->
+            root.selectCss(".source")[0].addEventListener("pointerdown", {
+                (document.querySelector(".zone") as HTMLElement).style.left = "-200px"
+            })
+
+            val seen = recording(pointerTypes) {
+                shouldThrow<IllegalStateException> { root.selectCss(".source").dragTo(root.selectCss(".zone")) }
+                    .message shouldContain "the end"
+            }
+
+            // To the source, which DndManager made capture the pointer
+            describe(seen.last().event).replace(Regex(" at [0-9.,]+"), "") shouldBe
+                "pointercancel PointerEvent button 0 buttons 0 mouse #1 primary pressure 0 bubbles composed"
+            seen.last().targetClass shouldBe "source"
+            (app.appAttributes[DndManager.key]!!.current() == null) shouldBe true
+        }
+    }
+
+    "dragTo fails before any event on a target or source no longer in the document or not rendered" {
+        val generation = StreamSource(0)
+
+        TestBed.preact(view = { KeyedBoard(generation) }) { root ->
+            val stale = root.selectCss(".target")
+            generation(1)
+            eventually { (root.selectCss(".target")[0] !== stale[0]) shouldBe true }
+
+            val seen = recording(pointerTypes) {
+                shouldThrow<IllegalStateException> { root.selectCss(".source").dragTo(stale) }
+                    .message shouldContain "the target is no longer in the document or not rendered"
+
+                (root.selectCss(".source")[0] as HTMLElement).style.display = "none"
+                shouldThrow<IllegalStateException> { root.selectCss(".source").dragTo(x = 100, y = 100) }
+                    .message shouldContain "the source is no longer in the document or not rendered"
+            }
+
+            seen shouldBe emptyList()
+        }
     }
 
     // Press, target and viewport //////////////////////////////////////////////////////////////////////////////////

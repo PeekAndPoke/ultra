@@ -4,6 +4,10 @@ import kotlinx.browser.document
 import kotlinx.browser.window
 import org.w3c.dom.Element
 import org.w3c.dom.HTMLElement
+import org.w3c.dom.MutationObserver
+import org.w3c.dom.MutationObserverInit
+import org.w3c.dom.MutationRecord
+import org.w3c.dom.asList
 import org.w3c.dom.events.Event
 import org.w3c.dom.events.KeyboardEvent
 import org.w3c.dom.events.MouseEvent
@@ -544,7 +548,7 @@ suspend fun <E : Element> KQuery<E>.dragTo(
 ): KQuery<E> {
     val element = target.firstOrNull() ?: error("dragTo: the target matches no element")
 
-    return pointerDrag({ element.centre() }, steps, pointerType, pointerId, button, ctrlKey, shiftKey, altKey, metaKey)
+    return pointerDrag({ element.centre("the target") }, steps, pointerType, pointerId, button, ctrlKey, shiftKey, altKey, metaKey)
 }
 
 /**
@@ -555,8 +559,12 @@ suspend fun <E : Element> KQuery<E>.dragTo(
  *
  * Pointer capture is modelled: moves and the release go to the element that captured the pointer (`setPointerCapture`,
  * and for a touch the pressed element, as a browser does), else to the element under the pointer. Not modelled:
- * `gotpointercapture` / `lostpointercapture`, mouse compatibility events and the click after the release. Both ends
- * must lie inside the viewport (scroll first), or it fails before any event.
+ * `gotpointercapture` / `lostpointercapture`, mouse compatibility events and the click after the release. A capturing
+ * element taken out of the document (also moved within it) loses the capture, as in a browser.
+ *
+ * Fails before any event if the source or the end lies outside the viewport (scroll first), or if the source or the
+ * target is no longer in the document or not rendered; if the end leaves the viewport once the drag has started, the
+ * drag is cancelled with a `pointercancel` and fails.
  */
 suspend fun <E : Element> KQuery<E>.dragTo(
     x: Number,
@@ -584,16 +592,16 @@ private suspend fun <E : Element> KQuery<E>.pointerDrag(
     metaKey: Boolean,
 ): KQuery<E> = apply {
     val source = firstOrNull() ?: error("dragTo: no element to drag")
-    val (fromX, fromY) = source.centre().also { requireInViewport(it, "the source's centre") }
+    val (fromX, fromY) = source.centre("the source").also { requireInViewport(it, "the source's centre") }
     val (aimX, aimY) = end().also { requireInViewport(it, "the end") }
 
-    val capture = PointerCapture(pointerId)
+    val capture = PointerCapture.open(pointerId)
 
-    suspend fun send(type: String, on: Element, at: Pair<Double, Double>, button: Int, buttons: Int) {
+    suspend fun send(type: String, on: Element, at: Pair<Double, Double>, button: Int, buttons: Int, cancelable: Boolean = true) {
         KQuery(listOf(on)).dispatchPointer(
             type = type,
             bubbles = true,
-            cancelable = true,
+            cancelable = cancelable,
             x = at.first,
             y = at.second,
             pointerType = pointerType,
@@ -611,7 +619,12 @@ private suspend fun <E : Element> KQuery<E>.pointerDrag(
         awaitAnimationFrame()
     }
 
-    suspend fun move(at: Pair<Double, Double>) = send("pointermove", capture.target ?: underPointer(at), at, -1, held(button))
+    var last = fromX to fromY
+
+    suspend fun move(at: Pair<Double, Double>) {
+        last = at
+        send("pointermove", capture.target ?: underPointer(at), at, -1, held(button))
+    }
 
     try {
         // As a browser does: the press goes to what is under the pointer; a touch is captured by it before its listeners
@@ -637,14 +650,27 @@ private suspend fun <E : Element> KQuery<E>.pointerDrag(
         }
 
         send("pointerup", capture.target ?: underPointer(toX to toY), toX to toY, button, 0)
+    } catch (e: Throwable) {
+        // A drag that fails midway is cancelled, as the browser does when it takes the pointer: no drag stays behind
+        runCatching { send("pointercancel", capture.target ?: underPointer(last), last, 0, 0, cancelable = false) }
+            .exceptionOrNull()?.let { e.addSuppressed(it) }
+        throw e
     } finally {
-        capture.restore()
+        capture.close()
     }
 }
 
-/** The centre of the element's box in client coordinates. */
-private fun Element.centre(): Pair<Double, Double> =
-    getBoundingClientRect().let { (it.left + it.width / 2) to (it.top + it.height / 2) }
+/** The centre of the element's box in client coordinates; fails for an element gone from the page or not rendered. */
+private fun Element.centre(what: String): Pair<Double, Double> {
+    val box = getBoundingClientRect()
+
+    // A detached or display: none element has an empty box at (0, 0): the drag would land top left
+    if (!isConnected || (box.width == 0.0 && box.height == 0.0)) {
+        error("dragTo: $what is no longer in the document or not rendered; query it again")
+    }
+
+    return (box.left + box.width / 2) to (box.top + box.height / 2)
+}
 
 /** The element a browser sends a pointer event at [at] to. */
 private fun underPointer(at: Pair<Double, Double>): Element =
@@ -660,39 +686,102 @@ private fun requireInViewport(at: Pair<Double, Double>, what: String) {
 }
 
 /**
- * Pointer capture of [pointerId] while a [dragTo] runs: `setPointerCapture`, `releasePointerCapture` and
- * `hasPointerCapture` of that pointer are answered here (a synthetic pointer cannot be captured by the browser), the
- * others reach the browser. [restore] puts the browser's functions back.
+ * Pointer capture of one pointer while a [dragTo] runs. `setPointerCapture`, `releasePointerCapture` and
+ * `hasPointerCapture` of the pointers of running drags are answered here (a synthetic pointer cannot be captured by
+ * the browser), the others reach the browser. The wrappers are installed with the first running drag and the
+ * browser's functions put back with the last, so overlapping drags end in any order.
  */
-private class PointerCapture(pointerId: Int) {
-    /** The element that holds the capture; one taken out of the document lost it. */
-    var target: Element? = null
-        get() = field?.takeIf { it.isConnected }
+private class PointerCapture private constructor(private val pointerId: Int) {
 
-    private val prototype: dynamic = js("Element.prototype")
-    private val originalSet: dynamic = prototype.setPointerCapture
-    private val originalRelease: dynamic = prototype.releasePointerCapture
-    private val originalHas: dynamic = prototype.hasPointerCapture
+    companion object {
+        private val prototype: dynamic = js("Element.prototype")
 
-    init {
-        val wrap: dynamic = js(
-            "(function (original, id, own) { return function (pointerId) { " +
-                "return pointerId === id ? own(this) : original.call(this, pointerId); }; })"
-        )
+        /** The running drags, by pointer id. */
+        private val running = mutableMapOf<Int, PointerCapture>()
 
-        val set: (Element) -> Unit = { target = it }
-        val release: (Element) -> Unit = { if (target === it) target = null }
-        val has: (Element) -> Boolean = { target === it }
+        private var originals: List<dynamic>? = null
 
-        prototype.setPointerCapture = wrap(originalSet, pointerId, set)
-        prototype.releasePointerCapture = wrap(originalRelease, pointerId, release)
-        prototype.hasPointerCapture = wrap(originalHas, pointerId, has)
+        /** Starts modelling the capture of [pointerId]; [close] ends it. */
+        fun open(pointerId: Int): PointerCapture {
+            check(pointerId !in running) { "dragTo: pointer $pointerId is already dragging" }
+
+            if (running.isEmpty()) install()
+
+            return PointerCapture(pointerId).also { running[pointerId] = it }
+        }
+
+        private fun install() {
+            val set = prototype.setPointerCapture
+            val release = prototype.releasePointerCapture
+            val has = prototype.hasPointerCapture
+            originals = listOf(set, release, has)
+
+            val wrap: dynamic = js(
+                "(function (original, owns, own) { return function (pointerId) { " +
+                    "return owns(pointerId) ? own(pointerId, this) : original.call(this, pointerId); }; })"
+            )
+            val owns: (Int) -> Boolean = { it in running }
+
+            val capture: (Int, Element) -> Unit = { id, element -> running[id]?.capture(element) }
+            val releaseIt: (Int, Element) -> Unit = { id, element -> running[id]?.release(element) }
+            val hasIt: (Int, Element) -> Boolean = { id, element -> running[id]?.target === element }
+
+            prototype.setPointerCapture = wrap(set, owns, capture)
+            prototype.releasePointerCapture = wrap(release, owns, releaseIt)
+            prototype.hasPointerCapture = wrap(has, owns, hasIt)
+        }
+
+        private fun uninstall() {
+            val (set, release, has) = originals ?: return
+            prototype.setPointerCapture = set
+            prototype.releasePointerCapture = release
+            prototype.hasPointerCapture = has
+            originals = null
+        }
     }
 
-    fun restore() {
-        prototype.setPointerCapture = originalSet
-        prototype.releasePointerCapture = originalRelease
-        prototype.hasPointerCapture = originalHas
+    private var captured: Element? = null
+
+    /** Ends the capture when its element, or an ancestor, leaves the document (a move within it removes it first). */
+    private val removals = MutationObserver { records, _ -> lost(records) }
+
+    /** The element that holds the capture. */
+    var target: Element?
+        get() {
+            lost(removals.takeRecords())
+            return captured
+        }
+        set(value) = capture(value)
+
+    private fun capture(element: Element?) {
+        captured = element
+        removals.disconnect()
+
+        if (element != null) {
+            removals.observe(document, MutationObserverInit(childList = true, subtree = true))
+        }
+    }
+
+    private fun release(element: Element) {
+        if (captured === element) capture(null)
+    }
+
+    private fun lost(records: Array<MutationRecord>) {
+        val element = captured ?: return
+
+        val removed = records.any { record ->
+            record.removedNodes.asList().any { it === element || it.contains(element) }
+        }
+
+        if (removed) capture(null)
+    }
+
+    /** Ends the modelling of this pointer; the last running drag puts the browser's functions back. */
+    fun close() {
+        removals.disconnect()
+        running.remove(pointerId)
+
+        if (running.isEmpty()) uninstall()
     }
 }
 

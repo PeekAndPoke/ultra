@@ -382,9 +382,14 @@ root.selectCss("#editor").keyDown(key = "z", ctrlKey = true, shiftKey = true)`} 
 
     <p>Pointer capture is modelled: the moves and the release go to the element that called
         <code>setPointerCapture</code> (and for a touch to the pressed element, as in a browser), else to the element
-        under the pointer. Not modelled: <code>gotpointercapture</code> / <code>lostpointercapture</code>, mouse
-        events and the click after the release. Both ends must lie in the viewport; <code>dragTo</code> fails before
-        any event otherwise.</p>
+        under the pointer. A capturing element taken out of the document, or moved within it, loses the capture. Not
+        modelled: <code>gotpointercapture</code> / <code>lostpointercapture</code>, mouse events and the click after
+        the release.</p>
+
+    <p><code>dragTo</code> fails before any event if the source or the end lies outside the viewport (scroll first),
+        or if the source or the target is no longer in the document or not rendered (query it again). If the end
+        leaves the viewport once the drag has started, the drag is cancelled with a <code>pointercancel</code> and
+        <code>dragTo</code> fails.</p>
 
     <Code code={`root.selectCss(".card").dragTo(root.selectCss(".column-done"))
 root.selectCss(".card").dragTo(x = 400, y = 120, pointerType = "touch")

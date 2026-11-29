@@ -3013,8 +3013,10 @@ root.selectCss("#editor").keyDown(key = "z", ctrlKey = true, shiftKey = true)
 // A pointer drag (DndManager) of the FIRST matched element: pointerdown at its centre (on what is under the pointer
 // there, inside it), a move past the 4 px threshold, the target measured again, moves on, pointerup at its centre;
 // a re-render awaited after each event. Capture modelled: moves and release go to the element that called
-// setPointerCapture (a touch: the pressed element), else under the pointer; no got/lostpointercapture, no mouse
-// events, no click. Both ends must be in the viewport, or it fails before any event
+// setPointerCapture (a touch: the pressed element), else under the pointer; removing or moving the capturing element
+// ends the capture; no got/lostpointercapture, no mouse events, no click. Fails before any event if the source or the
+// end is outside the viewport, or the source or target is detached or not rendered; if the end leaves the viewport
+// once the drag started, the drag is cancelled (pointercancel) and dragTo fails
 root.selectCss(".card").dragTo(root.selectCss(".column-done"), altKey = true)
 root.selectCss(".card").dragTo(x = 400, y = 120, pointerType = "touch")
 ```
