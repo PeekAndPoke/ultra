@@ -1,7 +1,6 @@
 # ULTRA-00286: Kraft pixijs addon: the renderer at run time (background color, resize to a given size)
 
-> **Status (2026-10-30): IDEA.** A request from Spross (Spross-Main-Dev, 2026-10-30), the rest of ULTRA-00245, found
-> moving spross's workshop onto 0.117.0 (SPROSS-00023). Spross's code is Apache-2.0, to take as is.
+> **Status (2026-11-29): IN PROGRESS.** A request from Spross (Spross-Main-Dev, 2026-10-30), the rest of ULTRA-00245, found moving spross's workshop onto 0.117.0 (SPROSS-00023). Spross's code is Apache-2.0, to take as is.
 >
 > **Part of:** ULTRA-00258 (Epic: Kraft addons)
 
@@ -38,6 +37,14 @@ is good.
 - The color's type. Pixi's `ColorSource` takes a number or a string; Spross's getter returns `Int` through
   `toNumber()`.
 
+## Decided (maintainer, 2026-11-29)
+
+**Mirror pixi** ("Mirror pixi (Recommended)"): `Application.renderer` with `resize(width, height, resolution?)` and
+`background` (`BackgroundSystem`) with `color` and `alpha`; a small `Color` external (`toNumber()`, `toHex()`); setting
+the colour takes an `Int` or a `String`, as pixi's `ColorSource` does. No shortcuts on `Application`; Spross keeps its
+own one-liners. Checked against the pinned pixi.js 8.22.0 typings: `AbstractRenderer.background: BackgroundSystem`,
+`resize(desiredScreenWidth, desiredScreenHeight, resolution?)`, `BackgroundSystem.color` getter `Color`.
+
 ## The work
 
 ## Acceptance
@@ -48,3 +55,5 @@ is good.
 ## History
 
 - 2026-10-30: created from Spross's request.
+- 2026-11-29: shape decided by the maintainer (mirror pixi); built on `wt/pixi-renderer`.
+- 2026-11-29: IN PROGRESS.

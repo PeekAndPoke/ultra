@@ -1,6 +1,6 @@
 # ULTRA-00173: AqlPrinter / MongoPrinter render RAW bind values, not slumbered ones
 
-> **Status (2026-07-31): PAUSED.** FIX LANDED, TESTS STILL MISSING (updated 2026-07-31)
+> **Status (2026-11-29): IN PROGRESS.** FIX LANDED, TESTS STILL MISSING (updated 2026-07-31)
 >
 > **Part of:** ULTRA-00254 (Persistence epic)
 
@@ -85,3 +85,5 @@ to extend; karango has no printer spec at all, so that one needs creating.
 ## History
 
 - 2026-10-21: numbered ULTRA-00173 (was `docs/tasks/20260731-printer-raw-bind-values.md`).
+- 2026-11-29: the maintainer asked to close ULTRA-00254; the three tests are built on `wt/vault-small`.
+- 2026-11-29: IN PROGRESS.

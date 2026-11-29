@@ -860,3 +860,7 @@ same premise; their conclusion holds through `noContent()`.
   Runtime figures in a first "Overview" tab as cards whose labels do not break, the record's head (toolbar and facts)
   in one box with the tabs below, no neighbours note, no tab for a retired collector's slice. Kraft: `7588c039`,
   `8afe677d`, `0aee0f59` and earlier; Vue: shared `FactList`/`StatStrip`, `InsightsDetailPage.vue`. Vue checks 99/99.
+- 2026-11-29: the two loose ends of the sub-task are gone from the code (checked: no `insightsDetailsBaseUrl`,
+  no disabled link in `DevtoolsRequestHistoryPage`). Left: the 404 branch above. The maintainer chose to finish it
+  (wave 1, `wt/insights-404`): the Vue detail page says what a 404 means, as the Kraft GUI does, the two runtime
+  comments get the premise right, then the ticket closes.

@@ -1,6 +1,6 @@
 # ULTRA-00141: Karango: exclude soft-deleted rows from unique indexes
 
-> **Status (2026-07-29): NOT STARTED.**
+> **Status (2026-11-29): IN PROGRESS.**
 >
 > **Part of:** ULTRA-00254 (Persistence epic)
 
@@ -79,6 +79,22 @@ Monko's analyzer has a milder version of the same defect and is tracked separate
 findings (`MonkoIndexBuilder.matches()` compares the name only, while `differsFrom()` compares the
 real shape).
 
+## Decided (maintainer, 2026-11-29)
+
+Since this ticket was written, `OrgMembersStorage.add()` is documented as throwing on a soft-deleted pair, and
+`B2bMembersApi` reactivates the retained row (`findByOrgAndUserIncludingDeleted` plus `save`). The maintainer chose
+**"add() reactivates (Recommended)"** over the partial / sparse unique index:
+
+- `OrgMembersStorage.add()` reactivates a soft-deleted row for the pair itself: `softDelete` cleared, `roles` and
+  `branchIds` as given (as `B2bMembersApi` does). One row per pair, the unique indexes stay as they are, alike on both
+  backends, no migration. A duplicate of a LIVE member still fails.
+- `OrgMembersStorageBaseSpec.kt:127` is inverted on both backends: add, remove, re-add succeeds and returns the same row.
+- No partial index (Monko), no sparse discriminator (Karango).
+- The real defect found by ULTRA-00141 is fixed in the same track: Karango's `KarangoIndexBuilder.matches()` and
+  `createHelper` compare name and fields only, so a changed `unique` / `sparse` / TTL passes validation and is never
+  rebuilt. Monko's `matches()` (name only, while `differsFrom()` compares the shape) is checked for the same.
+- ULTRA-00141 and ULTRA-00142 close together with this; built on `wt/vault-small` with ULTRA-00173.
+
 ## Spec
 
 - [ ] Confirm what ArangoDB (version in use) actually supports for conditional/partial indexes
@@ -112,3 +128,5 @@ real shape).
 ## History
 
 - 2026-10-21: numbered ULTRA-00141 (was `docs/tasks/20260729-karango-softdelete-unique-indexes.md`).
+- 2026-11-29: approach decided by the maintainer (add() reactivates); built on `wt/vault-small`.
+- 2026-11-29: IN PROGRESS.

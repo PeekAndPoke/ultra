@@ -15,3 +15,5 @@ New tickets in this area: `ticket.py new "Title" --part-of ULTRA-00254`.
 ## History
 
 - 2026-10-27: created; 9 open tickets filed under it.
+- 2026-11-29: the maintainer asked to close this epic. ULTRA-00101 moved to ULTRA-00370; ULTRA-00103 to be
+  designed and built in this round.

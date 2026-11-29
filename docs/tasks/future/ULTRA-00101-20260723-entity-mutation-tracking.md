@@ -2,7 +2,7 @@
 
 > **Status (2026-07-27): NOT SCHEDULED.** FUTURE — not scheduled. Needs a proper design pass (GDPR question below is open).
 >
-> **Part of:** ULTRA-00254 (Persistence epic)
+> **Part of:** ULTRA-00370 (Epic: Vault features)
 
 **Area:** ultra:vault hooks, funktor worker infra, storage.
 
@@ -62,3 +62,4 @@ user must also handle those). Also note: the `actor` attribution itself is perso
 ## History
 
 - 2026-10-21: numbered ULTRA-00101 (was `docs/tasks/future/20260723-entity-mutation-tracking.md`).
+- 2026-11-29: moved from ULTRA-00254 to ULTRA-00370 (maintainer: "Build 103, move 101").
