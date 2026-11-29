@@ -490,6 +490,23 @@ val stats = repo.getStats()
 // stats.storage.count, stats.indexes, etc.
 ```
 
+## Errors
+
+A failed write or find throws `MonkoQueryException` with the `collection`, the `operation` and Mongo's error `code` and
+`category`, e.g. `ErrorCategory.DUPLICATE_KEY` for E11000; a client-side failure without a code, such as a BSON
+encoding error, has `code == MonkoQueryException.NO_CODE`. Its message holds no server text and it chains no cause:
+that text quotes values, such as the duplicate key. Code that uses `driver.database` directly wraps the call, so its
+errors are thrown the same way:
+
+```kotlin
+driver.sanitisingErrors(collection = name, operation = "findOneAndUpdate") {
+    driver.database.getCollection<Document>(name).findOneAndUpdate(filter, update)
+}
+```
+
+For a direct replace, pass `fieldNameChecks = true` and keep the block to the driver call alone: the driver refuses a
+`$` field name in a replacement document with an `IllegalArgumentException` that quotes the name.
+
 ---
 
 ### Indexes & Hooks {#monko-indexes-and-hooks}

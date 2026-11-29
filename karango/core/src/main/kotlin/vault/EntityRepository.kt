@@ -42,11 +42,6 @@ import kotlin.time.Duration.Companion.milliseconds
 /** Arango errors after which a remove reports count 0: document not found (1202). */
 private val nothingRemovedErrorNums = setOf(1202)
 
-/** The `errorNum` of the first [ArangoDBException] in the cause chain that carries one. */
-private fun KarangoQueryException.arangoErrorNum(): Int? = generateSequence(cause) { it.cause }
-    .filterIsInstance<ArangoDBException>()
-    .firstNotNullOfOrNull { it.errorNum }
-
 /**
  * Full-featured ArangoDB repository with CRUD operations, batch inserts, hooks, and index management.
  *
@@ -205,16 +200,15 @@ abstract class EntityRepository<T : Any>(
                         hasErrors = true
 
                         if (attempts < maxAttempts) {
+                            // No server text: a 1210 quotes the conflicting _key (ULTRA-00300)
                             driver.log.warning(
                                 "[WARNING] Will retry to create index '${r.qualifiedName()}' on fields ${r.fields}, " +
-                                        "ErrNum: ${r.error.errorNum} ResponseCode: ${r.error.responseCode} " +
-                                        "Message: ${r.error.errorMessage}",
+                                        "ErrNum: ${r.error.errorNum} ResponseCode: ${r.error.responseCode}",
                             )
                         } else {
                             driver.log.error(
                                 "[ERROR] Creating index '${r.qualifiedName()}' on fields ${r.fields} failed, " +
-                                        "ErrNum: ${r.error.errorNum} ResponseCode: ${r.error.responseCode} " +
-                                        "Message: ${r.error.errorMessage}",
+                                        "ErrNum: ${r.error.errorNum} ResponseCode: ${r.error.responseCode}",
                             )
                         }
                     }
@@ -247,7 +241,10 @@ abstract class EntityRepository<T : Any>(
                 val deleted: String = coll.deleteIndex(it.id).await()
                 driver.log.info("[OK] Deleted index '$deleted'")
             } catch (e: ArangoDBException) {
-                driver.log.error("[Error] Deleting index '$name' failed: ${e.message}")
+                driver.log.error(
+                    "[Error] Deleting index '$name' failed: ${e::class.simpleName}, " +
+                            "ErrNum: ${e.errorNum} ResponseCode: ${e.responseCode}"
+                )
             }
         }
 
@@ -362,7 +359,7 @@ abstract class EntityRepository<T : Any>(
                 RemoveResult(count = it.count, query = it.query)
             }
         } catch (e: KarangoQueryException) {
-            if (e.arangoErrorNum() in nothingRemovedErrorNums) RemoveResult(count = 0, query = e.query) else throw e
+            if (e.errorNum in nothingRemovedErrorNums) RemoveResult(count = 0, query = e.query) else throw e
         }
     }
 

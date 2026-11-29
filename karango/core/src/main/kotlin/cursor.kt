@@ -1,6 +1,7 @@
 package io.peekandpoke.karango
 
 import com.arangodb.ArangoCursorAsync
+import com.arangodb.ArangoDBException
 import com.arangodb.entity.CursorStats
 import io.peekandpoke.karango.slumber.KarangoCodec
 import io.peekandpoke.karango.vault.AqlTypedQuery
@@ -68,7 +69,13 @@ class KarangoCursor<T>(
                     }
 
                     if (!cursor.hasMore()) break
-                    cursor = cursor.nextBatch().await()
+                    // A streaming query runs on as batches are fetched, so a later batch can fail too; the server's
+                    // text quotes values (ULTRA-00300).
+                    cursor = try {
+                        cursor.nextBatch().await()
+                    } catch (e: ArangoDBException) {
+                        throw KarangoQueryException.of(query = query, error = e)
+                    }
                 }
             }
 

@@ -108,7 +108,7 @@ class SlumberRestCodec(
      * [awake]s a REQUEST BODY, translating a rejected value into a 400 instead of a 500.
      *
      * Slumber's own rejection, an [AwakerException] (a missing, null or wrong-typed value), becomes a
-     * [CouldNotConvertException] whose message is [safeAwakerMessage]: Slumber's message quotes the input.
+     * [CouldNotConvertException] whose message is [safeAwakerMessage], the first line of Slumber's message.
      *
      * A `@JvmInline value class` (or any type with an `init { require(...) }`) is constructed
      * reflectively while awaking, so a violated invariant arrives wrapped in an
@@ -130,9 +130,9 @@ class SlumberRestCodec(
         try {
             return awake(asType, data)
         } catch (e: AwakerException) {
-            // Slumber's message quotes the whole input ("Input value: ..."), a password included: only the
-            // failing path goes into the message, which production answers show. The cause keeps the rest,
-            // for the stack trace that only a non-production answer shows.
+            // Only the failing path goes into the message, which production answers show. The cause keeps the
+            // diagnostics (root type, tracking log), for the stack trace that only a non-production answer shows.
+            // Neither quotes the input since ULTRA-00300; it stays on `AwakerException.input`.
             throw CouldNotConvertException("Could not convert request body to '$asType': ${e.safeAwakerMessage()}", e)
         } catch (e: Throwable) {
             val rejected = e.rejectedValueCause() ?: throw e

@@ -4,7 +4,6 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.peekandpoke.funktor.core.broker.CouldNotConvertException
 import io.peekandpoke.ultra.datetime.MpZonedDateTime
@@ -57,14 +56,14 @@ class SlumberRestCodecSpec : StringSpec({
         // Slumber names the object the field is missing from, not the field.
         thrown.message shouldBe "Could not convert request body to '${kType<Login>().type}': Value at path 'root' must not be null"
         thrown.message shouldNotContain secret
-        withClue("the input stays in the cause, for the stack trace only a non-production answer shows") {
-            thrown.stackTraceToString() shouldContain secret
+        withClue("nor does the cause, whose trace a non-production answer shows (ULTRA-00300)") {
+            thrown.stackTraceToString() shouldNotContain secret
         }
     }
 
     "a WRONG-TYPED field is a client error, whose message names no value" {
         val thrown = shouldThrow<CouldNotConvertException> {
-            // The secret INSIDE the failing node: that is what Slumber's "Input value:" quotes.
+            // The secret INSIDE the failing node: what Slumber's message quoted before ULTRA-00300.
             codec.deserialize(kType<Login>().type, """{"email":{"nested":"$secret"},"password":"x"}""")
         }
 

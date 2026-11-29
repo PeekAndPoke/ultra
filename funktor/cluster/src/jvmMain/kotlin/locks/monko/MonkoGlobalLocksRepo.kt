@@ -58,19 +58,23 @@ class MonkoGlobalLocksRepo(driver: MonkoDriver, repoName: String) :
     override suspend fun heartbeat(key: String, token: String, heartbeatAt: MpInstant, expiresAt: MpInstant): Boolean {
         // Update values bypass slumber. Slumbered here, so that the codec reading them back also decides their shape,
         // not the driver's own codec for MpInstant (bson-kotlinx, which today happens to write the same shape).
-        val result = collection.updateOne(
-            heldWith(key = key, token = token),
-            combine(
-                Updates.set(repoExpr.lastHeartbeat.toFieldPath(), driver.codec.slumber(heartbeatAt)),
-                Updates.set(repoExpr.expires.toFieldPath(), driver.codec.slumber(expiresAt)),
-            ),
-        )
+        val result = driver.sanitisingErrors(name, "updateOne") {
+            collection.updateOne(
+                heldWith(key = key, token = token),
+                combine(
+                    Updates.set(repoExpr.lastHeartbeat.toFieldPath(), driver.codec.slumber(heartbeatAt)),
+                    Updates.set(repoExpr.expires.toFieldPath(), driver.codec.slumber(expiresAt)),
+                ),
+            )
+        }
 
         return result.matchedCount > 0
     }
 
     override suspend fun removeIfHeld(key: String, token: String): Boolean {
-        return collection.deleteOne(heldWith(key = key, token = token)).deletedCount > 0
+        return driver.sanitisingErrors(name, "deleteOne") {
+            collection.deleteOne(heldWith(key = key, token = token)).deletedCount > 0
+        }
     }
 
     override suspend fun removeIfUnchanged(entry: GlobalLockEntry): Boolean {
@@ -84,7 +88,9 @@ class MonkoGlobalLocksRepo(driver: MonkoDriver, repoName: String) :
             )
         }
 
-        return collection.deleteOne(and(byKey(entry.key), unchanged)).deletedCount > 0
+        return driver.sanitisingErrors(name, "deleteOne") {
+            collection.deleteOne(and(byKey(entry.key), unchanged)).deletedCount > 0
+        }
     }
 
     private fun heldWith(key: String, token: String): Bson = and(byKey(key), repoExpr.token eq token)

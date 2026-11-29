@@ -5,7 +5,8 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
-import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
+import io.peekandpoke.karango.KarangoQueryException
 import io.peekandpoke.karango.aql.FOR
 import io.peekandpoke.karango.aql.INSERT
 import io.peekandpoke.karango.aql.LET
@@ -118,14 +119,15 @@ class `E2E-Crud-Insert-Spec` : StringSpec({
         val jonSaved = coll.insert(JonBonJovi)
 
         assertSoftly {
-            // trying to save jon again with the same key must fail
-            // TODO: we need a more granular exception
-            val error = shouldThrow<Throwable> {
+            // trying to save jon again with the same key must fail, with Arango's errorNum
+            val error = shouldThrow<KarangoQueryException> {
                 coll.insert(jonSaved._key, jonSaved.value)
             }
 
-            error.message shouldContain ("unique constraint violated")
-            error.message shouldContain ("_key")
+            error.errorNum shouldBe 1210
+            // Not the server's text: it quotes the conflicting key (ULTRA-00300)
+            error.message shouldNotContain ("unique constraint violated")
+            error.message shouldNotContain jonSaved._key
         }
     }
 })
