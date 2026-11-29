@@ -213,9 +213,12 @@ class MonkoAuthRecordsRepo(
         val bsonId = bsonIdOf(stored._key)
         document["_id"] = bsonId
 
-        val result = driver.sanitisingErrors(name, "replaceOne") {
-            driver.database.getCollection<Document>(name)
-                .replaceOne(claimedBy(bsonId, expected, expectedResends), document, ReplaceOptions().upsert(false))
+        val coll = driver.database.getCollection<Document>(name)
+        val filter = claimedBy(bsonId, expected, expectedResends)
+        val options = ReplaceOptions().upsert(false)
+
+        val result = driver.sanitisingErrors(name, "replaceOne", fieldNameChecks = true) {
+            coll.replaceOne(filter, document, options)
         }
 
         return stored.takeIf { result.matchedCount == 1L }

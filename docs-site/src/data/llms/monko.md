@@ -493,7 +493,8 @@ val stats = repo.getStats()
 ## Errors
 
 A failed write or find throws `MonkoQueryException` with the `collection`, the `operation` and Mongo's error `code` and
-`category`, e.g. `ErrorCategory.DUPLICATE_KEY` for E11000. Its message holds no server text and it chains no cause:
+`category`, e.g. `ErrorCategory.DUPLICATE_KEY` for E11000; a client-side failure without a code, such as a BSON
+encoding error, has `code == MonkoQueryException.NO_CODE`. Its message holds no server text and it chains no cause:
 that text quotes values, such as the duplicate key. Code that uses `driver.database` directly wraps the call, so its
 errors are thrown the same way:
 

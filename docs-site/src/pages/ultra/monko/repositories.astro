@@ -108,7 +108,8 @@ people.forEach { repo.insert(it) }`} lang="kotlin" theme="vitesse-dark"/>
 
     <p>A failed write or find throws <code>MonkoQueryException</code> with the <code>collection</code>, the
         <code>operation</code> and Mongo's error <code>code</code> and <code>category</code>, e.g.
-        <code>ErrorCategory.DUPLICATE_KEY</code> for E11000. Its message holds no server text and it chains no cause:
+        <code>ErrorCategory.DUPLICATE_KEY</code> for E11000; a client-side failure without a code, such as a BSON
+        encoding error, has <code>code == MonkoQueryException.NO_CODE</code>. Its message holds no server text and it chains no cause:
         that text quotes values, such as the duplicate key. Code that uses <code>driver.database</code> directly wraps
         the call, so its errors are thrown the same way:</p>
 

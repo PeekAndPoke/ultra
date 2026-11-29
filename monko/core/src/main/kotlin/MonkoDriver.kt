@@ -26,6 +26,7 @@ import io.peekandpoke.ultra.vault.profiling.withholdingValues
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import org.bson.BSONException
 import org.bson.BsonArray
 import org.bson.BsonDocument
 import org.bson.BsonDocumentReader
@@ -327,12 +328,27 @@ class MonkoDriver(
     private val version: String by lazy { versionOf(client) }
 
     /**
-     * Runs [block], throwing a driver error as a [MonkoQueryException]: its text quotes values (ULTRA-00300). Every
-     * write and find of this driver goes through it; so must code that uses [database] directly.
+     * Runs [block], throwing a driver error ([MongoException], or a [BSONException] from encoding) as a
+     * [MonkoQueryException]: its text quotes values (ULTRA-00300). Every write and find of this driver goes through
+     * it; so must code that uses [database] directly.
+     *
+     * [fieldNameChecks] also turns an [IllegalArgumentException] into one: the driver throws it for a field name it
+     * refuses in a replacement document, quoting the name. Set it only when [block] is the driver call alone, so that
+     * no argument check of ours is swallowed.
      */
-    inline fun <R> sanitisingErrors(collection: String, operation: String, block: () -> R): R = try {
+    inline fun <R> sanitisingErrors(
+        collection: String,
+        operation: String,
+        fieldNameChecks: Boolean = false,
+        block: () -> R,
+    ): R = try {
         block()
     } catch (e: MongoException) {
+        throw MonkoQueryException.of(collection = collection, operation = operation, error = e)
+    } catch (e: BSONException) {
+        throw MonkoQueryException.of(collection = collection, operation = operation, error = e)
+    } catch (e: IllegalArgumentException) {
+        if (!fieldNameChecks) throw e
         throw MonkoQueryException.of(collection = collection, operation = operation, error = e)
     }
 
@@ -408,13 +424,11 @@ class MonkoDriver(
         document["_id"] = bsonId
 
         val coll = database.getCollection<Document>(collection)
+        val filter = Filters.eq("_id", bsonId)
+        val options = ReplaceOptions().upsert(true)
 
-        sanitisingErrors(collection, "replaceOne") {
-            coll.replaceOne(
-                Filters.eq("_id", bsonId),
-                document,
-                ReplaceOptions().upsert(true),
-            )
+        sanitisingErrors(collection, "replaceOne", fieldNameChecks = true) {
+            coll.replaceOne(filter, document, options)
         }
 
         return stored

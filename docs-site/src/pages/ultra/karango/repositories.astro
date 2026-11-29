@@ -180,7 +180,8 @@ repo.save(modified)`} lang="kotlin" theme="vitesse-dark"/>
 
     <h2>Query errors</h2>
 
-    <p>A failed query throws <code>KarangoQueryException</code>. It carries the <code>query</code> and Arango's
+    <p>A failed query throws <code>KarangoQueryException</code>, also when a later batch of a streaming cursor
+        fails. It carries the <code>query</code> and Arango's
         <code>errorNum</code> and <code>responseCode</code> (null when the server did not answer): test those, e.g.
         <code>e.errorNum == 1210</code> for a unique constraint violation. Its message holds the AQL with the bind
         parameter names, but not the server's error text, and it chains no cause: that text quotes values, such as

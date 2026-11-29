@@ -112,11 +112,68 @@ Built on `wt/driver-errors`.
   other `11000` / `DUPLICATE_KEY` / `MongoWriteException` catch exists repo-wide (funktor and funktor-demo included).
 - **MINORs.** `MonkoRepository.kt:71-76` logs the index-build error's class and code, not its text (A6 below).
   `EmailAndPasswordAuth.kt:415` logs `${e.message}`: CLEAN now, every store error it can see is one of the sanitised
-  types. Karango's index-build log (`EntityRepository.kt:203-213`, `errorMessage`) is left alone (the vault-small track
-  edits that code): a 1210 there quotes a conflicting `_key`, not the indexed value (B2).
+  types. Karango's index logs: see the round 1 MINOR batch below.
 - **Docs.** `docs-site/src/pages/ultra/slumber/error-handling.astro`, `karango/repositories.astro` ("Query errors"),
   `monko/repositories.astro` ("Errors") and the mirrors `docs-site/src/data/llms/{slumber,karango,monko}.md`. The
   slumber example no longer prints `e.input`. Site built clean (119 pages).
+
+### Round 1 MINOR batch (gate round 1 CLEAN, 0 CRITICAL / 0 MAJOR; applied 2026-11-29)
+
+- **Karango index logs.** `EntityRepository.kt:203-213` logs `ErrNum` and `ResponseCode` only, no `errorMessage`;
+  `:244-247` (index delete) logs the exception class, `ErrNum` and `ResponseCode` instead of `e.message`. Pinned by B4.
+- **Later cursor batches.** `cursor.kt:71-78` wraps `nextBatch()` in `KarangoQueryException.of(query, e)`. Arango
+  does defer the work of a streaming query: B5 (`stream(true)`, batch size 1, a `FOR ... INSERT` whose third document
+  hits a unique index) returned its first batch, and batch three failed with the raw text quoting the `_key`.
+- **Monko client-side errors** (experiments, unchanged code): the BSON encoder and the replace validator reach the
+  caller raw and quote the input, so `sanitisingErrors` (`MonkoDriver.kt:339-358`) now also catches
+  `org.bson.BSONException`, and an `IllegalArgumentException` only with `fieldNameChecks = true`, set where the block
+  is the driver call alone: `MonkoDriver.replaceOne` (`:426-432`) and `MonkoAuthRecordsRepo.replaceIfClaimedBy`
+  (`:216-222`; filter and options built before the block). `MonkoQueryException.of` takes any `RuntimeException`;
+  `code` is `MonkoQueryException.NO_CODE` (-1) when the error has none. Observed texts:
+  - A7 find, regex with a NUL: `org.bson.BsonSerializationException: BSON cstring '<secret>?' is not valid because it
+    contains a null character at index 61`.
+  - A8 insert, field name with a NUL: the same text.
+  - A11 replace, a value keyed by a hash at the top level: `java.lang.IllegalArgumentException: Field names in a
+    replacement document can not start with '$' but '$2b$10$<hash>' does`.
+  - Insert of a document with a top-level `$2b$10$...` key: **accepted**, no error (Mongo 8.2.1, driver 5.13.0). Case
+    dropped.
+  - Update document keyed by a hash, no operator (A10): reaches the server, `MongoWriteException` code 9, already
+    sanitised; the driver's update validator did not fire.
+  - After: `MonkoQueryException: MongoDB failed find on '...' (BsonSerializationException, code -1, UNCATEGORIZED)`,
+    `... replaceOne ... (IllegalArgumentException, code -1, UNCATEGORIZED)`.
+- **E2e persisted log.** `DriverErrorsLeakE2eSpec` now reads both persisted stores (Karango `driver_errors_ka_logs`
+  via `useKarango(repoName)`, Monko `driver_errors_mo_logs` via a `MonkoLogAppender` and `MonkoLogRepository` in the
+  blueprint), takes the ids of the entries about the path before the request, and asserts on the new entries only,
+  per store. Shown it can fail: with both appenders' `repo.tryInsert(entry)` removed (P1), 6 of 6 cases RED ("an entry
+  of THIS request" empty on both stores); with the same mutant and the before-filter removed (P2, the old check), 6 of
+  6 GREEN on the stale entries of earlier runs, which is the vacuity the gate found.
+- **Tests.** `E2E-Crud-ErrorMessages-Spec` B1 compares with the literal message (the DSL text INSERT @v_1 INTO
+  test-persons RETURN NEW, then `with params [v_1]`). `MonkoDriverErrorMessagesSpec` A4 and A5 assert `operation` and `code`. New: B4, B5, A7, A8,
+  A10, A11, and "an argument check of our own inside a wrapped block is not swallowed".
+- **RED before the batch's fixes:** B4 and B5 (karango, 2 of 5 in the spec), A7, A8, A11 (monko).
+- **Mutants** (cp backup, restored, cmp identical): N1 cursor batch unwrapped: karango 1 (B5). N2 `errorMessage` back
+  in the index warning: karango 1 (B4). N3 BSONException not caught: monko 2 (A7, A8). N4 validator IAE not caught:
+  monko 1 (A11). N5 IAE always caught: monko 1 (own argument check). Not mutation-checked: the index-delete log
+  (`EntityRepository.kt:244-247`; a failing index delete cannot be provoked) and `fieldNameChecks` in
+  `MonkoAuthRecordsRepo` (an `AuthRecord`'s top-level fields are property names, never a `$` key).
+- **Docs.** Karango "Query errors" names the streaming case; Monko "Errors" names `NO_CODE`. Pages and mirrors, site
+  built clean (119 pages).
+- **Suites after the batch** (XML, final tree, 2026-11-29 21:53): karango 148 specs / 1681 tests, monko 30 / 302,
+  auth 27 / 322, cluster 11 / 162, rest 16 / 126, funktor/all 30 / 295, funktor-demo/server 9 / 52, logging 2 / 14,
+  insights 17 / 119; 0 failures, 0 errors. Not rerun: slumber and vault (none of their sources or dependencies
+  changed in the batch).
+- **Notes, not changed:**
+  - The explain failure string (`ArangoDbRequestUtils.kt:40-42`, `"ERROR: ${e.stackTraceToString()}"`) still lands raw
+    in the insights vault slice for a parse-time failure. The vault slice carries values by decision (ULTRA-00171);
+    repositories that withhold values never explain.
+  - `RefCodec.kt:48` (`Referenced entity not found: $data`) and `Database.kt:135` (`No repository with name ...`, a
+    collection taken from an id) quote a stored id string: the same class as the `_key` residual.
+  - `MonkoQueryException` drops the driver's error labels (e.g. `TransientTransactionError`) and the driver exception
+    object (only its class name stays in the message). A `labels` or `driverError` field would carry no value;
+    deferred, nothing in the repo retries on labels.
+  - **Open question for the maintainer:** the map key in the awaker path (`MapAwaker.kt:61-65`, also `MapSlumberer`):
+    the decision keeps the path, so a stored map keyed by a secret prints that key. Keep, or drop map keys from the
+    path?
 
 ### Experiments (RED evidence, unchanged code, 2026-11-29, worktree databases)
 
@@ -232,7 +289,9 @@ Breaking
 - Monko: MonkoDriver's writes and finds throw MonkoQueryException (collection, operation, code, category) instead of
   MongoWriteException, MongoCommandException or MongoQueryException. A catch on a Mongo exception type, e.g. for
   E11000, catches MonkoQueryException and tests e.code == 11000 or e.category == ErrorCategory.DUPLICATE_KEY. Code
-  that uses driver.database directly wraps the call in driver.sanitisingErrors(collection, operation) { ... }.
+  that uses driver.database directly wraps the call in driver.sanitisingErrors(collection, operation) { ... };
+  fieldNameChecks = true for a replace call alone. BSON encoding errors (org.bson.BSONException) are thrown as
+  MonkoQueryException too, with code MonkoQueryException.NO_CODE.
 - Slumber: the AwakerException message no longer contains "Input value: ...". Read e.input for the value.
 
 Security
@@ -240,7 +299,12 @@ Security
   insights record or a non-production error answer (ULTRA-00300). Before: a stored record that failed to decode was
   quoted whole (a password hash included), Mongo's E11000 quoted the duplicate value, "unknown operator" quoted a hash
   used as a key, Arango's 1210 quoted a conflicting _key, and a raw AQL parse error quoted the query with its literals.
-- Monko: a unique index that cannot be built logs the error class and code, not the duplicate value.
+- Monko: a unique index that cannot be built logs the error class and code, not the duplicate value. Karango: an index
+  that cannot be built or deleted logs errorNum and responseCode, not the server text (which quotes a conflicting _key).
+- Karango: a later batch of a streaming cursor that fails throws KarangoQueryException too, not the raw
+  ArangoDBException with the server text.
+- Monko: BSON encoding errors (e.g. a NUL in a regex or a field name) and the driver's refusal of a "$" field name in a
+  replacement document no longer quote the input: they are thrown as MonkoQueryException (code NO_CODE).
 ```
 
 ### Proposed red-team scenarios (for ULTRA-00161 or a new ticket; to file)
@@ -264,8 +328,9 @@ Security
 - ULTRA-00052 (`isProduction` deny-list): still decides whether an error answer carries a trace.
 - The Monko persisted-log TTL (`expiresAt` is a Long): to be asked.
 - Driver DEBUG logging of commands with values (see Experiments).
-- Cursor batches fetched after the first (`KarangoCursor`) and Monko index management still throw the raw driver
-  exceptions; their texts carry no value as far as the review saw (cursor not found, index options).
+- Monko index management (createIndex, dropIndex, listIndexes) still throws the raw driver exceptions: index options
+  and names, no stored value; the index-build E11000 is logged by its code only. Karango later cursor batches: fixed in
+  the round 1 MINOR batch.
 
 ## Acceptance
 
@@ -281,3 +346,6 @@ Security
 - 2026-11-29: IN PROGRESS.
 - 2026-11-29: implemented on `wt/driver-errors` (codec, Karango, Monko, the MINORs, docs); experiments A, B, C recorded;
   e2e RED before and green after; ten mutants killed. Review gate next.
+- 2026-11-29: gate round 1 CLEAN (0 CRITICAL, 0 MAJOR); MINOR batch applied: Karango index logs, later cursor batches,
+  Monko BSON and validator errors, the persisted-log check on new entries of both stores, test literals; five more
+  mutants killed.

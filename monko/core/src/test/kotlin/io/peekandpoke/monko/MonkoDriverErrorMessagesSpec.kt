@@ -1,6 +1,7 @@
 package io.peekandpoke.monko
 
 import com.mongodb.ErrorCategory
+import com.mongodb.client.model.Filters
 import com.mongodb.client.model.IndexOptions
 import com.mongodb.kotlin.client.coroutine.MongoClient
 import io.kotest.assertions.throwables.shouldThrow
@@ -18,6 +19,7 @@ import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.vault.Database
 import io.peekandpoke.ultra.vault.New
 import io.peekandpoke.ultra.vault.NullEntityCache
+import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.VaultHookScope
 import org.bson.Document
 import java.util.UUID
@@ -136,6 +138,7 @@ class MonkoDriverErrorMessagesSpec : FreeSpec() {
 
             error.shouldNotQuote(hashSecret, "A4 deleteMany unknown operator")
             error.code shouldBe 2
+            error.operation shouldBe "deleteMany"
         }
 
         "an update with a hash where an operator belongs does not quote the hash" {
@@ -144,6 +147,54 @@ class MonkoDriverErrorMessagesSpec : FreeSpec() {
             }
 
             error.shouldNotQuote(hashSecret, "A5 updateMany unknown operator")
+            error.code shouldBe 2
+            error.operation shouldBe "updateMany"
+        }
+
+        // Client-side: the BSON encoder and the driver's field-name validator fail before the server sees anything.
+
+        "a find whose regex holds a NUL (BSON cstring) does not quote the regex" {
+            val error = shouldThrow<MonkoQueryException> {
+                repo.find { filter(Filters.regex("email", secret + Char(0))) }.count
+            }
+
+            error.shouldNotQuote(secret, "A7 find regex with NUL")
+            error.operation shouldBe "find"
+            error.code shouldBe MonkoQueryException.NO_CODE
+        }
+
+        "an insert whose field name holds a NUL (BSON cstring) does not quote the field name" {
+            val error = shouldThrow<MonkoQueryException> {
+                repo.monko.insertOne(repo.name, Document(secret + Char(0), 1))
+            }
+
+            error.shouldNotQuote(secret, "A8 insert field name with NUL")
+            error.operation shouldBe "insertOne"
+        }
+
+        "a replace whose value is keyed by a hash at the top level does not quote the hash" {
+            val error = shouldThrow<MonkoQueryException> {
+                repo.monko.replaceOne(repo.name, Stored(_id = "${repo.name}/k", _key = "k", _rev = "", value = mapOf(hash to 1)))
+            }
+
+            error.shouldNotQuote(hashSecret, "A11 replace top-level dollar key")
+            error.operation shouldBe "replaceOne"
+            error.message shouldContain "IllegalArgumentException"
+        }
+
+        "an update document keyed by a hash, no operator, does not quote the hash" {
+            val error = shouldThrow<MonkoQueryException> {
+                repo.monko.updateMany(repo.name, Document("email", "x"), Document(hash, 1))
+            }
+
+            error.shouldNotQuote(hashSecret, "A10 update top-level dollar key")
+            error.code shouldBe 9
+        }
+
+        "an argument check of our own inside a wrapped block is not swallowed" {
+            shouldThrow<IllegalArgumentException> {
+                repo.monko.sanitisingErrors(repo.name, "find") { require(false) { "our own check" } }
+            }
         }
 
         "a unique index that cannot be built over stored duplicates logs the code, not the value" {

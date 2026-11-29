@@ -21,7 +21,10 @@ import io.peekandpoke.funktor.insights.InsightsRepository
 import io.peekandpoke.funktor.insights.api.InsightsApi
 import io.peekandpoke.funktor.insights.api.InsightsApiFeature
 import io.peekandpoke.funktor.insights.api.InsightsRecordSummary
+import io.peekandpoke.funktor.logging.karango.KarangoLogEntry
 import io.peekandpoke.funktor.logging.karango.KarangoLogRepository
+import io.peekandpoke.funktor.logging.monko.MonkoLogAppender
+import io.peekandpoke.funktor.logging.monko.MonkoLogRepository
 import io.peekandpoke.funktor.rest.ApiFeature
 import io.peekandpoke.funktor.rest.ApiRoutes
 import io.peekandpoke.funktor.testing.AppSpec
@@ -40,6 +43,7 @@ import io.peekandpoke.ultra.kontainer.Kontainer
 import io.peekandpoke.ultra.kontainer.kontainer
 import io.peekandpoke.ultra.log.LogAppender
 import io.peekandpoke.ultra.log.LogEvent
+import io.peekandpoke.ultra.log.LogLevel
 import io.peekandpoke.ultra.model.Paged
 import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.remote.ApiResponse
@@ -178,7 +182,7 @@ private fun createDl0Blueprint(config: FunktorAllTestConfig) = kontainer {
     funktor(
         config = config,
         rest = { jwt() },
-        logging = { useKarango() },
+        logging = { useKarango(repoName = "driver_errors_ka_logs") },
         cluster = { useKarango() },
         messaging = { useKarango() },
         saas = { useKarango() },
@@ -194,6 +198,13 @@ private fun createDl0Blueprint(config: FunktorAllTestConfig) = kontainer {
 
     singleton(Dl0Feature::class)
     singleton(Dl0CapturingAppender::class)
+    // The persisted log on Monko too, beside the Karango one `useKarango` wires: an appender and its store, no reader.
+    singleton(MonkoLogAppender::class) { repo: Lazy<MonkoLogRepository> ->
+        MonkoLogAppender(repo = repo, minLevel = LogLevel.INFO)
+    }
+    singleton(MonkoLogRepository::class) { driver: MonkoDriver ->
+        MonkoLogRepository(driver = driver, repoName = "driver_errors_mo_logs")
+    }
     dynamic(Dl0KaThingsRepo::class)
     dynamic(Dl0MoThingsRepo::class)
 }
@@ -204,8 +215,9 @@ private val dl0TestApp = funktorApp<FunktorAllTestConfig>(
 
 /**
  * A driver or codec error that escapes a handler leaves no trace of the stored or queried value (ULTRA-00300) in:
- * the app log, the persisted log, the insights record (its log slice) and the error answer, which outside
- * production carries the stack trace. On both backends: a duplicate key, and a stored record that cannot be awoken.
+ * the app log, the persisted log (both stores, Karango and Monko), the insights record (its log slice) and the
+ * error answer, which outside production carries the stack trace. On both backends: a duplicate key, and a stored
+ * record that cannot be awoken. A persisted entry counts only when it was written by the case's own request.
  */
 class DriverErrorsLeakE2eSpec : AppSpec<FunktorAllTestConfig>(dl0TestApp) {
 
@@ -216,6 +228,7 @@ class DriverErrorsLeakE2eSpec : AppSpec<FunktorAllTestConfig>(dl0TestApp) {
     private val kaDriver by service(KarangoDriver::class)
     private val moDriver by service(MonkoDriver::class)
     private val kaLogs by service(KarangoLogRepository::class)
+    private val moLogs by service(MonkoLogRepository::class)
     private val jwt by service(JwtGenerator::class)
     private val rootKontainer by kontainer()
 
@@ -333,21 +346,37 @@ class DriverErrorsLeakE2eSpec : AppSpec<FunktorAllTestConfig>(dl0TestApp) {
         return body
     }
 
-    /** The persisted log entries about [path], once the asynchronous appender has written one. */
-    private suspend fun persistedEntries(path: String): List<String> {
-        var entries: List<String> = emptyList()
+    /** The persisted log stores, each read whole: entry id to text. */
+    private val logStores: Map<String, suspend () -> Map<String, String>> = mapOf(
+        "karango" to { kaLogs.findAll().toList().associate { it._id to it.value.text() } },
+        "monko" to { moLogs.findAll().toList().associate { it._id to it.value.text() } },
+    )
 
-        withTimeoutOrNull(10.seconds) {
-            while (entries.isEmpty()) {
-                entries = kaLogs.findAll().toList()
-                    .map { listOfNotNull(it.value.message, it.value.stackTrace).joinToString("\n") }
-                    .filter { it.contains(path) }
-                if (entries.isEmpty()) delay(25.milliseconds)
+    private fun KarangoLogEntry.text() = listOfNotNull(message, stackTrace).joinToString("\n")
+
+    /** The ids of the entries about [path] in each store, before the request: an earlier run leaves its own. */
+    private suspend fun persistedIds(path: String): Map<String, Set<String>> =
+        logStores.mapValues { (_, read) -> read().filterValues { it.contains(path) }.keys }
+
+    /**
+     * Per store, the entries about [path] that are not in [before], once the asynchronous appender has written one.
+     * An empty list for a store means the request's entry never arrived there.
+     */
+    private suspend fun newPersistedEntries(path: String, before: Map<String, Set<String>>): Map<String, List<String>> =
+        logStores.mapValues { (store, read) ->
+            var entries: List<String> = emptyList()
+
+            withTimeoutOrNull(10.seconds) {
+                while (entries.isEmpty()) {
+                    entries = read()
+                        .filter { (id, text) -> id !in before.getValue(store) && text.contains(path) }
+                        .values.toList()
+                    if (entries.isEmpty()) delay(25.milliseconds)
+                }
             }
-        }
 
-        return entries
-    }
+            entries
+        }
 
     init {
         "an error escaping a handler carries no stored or queried value (ULTRA-00300)" - {
@@ -361,6 +390,7 @@ class DriverErrorsLeakE2eSpec : AppSpec<FunktorAllTestConfig>(dl0TestApp) {
 
                         val path = "/_/e2e/driver-errors/$backend/${failure.segment}"
                         val before = listRecords().size
+                        val persistedBefore = persistedIds(path)
                         capture.lines.clear()
 
                         var answer = ""
@@ -385,7 +415,7 @@ class DriverErrorsLeakE2eSpec : AppSpec<FunktorAllTestConfig>(dl0TestApp) {
 
                         val logged = capture.lines.toList()
                         val record = newRecord(before)
-                        val persisted = persistedEntries(path)
+                        val persisted = newPersistedEntries(path, persistedBefore)
 
                         assertSoftly {
                             withClue("the error answer, outside production with the stack trace") {
@@ -397,8 +427,10 @@ class DriverErrorsLeakE2eSpec : AppSpec<FunktorAllTestConfig>(dl0TestApp) {
                             withClue("the insights record, its log slice included") {
                                 record shouldNotContain secret
                             }
-                            withClue("the persisted log") {
-                                persisted.joinToString("\n") shouldNotContain secret
+                            persisted.forEach { (store, entries) ->
+                                withClue("the persisted log, $store store") {
+                                    entries.joinToString("\n") shouldNotContain secret
+                                }
                             }
                         }
 
@@ -407,8 +439,12 @@ class DriverErrorsLeakE2eSpec : AppSpec<FunktorAllTestConfig>(dl0TestApp) {
                             logged.filter { it.contains("Internal Error") && it.contains(path) }
                                 .joinToString("\n") shouldContain expected
                             record shouldContain expected
-                            persisted.shouldNotBeEmpty()
-                            persisted.joinToString("\n") shouldContain expected
+                            persisted.forEach { (store, entries) ->
+                                withClue("the persisted log, $store store: an entry of THIS request") {
+                                    entries.shouldNotBeEmpty()
+                                    entries.joinToString("\n") shouldContain expected
+                                }
+                            }
                         }
                     }
                 }
