@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- `kraft/addons/pixijs`: `Application.renderer` (after `init`) with `resize(width, height, resolution?)`, to size the
+  canvas to a given size in place, and `background` with the live `color` (`toNumber()`, `toHex()`), `setColor(Int)` /
+  `setColor(String)` and `alpha`. Set the alpha after `setColor`: a number, or a colour without alpha, resets it to
+  1.0; it shows only on an app initialized with `backgroundAlpha` below 1 (ULTRA-00286).
+
 ## 0.120.0
 
 ### Breaking changes

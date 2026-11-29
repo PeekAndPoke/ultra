@@ -1,6 +1,6 @@
 # ULTRA-00286: Kraft pixijs addon: the renderer at run time (background color, resize to a given size)
 
-> **Status (2026-11-29): IN PROGRESS.** A request from Spross (Spross-Main-Dev, 2026-10-30), the rest of ULTRA-00245, found moving spross's workshop onto 0.117.0 (SPROSS-00023). Spross's code is Apache-2.0, to take as is.
+> **Status (2026-11-29): DONE.** Gate CLEAN in round 2; merged into master (df16733e).
 >
 > **Part of:** ULTRA-00258 (Epic: Kraft addons)
 
@@ -185,3 +185,6 @@ complete, the clause in both outputs.
   import order (26/0; five mutants killed). Round 2 next.
 - 2026-11-29: gate round 2 CLEAN; its MINOR batch fixed (alpha condition pinned, probe per renderer, destroy and
   preference texts; 26/0, M7 killed).
+- 2026-11-29: merged into master (df16733e); CHANGELOG written. Docs changed in the same branch: no DOCS follow-up
+  needed. DONE.
+- 2026-11-29: DONE.
