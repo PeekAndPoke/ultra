@@ -158,10 +158,7 @@ Built on `wt/driver-errors`.
   `MonkoAuthRecordsRepo` (an `AuthRecord`'s top-level fields are property names, never a `$` key).
 - **Docs.** Karango "Query errors" names the streaming case; Monko "Errors" names `NO_CODE`. Pages and mirrors, site
   built clean (119 pages).
-- **Suites after the batch** (XML, final tree, 2026-11-29 21:53): karango 148 specs / 1681 tests, monko 30 / 302,
-  auth 27 / 322, cluster 11 / 162, rest 16 / 126, funktor/all 30 / 295, funktor-demo/server 9 / 52, logging 2 / 14,
-  insights 17 / 119; 0 failures, 0 errors. Not rerun: slumber and vault (none of their sources or dependencies
-  changed in the batch).
+- **Suites:** see the one table under Test evidence.
 - **Notes, not changed:**
   - The explain failure string (`ArangoDbRequestUtils.kt:40-42`, `"ERROR: ${e.stackTraceToString()}"`) still lands raw
     in the insights vault slice for a parse-time failure. The vault slice carries values by decision (ULTRA-00171);
@@ -171,6 +168,8 @@ Built on `wt/driver-errors`.
   - `MonkoQueryException` drops the driver's error labels (e.g. `TransientTransactionError`) and the driver exception
     object (only its class name stays in the message). A `labels` or `driverError` field would carry no value;
     deferred, nothing in the repo retries on labels.
+  - Pre-existing in `cursor.kt:101-111`: a first collection of `asFlow()` that fails leaves a partial buffer and
+    `loaded = false`, so a second `asFlow()` re-reads into the same buffer. No ticket unless asked.
   - **Open question for the maintainer:** the map key in the awaker path (`MapAwaker.kt:61-65`, also `MapSlumberer`):
     the decision keeps the path, so a stored map keyed by a secret prints that key. Keep, or drop map keys from the
     path?
@@ -220,7 +219,7 @@ on monko_driver_error_messages_spec: DuplicateKeyException, code 11000`.
 ### Test evidence
 
 - E2e `funktor/all/src/jvmTest/kotlin/DriverErrorsLeakE2eSpec.kt`: its own app (insights recording on the `insights.*`
-  host, persisted log on Karango, its own depot), `matrixTest2d` over {KARANGO, MONKO} x {DUPLICATE_KEY, MISSING_TYPE,
+  host, persisted log on both stores, Karango and Monko, new entries only since the round 1 batch; its own depot), `matrixTest2d` over {KARANGO, MONKO} x {DUPLICATE_KEY, MISSING_TYPE,
   MISSING_FIELD}. DUPLICATE_KEY: Karango a second insert under a secret `_key` (1210), Monko the secret email twice
   under a unique index (E11000). MISSING_*: a raw auth record (`AuthRecord.Password`, token = the secret) with `_type`
   or `ownerId` removed, read through `findById` in a handler. Per case, softly: the error answer (non-production, with
@@ -234,14 +233,14 @@ on monko_driver_error_messages_spec: DuplicateKeyException, code 11000`.
   `E2E-Crud-ErrorMessages-Spec` 2 of 3 (B1, B3; B2 green, see above), `MonkoDriverErrorMessagesSpec` 4 of 4 (A1 to
   A4; A5 and A6 were added with the field assertions, A6 RED through mutant M5).
 
-### Suites on the final tree (counts from the test-results XML, 2026-11-29)
+### Suites on the final tree (counts from the test-results XML, 2026-11-29, after the round 2 batch)
 
 | Module | Specs | Tests | Failures | Errors |
 |---|---|---|---|---|
 | `:ultra:slumber:jvmTest` | 84 | 1281 | 0 | 0 |
 | `:ultra:vault:jvmTest` | 25 | 287 | 0 | 0 |
-| `:karango:core:test` | 148 | 1679 | 0 | 0 |
-| `:monko:core:test` | 30 | 297 | 0 | 0 |
+| `:karango:core:test` | 148 | 1681 | 0 | 0 |
+| `:monko:core:test` | 30 | 302 | 0 | 0 |
 | `:funktor:auth:jvmTest` | 27 | 322 | 0 | 0 |
 | `:funktor:cluster:jvmTest` | 11 | 162 | 0 | 0 |
 | `:funktor:insights:jvmTest` | 17 | 119 | 0 | 0 |
@@ -250,7 +249,8 @@ on monko_driver_error_messages_spec: DuplicateKeyException, code 11000`.
 | `:funktor:all:jvmTest` | 30 | 295 | 0 | 0 |
 | `:funktor-demo:server:test` | 9 | 52 | 0 | 0 |
 
-`:karango:core:test` was rerun alone after the KSP trap below hit the combined run a second time.
+slumber and vault are from the first run (nothing they compile changed since); monko from the round 2 rerun; the rest
+from the round 1 batch run. `:karango:core:test` runs with fresh KSP output (the trap below).
 
 ### Mutants (each alone on the final tree, cp backup, restored and cmp identical)
 
@@ -349,3 +349,5 @@ Security
 - 2026-11-29: gate round 1 CLEAN (0 CRITICAL, 0 MAJOR); MINOR batch applied: Karango index logs, later cursor batches,
   Monko BSON and validator errors, the persisted-log check on new entries of both stores, test literals; five more
   mutants killed.
+- 2026-11-29: gate round 2 CLEAN (0 CRITICAL, 0 MAJOR); last batch: the Monko docs name `fieldNameChecks`, A8 asserts
+  `NO_CODE`, the ticket states the final suites once.

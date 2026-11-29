@@ -117,6 +117,10 @@ people.forEach { repo.insert(it) }`} lang="kotlin" theme="vitesse-dark"/>
     driver.database.getCollection<Document>(name).findOneAndUpdate(filter, update)
 }`} lang="kotlin" theme="vitesse-dark"/>
 
+    <p>For a direct replace, pass <code>fieldNameChecks = true</code> and keep the block to the driver call alone: the
+        driver refuses a <code>$</code> field name in a replacement document with an
+        <code>IllegalArgumentException</code> that quotes the name.</p>
+
     <Aside>Repositories are the access layer. Domain logic stays in services.
         A repository handles persistence &mdash; queries, indexes, and hooks. Nothing more.
     </Aside>

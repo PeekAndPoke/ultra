@@ -170,6 +170,7 @@ class MonkoDriverErrorMessagesSpec : FreeSpec() {
 
             error.shouldNotQuote(secret, "A8 insert field name with NUL")
             error.operation shouldBe "insertOne"
+            error.code shouldBe MonkoQueryException.NO_CODE
         }
 
         "a replace whose value is keyed by a hash at the top level does not quote the hash" {

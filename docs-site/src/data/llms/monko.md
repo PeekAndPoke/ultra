@@ -504,6 +504,9 @@ driver.sanitisingErrors(collection = name, operation = "findOneAndUpdate") {
 }
 ```
 
+For a direct replace, pass `fieldNameChecks = true` and keep the block to the driver call alone: the driver refuses a
+`$` field name in a replacement document with an `IllegalArgumentException` that quotes the name.
+
 ---
 
 ### Indexes & Hooks {#monko-indexes-and-hooks}
