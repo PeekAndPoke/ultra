@@ -1,6 +1,6 @@
 # ULTRA-00190: Insights — the Vue detail page and its collector tabs
 
-> **Status (2026-11-29): IN PROGRESS.** Started 2026-08-02. Gate blockers S1, I4, TAB-SPECS, D5, D6 and the harness DONE 2026-10-19 (track T1); `/feature-review` gate PASS in round 2, merged to master 2026-10-19. The inventory gaps below (icons, highlighting, sort, FQNs, `vars`) DONE 2026-11-10. Still open: only the 404 item ("Open: a 404 shows bare"), fixed on `wt/insights-404`, review gate round 1 CLEAN, its MINORs applied 2026-11-29; step 10 (delete `reference/`) DONE 2026-11-11 with ULTRA-00305. The round-2 MINORs are DONE (ULTRA-00226 (insights vue round2 minors), merged `348c66bc`)
+> **Status (2026-11-29): DONE.** The last item (a 404 shows bare) merged into master (da28ff1d), gate CLEAN in round 1. Before: Started 2026-08-02. Gate blockers S1, I4, TAB-SPECS, D5, D6 and the harness DONE 2026-10-19 (track T1); `/feature-review` gate PASS in round 2, merged to master 2026-10-19. The inventory gaps below (icons, highlighting, sort, FQNs, `vars`) DONE 2026-11-10. Still open: only the 404 item ("Open: a 404 shows bare"), fixed on `wt/insights-404`, review gate round 1 CLEAN, its MINORs applied 2026-11-29; step 10 (delete `reference/`) DONE 2026-11-11 with ULTRA-00305. The round-2 MINORs are DONE (ULTRA-00226 (insights vue round2 minors), merged `348c66bc`)
 >
 > **Part of:** ULTRA-00253 (Insights epic)
 >
@@ -957,3 +957,6 @@ Changelog text:
 - 2026-11-29: review gate round 1 CLEAN; its four MINORs applied (section "Round 1 MINORs"): blank-message test,
   the switched-off 404 body pinned in `InsightsSwitchOffSpec`, Kraft's "sent no records / graph" texts, ticket
   hygiene. Vue checks 111/111, two more mutants killed. IN PROGRESS until the gate closes.
+- 2026-11-29: the 404 item merged into master (da28ff1d); gate CLEAN in round 1, its MINORs applied. CHANGELOG
+  written. No DOCS follow-up: the insights docs pages quote none of the changed texts. DONE.
+- 2026-11-29: DONE.

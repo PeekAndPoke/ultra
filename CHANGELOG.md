@@ -9,6 +9,18 @@
   `setColor(String)` and `alpha`. Set the alpha after `setColor`: a number, or a colour without alpha, resets it to
   1.0; it shows only on an app initialized with `backgroundAlpha` below 1 (ULTRA-00286).
 
+### Fixes
+
+- `funktor/codegen` (Vue insights): a 404 says what it means, worded like the Kraft GUI. The detail page says "This
+  record does not exist, or insights are not active on this server.", the list page and the graphs say "Insights are
+  not active on this server: it answers 404 to every insights call.", each followed by the refusal itself. Before, a
+  missing record showed the bare refusal (the "This record no longer exists." branch was dead: `okOrNotFound(null)`
+  answers 404). Other refusals read `<status> <description> -- <messages>` on the list and detail pages too, as the
+  graphs already did; a 2xx without data says "The server sent no record." / "...no records." / "...no graph.", as
+  Kraft does. The SDK exports `insightsRefusal` and `INSIGHTS_OFF` (ULTRA-00190).
+- `ultra/codegen` (TS runtime): the `unwrap()` and `ApiResponse` comments no longer claim `okOrNotFound()` sends null
+  (ULTRA-00190).
+
 ## 0.120.0
 
 ### Breaking changes
