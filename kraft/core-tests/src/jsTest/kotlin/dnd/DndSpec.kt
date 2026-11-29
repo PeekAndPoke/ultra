@@ -11,7 +11,12 @@ import io.peekandpoke.kraft.dnd.dnd
 import io.peekandpoke.kraft.dnd.dropZone
 import io.peekandpoke.kraft.testing.KQuery
 import io.peekandpoke.kraft.testing.TestBed
+import io.peekandpoke.kraft.testing.dragTo
 import io.peekandpoke.kraft.testing.eventually
+import io.peekandpoke.kraft.testing.pointerCancel
+import io.peekandpoke.kraft.testing.pointerDown
+import io.peekandpoke.kraft.testing.pointerMove
+import io.peekandpoke.kraft.testing.pointerUp
 import io.peekandpoke.kraft.testing.selectCss
 import io.peekandpoke.kraft.vdom.VDom
 import io.peekandpoke.ultra.html.onClick
@@ -28,10 +33,8 @@ import kotlinx.html.style
 import org.w3c.dom.Element
 import org.w3c.dom.HTMLElement
 import org.w3c.dom.events.Event
-import org.w3c.dom.events.EventTarget
 import org.w3c.dom.events.KeyboardEvent
 import org.w3c.dom.events.MouseEvent
-import org.w3c.dom.pointerevents.PointerEvent
 
 // ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Fixture: a source at (0, 0) 40x40, zone "a" at (100, 0) 100x100, zone "b" at (100, 150) 100x100 that takes nothing,
@@ -447,42 +450,19 @@ private class BenchBox(ctx: Ctx<Props>) : Component<BenchBox.Props>(ctx) {
 // Pointer helpers
 // ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-/** A pointer event as a browser sends it: the primary button, held from down to up unless [buttons] says otherwise. */
-private fun pointer(
-    type: String,
-    target: EventTarget,
-    x: Int,
-    y: Int,
-    id: Int = 1,
-    pointerType: String = "mouse",
-    button: Int = 0,
-    buttons: Int = if (type == "pointerup" || type == "pointercancel") 0 else 1,
-    isPrimary: Boolean = true,
-) {
-    val init: dynamic = js("{}")
-    init.bubbles = true
-    init.cancelable = true
-    init.clientX = x
-    init.clientY = y
-    init.pointerId = id
-    init.pointerType = pointerType
-    init.isPrimary = isPrimary
-    init.button = button
-    init.buttons = buttons
-
-    target.dispatchEvent(PointerEvent(type, init))
-}
-
-private fun at(x: Int, y: Int): Element = document.elementFromPoint(x.toDouble(), y.toDouble()) ?: document.body!!
+/** The element under the pointer at [x] / [y], which a browser sends the pointer's events to. */
+private fun at(x: Int, y: Int): KQuery<Element> =
+    KQuery(listOf(document.elementFromPoint(x.toDouble(), y.toDouble()) ?: document.body!!))
 
 private suspend fun KQuery<Element>.down(pointerType: String = "mouse", id: Int = 1) =
-    pointer("pointerdown", selectCss(".source")[0], 10, 10, id = id, pointerType = pointerType)
+    selectCss(".source").pointerDown(x = 10, y = 10, pointerId = id, pointerType = pointerType)
 
+/** A move with the primary button held: a bare pointerMove() is a hover. */
 private fun move(x: Int, y: Int, id: Int = 1, pointerType: String = "mouse") =
-    pointer("pointermove", at(x, y), x, y, id = id, pointerType = pointerType)
+    at(x, y).pointerMove(x = x, y = y, pointerId = id, pointerType = pointerType, buttons = 1)
 
 private fun up(x: Int, y: Int, id: Int = 1, pointerType: String = "mouse") =
-    pointer("pointerup", at(x, y), x, y, id = id, pointerType = pointerType)
+    at(x, y).pointerUp(x = x, y = y, pointerId = id, pointerType = pointerType)
 
 private fun escape() {
     val init: dynamic = js("{}")
@@ -516,12 +496,7 @@ class DndSpec : StringSpec({
         val probe = Probe()
 
         TestBed.preact(view = { Board(probe, StreamSource(true), StreamSource(true)) }) { root ->
-            with(root) {
-                down()
-                move(50, 50)
-                move(150, 50)
-                up(150, 50)
-            }
+            root.selectCss(".source").dragTo(root.selectCss(".zone-a"))
 
             probe.events.contains("dropped:zone-a") shouldBe true
         }
@@ -539,10 +514,7 @@ class DndSpec : StringSpec({
 
     "a drag onto a zone: start, enter, drop, stop in order; the source learns the zone" {
         withBoard { probe, _ ->
-            down()
-            move(50, 50)
-            move(150, 50)
-            up(150, 50)
+            selectCss(".source").dragTo(selectCss(".zone-a"))
 
             // Every accepting zone hears the start first and the stop last, in no promised order among them
             probe.events.take(3).toSet() shouldBe setOf("a:start", "outer:start", "inner:start")
@@ -594,7 +566,7 @@ class DndSpec : StringSpec({
         withBoard { probe, _ ->
             down()
             move(150, 50)
-            pointer("pointercancel", at(150, 50), 150, 50)
+            at(150, 50).pointerCancel(x = 150, y = 50)
 
             probe.events.filter { it.startsWith("a:") || it == "cancelled" } shouldBe
                 listOf("a:start", "a:enter", "a:leave", "cancelled", "a:stop")
@@ -744,7 +716,7 @@ class DndSpec : StringSpec({
 
     "only the primary button drags: a right press starts nothing" {
         withBoard { probe, _ ->
-            pointer("pointerdown", selectCss(".source")[0], 10, 10, button = 2, buttons = 2)
+            selectCss(".source").pointerDown(x = 10, y = 10, button = 2, buttons = 2)
             move(150, 50)
             up(150, 50)
 
@@ -757,7 +729,7 @@ class DndSpec : StringSpec({
             down()
             move(150, 50)
             // The release went to a context menu or another window
-            pointer("pointermove", at(160, 60), 160, 60, buttons = 0)
+            at(160, 60).pointerMove(x = 160, y = 60, buttons = 0)
             up(160, 60)
 
             probe.events.filter { it.startsWith("a:") || it == "cancelled" } shouldBe
@@ -790,31 +762,25 @@ class DndSpec : StringSpec({
             TestBed.preact(
                 appSetup = { dnd() },
                 view = { SlotBox(0, equip); SlotBox(1, equip); BenchBox(equip) },
-            ) {
-                suspend fun drag(fromX: Int, fromY: Int, toX: Int, toY: Int) {
-                    pointer("pointerdown", at(fromX, fromY), fromX, fromY, pointerType = type)
-                    pointer("pointermove", at(toX, toY), toX, toY, pointerType = type)
-                    pointer("pointerup", at(toX, toY), toX, toY, pointerType = type)
-                    // Redrawn from the new state before the next drag hits the elements
-                    delay(20)
-                }
+            ) { root ->
+                // dragTo waits for the redraw from the new state, so the next drag hits the new elements
 
                 // Slot 0 onto slot 1: the two swap
-                drag(10, 310, 120, 320)
+                root.selectCss(".slot-0").dragTo(root.selectCss(".slot-1"), pointerType = type)
                 equip.slots() shouldBe listOf("blue", "red")
 
                 // Slot 1 onto the bench (its background): the look moves off the slot
-                drag(110, 310, 430, 330)
+                root.selectCss(".slot-1").dragTo(x = 430, y = 330, pointerType = type)
                 equip.slots() shouldBe listOf("blue", null)
                 equip.bench() shouldBe listOf("green", "red")
 
                 // A bench look onto slot 1: equipped, and off the bench
-                drag(310, 310, 120, 320)
+                root.selectCss(".bench-item").first().dragTo(root.selectCss(".slot-1"), pointerType = type)
                 equip.slots() shouldBe listOf("blue", "green")
                 equip.bench() shouldBe listOf("red")
 
                 // Slot 0 onto itself (the source lies inside its own zone): nothing changes
-                drag(10, 310, 30, 330)
+                root.selectCss(".slot-0").dragTo(root.selectCss(".slot-0"), pointerType = type)
                 equip.slots() shouldBe listOf("blue", "green")
             }
         }
@@ -1113,8 +1079,8 @@ class DndSpec : StringSpec({
             down()
             move(150, 50)
             // The right button joins, then the left one lets go: no pointerup, a move with buttons 2
-            pointer("pointermove", at(150, 50), 150, 50, buttons = 3)
-            pointer("pointermove", at(150, 50), 150, 50, buttons = 2)
+            at(150, 50).pointerMove(x = 150, y = 50, buttons = 3)
+            at(150, 50).pointerMove(x = 150, y = 50, buttons = 2)
 
             probe.events.contains("a:drop") shouldBe true
         }
@@ -1122,7 +1088,7 @@ class DndSpec : StringSpec({
 
     "a press that is not the primary pointer starts nothing" {
         withBoard { probe, _ ->
-            pointer("pointerdown", selectCss(".source")[0], 10, 10, isPrimary = false)
+            selectCss(".source").pointerDown(x = 10, y = 10, isPrimary = false)
             move(150, 50)
             up(150, 50)
 
@@ -1166,8 +1132,8 @@ class DndSpec : StringSpec({
 
             down()
             move(150, 50)
-            pointer("pointermove", at(150, 50), 150, 50, buttons = 3)
-            pointer("pointermove", at(150, 50), 150, 50, buttons = 2)
+            at(150, 50).pointerMove(x = 150, y = 50, buttons = 3)
+            at(150, 50).pointerMove(x = 150, y = 50, buttons = 2)
             probe.events.contains("a:drop") shouldBe true
 
             // Windows: the right button's pointerup, its mouseup, then the menu, in the same task
@@ -1229,7 +1195,7 @@ class DndSpec : StringSpec({
             appSetup = { dnd() },
             view = { EditableSource(probe); Zone("a", probe, takes = true, style = box(100, 0, 100, 100)) },
         ) { root ->
-            pointer("pointerdown", root.selectCss(".name")[0], 10, 10)
+            root.selectCss(".name").pointerDown(x = 10, y = 10)
             move(150, 50)
             up(150, 50)
         }
@@ -1244,7 +1210,7 @@ class DndSpec : StringSpec({
             appSetup = { dnd() },
             view = { NestedSources(probe); Zone("a", probe, takes = true, style = box(100, 0, 100, 100)) },
         ) { root ->
-            pointer("pointerdown", root.selectCss(".inner-source")[0], 5, 5)
+            root.selectCss(".inner-source").pointerDown(x = 5, y = 5)
             move(150, 50)
             up(150, 50)
         }
@@ -1344,7 +1310,7 @@ class DndSpec : StringSpec({
             (dnd.current() != null) shouldBe true
 
             // The release never came; a new finger on the screen is the primary touch
-            pointer("pointerdown", at(300, 300), 300, 300, id = 2, pointerType = "touch")
+            at(300, 300).pointerDown(x = 300, y = 300, pointerId = 2, pointerType = "touch")
 
             (dnd.current() == null) shouldBe true
         }
@@ -1356,7 +1322,7 @@ class DndSpec : StringSpec({
         val probe = Probe()
 
         TestBed.preact(appSetup = { dnd() }, view = { IslandSource(probe); Zone("a", probe, takes = true, style = box(100, 0, 100, 100)) }) { root ->
-            pointer("pointerdown", root.selectCss(".source")[0], 10, 10)
+            root.selectCss(".source").pointerDown(x = 10, y = 10)
             move(150, 50)
             up(150, 50)
         }
@@ -1368,7 +1334,7 @@ class DndSpec : StringSpec({
         val probe = Probe()
 
         TestBed.preact(appSetup = { dnd() }, view = { HitPreviewSource(probe); Zone("a", probe, takes = true, style = box(100, 0, 100, 100)) }) { root ->
-            pointer("pointerdown", root.selectCss(".source")[0], 10, 10)
+            root.selectCss(".source").pointerDown(x = 10, y = 10)
             move(150, 50)
             eventually { (document.querySelector(".hit-preview") != null) shouldBe true }
             move(155, 55)
@@ -1389,7 +1355,7 @@ class DndSpec : StringSpec({
             (dnd.current() != null) shouldBe true
 
             // Some browsers give the pen a new id per contact
-            pointer("pointerdown", at(300, 300), 300, 300, id = 6, pointerType = "pen")
+            at(300, 300).pointerDown(x = 300, y = 300, pointerId = 6, pointerType = "pen")
 
             (dnd.current() == null) shouldBe true
         }
@@ -1404,7 +1370,7 @@ class DndSpec : StringSpec({
             appSetup = { dnd() },
             view = { EditableRegionSource(probe); Zone("a", probe, takes = true, style = box(100, 0, 100, 100)) },
         ) { root ->
-            pointer("pointerdown", root.selectCss(".editable")[0], 10, 10)
+            root.selectCss(".editable").pointerDown(x = 10, y = 10)
             move(150, 50)
             up(150, 50)
         }

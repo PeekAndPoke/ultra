@@ -2994,6 +2994,33 @@ eventually { root.selectCss(".item").size shouldBe 3 }
 val stage = eventually { findStage().shouldNotBeNull() }   // returns the passing run's value
 ```
 
+### Events: coordinates, buttons, modifiers, dragTo
+
+```kotlin
+// Mouse and pointer helpers dispatch a real MouseEvent / PointerEvent: x / y in client coordinates (default: the
+// element's centre), button, buttons, ctrlKey, shiftKey, altKey, metaKey; pointer helpers add pointerType ("mouse"),
+// pointerId (1), isPrimary (true). buttons holds the button on down only: a bare move is a hover; pointer moves and
+// enter / leave / over / out have button -1
+root.selectCss(".row").click(ctrlKey = true)        // click() without arguments stays HTMLElement.click()
+root.selectCss("#canvas").pointerDown(x = 10, y = 20, pointerType = "pen")
+root.selectCss("#canvas").pointerMove(buttons = 1)  // a held move
+
+// click(...) and contextMenu() send a MouseEvent; Chrome sends real ones as PointerEvent: (e as? PointerEvent) is null
+
+// Keyboard: the same four modifiers, and altGraphKey (getModifierState("AltGraph"))
+root.selectCss("#editor").keyDown(key = "z", ctrlKey = true, shiftKey = true)
+
+// A pointer drag (DndManager) of the FIRST matched element: pointerdown at its centre (on what is under the pointer
+// there, inside it), a move past the 4 px threshold, the target measured again, moves on, pointerup at its centre;
+// a re-render awaited after each event. Capture modelled: moves and release go to the element that called
+// setPointerCapture (a touch: the pressed element), else under the pointer; removing or moving the capturing element
+// ends the capture; no got/lostpointercapture, no mouse events, no click. Fails before any event if the source or the
+// end is outside the viewport, or the source or target is detached or not rendered; if the end leaves the viewport
+// once the drag started, the drag is cancelled (pointercancel) and dragTo fails
+root.selectCss(".card").dragTo(root.selectCss(".column-done"), altKey = true)
+root.selectCss(".card").dragTo(x = 400, y = 120, pointerType = "touch")
+```
+
 The test block runs in a `TestBedScope`: `app` (the rendered app) and `router` (its router).
 
 ```kotlin
