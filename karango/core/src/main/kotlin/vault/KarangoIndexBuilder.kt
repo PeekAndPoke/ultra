@@ -3,6 +3,7 @@ package io.peekandpoke.karango.vault
 import com.arangodb.ArangoCollectionAsync
 import com.arangodb.ArangoDBException
 import com.arangodb.entity.IndexEntity
+import com.arangodb.entity.IndexType
 import com.arangodb.model.PersistentIndexOptions
 import com.arangodb.model.TtlIndexOptions
 import io.peekandpoke.karango.aql.AqlIterableExpr
@@ -20,6 +21,12 @@ import kotlin.time.Duration.Companion.milliseconds
 class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
 
     companion object {
+        /** ArangoDB: an index with this name or id already exists, with another definition. */
+        private const val ERROR_DUPLICATE_IDENTIFIER = 1005
+
+        /** ArangoDB: bad parameter; also what a second TTL index on a collection gets. */
+        private const val ERROR_BAD_PARAMETER = 10
+
         fun <T : Any> BaseBuilder<T>.matchesAny(indexes: Collection<IndexEntity>): Boolean {
             return indexes.toList().any { matches(it) }
         }
@@ -36,9 +43,9 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
             return !matchesAny(definitions)
         }
 
+        /** True when [index] has this definition's name and its full shape (see [BaseBuilder.hasShapeOf]). */
         fun <T : Any> BaseBuilder<T>.matches(index: IndexEntity): Boolean {
-            return this.getEffectiveName() == index.name &&
-                    this.getFieldPaths() == index.fields.toList()
+            return this.getEffectiveName() == index.name && hasShapeOf(index)
         }
     }
 
@@ -110,6 +117,16 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
         internal abstract suspend fun create(): EnsureResult
 
         /**
+         * True when [index] has the type and the options of this definition. An option left unset, by the
+         * definition or in the server's report, is compared as the server default.
+         */
+        protected abstract fun hasOptionsOf(index: IndexEntity): Boolean
+
+        /** True when [index] has this definition's fields, type and options. The name is not compared. */
+        fun hasShapeOf(index: IndexEntity): Boolean =
+            getFieldPaths() == index.fields.toList() && hasOptionsOf(index)
+
+        /**
          * Sets a custom name for the index
          */
         fun name(name: String) {
@@ -117,66 +134,68 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
         }
 
         /**
-         * Internal helper for creating indexes
+         * Internal helper for creating indexes.
+         *
+         * An existing index with [effectiveName] is kept when it has this definition's shape, and dropped
+         * and re-created when it does not. [conflictErrors] are the error numbers by which the server
+         * refuses a definition because of such an index.
          */
         protected suspend fun createHelper(
             effectiveName: String,
             effectiveFields: List<String>,
+            conflictErrors: Set<Int> = setOf(ERROR_DUPLICATE_IDENTIFIER),
             creator: suspend ArangoCollectionAsync.() -> IndexEntity,
         ): EnsureResult {
             val coll = repo.getArangoCollection()
 
-            return try {
+            val ensured = try {
                 // We try to set the index
-                EnsureResult.Ensured(repo = repo, idx = coll.creator())
+                coll.creator()
             } catch (e: ArangoDBException) {
                 // When it does not work we create an intermediate error result
                 val error = EnsureResult.Error(repo = repo, name = effectiveName, fields = effectiveFields, error = e)
 
-                // Now we try to recover
-                when (e.errorNum) {
-                    // Is this name or id conflict?
-                    1005 -> {
-                        val allIndexes = coll.indexes.await()
-
-                        // Yes so we try to remove the index and re-create it
-                        when (val existing = allIndexes.firstOrNull { it.name == effectiveName }) {
-                            // It does not exist ... we return the error
-                            null -> error
-
-                            // Ok lets try to recreate the index
-                            else -> {
-                                // Does is have the same fields in the same order ?
-                                if (existing.fields.toList() == effectiveFields) {
-                                    // YES. so we can simply keep the index
-                                    EnsureResult.Kept(repo = repo, idx = existing)
-                                } else {
-                                    // No. Drop the clashing index and try to re-create the index
-                                    coll.deleteIndex(existing.id).await()
-
-                                    // Wait for the index actually being deleted on the cluster
-                                    delay(1000.milliseconds)
-
-                                    try {
-                                        // Recreate it
-                                        EnsureResult.ReCreated(repo = repo, idx = coll.creator(), old = existing)
-                                    } catch (e: ArangoDBException) {
-                                        // Still did not work :(
-                                        EnsureResult.Error(
-                                            repo = repo,
-                                            name = effectiveName,
-                                            fields = effectiveFields,
-                                            error = e
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Another unknown error
-                    else -> error
+                if (e.errorNum !in conflictErrors) {
+                    return error
                 }
+
+                // Is there an index with our name that is in the way?
+                val existing = coll.indexes.await().firstOrNull { it.name == effectiveName }
+                    ?: return error
+
+                return when (hasShapeOf(existing)) {
+                    true -> EnsureResult.Kept(repo = repo, idx = existing)
+                    false -> reCreate(coll, existing, effectiveName, effectiveFields, creator)
+                }
+            }
+
+            // The server hands back an EXISTING index when it deems the definition equal, comparing only
+            // part of the options (not deduplicate, estimates, cacheEnabled, storedValues). An index with
+            // our name that differs in those is re-created. One under another name is left alone.
+            return when (ensured.name == effectiveName && !hasShapeOf(ensured)) {
+                true -> reCreate(coll, ensured, effectiveName, effectiveFields, creator)
+                false -> EnsureResult.Ensured(repo = repo, idx = ensured)
+            }
+        }
+
+        private suspend fun reCreate(
+            coll: ArangoCollectionAsync,
+            existing: IndexEntity,
+            effectiveName: String,
+            effectiveFields: List<String>,
+            creator: suspend ArangoCollectionAsync.() -> IndexEntity,
+        ): EnsureResult {
+            // Drop the clashing index and try to re-create the index
+            coll.deleteIndex(existing.id).await()
+
+            // Wait for the index actually being deleted on the cluster
+            delay(1000.milliseconds)
+
+            return try {
+                EnsureResult.ReCreated(repo = repo, idx = coll.creator(), old = existing)
+            } catch (e: ArangoDBException) {
+                // Still did not work :(
+                EnsureResult.Error(repo = repo, name = effectiveName, fields = effectiveFields, error = e)
             }
         }
 
@@ -233,8 +252,19 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
             }
         }
 
+        override fun hasOptionsOf(index: IndexEntity): Boolean =
+            // hash and skiplist are legacy names of the persistent index
+            index.type in setOf(IndexType.persistent, IndexType.hash, IndexType.skiplist) &&
+                    (options.unique ?: false) == (index.unique ?: false) &&
+                    (options.sparse ?: false) == (index.sparse ?: false) &&
+                    (options.deduplicate ?: true) == (index.deduplicate ?: true) &&
+                    (options.estimates ?: true) == (index.estimates ?: true) &&
+                    (options.cacheEnabled ?: false) == (index.cacheEnabled ?: false) &&
+                    options.storedValues.orEmpty().toList() == index.storedValues.orEmpty().toList()
+
         /**
-         * Use this to set index options.
+         * Use this to set index options. An option left unset is the server default (unique, sparse,
+         * cacheEnabled false; deduplicate, estimates true); a deployed index is compared on that basis.
          *
          * See [PersistentIndexOptions]
          */
@@ -265,10 +295,14 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
 
             options.name(name)
 
-            return createHelper(name, fields) {
+            // A changed TTL is refused as a second TTL index (ERROR_BAD_PARAMETER), not as a name clash
+            return createHelper(name, fields, setOf(ERROR_DUPLICATE_IDENTIFIER, ERROR_BAD_PARAMETER)) {
                 ensureTtlIndex(fields, options).await()
             }
         }
+
+        override fun hasOptionsOf(index: IndexEntity): Boolean =
+            index.type == IndexType.ttl && (options.expireAfter ?: 0) == (index.expireAfter ?: 0)
 
         /**
          * Use this to set index options.

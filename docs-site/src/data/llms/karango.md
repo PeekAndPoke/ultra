@@ -670,8 +670,9 @@ class PersonsRepo(driver: KarangoDriver) : EntityRepository<Person>(
 }
 ```
 
-Indexes are automatically created when the repository is ensured. If an index with the same name exists but different
-fields, Karango drops and recreates it.
+Indexes are automatically created when the repository is ensured. If an index with the same name exists but with other
+fields, type or options (`unique`, `sparse`, TTL `expireAfter`, ...), Karango drops and recreates it. An option left
+unset means the ArangoDB default.
 
 ## TTL indexes
 
@@ -933,8 +934,8 @@ val report: List<VaultModels.IndexesInfo> = database.ensureIndexes()
 database.validateIndexes()
 ```
 
-`ensureIndexes()` creates missing indexes. An index with the same name but other fields is dropped and re-created, so
-it is briefly missing. Indexes that are not defined are kept; they show in `excessIndexes`, and only
+`ensureIndexes()` creates missing indexes. An index with the same name but other fields, type or options is dropped and
+re-created, so it is briefly missing; `validateIndexes()` reports it as missing until then. Indexes that are not defined are kept; they show in `excessIndexes`, and only
 `recreateIndexes()` removes them.
 
 ## Real-world example: Funktor app setup

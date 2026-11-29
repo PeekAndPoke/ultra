@@ -131,8 +131,9 @@ val report: List<VaultModels.IndexesInfo> = database.ensureIndexes()
 // Or only report, without changing anything
 database.validateIndexes()`} lang="kotlin" theme="vitesse-dark"/>
 
-    <p><code>ensureIndexes()</code> creates missing indexes. An index with the same name but other fields is dropped
-        and re-created, so it is briefly missing. Indexes that are not defined are kept; they show in
+    <p><code>ensureIndexes()</code> creates missing indexes. An index with the same name but other fields, type or
+        options is dropped and re-created, so it is briefly missing; <code>validateIndexes()</code> reports it as
+        missing until then. Indexes that are not defined are kept; they show in
         <code>excessIndexes</code>, and only <code>recreateIndexes()</code> removes them.</p>
 
     <h2>Real-world example: Funktor app setup</h2>

@@ -1,5 +1,6 @@
 package io.peekandpoke.monko
 
+import com.mongodb.MongoClientSettings
 import com.mongodb.MongoCommandException
 import com.mongodb.client.model.IndexOptions
 import io.peekandpoke.monko.lang.MongoIterableExpr
@@ -8,7 +9,6 @@ import io.peekandpoke.monko.lang.dsl.toFieldPath
 import io.peekandpoke.ultra.vault.VaultModels
 import org.bson.BsonDocument
 import org.bson.Document
-import org.bson.codecs.configuration.CodecRegistries
 import org.bson.codecs.configuration.CodecRegistry
 import org.bson.conversions.Bson
 import java.util.concurrent.TimeUnit
@@ -36,6 +36,11 @@ import java.util.concurrent.TimeUnit
  * ```
  */
 class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
+
+    private companion object {
+        /** Encodes the partial filters for comparison; holds the codecs for the values inside them. */
+        val codecRegistry: CodecRegistry = MongoClientSettings.getDefaultCodecRegistry()
+    }
 
     /** Base builder for all index types. */
     abstract class BaseBuilder<T : Any>(private val repo: MonkoRepository<T>) {
@@ -84,17 +89,18 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
             return IndexOptions().name(getEffectiveName())
         }
 
-        /** Check if this definition matches an existing MongoDB index. */
+        /** Check if this definition matches an existing MongoDB index: same name and same shape. */
         fun matches(existing: Document): Boolean {
             val existingName = existing["name"]?.toString() ?: return false
-            return existingName == getEffectiveName()
+            return existingName == getEffectiveName() && !differsFrom(existing)
         }
 
         /**
-         * True when [existing] differs from this definition in fields, uniqueness, sparse, or
-         * partial-filter expression. Used to decide whether to drop and recreate.
+         * True when [existing] differs from this definition in fields, uniqueness, sparse, partial-filter
+         * expression or TTL. An absent flag is false, as MongoDB does not store a false one. Used to decide
+         * whether to drop and recreate.
          */
-        private fun differsFrom(existing: Document, codecRegistry: CodecRegistry): Boolean {
+        private fun differsFrom(existing: Document): Boolean {
             val existingKeys = (existing["key"] as? Document)?.keys?.toList() ?: emptyList()
             if (existingKeys != fields) return true
 
@@ -105,6 +111,10 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
             val existingFilter = existing["partialFilterExpression"] as? Document
             val desiredFilter = desired.partialFilterExpression?.toBsonDocument(BsonDocument::class.java, codecRegistry)
             if ((existingFilter?.toBsonDocument(BsonDocument::class.java, codecRegistry)) != desiredFilter) return true
+
+            // The server stores expireAfterSeconds as an int or a long
+            val existingTtl = (existing["expireAfterSeconds"] as? Number)?.toLong()
+            if (existingTtl != desired.getExpireAfter(TimeUnit.SECONDS)) return true
 
             return false
         }
@@ -120,11 +130,10 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
                 val existing = indexes.firstOrNull { it["name"] == getEffectiveName() }
 
                 if (existing != null) {
-                    val codecRegistry = CodecRegistries.fromProviders(org.bson.codecs.DocumentCodecProvider())
-                    if (!differsFrom(existing, codecRegistry)) {
+                    if (!differsFrom(existing)) {
                         EnsureResult.Kept(repo, getEffectiveName(), getFieldPaths())
                     } else {
-                        // Fields, uniqueness, sparse, or partial filter differ — drop and recreate.
+                        // Fields, uniqueness, sparse, partial filter or TTL differ — drop and recreate.
                         driver.dropIndex(collection, getEffectiveName())
                         try {
                             driver.createIndex(collection, buildKeys(), buildOptions())

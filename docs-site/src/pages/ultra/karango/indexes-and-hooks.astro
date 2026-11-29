@@ -43,7 +43,8 @@ import {Code} from 'astro:components';
 }`} lang="kotlin" theme="vitesse-dark"/>
 
     <p>Indexes are automatically created when the repository is ensured. If an index with the same name exists but
-        different fields, Karango drops and recreates it.</p>
+        with other fields, type or options (<code>unique</code>, <code>sparse</code>, TTL <code>expireAfter</code>,
+        ...), Karango drops and recreates it. An option left unset means the ArangoDB default.</p>
 
     <h2>TTL indexes</h2>
 

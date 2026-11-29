@@ -557,17 +557,16 @@ A TTL index only expires documents whose field holds a BSON Date. Slumber stores
 ## Index management
 
 ```kotlin
-// Create missing indexes. An index whose name exists with other fields, unique, sparse or
-// partial filter is dropped and re-created; a changed TTL expiry is not detected. Default names
-// come from the index type and the fields, so changing either creates a new index and leaves the
-// old one (use recreateIndexes()).
+// Create missing indexes. An index whose name exists with other fields, unique, sparse, partial
+// filter or TTL expiry is dropped and re-created. Default names come from the index type and the
+// fields, so changing either creates a new index and leaves the old one (use recreateIndexes()).
 // A failed create is logged as a warning, not thrown.
 repo.ensureIndexes()
 
 // Drop all indexes except _id_, then ensure
 repo.recreateIndexes()
 
-// Validate without creating
+// Validate without creating; an index counts as healthy only with its name AND that shape
 val info = repo.validateIndexes()
 ```
 
