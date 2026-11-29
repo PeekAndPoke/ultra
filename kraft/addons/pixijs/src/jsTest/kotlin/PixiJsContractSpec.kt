@@ -3,6 +3,7 @@ package io.peekandpoke.kraft.addons.pixijs
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.doubles.plusOrMinus
 import io.kotest.matchers.doubles.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
@@ -204,7 +205,7 @@ class PixiJsContractSpec : StringSpec({
         app.destroy(rendererDestroy = true)
     }
 
-    "the alpha trap: setColor resets the background alpha to 1.0, so the alpha goes after it" {
+    "the alpha trap: setColor without an alpha resets the background alpha to 1.0, so the alpha goes after it" {
         val app = initializedApp { backgroundAlpha = 0.0 }
         val background = app.renderer.background
 
@@ -219,6 +220,11 @@ class PixiJsContractSpec : StringSpec({
         background.alpha = 0.5
         background.alpha shouldBe 0.5
 
+        // a colour with an alpha sets that one (0x80 / 255, which pixi's colour parser rounds to 0.5; a Float32)
+        background.alpha = 1.0
+        background.setColor("#ff880080")
+        background.alpha shouldBe (0.5 plusOrMinus 0.001)
+
         app.destroy(rendererDestroy = true)
     }
 
@@ -226,7 +232,11 @@ class PixiJsContractSpec : StringSpec({
         // pixi's GL and canvas context systems both create the context with alpha = (background.alpha < 1)
         fun contextAlpha(app: Application): Boolean {
             val renderer = app.renderer.asDynamic()
-            val context = renderer.gl ?: renderer.canvasContext.rootContext
+            val context: dynamic = when (val name = renderer.name.unsafeCast<String>()) {
+                "webgl" -> renderer.gl
+                "canvas" -> renderer.canvasContext.rootContext
+                else -> error("no context probe for renderer $name")
+            }
             return context.getContextAttributes().alpha.unsafeCast<Boolean>()
         }
 
@@ -247,7 +257,7 @@ class PixiJsContractSpec : StringSpec({
         app.renderer.resize(width = 300.0, height = 200.0)
         app.renderer.resize(width = 150.0, height = 100.0, resolution = 2.0)
 
-        // the buffer is 300 x 200 either way, so pixi skips the update: screen should be 150 x 100
+        // the buffer is 300 x 200 either way, so pixi skips the update; a fixed pixi would give 150 x 100
         app.screen.width shouldBe 300.0
         app.screen.height shouldBe 200.0
         app.canvas.width shouldBe 300

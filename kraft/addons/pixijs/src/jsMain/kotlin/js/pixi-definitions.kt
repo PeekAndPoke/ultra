@@ -23,7 +23,7 @@ external interface ApplicationOptions {
     var antialias: Boolean
     var resolution: Double
     var autoDensity: Boolean
-    var preference: String // "webgl" | "webgpu"
+    var preference: String // "webgl" | "webgpu" | "canvas" (pixi also takes an array of them, tried in order)
     var resizeTo: dynamic // Window | HTMLElement
 }
 
@@ -60,7 +60,10 @@ external class Application {
     /** Like [resize], on the next animation frame; several calls in one frame resize once. */
     fun queueResize()
 
-    /** Destroys the application and frees resources, its WebGL context included (pixi's context system loses it). */
+    /**
+     * Destroys the application and frees resources: with [rendererDestroy] the renderer too, which loses a WebGL
+     * context and destroys a WebGPU device pixi created; the canvas renderer's 2D context is only let go.
+     */
     fun destroy(rendererDestroy: Boolean = definedExternally, options: dynamic = definedExternally)
 }
 
@@ -86,7 +89,10 @@ external class BackgroundSystem {
     /** The background colour; set it with [setColor] (pixi's setter takes a number or a string). */
     val color: Color
 
-    /** The background alpha, from 0.0 to 1.0; it shows only on a transparent app. [setColor] resets it to 1.0. */
+    /**
+     * The background alpha, from 0.0 to 1.0; it shows only on a transparent app. [setColor] with a number, or with a
+     * colour without alpha, resets it to 1.0.
+     */
     var alpha: Double
 }
 

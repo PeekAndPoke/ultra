@@ -51,14 +51,15 @@ Built on `wt/pixi-renderer`, all in `kraft/addons/pixijs/src/jsMain/kotlin/js/pi
 
 - `Application.renderer: Renderer` (`:45`), KDoc: set by `init`, undefined before (pixi's own `renderer` docs say
   nothing; the existing `canvas` / `screen` KDocs do not say it either).
-- `external interface Renderer` (`:68`): `background: BackgroundSystem` and
-  `resize(width, height, resolution = definedExternally)` (`:78`). An interface, because pixi's `Renderer` is a union
-  type (`WebGLRenderer | WebGPURenderer | CanvasRenderer`, `rendering/renderers/types.d.ts:14`), not one class. Parameters named `width` / `height` as in the decision; pixi calls them
-  `desiredScreenWidth` / `desiredScreenHeight`, positions are the same. `Double`, as `Rectangle` and pixi's `number`.
-- `external class BackgroundSystem` (`:85`, KDoc `:81-84`): `val color: Color` (`:87`), `var alpha: Double` (`:90`).
-- `BackgroundSystem.setColor(color: Int)` and `setColor(color: String)` (`:97`, `:105`): Kotlin extensions that set
+- `external interface Renderer` (`:71`, KDoc `:70`): `background: BackgroundSystem` and
+  `resize(width, height, resolution = definedExternally)` (`:81`). An interface, because pixi's `Renderer` is a union
+  type (`WebGLRenderer | WebGPURenderer | CanvasRenderer`, `rendering/renderers/types.d.ts:14`), not one class.
+  Parameters named `width` / `height` as in the decision; pixi calls them `desiredScreenWidth` /
+  `desiredScreenHeight`, positions are the same. `Double`, as `Rectangle` and pixi's `number`.
+- `external class BackgroundSystem` (`:88`, KDoc `:84-87`): `val color: Color` (`:90`), `var alpha: Double` (`:96`).
+- `BackgroundSystem.setColor(color: Int)` and `setColor(color: String)` (`:103`, `:111`): Kotlin extensions that set
   pixi's `color` through `asDynamic()`.
-- `external class Color` (`:110`): `toNumber(): Int`, `toHex(): String`.
+- `external class Color` (`:116`): `toNumber(): Int`, `toHex(): String`.
 
 **The colour's shape, and why.** Pixi's `color` has a getter of type `Color` and a setter of type `ColorSource`. A
 Kotlin property, external or extension, has one type for get and set, so `var color` cannot mirror both. Options
@@ -79,7 +80,7 @@ trap, and a contract row pins it (gate round 1, m2).
   started opaque a later `alpha = 0.0` reads back 0 but the canvas stays opaque.
 - `setColor` resets `alpha` to 1: the setter calls `Color.setValue`, and a number always gives `a = 1`
   (`Color.mjs:654-659`), a string without an alpha too. So the alpha goes after the colour.
-- The KDocs say so: `BackgroundSystem` (`:81-84`), `alpha` (`:89`), both `setColor` (`:93-96`, `:101-104`). The
+- The KDocs say so: `BackgroundSystem` (`:84-87`), `alpha` (`:92-95`), both `setColor` (`:99-102`, `:107-110`). The
   first-round KDoc ("live after init; the init options only set its start") was wrong for the alpha.
 
 ## Test evidence
@@ -90,15 +91,15 @@ trap, and a contract row pins it (gate round 1, m2).
 - `:184` "renderer.resize(width, height) ...": named arguments; `resize(width = 300.0, height = 200.0)` gives
   `screen` 300 x 200 and the same `canvas` element at 300 x 200; `resize(160.0, 90.0, resolution = 2.0)` gives
   `screen` 160 x 90 and canvas 320 x 180.
-- `:207` "the alpha trap": on an `initializedApp { backgroundAlpha = 0.0 }` app, `alpha = 0.5` then
+- `:208` "the alpha trap": on an `initializedApp { backgroundAlpha = 0.0 }` app, `alpha = 0.5` then
   `setColor(0x336699)` reads 1.0, the same with `setColor("#ff8800")`; `alpha = 0.5` after it stays 0.5.
-- `:225` "the transparency trap": the context's `getContextAttributes().alpha` (the GL context, or the canvas 2D
+- `:231` "the transparency trap": the context's `getContextAttributes().alpha` (the GL context, or the canvas 2D
   context when pixi falls back to the canvas renderer, as in Karma's headless Chrome where `renderer.gl` is
   undefined) is false on a default app even after `alpha = 0.0` (which reads back 0.0), and true with
   `backgroundAlpha = 0.0`.
-- `:244` "the pixel-buffer trap": `resize(300, 200)` then `resize(150, 100, 2.0)` leaves `screen` at 300 x 200, canvas
+- `:254` "the pixel-buffer trap": `resize(300, 200)` then `resize(150, 100, 2.0)` leaves `screen` at 300 x 200, canvas
   300 x 200. The screen assertions come first, so a pixi that fixes it fails on `screen`.
-- `:121` the renderer row reads `app.renderer` typed (was `asDynamic()`); `:447-452` the "every API declared" row lists
+- `:121` the renderer row reads `app.renderer` typed (was `asDynamic()`); `:457-462` the "every API declared" row lists
   `renderer`, `background`, `resize`, `color`, `alpha`, `toNumber`, `toHex`.
 
 RED before (`console/wt-gradle.sh :kraft:addons:pixijs:jsBrowserTest`):
@@ -130,6 +131,27 @@ failure. The two `setColor` mutants are production mutants; the three fixture mu
   Chrome); the row now reads whichever context exists.
 
 Green after round 1 (XML): PixiJsAddonSpec 3/0, PixiJsContractSpec 22/0, Kotest 1/0: 26 tests, 0 failures, 0 errors.
+
+Gate round 2 (CLEAN; one MINOR batch):
+- The alpha reset has a condition: a number, or a colour without alpha, resets it; a colour with one sets it
+  (`Color.mjs:819` HEX_PATTERN takes 8 digits; `@pixi/colord` parses the alpha as `round(a / 255, 2)`). KDoc
+  `alpha` (`:92-95`), docs (`addons.astro:358-361`, `kraft.md:2521-2523`), Changelog text. The alpha row
+  (`PixiJsContractSpec.kt:224-226`) pins it: `setColor("#ff880080")` reads 0.5 (plusOrMinus 0.001; 0x80 / 255 is
+  0.502, colord rounds it; the first run with 0.502 failed with "0.5 should be equal to 0.502").
+- M7 `setColor(String)` that always sets the alpha to 1.0: alpha row `1 should be equal to 0.5 within tolerance of
+  0.001` (26 tests, Contract 22 / 1). Restored from the `cp` backup, `cmp` clean.
+- The transparency probe (`:233-241`) branches on `renderer.name`: "webgl" reads `gl`, "canvas"
+  `canvasContext.rootContext`, anything else fails with "no context probe for renderer <name>". The else branch
+  is not reached here (headless Chrome gets a GL or canvas renderer).
+- `destroy` KDoc (`:63-66`): with `rendererDestroy` the renderer too, which loses a WebGL context
+  (`GlContextSystem.mjs:198`) and destroys a WebGPU device pixi created (`GpuDeviceSystem.mjs:82`); the canvas
+  renderer's 2D context is only let go (`CanvasContextSystem.mjs:135`).
+- `preference` comment (`:26`): "webgl" | "webgpu" | "canvas", or an array tried in order
+  (`autoDetectRenderer.d.ts:10`, `:26`). The type stays `String`: narrower than pixi's (no array) but not wrong.
+- The pixel-buffer row's comment (`:260`) says "a fixed pixi would give 150 x 100".
+
+Green after round 2 (XML): PixiJsAddonSpec 3/0, PixiJsContractSpec 22/0, Kotest 1/0: 26 tests, 0 failures, 0 errors.
+Docs rebuilt: 119 pages, complete; the new clause is in the built page and in `llms/kraft.md`.
 Also m3: `setColor` import after `Ticker` (`PixiJsContractSpec.kt:14`).
 
 Docs: the pixijs "More of pixi" list in `docs-site/src/pages/ultra/kraft/addons.astro` and its mirror in
@@ -144,8 +166,8 @@ complete, the clause in both outputs.
 ### Kraft pixijs addon
 - New: `Application.renderer` (after `init`) with `resize(width, height, resolution?)`, to size the canvas to a given
   size in place, and `background` with the live `color` (`toNumber()`, `toHex()`), `setColor(Int)` /
-  `setColor(String)` and `alpha`. Set the alpha after `setColor`, which resets it to 1; it shows only on an app
-  initialized with `backgroundAlpha` below 1. (ULTRA-00286)
+  `setColor(String)` and `alpha`. Set the alpha after `setColor`: a number, or a colour without alpha, resets it to
+  1.0; it shows only on an app initialized with `backgroundAlpha` below 1. (ULTRA-00286)
 ```
 
 ## Acceptance
@@ -161,3 +183,5 @@ complete, the clause in both outputs.
 - 2026-11-29: built and tested on `wt/pixi-renderer` (RED, four mutants killed, 23/0); docs written. Review gate next.
 - 2026-11-29: gate round 1 (1 MAJOR, 3 MINOR) fixed: alpha KDocs and docs, renderer union in KDoc, three trap rows,
   import order (26/0; five mutants killed). Round 2 next.
+- 2026-11-29: gate round 2 CLEAN; its MINOR batch fixed (alpha condition pinned, probe per renderer, destroy and
+  preference texts; 26/0, M7 killed).

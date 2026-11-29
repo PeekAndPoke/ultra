@@ -2518,8 +2518,9 @@ Without a sync flag, you'd create two Applications before the first finishes.
 by layout alone, which `resizeTo` misses (it listens to the window only), and returns the stop.
 `app.renderer` (after `init`): `renderer.resize(width, height, resolution?)` sets a given size in place;
 `renderer.background.color` is the live colour (`toNumber()`, `toHex()`), set with `background.setColor(0x1a1a2e)` or
-`setColor("#1a1a2e")`; `background.alpha` reads and sets. Set the alpha after `setColor`, which resets it to 1; it
-shows only on an app initialized with `backgroundAlpha` below 1 (pixi fixes the canvas's transparency at `init`).
+`setColor("#1a1a2e")`; `background.alpha` reads and sets. Set the alpha after `setColor`: a number, or a colour
+without alpha, resets it to 1.0. It shows only on an app initialized with `backgroundAlpha` below 1 (pixi fixes the
+canvas's transparency at `init`).
 
 ## threejs — 3D WebGL
 
