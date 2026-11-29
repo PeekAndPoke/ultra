@@ -67,11 +67,18 @@ async function load(): Promise<void> {
             return
         }
 
-        items.value = response.data?.items ?? []
-        fullItemCount.value = response.data?.fullItemCount ?? null
+        // `data` is nullable on every envelope; this endpoint never sends a 2xx without a page
+        if (response.data === null) {
+            problem.value = 'The server sent no records.'
+            items.value = []
+            return
+        }
+
+        items.value = response.data.items
+        fullItemCount.value = response.data.fullItemCount
         // The server's COERCED page size, not the prop: `epp` is clamped to MAX_EPP (200), so an app
         // asking for more would otherwise divide by a number no page can ever reach.
-        serverEpp.value = response.data?.epp ?? props.epp
+        serverEpp.value = response.data.epp
     } catch (error) {
         // Reaching here means no envelope at all -- a network failure, or a 403 page from a proxy.
         problem.value = error instanceof Error ? error.message : String(error)

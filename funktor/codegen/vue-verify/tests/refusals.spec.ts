@@ -5,8 +5,8 @@
  * record (`okOrNotFound(null)`), never a 2xx with no data. So a 404 is explained: on a record it means missing or
  * insights off, on the list and the graphs insights off. Any other refusal is said as it came.
  *
- * The 404 envelopes are written here in the shape `ApiStatusPages` sends for `NotFoundException` and
- * `okOrNotFound(null)` sends without a message; the 401 is the recorded one.
+ * The 404 envelopes are written here in the shape `ApiStatusPages` sends for `NotFoundException` (pinned on the
+ * server by `InsightsSwitchOffSpec`) and `okOrNotFound(null)` sends without a message; the 401 is the recorded one.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import InsightsDetailPage from '../src/funktorsdk/insights/InsightsDetailPage.vue'
@@ -76,6 +76,13 @@ describe('the detail page', () => {
         )
     })
 
+    it('a blank message is dropped, not shown as an empty tail', async () => {
+        const answer = notFound()
+        ;(answer.body as { messages: unknown }).messages = [{ type: 'info', text: '  ', ts: null }]
+
+        expect(await openRecord(answer)).toBe(`${RECORD_404} (404 Not Found)`)
+    })
+
     it('a 401 is said as it came, with no 404 meaning', async () => {
         expect(await openRecord({ status: 401, body: recorded.refusal() })).toBe(
             "401 Unauthorized -- Access to the resource 'GET /_/funktor/insights/graphs/kontainer' is not authorized.; " +
@@ -97,6 +104,10 @@ describe('the list page', () => {
 
     it('a 401 is said as it came, with no 404 meaning', async () => {
         expect(await openList({ status: 401, body: recorded.refusal() })).toMatch(/^401 Unauthorized -- Access /)
+    })
+
+    it('a 2xx without a page says the server sent none', async () => {
+        expect(await openList({ status: 200, body: { ...recorded.serverInfo(), data: null } })).toBe('The server sent no records.')
     })
 })
 
@@ -123,6 +134,16 @@ describe('the graphs', () => {
             ok: false,
             reason: `${INSIGHTS_OFF} (404 Not Found -- The Resource '${DATABASE_GRAPH_PATH}' was not found)`,
         })
+    })
+
+    it('a 2xx without a graph says the server sent none, for either graph', async () => {
+        const graphs = source({
+            [KONTAINER_GRAPH_PATH]: { status: 200, body: { ...recorded.kontainerGraph(), data: null } },
+            [DATABASE_GRAPH_PATH]: { status: 200, body: { ...recorded.databaseGraph(), data: null } },
+        })
+
+        expect(await graphs.kontainer(null)).toEqual({ ok: false, reason: 'The server sent no graph.' })
+        expect(await graphs.database()).toEqual({ ok: false, reason: 'The server sent no graph.' })
     })
 
     it('a 401 on a graph is said as it came, with no 404 meaning', async () => {

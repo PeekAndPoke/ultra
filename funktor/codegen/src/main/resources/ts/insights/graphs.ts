@@ -366,7 +366,7 @@ export function createGraphSource(client: () => FunktorInsightsClient): Insights
             if (!isSuccess(response)) return { ok: false, reason: insightsRefusal(response, INSIGHTS_OFF) }
 
             const graph = readKontainerGraph(response.data)
-            return graph === null ? { ok: false, reason: 'The server sent no kontainer graph.' } : { ok: true, value: graph }
+            return graph === null ? { ok: false, reason: 'The server sent no graph.' } : { ok: true, value: graph }
         }),
 
         database: once<DatabaseGraphResult>(async () => {
@@ -375,7 +375,7 @@ export function createGraphSource(client: () => FunktorInsightsClient): Insights
 
             const graph = readDatabaseGraph(response.data)
             return graph === null
-                ? { ok: false, reason: 'The server sent no database graph.' }
+                ? { ok: false, reason: 'The server sent no graph.' }
                 : { ok: true, value: { graph, raw: response.data } }
         }),
     }
