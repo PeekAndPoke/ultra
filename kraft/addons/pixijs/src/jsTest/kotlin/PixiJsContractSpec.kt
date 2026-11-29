@@ -3,6 +3,7 @@ package io.peekandpoke.kraft.addons.pixijs
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.doubles.plusOrMinus
 import io.kotest.matchers.doubles.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
@@ -11,6 +12,7 @@ import io.peekandpoke.kraft.addons.pixijs.js.Application
 import io.peekandpoke.kraft.addons.pixijs.js.ApplicationOptions
 import io.peekandpoke.kraft.addons.pixijs.js.Container
 import io.peekandpoke.kraft.addons.pixijs.js.Ticker
+import io.peekandpoke.kraft.addons.pixijs.js.setColor
 import io.peekandpoke.kraft.addons.registry.AddonRegistryBuilder
 import io.peekandpoke.kraft.testing.eventually
 import io.peekandpoke.kraft.utils.jsObject
@@ -117,7 +119,7 @@ class PixiJsContractSpec : StringSpec({
         val app = initializedApp()
         val g = loadAddon().createGraphics()
 
-        (app.asDynamic().renderer.unsafeCast<Any?>()) shouldNotBe null
+        app.renderer shouldNotBe null
         app.canvas shouldNotBe null
         app.stage.addChild(g)
         app.stage.children.size shouldBe 1
@@ -157,6 +159,111 @@ class PixiJsContractSpec : StringSpec({
 
         app.destroy(rendererDestroy = true)
         host.remove()
+    }
+
+    "renderer.background: the colour set as a number or a string reads back; alpha too" {
+        val app = initializedApp { backgroundColor = 0x112233 }
+        val background = app.renderer.background
+
+        // the init option is only the start
+        background.color.toNumber() shouldBe 0x112233
+
+        background.setColor(0x336699)
+        background.color.toNumber() shouldBe 0x336699
+        background.color.toHex() shouldBe "#336699"
+
+        background.setColor("#ff8800")
+        background.color.toNumber() shouldBe 0xff8800
+        background.color.toHex() shouldBe "#ff8800"
+
+        background.alpha = 0.25
+        background.alpha shouldBe 0.25
+
+        app.destroy(rendererDestroy = true)
+    }
+
+    "renderer.resize(width, height) sizes screen and canvas in place; resolution scales the canvas" {
+        val app = initializedApp()
+        val canvas = app.canvas
+
+        app.renderer.resize(width = 300.0, height = 200.0)
+
+        app.screen.width shouldBe 300.0
+        app.screen.height shouldBe 200.0
+        app.canvas shouldBe canvas
+        canvas.width shouldBe 300
+        canvas.height shouldBe 200
+
+        // a pixel buffer equal to the old one (150 x 100 at 2 after 300 x 200) would leave screen stale (pixi 8.22)
+        app.renderer.resize(width = 160.0, height = 90.0, resolution = 2.0)
+
+        app.screen.width shouldBe 160.0
+        app.screen.height shouldBe 90.0
+        canvas.width shouldBe 320
+        canvas.height shouldBe 180
+
+        app.destroy(rendererDestroy = true)
+    }
+
+    "the alpha trap: setColor without an alpha resets the background alpha to 1.0, so the alpha goes after it" {
+        val app = initializedApp { backgroundAlpha = 0.0 }
+        val background = app.renderer.background
+
+        background.alpha = 0.5
+        background.setColor(0x336699)
+        background.alpha shouldBe 1.0
+
+        background.alpha = 0.5
+        background.setColor("#ff8800")
+        background.alpha shouldBe 1.0
+
+        background.alpha = 0.5
+        background.alpha shouldBe 0.5
+
+        // a colour with an alpha sets that one (0x80 / 255, which pixi's colour parser rounds to 0.5; a Float32)
+        background.alpha = 1.0
+        background.setColor("#ff880080")
+        background.alpha shouldBe (0.5 plusOrMinus 0.001)
+
+        app.destroy(rendererDestroy = true)
+    }
+
+    "the transparency trap: init decides it; on an opaque app a later alpha 0.0 reads back, the context stays opaque" {
+        // pixi's GL and canvas context systems both create the context with alpha = (background.alpha < 1)
+        fun contextAlpha(app: Application): Boolean {
+            val renderer = app.renderer.asDynamic()
+            val context: dynamic = when (val name = renderer.name.unsafeCast<String>()) {
+                "webgl" -> renderer.gl
+                "canvas" -> renderer.canvasContext.rootContext
+                else -> error("no context probe for renderer $name")
+            }
+            return context.getContextAttributes().alpha.unsafeCast<Boolean>()
+        }
+
+        val opaque = initializedApp()
+        opaque.renderer.background.alpha = 0.0
+        opaque.renderer.background.alpha shouldBe 0.0
+        contextAlpha(opaque) shouldBe false
+        opaque.destroy(rendererDestroy = true)
+
+        val transparent = initializedApp { backgroundAlpha = 0.0 }
+        contextAlpha(transparent) shouldBe true
+        transparent.destroy(rendererDestroy = true)
+    }
+
+    "the pixel-buffer trap: a resize that keeps the pixel buffer leaves screen stale (pixi 8.22)" {
+        val app = initializedApp()
+
+        app.renderer.resize(width = 300.0, height = 200.0)
+        app.renderer.resize(width = 150.0, height = 100.0, resolution = 2.0)
+
+        // the buffer is 300 x 200 either way, so pixi skips the update; a fixed pixi would give 150 x 100
+        app.screen.width shouldBe 300.0
+        app.screen.height shouldBe 200.0
+        app.canvas.width shouldBe 300
+        app.canvas.height shouldBe 200
+
+        app.destroy(rendererDestroy = true)
     }
 
     "followElementSize follows a resize by layout alone, with no window event, until stopped" {
@@ -346,8 +453,13 @@ class PixiJsContractSpec : StringSpec({
 
         missing(
             app,
-            listOf("stage", "canvas", "ticker", "screen", "init", "render", "resize", "queueResize", "destroy"),
+            listOf(
+                "stage", "canvas", "ticker", "screen", "renderer", "init", "render", "resize", "queueResize", "destroy",
+            ),
         ).shouldBeEmpty()
+        missing(app.renderer, listOf("background", "resize")).shouldBeEmpty()
+        missing(app.renderer.background, listOf("color", "alpha")).shouldBeEmpty()
+        missing(app.renderer.background.color, listOf("toNumber", "toHex")).shouldBeEmpty()
         missing(app.screen, listOf("x", "y", "width", "height")).shouldBeEmpty()
         missing(app.ticker, listOf("deltaTime", "deltaMS", "add", "remove", "stop", "start")).shouldBeEmpty()
         missing(
