@@ -64,7 +64,7 @@ external class Application {
     fun destroy(rendererDestroy: Boolean = definedExternally, options: dynamic = definedExternally)
 }
 
-/** The renderer [Application.init] creates, WebGL or WebGPU. */
+/** The renderer [Application.init] creates: WebGL, WebGPU or Canvas (pixi's `Renderer` union). */
 external interface Renderer {
     /** The background colour and alpha of the canvas. */
     val background: BackgroundSystem
@@ -78,21 +78,30 @@ external interface Renderer {
     fun resize(width: Double, height: Double, resolution: Double = definedExternally)
 }
 
-/** The background of the canvas, live after [Application.init]; the init options only set its start. */
+/**
+ * The background of the canvas. Its colour can change after [Application.init]; its transparency cannot: an app
+ * initialized without `backgroundAlpha` < 1 stays opaque whatever [alpha] says.
+ */
 external class BackgroundSystem {
     /** The background colour; set it with [setColor] (pixi's setter takes a number or a string). */
     val color: Color
 
-    /** The background alpha, from 0.0 to 1.0. */
+    /** The background alpha, from 0.0 to 1.0; it shows only on a transparent app. [setColor] resets it to 1.0. */
     var alpha: Double
 }
 
-/** Sets [BackgroundSystem.color] to a number, `0xRRGGBB`: pixi's `background.color = 0xff8800`. */
+/**
+ * Sets [BackgroundSystem.color] to a number, `0xRRGGBB`: pixi's `background.color = 0xff8800`. Resets
+ * [BackgroundSystem.alpha] to 1.0, so set the alpha after it.
+ */
 fun BackgroundSystem.setColor(color: Int) {
     asDynamic().color = color
 }
 
-/** Sets [BackgroundSystem.color] to a string pixi reads (`"#ff8800"`, `"red"`): pixi's `background.color = "red"`. */
+/**
+ * Sets [BackgroundSystem.color] to a string pixi reads (`"#ff8800"`, `"red"`): pixi's `background.color = "red"`. A
+ * string without an alpha resets [BackgroundSystem.alpha] to 1.0, so set the alpha after it.
+ */
 fun BackgroundSystem.setColor(color: String) {
     asDynamic().color = color
 }

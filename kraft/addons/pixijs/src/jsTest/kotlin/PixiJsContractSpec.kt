@@ -10,8 +10,8 @@ import io.kotest.matchers.string.shouldContain
 import io.peekandpoke.kraft.addons.pixijs.js.Application
 import io.peekandpoke.kraft.addons.pixijs.js.ApplicationOptions
 import io.peekandpoke.kraft.addons.pixijs.js.Container
-import io.peekandpoke.kraft.addons.pixijs.js.setColor
 import io.peekandpoke.kraft.addons.pixijs.js.Ticker
+import io.peekandpoke.kraft.addons.pixijs.js.setColor
 import io.peekandpoke.kraft.addons.registry.AddonRegistryBuilder
 import io.peekandpoke.kraft.testing.eventually
 import io.peekandpoke.kraft.utils.jsObject
@@ -200,6 +200,58 @@ class PixiJsContractSpec : StringSpec({
         app.screen.height shouldBe 90.0
         canvas.width shouldBe 320
         canvas.height shouldBe 180
+
+        app.destroy(rendererDestroy = true)
+    }
+
+    "the alpha trap: setColor resets the background alpha to 1.0, so the alpha goes after it" {
+        val app = initializedApp { backgroundAlpha = 0.0 }
+        val background = app.renderer.background
+
+        background.alpha = 0.5
+        background.setColor(0x336699)
+        background.alpha shouldBe 1.0
+
+        background.alpha = 0.5
+        background.setColor("#ff8800")
+        background.alpha shouldBe 1.0
+
+        background.alpha = 0.5
+        background.alpha shouldBe 0.5
+
+        app.destroy(rendererDestroy = true)
+    }
+
+    "the transparency trap: init decides it; on an opaque app a later alpha 0.0 reads back, the context stays opaque" {
+        // pixi's GL and canvas context systems both create the context with alpha = (background.alpha < 1)
+        fun contextAlpha(app: Application): Boolean {
+            val renderer = app.renderer.asDynamic()
+            val context = renderer.gl ?: renderer.canvasContext.rootContext
+            return context.getContextAttributes().alpha.unsafeCast<Boolean>()
+        }
+
+        val opaque = initializedApp()
+        opaque.renderer.background.alpha = 0.0
+        opaque.renderer.background.alpha shouldBe 0.0
+        contextAlpha(opaque) shouldBe false
+        opaque.destroy(rendererDestroy = true)
+
+        val transparent = initializedApp { backgroundAlpha = 0.0 }
+        contextAlpha(transparent) shouldBe true
+        transparent.destroy(rendererDestroy = true)
+    }
+
+    "the pixel-buffer trap: a resize that keeps the pixel buffer leaves screen stale (pixi 8.22)" {
+        val app = initializedApp()
+
+        app.renderer.resize(width = 300.0, height = 200.0)
+        app.renderer.resize(width = 150.0, height = 100.0, resolution = 2.0)
+
+        // the buffer is 300 x 200 either way, so pixi skips the update: screen should be 150 x 100
+        app.screen.width shouldBe 300.0
+        app.screen.height shouldBe 200.0
+        app.canvas.width shouldBe 300
+        app.canvas.height shouldBe 200
 
         app.destroy(rendererDestroy = true)
     }

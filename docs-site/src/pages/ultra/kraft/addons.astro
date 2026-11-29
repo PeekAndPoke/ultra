@@ -355,7 +355,9 @@ class MarkdownView(ctx: NoProps) : PureComponent(ctx) {
         <li><code>app.renderer</code>, after <code>init</code>: <code>renderer.resize(width, height)</code> sets a given
             size in place (a third argument sets the resolution); <code>renderer.background.color</code> reads the live
             colour (<code>toNumber()</code>, <code>toHex()</code>), <code>background.setColor(0x1a1a2e)</code> or
-            <code>setColor("#1a1a2e")</code> sets it, and <code>background.alpha</code> is read and set.</li>
+            <code>setColor("#1a1a2e")</code> sets it, and <code>background.alpha</code> is read and set. Set the alpha
+            after <code>setColor</code>, which resets it to 1; and it shows only on an app initialized with
+            <code>backgroundAlpha</code> below 1, as pixi fixes the canvas's transparency at <code>init</code>.</li>
     </ul>
 
     <Code code={`val stop = app.followElementSize(host)   // after app.init(...).await()

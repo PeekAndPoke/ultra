@@ -52,13 +52,13 @@ Built on `wt/pixi-renderer`, all in `kraft/addons/pixijs/src/jsMain/kotlin/js/pi
 - `Application.renderer: Renderer` (`:45`), KDoc: set by `init`, undefined before (pixi's own `renderer` docs say
   nothing; the existing `canvas` / `screen` KDocs do not say it either).
 - `external interface Renderer` (`:68`): `background: BackgroundSystem` and
-  `resize(width, height, resolution = definedExternally)` (`:78`). An interface, because pixi's `Renderer` is a type
-  (WebGL or WebGPU renderer), not one class. Parameters named `width` / `height` as in the decision; pixi calls them
+  `resize(width, height, resolution = definedExternally)` (`:78`). An interface, because pixi's `Renderer` is a union
+  type (`WebGLRenderer | WebGPURenderer | CanvasRenderer`, `rendering/renderers/types.d.ts:14`), not one class. Parameters named `width` / `height` as in the decision; pixi calls them
   `desiredScreenWidth` / `desiredScreenHeight`, positions are the same. `Double`, as `Rectangle` and pixi's `number`.
-- `external class BackgroundSystem` (`:82`): `val color: Color` (`:84`), `var alpha: Double`.
-- `BackgroundSystem.setColor(color: Int)` and `setColor(color: String)` (`:91`, `:96`): Kotlin extensions that set
+- `external class BackgroundSystem` (`:85`, KDoc `:81-84`): `val color: Color` (`:87`), `var alpha: Double` (`:90`).
+- `BackgroundSystem.setColor(color: Int)` and `setColor(color: String)` (`:97`, `:105`): Kotlin extensions that set
   pixi's `color` through `asDynamic()`.
-- `external class Color` (`:101`): `toNumber(): Int`, `toHex(): String`.
+- `external class Color` (`:110`): `toNumber(): Int`, `toHex(): String`.
 
 **The colour's shape, and why.** Pixi's `color` has a getter of type `Color` and a setter of type `ColorSource`. A
 Kotlin property, external or extension, has one type for get and set, so `var color` cannot mirror both. Options
@@ -71,7 +71,16 @@ two `ColorSource` forms the decision names. `Color`'s other forms (arrays, rgb o
 one (`lib/rendering/renderers/shared/texture/sources/TextureSource.mjs:315`), before the texture frame updates, so
 `screen` stays stale: `resize(300, 200)` at resolution 1, then `resize(150, 100, 2.0)` leaves `screen` at 300 x 200
 (the canvas buffer is 300 x 200 either way). The spec uses 160 x 90 at 2 and says why; the `resize` KDoc names the
-trap. Not pinned by its own contract row; say if one is wanted.
+trap, and a contract row pins it (gate round 1, m2).
+
+**Two alpha traps (gate round 1, M1), pixi 8.22.0:**
+- Transparency is fixed at `init`: the view's `transparent` and the context's `alpha` come from
+  `backgroundAlpha < 1` (`ViewSystem.mjs:60`, `GlContextSystem.mjs:65`, `CanvasContextSystem.mjs:34`). On an app
+  started opaque a later `alpha = 0.0` reads back 0 but the canvas stays opaque.
+- `setColor` resets `alpha` to 1: the setter calls `Color.setValue`, and a number always gives `a = 1`
+  (`Color.mjs:654-659`), a string without an alpha too. So the alpha goes after the colour.
+- The KDocs say so: `BackgroundSystem` (`:81-84`), `alpha` (`:89`), both `setColor` (`:93-96`, `:101-104`). The
+  first-round KDoc ("live after init; the init options only set its start") was wrong for the alpha.
 
 ## Test evidence
 
@@ -81,7 +90,15 @@ trap. Not pinned by its own contract row; say if one is wanted.
 - `:184` "renderer.resize(width, height) ...": named arguments; `resize(width = 300.0, height = 200.0)` gives
   `screen` 300 x 200 and the same `canvas` element at 300 x 200; `resize(160.0, 90.0, resolution = 2.0)` gives
   `screen` 160 x 90 and canvas 320 x 180.
-- `:121` the renderer row reads `app.renderer` typed (was `asDynamic()`); `:395-400` the "every API declared" row lists
+- `:207` "the alpha trap": on an `initializedApp { backgroundAlpha = 0.0 }` app, `alpha = 0.5` then
+  `setColor(0x336699)` reads 1.0, the same with `setColor("#ff8800")`; `alpha = 0.5` after it stays 0.5.
+- `:225` "the transparency trap": the context's `getContextAttributes().alpha` (the GL context, or the canvas 2D
+  context when pixi falls back to the canvas renderer, as in Karma's headless Chrome where `renderer.gl` is
+  undefined) is false on a default app even after `alpha = 0.0` (which reads back 0.0), and true with
+  `backgroundAlpha = 0.0`.
+- `:244` "the pixel-buffer trap": `resize(300, 200)` then `resize(150, 100, 2.0)` leaves `screen` at 300 x 200, canvas
+  300 x 200. The screen assertions come first, so a pixi that fixes it fails on `screen`.
+- `:121` the renderer row reads `app.renderer` typed (was `asDynamic()`); `:447-452` the "every API declared" row lists
   `renderer`, `background`, `resize`, `color`, `alpha`, `toNumber`, `toHex`.
 
 RED before (`console/wt-gradle.sh :kraft:addons:pixijs:jsBrowserTest`):
@@ -100,10 +117,26 @@ XML Contract 19 tests / 1 failure:
 
 Green after restore (XML): PixiJsAddonSpec 3/0, PixiJsContractSpec 19/0, Kotest 1/0: 23 tests, 0 failures, 0 errors.
 
+Gate round 1 (the three trap rows; backups by `cp`, restored, `cmp` clean). Each run 26 tests, XML Contract 22 / 1
+failure. The two `setColor` mutants are production mutants; the three fixture mutants turn a pinned pixi fact around
+(they stand for a pixi that changed):
+- M5 `setColor(Int)` keeps the alpha (saves and restores it): alpha row `expected:<1> but was:<0.5>`.
+- M6 `setColor(String)` keeps the alpha: alpha row `expected:<1> but was:<0.5>`.
+- F1 the transparent app without `backgroundAlpha = 0.0`: transparency row `expected:<true> but was:<false>`.
+- F2 the opaque app started with `backgroundAlpha = 0.0`: transparency row `expected:<false> but was:<true>`.
+- F3 the second resize to 160 x 90 at 2 (the buffer changes, as a fixed pixi would act): pixel-buffer row
+  `expected:<300> but was:<160>` (`screen.width`).
+- The first transparency-row run read `renderer.gl` and failed with a TypeError (no GL renderer in headless
+  Chrome); the row now reads whichever context exists.
+
+Green after round 1 (XML): PixiJsAddonSpec 3/0, PixiJsContractSpec 22/0, Kotest 1/0: 26 tests, 0 failures, 0 errors.
+Also m3: `setColor` import after `Ticker` (`PixiJsContractSpec.kt:14`).
+
 Docs: the pixijs "More of pixi" list in `docs-site/src/pages/ultra/kraft/addons.astro` and its mirror in
 `docs-site/src/data/llms/kraft.md`. `pnpm install --frozen-lockfile` and
 `pnpm astro build --outDir ../.build-claude/docs-site-dist`: 119 pages, complete; the text is in the built page and in
-`llms/kraft.md`.
+`llms/kraft.md`. Round 1 added the alpha clause (`addons.astro:358-360`, `kraft.md:2521-2522`); rebuilt, 119 pages,
+complete, the clause in both outputs.
 
 ## Changelog text
 
@@ -111,7 +144,8 @@ Docs: the pixijs "More of pixi" list in `docs-site/src/pages/ultra/kraft/addons.
 ### Kraft pixijs addon
 - New: `Application.renderer` (after `init`) with `resize(width, height, resolution?)`, to size the canvas to a given
   size in place, and `background` with the live `color` (`toNumber()`, `toHex()`), `setColor(Int)` /
-  `setColor(String)` and `alpha`. (ULTRA-00286)
+  `setColor(String)` and `alpha`. Set the alpha after `setColor`, which resets it to 1; it shows only on an app
+  initialized with `backgroundAlpha` below 1. (ULTRA-00286)
 ```
 
 ## Acceptance
@@ -125,3 +159,5 @@ Docs: the pixijs "More of pixi" list in `docs-site/src/pages/ultra/kraft/addons.
 - 2026-11-29: shape decided by the maintainer (mirror pixi); built on `wt/pixi-renderer`.
 - 2026-11-29: IN PROGRESS.
 - 2026-11-29: built and tested on `wt/pixi-renderer` (RED, four mutants killed, 23/0); docs written. Review gate next.
+- 2026-11-29: gate round 1 (1 MAJOR, 3 MINOR) fixed: alpha KDocs and docs, renderer union in KDoc, three trap rows,
+  import order (26/0; five mutants killed). Round 2 next.
