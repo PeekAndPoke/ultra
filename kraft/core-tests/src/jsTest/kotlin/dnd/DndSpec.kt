@@ -457,8 +457,9 @@ private fun at(x: Int, y: Int): KQuery<Element> =
 private suspend fun KQuery<Element>.down(pointerType: String = "mouse", id: Int = 1) =
     selectCss(".source").pointerDown(x = 10, y = 10, pointerId = id, pointerType = pointerType)
 
+/** A move with the primary button held: a bare pointerMove() is a hover. */
 private fun move(x: Int, y: Int, id: Int = 1, pointerType: String = "mouse") =
-    at(x, y).pointerMove(x = x, y = y, pointerId = id, pointerType = pointerType)
+    at(x, y).pointerMove(x = x, y = y, pointerId = id, pointerType = pointerType, buttons = 1)
 
 private fun up(x: Int, y: Int, id: Int = 1, pointerType: String = "mouse") =
     at(x, y).pointerUp(x = x, y = y, pointerId = id, pointerType = pointerType)

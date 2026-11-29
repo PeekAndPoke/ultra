@@ -300,7 +300,8 @@ root.selectCss(".item").filterElements { it.classList.contains("active") }`} lan
 
     <h2>KQuery — event simulation</h2>
 
-    <p>Every standard DOM event has a dispatch helper on KQuery. Events fire on all matched elements:</p>
+    <p>Every standard DOM event has a dispatch helper on KQuery. Events fire on all matched elements (except
+        <code>dragTo</code>, which drags the first one):</p>
 
     <Code code={`// Mouse events
 root.selectCss("#btn").click()
@@ -354,25 +355,36 @@ root.selectCss("#target").dispatch("customevent", bubbles = true)`} lang="kotlin
         <code>x</code> / <code>y</code> in client coordinates (default: the element's centre), <code>button</code>,
         <code>buttons</code> and the modifiers <code>ctrlKey</code>, <code>shiftKey</code>, <code>altKey</code>,
         <code>metaKey</code>. Pointer helpers add <code>pointerType</code> (default <code>"mouse"</code>),
-        <code>pointerId</code> (1) and <code>isPrimary</code> (true). <code>buttons</code> holds the button on down and
-        move, and is 0 otherwise. Keyboard helpers take the same four modifiers and <code>altGraphKey</code>, which a
-        handler reads with <code>getModifierState("AltGraph")</code>.</p>
+        <code>pointerId</code> (1) and <code>isPrimary</code> (true). As in a browser, <code>buttons</code> holds the
+        button on down only, so a bare move is a hover (pass <code>buttons</code> for a held one); pointer moves and
+        enter / leave / over / out have <code>button</code> -1. Keyboard helpers take the same four modifiers and
+        <code>altGraphKey</code>, which a handler reads with <code>getModifierState("AltGraph")</code>.</p>
 
     <Code code={`root.selectCss(".row").click(ctrlKey = true)
 root.selectCss("#canvas").pointerDown(x = 10, y = 20, pointerType = "pen")
+root.selectCss("#canvas").pointerMove(buttons = 1)   // a move with the primary button held
 root.selectCss("#canvas").pointerMove(buttons = 3)   // a chord: primary and secondary held
 root.selectCss("#editor").keyDown(key = "z", ctrlKey = true, shiftKey = true)`} lang="kotlin" theme="vitesse-dark"/>
 
     <Aside><code>click()</code> without arguments calls <code>HTMLElement.click()</code>, as before. With any
         argument it dispatches a <code>MouseEvent</code> instead. Checkboxes, links and submit buttons react to
-        both.</Aside>
+        both. <code>click(...)</code> and <code>contextMenu()</code> send a <code>MouseEvent</code>, while current
+        Chrome sends a real click and contextmenu as a <code>PointerEvent</code>: in tests
+        <code>(e as? PointerEvent)</code> is null.</Aside>
 
     <h3>Dragging with dragTo</h3>
 
-    <p><code>dragTo</code> drives a pointer drag, such as one started with <code>DndManager.startDrag</code>. It sends a
-        <code>pointerdown</code> at the source's centre, a few <code>pointermove</code>s (the first past the 4 px
-        threshold), and a <code>pointerup</code> at the target's centre. Each move and the release go to the element
-        under the pointer, and each event waits for a re-render. No mouse events and no click follow.</p>
+    <p><code>dragTo</code> drags the first matched element, as a pointer drag such as one started with
+        <code>DndManager.startDrag</code>. It presses at the element's centre (on what lies under the pointer there, so a
+        text field inside the element gets the press), moves past the 4 px threshold, measures the target again (the
+        page may have moved it), moves on in a few steps, and releases at the target's centre. Each event waits for a
+        re-render.</p>
+
+    <p>Pointer capture is modelled: the moves and the release go to the element that called
+        <code>setPointerCapture</code> (and for a touch to the pressed element, as in a browser), else to the element
+        under the pointer. Not modelled: <code>gotpointercapture</code> / <code>lostpointercapture</code>, mouse
+        events and the click after the release. Both ends must lie in the viewport; <code>dragTo</code> fails before
+        any event otherwise.</p>
 
     <Code code={`root.selectCss(".card").dragTo(root.selectCss(".column-done"))
 root.selectCss(".card").dragTo(x = 400, y = 120, pointerType = "touch")

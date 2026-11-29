@@ -1,10 +1,16 @@
 package io.peekandpoke.kraft.coretests
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.peekandpoke.kraft.components.Component
+import io.peekandpoke.kraft.components.Ctx
 import io.peekandpoke.kraft.components.NoProps
 import io.peekandpoke.kraft.components.PureComponent
 import io.peekandpoke.kraft.components.comp
+import io.peekandpoke.kraft.dnd.DndManager.Companion.dnd
+import io.peekandpoke.kraft.dnd.dropZone
 import io.peekandpoke.kraft.testing.KQuery
 import io.peekandpoke.kraft.testing.TestBed
 import io.peekandpoke.kraft.testing.click
@@ -33,10 +39,13 @@ import io.peekandpoke.kraft.testing.pointerUp
 import io.peekandpoke.kraft.testing.selectCss
 import io.peekandpoke.kraft.vdom.VDom
 import io.peekandpoke.ultra.html.onPointerDown
+import io.peekandpoke.ultra.html.onPointerMove
+import io.peekandpoke.ultra.html.onPointerUp
 import kotlinx.browser.document
 import kotlinx.browser.window
 import kotlinx.html.Tag
 import kotlinx.html.div
+import kotlinx.html.input
 import kotlinx.html.style
 import org.w3c.dom.Element
 import org.w3c.dom.HTMLAnchorElement
@@ -80,10 +89,13 @@ private fun describe(event: Event): String {
     return buildString {
         append("${event.type} $kind")
         if (event is MouseEvent) append(" at ${e.clientX},${e.clientY} button ${e.button} buttons ${e.buttons}")
+        if (event is MouseEvent && e.detail != 0) append(" detail ${e.detail}")
         if (event is PointerEvent) append(" ${e.pointerType} #${e.pointerId}${if (e.isPrimary == true) " primary" else ""}")
+        if (event is PointerEvent) append(" pressure ${e.pressure}")
         if (event is KeyboardEvent) append(" key ${e.key} code ${e.code}")
         if (event.bubbles) append(" bubbles")
         if (event.cancelable) append(" cancelable")
+        if (event.composed) append(" composed")
         if (e.ctrlKey == true) append(" +ctrl")
         if (e.shiftKey == true) append(" +shift")
         if (e.altKey == true) append(" +alt")
@@ -164,12 +176,118 @@ private suspend fun <T : HTMLElement> mount(element: T, block: suspend (T) -> Un
     }
 }
 
+/** What the drag fixtures below heard, in order. */
+private class Log {
+    val events = mutableListOf<String>()
+}
+
+@Suppress("TestFunctionName")
+private fun Tag.LogZone(name: String, log: Log, style: String) = comp(LogZone.Props(name, log, style)) { LogZone(it) }
+
+/** A drop zone that logs its drops, and the pointerups it hears on its own element. */
+private class LogZone(ctx: Ctx<Props>) : Component<LogZone.Props>(ctx) {
+    data class Props(val name: String, val log: Log, val style: String)
+
+    init {
+        dropZone<String> { onDrop { drag -> props.log.events.add("${props.name}:drop ${drag.payload}") } }
+    }
+
+    override fun VDom.render() {
+        div(classes = props.name) {
+            style = props.style
+            onPointerUp { props.log.events.add("${props.name}:pointerup") }
+        }
+    }
+}
+
+@Suppress("TestFunctionName")
+private fun Tag.DndSource(log: Log, withInput: Boolean = false) = comp(DndSource.Props(log, withInput)) { DndSource(it) }
+
+/** A DndManager source at (0, 0) 40x40 (it captures the pointer), optionally with a text field over its centre. */
+private class DndSource(ctx: Ctx<Props>) : Component<DndSource.Props>(ctx) {
+    data class Props(val log: Log, val withInput: Boolean)
+
+    override fun VDom.render() {
+        div(classes = "source") {
+            style = box(0, 0, 40, 40)
+            onPointerDown { event -> dnd.startDrag(event = event, payload = "card") }
+            onPointerUp { props.log.events.add("source:pointerup") }
+
+            if (props.withInput) input(classes = "name") { style = box(10, 10, 20, 20) }
+        }
+    }
+}
+
+@Suppress("TestFunctionName")
+private fun Tag.Slider(log: Log) = comp(Slider.Props(log)) { Slider(it) }
+
+/** A slider at (0, 0) 40x40 that captures the pointer on its press, as sliders do. */
+private class Slider(ctx: Ctx<Props>) : Component<Slider.Props>(ctx) {
+    data class Props(val log: Log)
+
+    override fun VDom.render() {
+        div(classes = "slider") {
+            style = box(0, 0, 40, 40)
+
+            onPointerDown { event ->
+                val element = event.currentTarget as Element
+
+                try {
+                    element.setPointerCapture(event.pointerId)
+                    props.log.events.add("captured ${element.hasPointerCapture(event.pointerId)}")
+                } catch (e: Throwable) {
+                    props.log.events.add("capture failed")
+                }
+            }
+            onPointerMove { props.log.events.add("move") }
+            onPointerUp { props.log.events.add("up") }
+        }
+    }
+}
+
+@Suppress("TestFunctionName")
+private fun Tag.HidingList(log: Log) = comp(HidingList.Props(log)) { HidingList(it) }
+
+/** Rows a, b, c, d of 100x40 from (0, 0), each a source and a zone; the dragged row is hidden while it is dragged. */
+private class HidingList(ctx: Ctx<Props>) : Component<HidingList.Props>(ctx) {
+    data class Props(val log: Log)
+
+    private val dragging by subscribingTo(dnd.current)
+
+    override fun VDom.render() {
+        div {
+            style = "position: fixed; left: 0; top: 0; width: 100px;"
+
+            listOf("a", "b", "c", "d").forEach { name -> ListRow(name, hidden = dragging?.payload == name, log = props.log) }
+        }
+    }
+}
+
+@Suppress("TestFunctionName")
+private fun Tag.ListRow(name: String, hidden: Boolean, log: Log) = comp(ListRow.Props(name, hidden, log)) { ListRow(it) }
+
+private class ListRow(ctx: Ctx<Props>) : Component<ListRow.Props>(ctx) {
+    data class Props(val name: String, val hidden: Boolean, val log: Log)
+
+    init {
+        dropZone<String> { onDrop { drag -> props.log.events.add("${drag.payload} onto ${props.name}") } }
+    }
+
+    override fun VDom.render() {
+        div(classes = "row-${props.name}") {
+            style = "height: 40px;" + if (props.hidden) " display: none;" else ""
+            onPointerDown { event -> dnd.startDrag(event = event, payload = props.name) }
+            +props.name
+        }
+    }
+}
+
 /** The pointer, mouse, keyboard and drag helpers of kraft:testing (ULTRA-00279). */
 class KQueryEventsSpec : StringSpec({
 
     // Pointer events ///////////////////////////////////////////////////////////////////////////////////////////////
 
-    "pointer helpers dispatch a PointerEvent at the centre: the mouse's pointer 1, primary, button 0, held from down to up" {
+    "pointer helpers dispatch a PointerEvent at the centre: the mouse's pointer 1, primary; held on down only, button -1 on moves and hovers" {
         withTarget { target ->
             val seen = recording(pointerTypes) {
                 target.pointerDown()
@@ -183,14 +301,14 @@ class KQueryEventsSpec : StringSpec({
             }
 
             seen.map { describe(it.event) } shouldBe listOf(
-                "pointerdown PointerEvent at 120,50 button 0 buttons 1 mouse #1 primary bubbles cancelable",
-                "pointermove PointerEvent at 120,50 button 0 buttons 1 mouse #1 primary bubbles cancelable",
-                "pointerup PointerEvent at 120,50 button 0 buttons 0 mouse #1 primary bubbles cancelable",
-                "pointercancel PointerEvent at 120,50 button 0 buttons 0 mouse #1 primary bubbles",
-                "pointerover PointerEvent at 120,50 button 0 buttons 0 mouse #1 primary bubbles cancelable",
-                "pointerout PointerEvent at 120,50 button 0 buttons 0 mouse #1 primary bubbles cancelable",
-                "pointerenter PointerEvent at 120,50 button 0 buttons 0 mouse #1 primary",
-                "pointerleave PointerEvent at 120,50 button 0 buttons 0 mouse #1 primary",
+                "pointerdown PointerEvent at 120,50 button 0 buttons 1 mouse #1 primary pressure 0.5 bubbles cancelable composed",
+                "pointermove PointerEvent at 120,50 button -1 buttons 0 mouse #1 primary pressure 0 bubbles cancelable composed",
+                "pointerup PointerEvent at 120,50 button 0 buttons 0 mouse #1 primary pressure 0 bubbles cancelable composed",
+                "pointercancel PointerEvent at 120,50 button 0 buttons 0 mouse #1 primary pressure 0 bubbles composed",
+                "pointerover PointerEvent at 120,50 button -1 buttons 0 mouse #1 primary pressure 0 bubbles cancelable composed",
+                "pointerout PointerEvent at 120,50 button -1 buttons 0 mouse #1 primary pressure 0 bubbles cancelable composed",
+                "pointerenter PointerEvent at 120,50 button -1 buttons 0 mouse #1 primary pressure 0",
+                "pointerleave PointerEvent at 120,50 button -1 buttons 0 mouse #1 primary pressure 0",
             )
         }
     }
@@ -207,19 +325,19 @@ class KQueryEventsSpec : StringSpec({
             }
 
             seen.map { describe(it.event) } shouldBe listOf(
-                "pointerdown PointerEvent at 105,45 button 2 buttons 2 pen #7 bubbles cancelable",
-                "pointermove PointerEvent at 110.5,50 button 0 buttons 3 touch #1 primary bubbles cancelable +ctrl",
-                "pointerup PointerEvent at 120,44 button 1 buttons 0 mouse #1 primary bubbles cancelable +shift",
-                "pointerdown PointerEvent at 120,50 button 1 buttons 4 mouse #1 primary bubbles cancelable +alt",
-                "pointercancel PointerEvent at 120,50 button 0 buttons 0 mouse #2 primary bubbles +meta",
-                "pointerover PointerEvent at 120,50 button 0 buttons 1 mouse #1 primary bubbles cancelable +ctrl +shift +alt +meta",
+                "pointerdown PointerEvent at 105,45 button 2 buttons 2 pen #7 pressure 0.5 bubbles cancelable composed",
+                "pointermove PointerEvent at 110.5,50 button -1 buttons 3 touch #1 primary pressure 0.5 bubbles cancelable composed +ctrl",
+                "pointerup PointerEvent at 120,44 button 1 buttons 0 mouse #1 primary pressure 0 bubbles cancelable composed +shift",
+                "pointerdown PointerEvent at 120,50 button 1 buttons 4 mouse #1 primary pressure 0.5 bubbles cancelable composed +alt",
+                "pointercancel PointerEvent at 120,50 button 0 buttons 0 mouse #2 primary pressure 0 bubbles composed +meta",
+                "pointerover PointerEvent at 120,50 button -1 buttons 1 mouse #1 primary pressure 0.5 bubbles cancelable composed +ctrl +shift +alt +meta",
             )
         }
     }
 
     // Mouse events /////////////////////////////////////////////////////////////////////////////////////////////////
 
-    "mouse helpers dispatch a MouseEvent at the centre, button 0, held on down and move" {
+    "mouse helpers dispatch a MouseEvent at the centre, button 0, held on down only; detail 1 on click, down, up and 2 on dblclick" {
         withTarget { target ->
             val seen = recording(mouseTypes) {
                 target.click(button = 0)
@@ -235,16 +353,16 @@ class KQueryEventsSpec : StringSpec({
             }
 
             seen.map { describe(it.event) } shouldBe listOf(
-                "click MouseEvent at 120,50 button 0 buttons 0 bubbles cancelable",
-                "dblclick MouseEvent at 120,50 button 0 buttons 0 bubbles cancelable",
-                "mousedown MouseEvent at 120,50 button 0 buttons 1 bubbles cancelable",
-                "mouseup MouseEvent at 120,50 button 0 buttons 0 bubbles cancelable",
-                "mousemove MouseEvent at 120,50 button 0 buttons 1 bubbles cancelable",
-                "mouseover MouseEvent at 120,50 button 0 buttons 0 bubbles cancelable",
-                "mouseout MouseEvent at 120,50 button 0 buttons 0 bubbles cancelable",
+                "click MouseEvent at 120,50 button 0 buttons 0 detail 1 bubbles cancelable composed",
+                "dblclick MouseEvent at 120,50 button 0 buttons 0 detail 2 bubbles cancelable composed",
+                "mousedown MouseEvent at 120,50 button 0 buttons 1 detail 1 bubbles cancelable composed",
+                "mouseup MouseEvent at 120,50 button 0 buttons 0 detail 1 bubbles cancelable composed",
+                "mousemove MouseEvent at 120,50 button 0 buttons 0 bubbles cancelable composed",
+                "mouseover MouseEvent at 120,50 button 0 buttons 0 bubbles cancelable composed",
+                "mouseout MouseEvent at 120,50 button 0 buttons 0 bubbles cancelable composed",
                 "mouseenter MouseEvent at 120,50 button 0 buttons 0",
                 "mouseleave MouseEvent at 120,50 button 0 buttons 0",
-                "contextmenu MouseEvent at 120,50 button 0 buttons 0 bubbles cancelable",
+                "contextmenu MouseEvent at 120,50 button 0 buttons 0 bubbles cancelable composed",
             )
         }
     }
@@ -260,11 +378,11 @@ class KQueryEventsSpec : StringSpec({
             }
 
             seen.map { describe(it.event) } shouldBe listOf(
-                "click MouseEvent at 101,41 button 0 buttons 0 bubbles cancelable +ctrl",
-                "mousedown MouseEvent at 120,50 button 2 buttons 2 bubbles cancelable +shift",
-                "mousemove MouseEvent at 120,59 button 0 buttons 3 bubbles cancelable +alt",
-                "contextmenu MouseEvent at 120,50 button 2 buttons 0 bubbles cancelable +meta",
-                "mouseup MouseEvent at 120,50 button 1 buttons 0 bubbles cancelable +ctrl +shift +alt +meta",
+                "click MouseEvent at 101,41 button 0 buttons 0 detail 1 bubbles cancelable composed +ctrl",
+                "mousedown MouseEvent at 120,50 button 2 buttons 2 detail 1 bubbles cancelable composed +shift",
+                "mousemove MouseEvent at 120,59 button 0 buttons 3 bubbles cancelable composed +alt",
+                "contextmenu MouseEvent at 120,50 button 2 buttons 0 bubbles cancelable composed +meta",
+                "mouseup MouseEvent at 120,50 button 1 buttons 0 detail 1 bubbles cancelable composed +ctrl +shift +alt +meta",
             )
         }
     }
@@ -359,13 +477,13 @@ class KQueryEventsSpec : StringSpec({
             }
 
             seen.map { describe(it.event) } shouldBe listOf(
-                "keydown KeyboardEvent key a code KeyA bubbles cancelable",
-                "keydown KeyboardEvent key s code  bubbles cancelable +ctrl",
-                "keyup KeyboardEvent key S code  bubbles cancelable +shift",
-                "keydown KeyboardEvent key x code  bubbles cancelable +alt",
-                "keyup KeyboardEvent key z code  bubbles cancelable +meta",
-                "keydown KeyboardEvent key @ code  bubbles cancelable +altgraph",
-                "keydown KeyboardEvent key q code  bubbles +ctrl +shift +alt +meta",
+                "keydown KeyboardEvent key a code KeyA bubbles cancelable composed",
+                "keydown KeyboardEvent key s code  bubbles cancelable composed +ctrl",
+                "keyup KeyboardEvent key S code  bubbles cancelable composed +shift",
+                "keydown KeyboardEvent key x code  bubbles cancelable composed +alt",
+                "keyup KeyboardEvent key z code  bubbles cancelable composed +meta",
+                "keydown KeyboardEvent key @ code  bubbles cancelable composed +altgraph",
+                "keydown KeyboardEvent key q code  bubbles composed +ctrl +shift +alt +meta",
             )
 
             // A chord handler may ask the event itself
@@ -387,17 +505,21 @@ class KQueryEventsSpec : StringSpec({
             val moves = seen.drop(1).dropLast(1)
             val up = seen.last()
 
-            describe(down.event) shouldBe "pointerdown PointerEvent at 20,20 button 0 buttons 1 mouse #1 primary bubbles cancelable"
+            describe(down.event) shouldBe
+                "pointerdown PointerEvent at 20,20 button 0 buttons 1 mouse #1 primary pressure 0.5 bubbles cancelable composed"
             down.targetClass shouldBe "source"
 
             // A few steps, the first past the 4 px threshold of DndManager, the last at the target's centre
             (moves.size >= 3) shouldBe true
+            // The button is held while the pointer moves; a move changes no button (-1)
             moves.all { it.event.type == "pointermove" && it.event.asDynamic().buttons == 1 } shouldBe true
+            moves.all { it.event.asDynamic().button == -1 } shouldBe true
             (hypot(moves.first().x - 20, moves.first().y - 20) > 4.0) shouldBe true
             (moves.last().x to moves.last().y) shouldBe (220.0 to 120.0)
             moves.last().targetClass shouldBe "target"
 
-            describe(up.event) shouldBe "pointerup PointerEvent at 220,120 button 0 buttons 0 mouse #1 primary bubbles cancelable"
+            describe(up.event) shouldBe
+                "pointerup PointerEvent at 220,120 button 0 buttons 0 mouse #1 primary pressure 0 bubbles cancelable composed"
             up.targetClass shouldBe "target"
 
             // As a browser does: each move and the release go to the element under the pointer
@@ -438,17 +560,18 @@ class KQueryEventsSpec : StringSpec({
             }
 
             first.map { describe(it.event).substringAfter(" buttons ") }.toSet() shouldBe setOf(
-                "4 pen #4 primary bubbles cancelable +ctrl +alt",
-                "0 pen #4 primary bubbles cancelable +ctrl +alt",
+                "4 pen #4 primary pressure 0.5 bubbles cancelable composed +ctrl +alt",
+                "0 pen #4 primary pressure 0 bubbles cancelable composed +ctrl +alt",
             )
-            first.all { it.event.asDynamic().button == 1 } shouldBe true
+            first.map { "${it.event.type} ${it.event.asDynamic().button}" }.toSet() shouldBe
+                setOf("pointerdown 1", "pointermove -1", "pointerup 1")
 
             val second = recording(pointerTypes) {
                 selectCss(".source").dragTo(selectCss(".target"), shiftKey = true, metaKey = true)
             }
 
-            second.map { describe(it.event).substringAfter(" buttons ").drop(2) }.toSet() shouldBe
-                setOf("mouse #1 primary bubbles cancelable +shift +meta")
+            second.map { describe(it.event).substringAfter(" #1 primary").replace(Regex(" pressure [0-9.]+"), "") }.toSet() shouldBe
+                setOf(" bubbles cancelable composed +shift +meta")
         }
     }
 
@@ -459,6 +582,112 @@ class KQueryEventsSpec : StringSpec({
             }
 
             seen.drop(1).map { it.targetClass }.toSet() shouldBe setOf("overlay")
+        }
+    }
+
+    // Pointer capture ////////////////////////////////////////////////////////////////////////////////////////////
+
+    "dragTo: the release goes to the source that captured the pointer, not to the zone under it (DndManager)" {
+        val log = Log()
+
+        TestBed.preact(view = { DndSource(log); LogZone("zone", log, box(100, 0, 100, 100)) }) { root ->
+            root.selectCss(".source").dragTo(root.selectCss(".zone"))
+        }
+
+        log.events shouldBe listOf("zone:drop card", "source:pointerup")
+    }
+
+    "dragTo: a slider that captures the pointer gets the moves and the release after the pointer left its box" {
+        val log = Log()
+
+        TestBed.preact(view = { Slider(log) }) { root ->
+            val seen = recording(pointerTypes) {
+                root.selectCss(".slider").dragTo(x = 300, y = 200)
+            }
+
+            seen.map { it.targetClass }.toSet() shouldBe setOf("slider")
+            log.events.first() shouldBe "captured true"
+            log.events.count { it == "move" } shouldBe seen.count { it.event.type == "pointermove" }
+            log.events.last() shouldBe "up"
+        }
+    }
+
+    "dragTo: a touch is captured by the pressed element without setPointerCapture; a release of the capture ends that" {
+        withDragBoard {
+            val seen = recording(pointerTypes) {
+                selectCss(".source").dragTo(x = 300, y = 200, pointerType = "touch")
+            }
+
+            seen.map { it.targetClass }.toSet() shouldBe setOf("source")
+
+            // The page lets the touch go on its press: the moves go to the element under the pointer again
+            val release: (Event) -> Unit = { event ->
+                try {
+                    (event.currentTarget as Element).releasePointerCapture((event as PointerEvent).pointerId)
+                } catch (_: Throwable) {
+                }
+            }
+            selectCss(".source")[0].addEventListener("pointerdown", release)
+
+            val released = recording(pointerTypes) {
+                selectCss(".source").dragTo(selectCss(".target"), pointerType = "touch")
+            }
+
+            released.last().targetClass shouldBe "target"
+            released.drop(1).all { it.event.target === it.under } shouldBe true
+        }
+    }
+
+    "dragTo puts the browser's capture functions back, also when the drag fails" {
+        val prototype = js("Element.prototype")
+        val before = listOf(prototype.setPointerCapture, prototype.releasePointerCapture, prototype.hasPointerCapture)
+
+        withDragBoard {
+            selectCss(".source").dragTo(selectCss(".target"))
+
+            // The press moves the target out of the viewport: measured again after the start, it fails the drag midway
+            selectCss(".source")[0].addEventListener("pointerdown", { (document.querySelector(".target") as HTMLElement).style.left = "-100px" })
+            shouldThrow<IllegalStateException> { selectCss(".source").dragTo(selectCss(".target")) }.message shouldContain "the end"
+        }
+
+        val after = listOf(prototype.setPointerCapture, prototype.releasePointerCapture, prototype.hasPointerCapture)
+        after.indices.all { after[it] === before[it] } shouldBe true
+    }
+
+    // Press, target and viewport //////////////////////////////////////////////////////////////////////////////////
+
+    "dragTo presses the element under the pointer: a text field at the source's centre does not start a drag" {
+        val log = Log()
+
+        TestBed.preact(view = { DndSource(log, withInput = true); LogZone("zone", log, box(100, 0, 100, 100)) }) { root ->
+            val seen = recording(listOf("pointerdown")) {
+                root.selectCss(".source").dragTo(root.selectCss(".zone"))
+            }
+
+            seen.single().targetClass shouldBe "name"
+        }
+
+        log.events.none { it.endsWith(":drop card") } shouldBe true
+    }
+
+    "dragTo(target) measures the target again once the drag started: a list that hides the dragged row drops on the intended row" {
+        val log = Log()
+
+        TestBed.preact(view = { HidingList(log) }) { root ->
+            root.selectCss(".row-a").dragTo(root.selectCss(".row-c"))
+        }
+
+        log.events shouldBe listOf("a onto c")
+    }
+
+    "dragTo to a point outside the viewport fails naming the point, before any event" {
+        withDragBoard {
+            val seen = recording(pointerTypes) {
+                val error = shouldThrow<IllegalStateException> { selectCss(".source").dragTo(x = -10, y = 5) }
+                error.message shouldContain "(-10, 5)"
+            }
+
+            seen shouldBe emptyList()
         }
     }
 })

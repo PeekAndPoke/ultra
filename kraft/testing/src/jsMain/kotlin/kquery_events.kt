@@ -30,8 +30,12 @@ private fun held(button: Int): Int = when (button) {
     else -> 0
 }
 
-/** The init of a mouse or pointer event on [element]: at [x] / [y] in client coordinates, by default its centre. */
+/**
+ * The init of a mouse or pointer event of [type] on [element]: at [x] / [y] in client coordinates, by default its
+ * centre; composed when it bubbles, and the click count in `detail` as a browser sets it.
+ */
 private fun mouseInit(
+    type: String,
     element: Element,
     bubbles: Boolean,
     cancelable: Boolean,
@@ -47,8 +51,13 @@ private fun mouseInit(
     val box = element.getBoundingClientRect()
     val init: dynamic = eventInit(bubbles, cancelable)
 
-    init.composed = true
+    init.composed = bubbles
     init.view = window
+    init.detail = when (type) {
+        "click", "mousedown", "mouseup" -> 1
+        "dblclick" -> 2
+        else -> 0
+    }
     init.clientX = x?.toDouble() ?: (box.left + box.width / 2)
     init.clientY = y?.toDouble() ?: (box.top + box.height / 2)
     init.button = button
@@ -80,7 +89,7 @@ fun <E : Element> KQuery<E>.dispatchMouse(
     metaKey: Boolean = false,
 ): KQuery<E> = apply {
     forEach {
-        val init = mouseInit(it, bubbles, cancelable, x, y, button, buttons, ctrlKey, shiftKey, altKey, metaKey)
+        val init = mouseInit(type, it, bubbles, cancelable, x, y, button, buttons, ctrlKey, shiftKey, altKey, metaKey)
         it.dispatchEvent(MouseEvent(type, init))
     }
 }
@@ -103,10 +112,12 @@ fun <E : Element> KQuery<E>.dispatchPointer(
     metaKey: Boolean = false,
 ): KQuery<E> = apply {
     forEach {
-        val init = mouseInit(it, bubbles, cancelable, x, y, button, buttons, ctrlKey, shiftKey, altKey, metaKey)
+        val init = mouseInit(type, it, bubbles, cancelable, x, y, button, buttons, ctrlKey, shiftKey, altKey, metaKey)
         init.pointerType = pointerType
         init.pointerId = pointerId
         init.isPrimary = isPrimary
+        // What a pointer without pressure sensing reports: half while a button is held
+        init.pressure = if (buttons != 0) 0.5 else 0.0
         it.dispatchEvent(PointerEvent(type, init))
     }
 }
@@ -125,7 +136,7 @@ fun <E : Element> KQuery<E>.dispatchKeyboard(
     altGraphKey: Boolean = false,
 ): KQuery<E> = apply {
     val init: dynamic = eventInit(bubbles, cancelable)
-    init.composed = true
+    init.composed = bubbles
     init.view = window
     init.key = key
     init.code = code
@@ -165,8 +176,8 @@ fun <E : Element> KQuery<E>.click(
 // =====================================================================================================================
 // Mouse events
 //
-// At [x] / [y] in client coordinates (default: each element's centre); [buttons] holds [button] on mousedown and
-// mousemove, and is 0 otherwise.
+// At [x] / [y] in client coordinates (default: each element's centre); [buttons] holds [button] on mousedown only (a
+// bare move is a hover: pass buttons for a held one), and is 0 otherwise.
 // =====================================================================================================================
 
 /** Dispatches a `dblclick` event on all matched elements. */
@@ -234,7 +245,7 @@ fun <E : Element> KQuery<E>.mouseMove(
     x: Number? = null,
     y: Number? = null,
     button: Int = 0,
-    buttons: Int = held(button),
+    buttons: Int = 0,
     ctrlKey: Boolean = false,
     shiftKey: Boolean = false,
     altKey: Boolean = false,
@@ -368,7 +379,9 @@ fun <E : Element> KQuery<E>.drop(): KQuery<E> = dispatch("drop", bubbles = true)
 // Pointer events
 //
 // A real PointerEvent, at [x] / [y] in client coordinates (default: each element's centre), of the mouse with pointer
-// id 1 by default; [buttons] holds [button] on pointerdown and pointermove, and is 0 otherwise.
+// id 1 by default; [buttons] holds [button] on pointerdown only (a bare move is a hover: pass buttons for a held one),
+// and is 0 otherwise. Moves and enter / leave / over / out change no button: [button] is -1 there, as in a browser.
+// No pointer capture here: each event goes to the matched elements (dragTo models capture).
 // =====================================================================================================================
 
 /** Dispatches a `pointerdown` event on all matched elements. */
@@ -412,8 +425,8 @@ fun <E : Element> KQuery<E>.pointerMove(
     pointerType: String = "mouse",
     pointerId: Int = 1,
     isPrimary: Boolean = true,
-    button: Int = 0,
-    buttons: Int = held(button),
+    button: Int = -1,
+    buttons: Int = 0,
     ctrlKey: Boolean = false,
     shiftKey: Boolean = false,
     altKey: Boolean = false,
@@ -429,7 +442,7 @@ fun <E : Element> KQuery<E>.pointerEnter(
     pointerType: String = "mouse",
     pointerId: Int = 1,
     isPrimary: Boolean = true,
-    button: Int = 0,
+    button: Int = -1,
     buttons: Int = 0,
     ctrlKey: Boolean = false,
     shiftKey: Boolean = false,
@@ -446,7 +459,7 @@ fun <E : Element> KQuery<E>.pointerLeave(
     pointerType: String = "mouse",
     pointerId: Int = 1,
     isPrimary: Boolean = true,
-    button: Int = 0,
+    button: Int = -1,
     buttons: Int = 0,
     ctrlKey: Boolean = false,
     shiftKey: Boolean = false,
@@ -463,7 +476,7 @@ fun <E : Element> KQuery<E>.pointerOver(
     pointerType: String = "mouse",
     pointerId: Int = 1,
     isPrimary: Boolean = true,
-    button: Int = 0,
+    button: Int = -1,
     buttons: Int = 0,
     ctrlKey: Boolean = false,
     shiftKey: Boolean = false,
@@ -480,7 +493,7 @@ fun <E : Element> KQuery<E>.pointerOut(
     pointerType: String = "mouse",
     pointerId: Int = 1,
     isPrimary: Boolean = true,
-    button: Int = 0,
+    button: Int = -1,
     buttons: Int = 0,
     ctrlKey: Boolean = false,
     shiftKey: Boolean = false,
@@ -515,7 +528,8 @@ fun <E : Element> KQuery<E>.pointerCancel(
 private const val DRAG_START_DISTANCE = 5.0
 
 /**
- * Drags the first matched element onto the centre of [target]'s first element. See the other [dragTo] for the events.
+ * Drags the first matched element onto the centre of [target]'s first element, measured again once the drag started
+ * (the page may have moved it). See the other [dragTo] for the events.
  */
 suspend fun <E : Element> KQuery<E>.dragTo(
     target: KQuery<Element>,
@@ -528,27 +542,21 @@ suspend fun <E : Element> KQuery<E>.dragTo(
     altKey: Boolean = false,
     metaKey: Boolean = false,
 ): KQuery<E> {
-    val box = (target.firstOrNull() ?: error("dragTo: the target matches no element")).getBoundingClientRect()
+    val element = target.firstOrNull() ?: error("dragTo: the target matches no element")
 
-    return dragTo(
-        x = box.left + box.width / 2,
-        y = box.top + box.height / 2,
-        steps = steps,
-        pointerType = pointerType,
-        pointerId = pointerId,
-        button = button,
-        ctrlKey = ctrlKey,
-        shiftKey = shiftKey,
-        altKey = altKey,
-        metaKey = metaKey,
-    )
+    return pointerDrag({ element.centre() }, steps, pointerType, pointerId, button, ctrlKey, shiftKey, altKey, metaKey)
 }
 
 /**
  * Drags the first matched element to [x] / [y] in client coordinates, as a browser reports it: a `pointerdown` at the
- * element's centre, [steps] `pointermove`s on to [x] / [y] (the first one past the 4 px threshold of `DndManager`), and a
- * `pointerup` there. Each move and the release go to the element under the pointer (`document.elementFromPoint`), and
- * each event waits for a re-render. Pointer events only: no mouse events and no click follow.
+ * element's centre, on the element under the pointer there when it lies inside the source (a text field), else on the
+ * source; a first move past the 4 px threshold of `DndManager`, then [steps] moves on to [x] / [y]; a `pointerup`
+ * there. Each event waits for a re-render.
+ *
+ * Pointer capture is modelled: moves and the release go to the element that captured the pointer (`setPointerCapture`,
+ * and for a touch the pressed element, as a browser does), else to the element under the pointer. Not modelled:
+ * `gotpointercapture` / `lostpointercapture`, mouse compatibility events and the click after the release. Both ends
+ * must lie inside the viewport (scroll first), or it fails before any event.
  */
 suspend fun <E : Element> KQuery<E>.dragTo(
     x: Number,
@@ -561,21 +569,33 @@ suspend fun <E : Element> KQuery<E>.dragTo(
     shiftKey: Boolean = false,
     altKey: Boolean = false,
     metaKey: Boolean = false,
+): KQuery<E> = pointerDrag({ x.toDouble() to y.toDouble() }, steps, pointerType, pointerId, button, ctrlKey, shiftKey, altKey, metaKey)
+
+/** The drag of both [dragTo]s; [end] is measured before the press and again after the first move. */
+private suspend fun <E : Element> KQuery<E>.pointerDrag(
+    end: () -> Pair<Double, Double>,
+    steps: Int,
+    pointerType: String,
+    pointerId: Int,
+    button: Int,
+    ctrlKey: Boolean,
+    shiftKey: Boolean,
+    altKey: Boolean,
+    metaKey: Boolean,
 ): KQuery<E> = apply {
     val source = firstOrNull() ?: error("dragTo: no element to drag")
-    val box = source.getBoundingClientRect()
-    val fromX = box.left + box.width / 2
-    val fromY = box.top + box.height / 2
-    val toX = x.toDouble()
-    val toY = y.toDouble()
+    val (fromX, fromY) = source.centre().also { requireInViewport(it, "the source's centre") }
+    val (aimX, aimY) = end().also { requireInViewport(it, "the end") }
 
-    suspend fun send(type: String, on: Element, atX: Double, atY: Double, buttons: Int) {
+    val capture = PointerCapture(pointerId)
+
+    suspend fun send(type: String, on: Element, at: Pair<Double, Double>, button: Int, buttons: Int) {
         KQuery(listOf(on)).dispatchPointer(
             type = type,
             bubbles = true,
             cancelable = true,
-            x = atX,
-            y = atY,
+            x = at.first,
+            y = at.second,
             pointerType = pointerType,
             pointerId = pointerId,
             isPrimary = true,
@@ -591,37 +611,89 @@ suspend fun <E : Element> KQuery<E>.dragTo(
         awaitAnimationFrame()
     }
 
-    send("pointerdown", source, fromX, fromY, held(button))
+    suspend fun move(at: Pair<Double, Double>) = send("pointermove", capture.target ?: underPointer(at), at, -1, held(button))
 
-    dragPath(fromX, fromY, toX, toY, steps.coerceAtLeast(1)).forEach { (atX, atY) ->
-        send("pointermove", underPointer(atX, atY), atX, atY, held(button))
+    try {
+        // As a browser does: the press goes to what is under the pointer; a touch is captured by it before its listeners
+        val pressed = underPointer(fromX to fromY).takeIf { source.contains(it) } ?: source
+        if (pointerType == "touch") capture.target = pressed
+        send("pointerdown", pressed, fromX to fromY, button, held(button))
+
+        // Past the threshold towards the end (to the right for a drag onto its own spot); the drag has started now
+        val distance = hypot(aimX - fromX, aimY - fromY)
+        val first = if (distance > 0.0) {
+            (fromX + (aimX - fromX) / distance * DRAG_START_DISTANCE) to (fromY + (aimY - fromY) / distance * DRAG_START_DISTANCE)
+        } else {
+            (fromX + DRAG_START_DISTANCE) to fromY
+        }
+        move(first)
+
+        // The start may have moved the end (a list that hides the dragged row)
+        val (toX, toY) = end().also { requireInViewport(it, "the end") }
+        val count = steps.coerceAtLeast(1)
+
+        (1..count).forEach { i ->
+            move(if (i == count) toX to toY else (first.first + (toX - first.first) * i / count) to (first.second + (toY - first.second) * i / count))
+        }
+
+        send("pointerup", capture.target ?: underPointer(toX to toY), toX to toY, button, 0)
+    } finally {
+        capture.restore()
     }
-
-    send("pointerup", underPointer(toX, toY), toX, toY, 0)
 }
 
-/** The element a browser sends a pointer event at [x] / [y] to. */
-private fun underPointer(x: Double, y: Double): Element =
-    document.elementFromPoint(x, y) ?: document.documentElement ?: error("dragTo: no document element")
+/** The centre of the element's box in client coordinates. */
+private fun Element.centre(): Pair<Double, Double> =
+    getBoundingClientRect().let { (it.left + it.width / 2) to (it.top + it.height / 2) }
+
+/** The element a browser sends a pointer event at [at] to. */
+private fun underPointer(at: Pair<Double, Double>): Element =
+    document.elementFromPoint(at.first, at.second) ?: document.documentElement ?: error("dragTo: no document element")
+
+/** Fails unless [at] lies inside the viewport, where `elementFromPoint` finds what is under the pointer. */
+private fun requireInViewport(at: Pair<Double, Double>, what: String) {
+    val (x, y) = at
+
+    if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) {
+        error("dragTo: $what ($x, $y) lies outside the viewport (${window.innerWidth} x ${window.innerHeight}); scroll it into view first")
+    }
+}
 
 /**
- * The points of a drag's moves: first [DRAG_START_DISTANCE] towards the end (to the right for a drag onto its own
- * spot), then [steps] even steps on to the end, leaving out those still within the first.
+ * Pointer capture of [pointerId] while a [dragTo] runs: `setPointerCapture`, `releasePointerCapture` and
+ * `hasPointerCapture` of that pointer are answered here (a synthetic pointer cannot be captured by the browser), the
+ * others reach the browser. [restore] puts the browser's functions back.
  */
-private fun dragPath(fromX: Double, fromY: Double, toX: Double, toY: Double, steps: Int): List<Pair<Double, Double>> {
-    val dx = toX - fromX
-    val dy = toY - fromY
-    val distance = hypot(dx, dy)
+private class PointerCapture(pointerId: Int) {
+    /** The element that holds the capture; one taken out of the document lost it. */
+    var target: Element? = null
+        get() = field?.takeIf { it.isConnected }
 
-    val unitX = if (distance > 0.0) dx / distance else 1.0
-    val unitY = if (distance > 0.0) dy / distance else 0.0
-    val first = (fromX + unitX * DRAG_START_DISTANCE) to (fromY + unitY * DRAG_START_DISTANCE)
+    private val prototype: dynamic = js("Element.prototype")
+    private val originalSet: dynamic = prototype.setPointerCapture
+    private val originalRelease: dynamic = prototype.releasePointerCapture
+    private val originalHas: dynamic = prototype.hasPointerCapture
 
-    val rest = (1..steps)
-        .map { if (it == steps) toX to toY else (fromX + dx * it / steps) to (fromY + dy * it / steps) }
-        .filter { (atX, atY) -> hypot(atX - fromX, atY - fromY) > DRAG_START_DISTANCE }
+    init {
+        val wrap: dynamic = js(
+            "(function (original, id, own) { return function (pointerId) { " +
+                "return pointerId === id ? own(this) : original.call(this, pointerId); }; })"
+        )
 
-    return listOf(first) + rest.ifEmpty { listOf(toX to toY) }
+        val set: (Element) -> Unit = { target = it }
+        val release: (Element) -> Unit = { if (target === it) target = null }
+        val has: (Element) -> Boolean = { target === it }
+
+        prototype.setPointerCapture = wrap(originalSet, pointerId, set)
+        prototype.releasePointerCapture = wrap(originalRelease, pointerId, release)
+        prototype.hasPointerCapture = wrap(originalHas, pointerId, has)
+    }
+
+    fun restore() {
+        prototype.setPointerCapture = originalSet
+        prototype.releasePointerCapture = originalRelease
+        prototype.hasPointerCapture = originalHas
+    }
 }
 
 // =====================================================================================================================

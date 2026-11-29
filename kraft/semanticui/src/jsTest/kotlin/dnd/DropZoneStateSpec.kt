@@ -67,10 +67,10 @@ class DropZoneStateSpec : StringSpec({
             classes() shouldBe setOf("counter")
 
             root.selectCss(".number").pointerDown(x = 10, y = 10)
-            at(50, 50).pointerMove(x = 50, y = 50)
+            at(50, 50).pointerMove(x = 50, y = 50, buttons = 1)
             eventually { classes() shouldBe setOf("counter", "secondary") }
 
-            at(250, 50).pointerMove(x = 250, y = 50)
+            at(250, 50).pointerMove(x = 250, y = 50, buttons = 1)
             eventually { classes() shouldBe setOf("counter", "green") }
 
             at(250, 50).pointerUp(x = 250, y = 50)

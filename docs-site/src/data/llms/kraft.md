@@ -2998,17 +2998,23 @@ val stage = eventually { findStage().shouldNotBeNull() }   // returns the passin
 
 ```kotlin
 // Mouse and pointer helpers dispatch a real MouseEvent / PointerEvent: x / y in client coordinates (default: the
-// element's centre), button, buttons (the button held on down and move, 0 otherwise), ctrlKey, shiftKey, altKey,
-// metaKey; pointer helpers add pointerType ("mouse"), pointerId (1), isPrimary (true)
+// element's centre), button, buttons, ctrlKey, shiftKey, altKey, metaKey; pointer helpers add pointerType ("mouse"),
+// pointerId (1), isPrimary (true). buttons holds the button on down only: a bare move is a hover; pointer moves and
+// enter / leave / over / out have button -1
 root.selectCss(".row").click(ctrlKey = true)        // click() without arguments stays HTMLElement.click()
 root.selectCss("#canvas").pointerDown(x = 10, y = 20, pointerType = "pen")
-root.selectCss("#canvas").pointerMove(buttons = 3)
+root.selectCss("#canvas").pointerMove(buttons = 1)  // a held move
+
+// click(...) and contextMenu() send a MouseEvent; Chrome sends real ones as PointerEvent: (e as? PointerEvent) is null
 
 // Keyboard: the same four modifiers, and altGraphKey (getModifierState("AltGraph"))
 root.selectCss("#editor").keyDown(key = "z", ctrlKey = true, shiftKey = true)
 
-// A pointer drag (DndManager): pointerdown at the source's centre, moves past the 4 px threshold, pointerup at the
-// target's centre; moves and release on the element under the pointer, a re-render awaited after each event
+// A pointer drag (DndManager) of the FIRST matched element: pointerdown at its centre (on what is under the pointer
+// there, inside it), a move past the 4 px threshold, the target measured again, moves on, pointerup at its centre;
+// a re-render awaited after each event. Capture modelled: moves and release go to the element that called
+// setPointerCapture (a touch: the pressed element), else under the pointer; no got/lostpointercapture, no mouse
+// events, no click. Both ends must be in the viewport, or it fails before any event
 root.selectCss(".card").dragTo(root.selectCss(".column-done"), altKey = true)
 root.selectCss(".card").dragTo(x = 400, y = 120, pointerType = "touch")
 ```
