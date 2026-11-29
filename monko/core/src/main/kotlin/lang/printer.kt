@@ -27,8 +27,8 @@ class MongoPrinter {
          * Renders one bind value as pretty JSON, degrading rather than throwing.
          *
          * A debug printer must never be the thing that breaks a query, so this falls back to the raw
-         * tree and finally to `toString()` — which is also what keeps a bound [Redacted] rendering as
-         * its placeholder.
+         * tree and finally to `toString()`. A bound `Redacted` renders as its placeholder on every
+         * path: its Slumber codec and its `toString()` both emit it (pinned by `MongoPrinterSpec`).
          */
         internal fun render(value: Any?): String = jsonPrinter.encodeToString(
             JsonElement.serializer(),

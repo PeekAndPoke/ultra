@@ -1,6 +1,6 @@
 # ULTRA-00173: AqlPrinter / MongoPrinter render RAW bind values, not slumbered ones
 
-> **Status (2026-11-29): IN PROGRESS.** FIX LANDED, TESTS STILL MISSING (updated 2026-07-31)
+> **Status (2026-11-29): IN PROGRESS.** Fix landed (`1bb495c8`), tests added on `wt/vault-small`; review gate next.
 >
 > **Part of:** ULTRA-00254 (Persistence epic)
 
@@ -82,8 +82,56 @@ to extend; karango has no printer spec at all, so that one needs creating.
 - A `Redacted<String>` bound as a parameter renders as the placeholder — pinning the property that
   currently holds only because `Redacted.toString()` redacts.
 
+## Implementation (2026-11-29, `wt/vault-small`)
+
+The three tests, for BOTH printers, through the public `Result.raw`:
+
+- `karango/core/src/test/kotlin/aql/AqlPrinterSpec.kt` (new): binds through `AqlPrinter().value("p", x)`, the
+  real binding path. Cases at `:20` (structured value is a JSON object), `:29` (Map with Int keys does not throw
+  and yields valid JSON), `:37` (`Redacted<String>` renders as `Redacted.PLACEHOLDER`, the secret absent).
+- `monko/core/src/test/kotlin/io/peekandpoke/monko/lang/MongoPrinterSpec.kt:23` (extended): `MongoPrinter` has no
+  `value()` binding, so the cases build `MongoPrinter.Result(query = "@p", vars = ...)` directly.
+- KDoc of `render` corrected in `karango/core/src/main/kotlin/aql/printer.kt:26` and
+  `monko/core/src/main/kotlin/lang/printer.kt:25`: the `[Redacted]` link did not resolve (now plain code), and the
+  text claimed only `toString()` keeps a `Redacted` redacted. Since the fix, Slumber's `RedactedSlumberer` emits the
+  placeholder first; `toString()` is the fallback. No code change.
+
+Observed: a `Map<Int, String>` renders as the JSON string `"{1=a, 2=b}"`, i.e. the LAST fallback
+(`toString()`): neither the slumbered nor the raw value converts to a tree. The test pins "no throw, valid JSON",
+not that string.
+
+### Test evidence
+
+Green from the start against the fixed code, as expected; the RED evidence is the mutants (both printers mutated
+together, restored from `cp` backups, `cmp` clean):
+
+| Mutant | Result |
+|---|---|
+| drop the slumber step (`runCatching { value.toJsonElement() }.getOrElse { toString }`) | RED, both specs, 1 failure each: `expected {name: x, age: 3} but was "AqlPrinterSample(name=x, age=3)"` (Monko: `MongoPrinterSample`) |
+| drop the fallbacks (`codec.slumber(value).toJsonElement()` only) | RED, both specs, 1 failure each: `No exception expected, but a ClassCastException was thrown ... Integer cannot be cast to String` |
+
+The `Redacted` case survives both mutants by design: every path yields the placeholder (codec and `toString()`).
+It would go RED only if both the codec and `toString()` stopped redacting.
+
+XML counts (`.build-claude/<module>/test-results`): `:karango:core:test` 1680 tests, 0 failures, 0 errors
+(`AqlPrinterSpec` 3); `:monko:core:test` 294 tests, 0 failures, 0 errors (`MongoPrinterSpec` 19).
+
+### Changelog text
+
+This track adds tests only. The fix itself shipped in `1bb495c8` (2026-07-31, first released in v0.109.0)
+and `CHANGELOG.md` never mentions it, so the coordinator may add it as a late note; otherwise nothing:
+
+```
+### Fixes
+- karango, monko: `printRawQuery` / `Result.raw` render a structured bind value as a JSON object again (it was
+  rendered as the string of its `toString()`), and a bind value that cannot be converted no longer throws (a Map
+  with non-String keys threw ClassCastException); it degrades to its `toString()`. A bound `Redacted` renders as
+  the placeholder. (ULTRA-00173)
+```
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00173 (was `docs/tasks/20260731-printer-raw-bind-values.md`).
 - 2026-11-29: the maintainer asked to close ULTRA-00254; the three tests are built on `wt/vault-small`.
 - 2026-11-29: IN PROGRESS.
+- 2026-11-29: tests for both printers added and mutation-checked; KDoc of `render` corrected. Review gate next.
