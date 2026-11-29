@@ -47,6 +47,73 @@ own one-liners. Checked against the pinned pixi.js 8.22.0 typings: `AbstractRend
 
 ## The work
 
+Built on `wt/pixi-renderer`, all in `kraft/addons/pixijs/src/jsMain/kotlin/js/pixi-definitions.kt`:
+
+- `Application.renderer: Renderer` (`:45`), KDoc: set by `init`, undefined before (pixi's own `renderer` docs say
+  nothing; the existing `canvas` / `screen` KDocs do not say it either).
+- `external interface Renderer` (`:68`): `background: BackgroundSystem` and
+  `resize(width, height, resolution = definedExternally)` (`:78`). An interface, because pixi's `Renderer` is a type
+  (WebGL or WebGPU renderer), not one class. Parameters named `width` / `height` as in the decision; pixi calls them
+  `desiredScreenWidth` / `desiredScreenHeight`, positions are the same. `Double`, as `Rectangle` and pixi's `number`.
+- `external class BackgroundSystem` (`:82`): `val color: Color` (`:84`), `var alpha: Double`.
+- `BackgroundSystem.setColor(color: Int)` and `setColor(color: String)` (`:91`, `:96`): Kotlin extensions that set
+  pixi's `color` through `asDynamic()`.
+- `external class Color` (`:101`): `toNumber(): Int`, `toHex(): String`.
+
+**The colour's shape, and why.** Pixi's `color` has a getter of type `Color` and a setter of type `ColorSource`. A
+Kotlin property, external or extension, has one type for get and set, so `var color` cannot mirror both. Options
+weighed: `var color: dynamic` (loses the typed read); a second external member aliasing the same JS property through
+`@JsName("color")` (two names for one property, confusing); an extension `var` under another name (still one type).
+Chosen: the read stays pixi's (`background.color.toNumber()`), the write is `setColor(Int)` / `setColor(String)`, the
+two `ColorSource` forms the decision names. `Color`'s other forms (arrays, rgb objects) are left out.
+
+**A pixi 8.22 trap found while testing:** `TextureSource.resize` returns early when the new pixel buffer equals the old
+one (`lib/rendering/renderers/shared/texture/sources/TextureSource.mjs:315`), before the texture frame updates, so
+`screen` stays stale: `resize(300, 200)` at resolution 1, then `resize(150, 100, 2.0)` leaves `screen` at 300 x 200
+(the canvas buffer is 300 x 200 either way). The spec uses 160 x 90 at 2 and says why; the `resize` KDoc names the
+trap. Not pinned by its own contract row; say if one is wanted.
+
+## Test evidence
+
+`PixiJsContractSpec` (`kraft/addons/pixijs/src/jsTest/kotlin/PixiJsContractSpec.kt`):
+- `:163` "renderer.background: ...": init with `backgroundColor = 0x112233` reads back through `color.toNumber()`;
+  `setColor(0x336699)` and `setColor("#ff8800")` read back as number and hex; `alpha` set and read.
+- `:184` "renderer.resize(width, height) ...": named arguments; `resize(width = 300.0, height = 200.0)` gives
+  `screen` 300 x 200 and the same `canvas` element at 300 x 200; `resize(160.0, 90.0, resolution = 2.0)` gives
+  `screen` 160 x 90 and canvas 320 x 180.
+- `:121` the renderer row reads `app.renderer` typed (was `asDynamic()`); `:395-400` the "every API declared" row lists
+  `renderer`, `background`, `resize`, `color`, `alpha`, `toNumber`, `toHex`.
+
+RED before (`console/wt-gradle.sh :kraft:addons:pixijs:jsBrowserTest`):
+1. Spec only, no members: `compileTestKotlinJs` FAILED, `Unresolved reference 'renderer'` / `'setColor'`.
+2. Members added wrongly (setters with empty bodies, `resize(height, width, ...)`): 23 tests, 2 failed (XML:
+   Contract 19 / 2 failures). Colour row: `expected:<3368601> but was:<1122867>` (0x336699 vs the init 0x112233);
+   resize row: `expected:<300> but was:<200>`.
+
+Mutants (backup by `cp` in the session scratchpad, `-x generateDocs`, restored and checked with `cmp`), each killed,
+XML Contract 19 tests / 1 failure:
+- M1 `setColor(Int)` not wired: `expected:<3368601> but was:<1122867>`.
+- M2 `setColor(String)` not wired: `expected:<16746496> but was:<3368601>`.
+- M3 `resize` parameters swapped (`height, width`): `expected:<300> but was:<200>`.
+- M4 resolution dropped (an ignored third parameter before `resolution`, so pixi gets `undefined`):
+  `expected:<320> but was:<160>` (canvas width).
+
+Green after restore (XML): PixiJsAddonSpec 3/0, PixiJsContractSpec 19/0, Kotest 1/0: 23 tests, 0 failures, 0 errors.
+
+Docs: the pixijs "More of pixi" list in `docs-site/src/pages/ultra/kraft/addons.astro` and its mirror in
+`docs-site/src/data/llms/kraft.md`. `pnpm install --frozen-lockfile` and
+`pnpm astro build --outDir ../.build-claude/docs-site-dist`: 119 pages, complete; the text is in the built page and in
+`llms/kraft.md`.
+
+## Changelog text
+
+```
+### Kraft pixijs addon
+- New: `Application.renderer` (after `init`) with `resize(width, height, resolution?)`, to size the canvas to a given
+  size in place, and `background` with the live `color` (`toNumber()`, `toHex()`), `setColor(Int)` /
+  `setColor(String)` and `alpha`. (ULTRA-00286)
+```
+
 ## Acceptance
 
 - A spec that inits an app, sets the background color and reads it back, and that resizes to a given size and reads
@@ -57,3 +124,4 @@ own one-liners. Checked against the pinned pixi.js 8.22.0 typings: `AbstractRend
 - 2026-10-30: created from Spross's request.
 - 2026-11-29: shape decided by the maintainer (mirror pixi); built on `wt/pixi-renderer`.
 - 2026-11-29: IN PROGRESS.
+- 2026-11-29: built and tested on `wt/pixi-renderer` (RED, four mutants killed, 23/0); docs written. Review gate next.

@@ -10,6 +10,7 @@ import io.kotest.matchers.string.shouldContain
 import io.peekandpoke.kraft.addons.pixijs.js.Application
 import io.peekandpoke.kraft.addons.pixijs.js.ApplicationOptions
 import io.peekandpoke.kraft.addons.pixijs.js.Container
+import io.peekandpoke.kraft.addons.pixijs.js.setColor
 import io.peekandpoke.kraft.addons.pixijs.js.Ticker
 import io.peekandpoke.kraft.addons.registry.AddonRegistryBuilder
 import io.peekandpoke.kraft.testing.eventually
@@ -117,7 +118,7 @@ class PixiJsContractSpec : StringSpec({
         val app = initializedApp()
         val g = loadAddon().createGraphics()
 
-        (app.asDynamic().renderer.unsafeCast<Any?>()) shouldNotBe null
+        app.renderer shouldNotBe null
         app.canvas shouldNotBe null
         app.stage.addChild(g)
         app.stage.children.size shouldBe 1
@@ -157,6 +158,50 @@ class PixiJsContractSpec : StringSpec({
 
         app.destroy(rendererDestroy = true)
         host.remove()
+    }
+
+    "renderer.background: the colour set as a number or a string reads back; alpha too" {
+        val app = initializedApp { backgroundColor = 0x112233 }
+        val background = app.renderer.background
+
+        // the init option is only the start
+        background.color.toNumber() shouldBe 0x112233
+
+        background.setColor(0x336699)
+        background.color.toNumber() shouldBe 0x336699
+        background.color.toHex() shouldBe "#336699"
+
+        background.setColor("#ff8800")
+        background.color.toNumber() shouldBe 0xff8800
+        background.color.toHex() shouldBe "#ff8800"
+
+        background.alpha = 0.25
+        background.alpha shouldBe 0.25
+
+        app.destroy(rendererDestroy = true)
+    }
+
+    "renderer.resize(width, height) sizes screen and canvas in place; resolution scales the canvas" {
+        val app = initializedApp()
+        val canvas = app.canvas
+
+        app.renderer.resize(width = 300.0, height = 200.0)
+
+        app.screen.width shouldBe 300.0
+        app.screen.height shouldBe 200.0
+        app.canvas shouldBe canvas
+        canvas.width shouldBe 300
+        canvas.height shouldBe 200
+
+        // a pixel buffer equal to the old one (150 x 100 at 2 after 300 x 200) would leave screen stale (pixi 8.22)
+        app.renderer.resize(width = 160.0, height = 90.0, resolution = 2.0)
+
+        app.screen.width shouldBe 160.0
+        app.screen.height shouldBe 90.0
+        canvas.width shouldBe 320
+        canvas.height shouldBe 180
+
+        app.destroy(rendererDestroy = true)
     }
 
     "followElementSize follows a resize by layout alone, with no window event, until stopped" {
@@ -346,8 +391,13 @@ class PixiJsContractSpec : StringSpec({
 
         missing(
             app,
-            listOf("stage", "canvas", "ticker", "screen", "init", "render", "resize", "queueResize", "destroy"),
+            listOf(
+                "stage", "canvas", "ticker", "screen", "renderer", "init", "render", "resize", "queueResize", "destroy",
+            ),
         ).shouldBeEmpty()
+        missing(app.renderer, listOf("background", "resize")).shouldBeEmpty()
+        missing(app.renderer.background, listOf("color", "alpha")).shouldBeEmpty()
+        missing(app.renderer.background.color, listOf("toNumber", "toHex")).shouldBeEmpty()
         missing(app.screen, listOf("x", "y", "width", "height")).shouldBeEmpty()
         missing(app.ticker, listOf("deltaTime", "deltaMS", "add", "remove", "stop", "start")).shouldBeEmpty()
         missing(

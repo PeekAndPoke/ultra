@@ -41,6 +41,9 @@ external class Application {
     /** Width of the rendered area. */
     val screen: Rectangle
 
+    /** The renderer: its background, and a resize to a given size. Set by [init]; undefined before. */
+    val renderer: Renderer
+
     /** Initializes the application asynchronously. */
     fun init(options: ApplicationOptions = definedExternally): Promise<Unit>
 
@@ -59,6 +62,48 @@ external class Application {
 
     /** Destroys the application and frees resources, its WebGL context included (pixi's context system loses it). */
     fun destroy(rendererDestroy: Boolean = definedExternally, options: dynamic = definedExternally)
+}
+
+/** The renderer [Application.init] creates, WebGL or WebGPU. */
+external interface Renderer {
+    /** The background colour and alpha of the canvas. */
+    val background: BackgroundSystem
+
+    /**
+     * Resizes the canvas in place to [width] x [height] screen pixels, its pixel buffer to that times [resolution]
+     * (the device pixel ratio; left out, it stays). A `resizeTo` target takes over again on its next resize. Pixi 8.22
+     * skips the update when the pixel buffer stays the same: 150 x 100 at 2 after 300 x 200 at 1 leaves
+     * [Application.screen] at 300 x 200.
+     */
+    fun resize(width: Double, height: Double, resolution: Double = definedExternally)
+}
+
+/** The background of the canvas, live after [Application.init]; the init options only set its start. */
+external class BackgroundSystem {
+    /** The background colour; set it with [setColor] (pixi's setter takes a number or a string). */
+    val color: Color
+
+    /** The background alpha, from 0.0 to 1.0. */
+    var alpha: Double
+}
+
+/** Sets [BackgroundSystem.color] to a number, `0xRRGGBB`: pixi's `background.color = 0xff8800`. */
+fun BackgroundSystem.setColor(color: Int) {
+    asDynamic().color = color
+}
+
+/** Sets [BackgroundSystem.color] to a string pixi reads (`"#ff8800"`, `"red"`): pixi's `background.color = "red"`. */
+fun BackgroundSystem.setColor(color: String) {
+    asDynamic().color = color
+}
+
+/** A colour, as [BackgroundSystem.color] gives it. */
+external class Color {
+    /** The colour as a number, `0xRRGGBB`. */
+    fun toNumber(): Int
+
+    /** The colour as a hex string, `"#rrggbb"`. */
+    fun toHex(): String
 }
 
 /** Visible rectangle area. */

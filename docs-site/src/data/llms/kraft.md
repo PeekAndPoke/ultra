@@ -2516,6 +2516,9 @@ Without a sync flag, you'd create two Applications before the first finishes.
 `addChild` it does), `addChildAt`, `sortChildren()`, `scale: ObservablePoint`; `Text.anchor`; `Graphics.poly(points)`.
 `Application.resize()` / `queueResize()` (with `resizeTo` set); `app.followElementSize(element)` also follows a resize
 by layout alone, which `resizeTo` misses (it listens to the window only), and returns the stop.
+`app.renderer` (after `init`): `renderer.resize(width, height, resolution?)` sets a given size in place;
+`renderer.background.color` is the live colour (`toNumber()`, `toHex()`), set with `background.setColor(0x1a1a2e)` or
+`setColor("#1a1a2e")`; `background.alpha` reads and sets.
 
 ## threejs — 3D WebGL
 

@@ -352,6 +352,10 @@ class MarkdownView(ctx: NoProps) : PureComponent(ctx) {
         <li><code>app.resize()</code> / <code>queueResize()</code> follow <code>resizeTo</code>, which listens to the
             window only. <code>app.followElementSize(element)</code>, called after <code>init</code>, also follows a
             resize by layout alone (a docked panel, a splitter) and returns the stop.</li>
+        <li><code>app.renderer</code>, after <code>init</code>: <code>renderer.resize(width, height)</code> sets a given
+            size in place (a third argument sets the resolution); <code>renderer.background.color</code> reads the live
+            colour (<code>toNumber()</code>, <code>toHex()</code>), <code>background.setColor(0x1a1a2e)</code> or
+            <code>setColor("#1a1a2e")</code> sets it, and <code>background.alpha</code> is read and set.</li>
     </ul>
 
     <Code code={`val stop = app.followElementSize(host)   // after app.init(...).await()
