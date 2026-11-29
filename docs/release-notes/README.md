@@ -8,6 +8,8 @@ The notes are also on the docs site: <https://peekandpoke.io/release-notes/>.
 
 ## Releases
 
+- [0.120.0](0.120.0.md), 2026-11-29: Open datetime ranges as Partial; read-triggered cache refresh and a bounded size
+  estimator; Kontainer keeps no instances; stricter deletes; Kraft test drags.
 - [0.119.0](0.119.0.md), 2026-11-23: Kontainer validation and override rules; datetime time slots as start plus
   duration, 24:00, exact zoned values; cache, mutator and Kraft addon leak fixes.
 - [0.118.0](0.118.0.md), 2026-11-13: Funktor auth security fixes and email-first sign-up; the depot as its own
