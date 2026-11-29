@@ -18,6 +18,10 @@ import io.peekandpoke.ultra.vault.addons.SoftDelete
  */
 interface OrgMembersStorage {
 
+    /** Thrown by [add] when [userId] is already a live member of [org]. */
+    class AlreadyMemberException(val org: Ref<Organisation>, val userId: UserId) :
+        IllegalStateException("${userId.value} is already a member of ${org._id}")
+
     /** No-op storage — reads return empty, writes fail loudly. Active until a backend is selected. */
     class Null : OrgMembersStorage {
         override suspend fun findByUser(userId: UserId): List<Stored<OrgMember>> = emptyList()
@@ -67,19 +71,28 @@ interface OrgMembersStorage {
             roles: Set<String>,
             branchIds: Set<String>,
         ): Stored<OrgMember> {
+            // A live member first, so a tombstone is never picked while a live row exists
+            if (repo.findByOrgAndUser(org.asRef, userId) != null) {
+                throw OrgMembersStorage.AlreadyMemberException(org.asRef, userId)
+            }
+
             val retained = repo.findByOrgAndUserIncludingDeleted(org.asRef, userId)
 
-            // A soft-deleted row still holds the unique (org, userId) slot: reactivate it rather than insert.
-            if (retained != null && retained.value().softDelete != null) {
-                return repo.save(
+            return when {
+                // No row: insert. The unique index still rejects a concurrent insert of the same pair.
+                retained == null -> repo.insert(
+                    OrgMember(org = org.asRef, userId = userId, roles = roles, branchIds = branchIds)
+                )
+
+                // Live by now: a concurrent add() reactivated it after the check above
+                retained.value().softDelete == null ->
+                    throw OrgMembersStorage.AlreadyMemberException(org.asRef, userId)
+
+                // A soft-deleted row still holds the unique (org, userId) slot: reactivate it rather than insert.
+                else -> repo.save(
                     retained.modify { it.copy(roles = roles, branchIds = branchIds, softDelete = null) }
                 )
             }
-
-            // No row, or a LIVE one: insert, and the unique index rejects a duplicate of a live member.
-            return repo.insert(
-                OrgMember(org = org.asRef, userId = userId, roles = roles, branchIds = branchIds)
-            )
         }
 
         override suspend fun remove(member: Stored<OrgMember>) {
@@ -107,9 +120,12 @@ interface OrgMembersStorage {
     /**
      * Adds [userId] to [org] with the given [roles] and [branchIds].
      *
-     * A pair removed earlier is REACTIVATED: the retained row (same `_id`) gets its `softDelete`
-     * cleared and the given roles and branchIds, so there is still one row per pair. Its `createdAt`
-     * is kept. A pair that is already a LIVE member throws (the unique `(org, userId)` index).
+     * A pair removed earlier is REACTIVATED: the retained row (same `_id`) gets the given roles and
+     * branchIds and its `softDelete` cleared, so the record of the removal is overwritten. Its
+     * `createdAt` is kept, and there is still one row per pair.
+     *
+     * A pair that is already a LIVE member throws [AlreadyMemberException]. Not atomic: serialize adds
+     * per org (as `B2bMembersApi` does with a per-org lock), or of concurrent reactivations the last wins.
      */
     suspend fun add(
         org: Stored<Organisation>,
@@ -120,7 +136,7 @@ interface OrgMembersStorage {
 
     suspend fun save(member: Storable<OrgMember>): Stored<OrgMember>
 
-    /** Soft-deletes the membership (retains an audit row; excluded from all reads). */
+    /** Soft-deletes the membership (retains an audit row until [add] reactivates it; excluded from all reads). */
     suspend fun remove(member: Stored<OrgMember>)
     suspend fun clear()
 }

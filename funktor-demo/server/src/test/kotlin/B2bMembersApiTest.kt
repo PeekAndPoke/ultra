@@ -293,6 +293,38 @@ class B2bMembersApiTest : AppSpec<FunktorDemoConfig>(testApp) {
                 // ({owner@, single@, multi@}) — keeps it order-neutral vs the list test's exact assertion.
                 orgMembers.remove(b2bMember("acme", "noorg@b2b.test"))
             }
+
+            "a removed owner cannot re-add itself with its still-valid token (self-add → 403, stays removed)" {
+                val acme = org("acme")
+                val ownerId = b2bUsers.findByEmail(EmailAddress("owner@b2b.test"))!!._id
+
+                apiApp {
+                    var token = ""
+                    anonymous {
+                        signInRoute(RealmParam(RealmId("b2b")), body = signIn("owner@b2b.test")) {
+                            token = apiResponseData<AuthSignInResponse>()
+                                .shouldBeInstanceOf<AuthSignInResponse.Success>().bearerToken
+                        }
+                    }
+
+                    // Removed after sign-in: the token still carries the owner role (the stale window).
+                    orgMembers.remove(b2bMember("acme", "owner@b2b.test"))
+
+                    authenticate(token) {
+                        add(
+                            B2bMembersApi.OrgParam(org = acme),
+                            AddMemberRequest(email = "owner@b2b.test", roles = setOf(OrgRole.OWNER)),
+                        ) {
+                            status shouldBe HttpStatusCode.Forbidden
+                        }
+                    }
+                }
+
+                orgMembers.findByOrgAndUser(acme.asRef, UserId(ownerId)) shouldBe null
+
+                // Cleanup: put the fixture owner back (reactivates the same row), for the blocks below.
+                orgMembers.add(acme, UserId(ownerId), roles = setOf(OrgRole.OWNER))
+            }
         }
 
         api.members.changeRoles { changeRoles ->

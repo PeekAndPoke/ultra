@@ -133,7 +133,9 @@ database.validateIndexes()`} lang="kotlin" theme="vitesse-dark"/>
 
     <p><code>ensureIndexes()</code> creates missing indexes. An index with the same name but other fields, type or
         options is dropped and re-created, so it is briefly missing; <code>validateIndexes()</code> reports it as
-        missing until then. Indexes that are not defined are kept; they show in
+        missing until then. A rebuild the server refuses (a unique index over duplicate values, say) puts the old
+        index back and logs an error, so run <code>validateIndexes()</code> before an upgrade that tightens an
+        index. Indexes that are not defined are kept; they show in
         <code>excessIndexes</code>, and only <code>recreateIndexes()</code> removes them.</p>
 
     <h2>Real-world example: Funktor app setup</h2>

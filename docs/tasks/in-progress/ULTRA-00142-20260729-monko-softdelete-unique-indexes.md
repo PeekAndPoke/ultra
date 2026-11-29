@@ -86,11 +86,11 @@ ULTRA-00141 and recorded there ("Implementation"). This ticket holds the Monko i
 
 ### `MonkoIndexBuilder` (`monko/core/src/main/kotlin/MonkoIndexBuilder.kt`)
 
-- `matches()` (`:93`) compared the NAME only, so `validateIndexes()` reported an index healthy whatever its shape.
+- `matches()` (`:96`) compared the NAME only, so `validateIndexes()` reported an index healthy whatever its shape.
   It now also requires `!differsFrom()`, the comparison `ensureIndexes()` already used.
-- `differsFrom()` (`:103`) did not compare the TTL: a changed `expireAfter` got error 85 (IndexOptionsConflict),
+- `differsFrom()` (`:106`) did not compare the TTL: a changed `expireAfter` got error 85 (IndexOptionsConflict),
   was judged equal, and was Kept. It now compares `expireAfterSeconds` (`:116`), as a `Number`, since the server may
-  store an int or a long. An absent `unique` / `sparse` stays `false`: MongoDB 8.2 stores no `false` flag (observed).
+  store an int or a long (`:119`). An absent `unique` / `sparse` stays `false`: MongoDB 8.2 stores no `false` flag (observed).
 - Found on the way, confirmed by an experiment (M9 below): the codec registry `differsFrom` used
   (`DocumentCodecProvider` only) cannot encode a partial filter holding a String, so for any index with a partial
   filter (`MonkoBackgroundJobsQueueRepo`'s `unique-dedupeKey`) a name conflict threw
@@ -129,6 +129,24 @@ Mutants (each restored from a `cp` backup, `cmp` clean):
 | M6 absent unique / sparse no longer `false` | RED: 7, incl. "unchanged definitions ... are kept" |
 | M9 old registry (`DocumentCodecProvider` only) | RED: 2, `CodecConfigurationException` (partial-filter unit, kept e2e) |
 
+### Review gate round 1 fixes (2026-11-29)
+
+Recorded in full in ULTRA-00141 ("Review gate round 1 fixes"); the Monko parts:
+
+- **M-1:** `reCreate` (`MonkoIndexBuilder.kt:159`, extracted from `create()`) drops the old index; when MongoDB
+  refuses the new one (E11000 over duplicates), it puts the old one back from its own spec, verbatim but `v` / `ns`
+  (`createIndexes` command, `:177`), and returns `EnsureResult.Error` with `restoredIndex` or `restoreError`;
+  `describe()` (`:232`) names both, `MonkoRepository.ensureIndexes()` logs it. After a successful create the index is
+  read back; a shape that still differs is an Error.
+- **Concurrent starts:** a drop that finds the index gone (27 IndexNotFound, `:45`) counts as dropped; another drop
+  error is an Error. The work in `create()`'s catch block has its own try (`:146`), so nothing there is thrown.
+- **m-5 (docs):** a renamed index on the same key pattern is refused by MongoDB (IndexOptionsConflict), it does not
+  "leave the old one"; use `recreateIndexes()`. Plus the refused-rebuild sentence.
+- Tests: `MonkoIndexShapeSpec.kt:111` (refused rebuild: Error with `restoredIndex`, old index still there after
+  `ensureIndexes()`, validate reports the new one missing; RED before: `restoredIndex` null) and `:139` (re-create
+  with a stale spec, index already dropped: ReCreated; RED before: `MongoCommandException 27` thrown).
+- Mutants: see ULTRA-00141.
+
 Suite counts: see ULTRA-00141 "Suite counts".
 
 ### Changelog text
@@ -140,6 +158,13 @@ Suite counts: see ULTRA-00141 "Suite counts".
   TTL `expireAfter` changed (it was kept). (ULTRA-00142)
 - monko: `ensureIndexes()` no longer throws `CodecConfigurationException` when an index with a partial filter
   clashes by name with an existing one. (ULTRA-00142)
+- monko: a rebuild MongoDB refuses (a unique index over duplicate values, say) puts the old index back instead of
+  leaving the collection without it; an index already dropped by another instance no longer fails the rebuild.
+  (ULTRA-00142)
+
+### Breaking changes
+- monko: `MonkoIndexBuilder.EnsureResult.Error` has two more properties (`restoredIndex`, `restoreError`), which
+  changes its `copy` / `componentN`. (ULTRA-00142)
 ```
 
 The `OrgMembersStorage.add()` entry is in ULTRA-00141 (one entry for both).
@@ -150,3 +175,4 @@ The `OrgMembersStorage.add()` entry is in ULTRA-00141 (one entry for both).
 - 2026-11-29: approach decided by the maintainer (add() reactivates); built on `wt/vault-small`.
 - 2026-11-29: IN PROGRESS.
 - 2026-11-29: implemented with ULTRA-00141 on `wt/vault-small`: Monko matches() compares the shape, TTL compared, codec registry fixed; mutation-checked. Review gate next.
+- 2026-11-29: review gate round 1 fixes (M-1 restore, IndexNotFound, catch-block try, docs m-5).

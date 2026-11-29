@@ -202,19 +202,20 @@ abstract class EntityRepository<T : Any>(
                     }
 
                     is KarangoIndexBuilder.EnsureResult.Error -> {
-                        hasErrors = true
+                        // An error trying again cannot change (e.g. a refused rebuild, old index put back) is final
+                        if (r.retryable) {
+                            hasErrors = true
+                        }
 
-                        if (attempts < maxAttempts) {
+                        if (r.retryable && attempts < maxAttempts) {
                             driver.log.warning(
                                 "[WARNING] Will retry to create index '${r.qualifiedName()}' on fields ${r.fields}, " +
-                                        "ErrNum: ${r.error.errorNum} ResponseCode: ${r.error.responseCode} " +
-                                        "Message: ${r.error.errorMessage}",
+                                        r.describe(),
                             )
                         } else {
                             driver.log.error(
                                 "[ERROR] Creating index '${r.qualifiedName()}' on fields ${r.fields} failed, " +
-                                        "ErrNum: ${r.error.errorNum} ResponseCode: ${r.error.responseCode} " +
-                                        "Message: ${r.error.errorMessage}",
+                                        r.describe(),
                             )
                         }
                     }

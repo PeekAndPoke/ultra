@@ -11,6 +11,7 @@ import io.peekandpoke.funktor.rest.docs.docs
 import io.peekandpoke.funktor.saas.domain.OrgMember
 import io.peekandpoke.funktor.saas.domain.Organisation
 import io.peekandpoke.funktor.saas.isolation.OrgAwareParam
+import io.peekandpoke.funktor.saas.storage.OrgMembersStorage
 import io.peekandpoke.ultra.remote.ApiResponse
 import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.OrgRole
@@ -41,10 +42,11 @@ import kotlin.time.Duration.Companion.seconds
  * (cross-realm) active owner set.
  *
  * NOTE (revocation): both removal and demotion leave the target ~1h of residual JWT owner-power
- * (gap #4 — the accepted staleness; a stale-token holder can still act on OTHER members until their
- * JWT refreshes). The difference is SELF-reversibility: a DEMOTED owner can use that window to
- * re-promote itself, whereas a REMOVED owner cannot — its self-targeted reload 404s (`notDeleted`).
- * So to make ownership revocation stick, REMOVE rather than demote.
+ * (gap #4, the accepted staleness). Within that window a removed owner can still act on OTHER
+ * accounts; only session revocation (ULTRA-00136) closes that. The difference is SELF-reversibility:
+ * a DEMOTED owner can use the window to re-promote itself, whereas a REMOVED owner cannot. Its
+ * self-targeted reload 404s (`notDeleted`), and an add of itself is refused (403), so it cannot
+ * re-add itself either. So to make ownership revocation stick, REMOVE rather than demote.
  */
 class B2bMembersApi(
     private val services: B2bMembersServices,
@@ -62,6 +64,7 @@ class B2bMembersApi(
         data object OwnerOnly : Outcome   // ownership-touching op attempted by a non-owner
         data object LastOwner : Outcome   // would leave the org with no owner
         data object AlreadyMember : Outcome // add target is already an active member of the org
+        data object SelfAdd : Outcome       // the caller adding itself (e.g. a removed owner with a stale token)
     }
 
     val list = B2bMembersApiClient.List.mount(OrgParam::class) {
@@ -83,9 +86,10 @@ class B2bMembersApi(
             funcName = "add"
         }.handle { params, body ->
             val callerIsOwner = user.permissions.roles.isOrgOwner
+            val callerId = user.record.userId
             respond(
                 withOrgLock(params.org) {
-                    addMember(params.org, body, callerIsOwner)
+                    addMember(params.org, body, callerIsOwner, callerId)
                 }
             )
         }
@@ -175,19 +179,28 @@ class B2bMembersApi(
      * (a re-added member's "member since" spans the removal gap). Acceptable at demo scope; an
      * append-only membership-event log is the fuller answer if audit/tenure ever matters.
      */
-    private suspend fun addMember(org: Stored<Organisation>, body: AddMemberRequest, callerIsOwner: Boolean): Outcome {
+    private suspend fun addMember(
+        org: Stored<Organisation>,
+        body: AddMemberRequest,
+        callerIsOwner: Boolean,
+        callerId: UserId,
+    ): Outcome {
         // Raw user input: EmailAddress.of canonicalizes, so the case-sensitive findByEmail matches
         // however the admin typed it. An unparseable address is NotFound, same as an unknown one.
         val email = EmailAddress.parseOrNull(body.email) ?: return Outcome.NotFound
         val u = services.b2bUsers.findByEmail(email) ?: return Outcome.NotFound
+        // Never yourself: a removed member's token stays valid for a while, and re-adding itself would
+        // undo the removal for good (add() reactivates the row).
+        if (UserId(u._id) == callerId) return Outcome.SelfAdd
         // Owner-only ownership — granting OWNER on add requires the caller to be an owner.
         if (body.roles.isOrgOwner && !callerIsOwner) return Outcome.OwnerOnly
 
-        // A live member is a clean conflict; add() would throw on the unique index.
-        if (services.orgMembers.findByOrgAndUser(org.asRef, UserId(u._id)) != null) return Outcome.AlreadyMember
-
         // A removed member is reactivated by add() itself (a re-add behaves like a fresh add: branchIds empty).
-        return Outcome.Ok(services.orgMembers.add(org = org, userId = UserId(u._id), roles = body.roles))
+        return try {
+            Outcome.Ok(services.orgMembers.add(org = org, userId = UserId(u._id), roles = body.roles))
+        } catch (e: OrgMembersStorage.AlreadyMemberException) {
+            Outcome.AlreadyMember
+        }
     }
 
     /** Serializes all owner-affecting mutations for one org so the check-then-act is atomic. */
@@ -202,6 +215,9 @@ class B2bMembersApi(
 
         is Outcome.LastOwner -> ApiResponse.badRequest<OrgMemberModel>()
             .withError("an organisation must keep at least one owner")
+
+        is Outcome.SelfAdd -> ApiResponse.forbidden<OrgMemberModel>()
+            .withError("you cannot add yourself to the organisation")
 
         is Outcome.AlreadyMember -> ApiResponse.conflict<OrgMemberModel>()
             .withError("this user is already a member of the organisation")

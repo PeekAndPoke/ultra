@@ -558,8 +558,11 @@ A TTL index only expires documents whose field holds a BSON Date. Slumber stores
 
 ```kotlin
 // Create missing indexes. An index whose name exists with other fields, unique, sparse, partial
-// filter or TTL expiry is dropped and re-created. Default names come from the index type and the
-// fields, so changing either creates a new index and leaves the old one (use recreateIndexes()).
+// filter or TTL expiry is dropped and re-created; if MongoDB refuses the new one (a unique index
+// over duplicate values, say), the old one is put back. Run validateIndexes() before an upgrade
+// that tightens an index. Default names come from the index type and the fields, so changing
+// either gives the index a new name: the old index stays, and on the same key pattern MongoDB
+// refuses the new one (IndexOptionsConflict). Use recreateIndexes() for that.
 // A failed create is logged as a warning, not thrown.
 repo.ensureIndexes()
 

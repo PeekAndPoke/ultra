@@ -935,7 +935,9 @@ database.validateIndexes()
 ```
 
 `ensureIndexes()` creates missing indexes. An index with the same name but other fields, type or options is dropped and
-re-created, so it is briefly missing; `validateIndexes()` reports it as missing until then. Indexes that are not defined are kept; they show in `excessIndexes`, and only
+re-created, so it is briefly missing; `validateIndexes()` reports it as missing until then. A rebuild the server refuses
+(a unique index over duplicate values, say) puts the old index back and logs an error, so run `validateIndexes()`
+before an upgrade that tightens an index. Indexes that are not defined are kept; they show in `excessIndexes`, and only
 `recreateIndexes()` removes them.
 
 ## Real-world example: Funktor app setup

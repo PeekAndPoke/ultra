@@ -1,7 +1,9 @@
 package io.peekandpoke.funktor.saas
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.throwables.shouldThrowAny
 import io.kotest.core.spec.style.FreeSpec
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -161,7 +163,10 @@ abstract class OrgMembersStorageBaseSpec : FreeSpec() {
             members.remove(first)
             members.add(acme, UserId("b2b_users/u1"), roles = setOf("member"))
 
-            shouldThrowAny { members.add(acme, UserId("b2b_users/u1"), roles = setOf("admin")) }
+            // A domain error, not the raw unique-index error of the backend.
+            shouldThrow<OrgMembersStorage.AlreadyMemberException> {
+                members.add(acme, UserId("b2b_users/u1"), roles = setOf("admin"))
+            }
 
             // The failed add() changed nothing.
             members.findByOrgAndUser(acme.asRef, UserId("b2b_users/u1")).shouldNotBeNull().value().roles shouldBe
@@ -185,9 +190,15 @@ abstract class OrgMembersStorageBaseSpec : FreeSpec() {
             val succeeded = results.mapNotNull { it.getOrNull() }
             succeeded.shouldNotBeEmpty()
             succeeded.map { it._id }.toSet() shouldBe setOf(first._id)
+            // A call that lost the race failed: as a live duplicate, or (Arango) as a write-write conflict on the
+            // same row. Either way not a second row.
 
             members.findByOrg(acme.asRef).map { it._id } shouldBe listOf(first._id)
-            members.findByOrgAndUser(acme.asRef, UserId("b2b_users/u1")).shouldNotBeNull().value().softDelete shouldBe null
+            members.findByOrgAndUser(acme.asRef, UserId("b2b_users/u1")).shouldNotBeNull().value().let {
+                it.softDelete shouldBe null
+                // Not atomic: the last reactivation wins, so the stored roles are those of a successful call.
+                succeeded.map { s -> s.value().roles } shouldContain it.roles
+            }
         }
 
         "findByOrgAndUserIncludingDeleted sees a soft-deleted row that findByOrgAndUser hides" {

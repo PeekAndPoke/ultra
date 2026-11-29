@@ -40,6 +40,9 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
     private companion object {
         /** Encodes the partial filters for comparison; holds the codecs for the values inside them. */
         val codecRegistry: CodecRegistry = MongoClientSettings.getDefaultCodecRegistry()
+
+        /** MongoDB: IndexNotFound. */
+        const val INDEX_NOT_FOUND = 27
     }
 
     /** Base builder for all index types. */
@@ -126,27 +129,67 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
                 EnsureResult.Ensured(repo, getEffectiveName(), getFieldPaths())
             } catch (e: MongoCommandException) {
                 // Index already exists with same name — check if it still matches what we want.
-                val indexes = driver.listIndexes(collection)
-                val existing = indexes.firstOrNull { it["name"] == getEffectiveName() }
+                try {
+                    val indexes = driver.listIndexes(collection)
+                    val existing = indexes.firstOrNull { it["name"] == getEffectiveName() }
 
-                if (existing != null) {
-                    if (!differsFrom(existing)) {
-                        EnsureResult.Kept(repo, getEffectiveName(), getFieldPaths())
-                    } else {
-                        // Fields, uniqueness, sparse, partial filter or TTL differ — drop and recreate.
-                        driver.dropIndex(collection, getEffectiveName())
-                        try {
-                            driver.createIndex(collection, buildKeys(), buildOptions())
-                            EnsureResult.ReCreated(repo, getEffectiveName(), getFieldPaths())
-                        } catch (e2: Exception) {
-                            EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e2)
+                    if (existing != null) {
+                        if (!differsFrom(existing)) {
+                            EnsureResult.Kept(repo, getEffectiveName(), getFieldPaths())
+                        } else {
+                            // Fields, uniqueness, sparse, partial filter or TTL differ — drop and recreate.
+                            reCreate(driver, collection, existing)
                         }
+                    } else {
+                        EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e)
                     }
-                } else {
-                    EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e)
+                } catch (e2: Exception) {
+                    EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e2)
                 }
             } catch (e: Exception) {
                 EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e)
+            }
+        }
+
+        /**
+         * Drops the index with this definition's name ([existing]) and creates this definition in its place.
+         * When the server refuses the new index (a unique index over duplicate values, say), [existing] is put
+         * back from its spec.
+         */
+        internal suspend fun reCreate(driver: MonkoDriver, collection: String, existing: Document): EnsureResult {
+            // One already gone (dropped by another instance starting at the same time) counts as dropped
+            try {
+                driver.dropIndex(collection, getEffectiveName())
+            } catch (e: MongoCommandException) {
+                if (e.errorCode != INDEX_NOT_FOUND) return EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e)
+            }
+
+            try {
+                driver.createIndex(collection, buildKeys(), buildOptions())
+            } catch (e: Exception) {
+                // Refused: put the dropped index back, so the collection keeps the index it had
+                val spec = Document(existing).apply {
+                    remove("v")
+                    remove("ns")
+                }
+
+                return try {
+                    driver.database.runCommand(Document("createIndexes", collection).append("indexes", listOf(spec)))
+                    EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e, restoredIndex = spec)
+                } catch (restoreError: Exception) {
+                    EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e, restoreError = restoreError)
+                }
+            }
+
+            // Created; the server keeps what it was given, but say so when it does not
+            val created = driver.listIndexes(collection).firstOrNull { it["name"] == getEffectiveName() }
+
+            return when (created != null && !differsFrom(created)) {
+                true -> EnsureResult.ReCreated(repo, getEffectiveName(), getFieldPaths())
+                false -> EnsureResult.Error(
+                    repo, getEffectiveName(), getFieldPaths(),
+                    IllegalStateException("The server keeps index '${getEffectiveName()}' other than defined: $created"),
+                )
             }
         }
     }
@@ -180,7 +223,19 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
             override val name: String,
             override val fields: List<String>,
             val error: Exception,
-        ) : EnsureResult()
+            /** The spec of the dropped index, put back after the server refused the re-create. */
+            val restoredIndex: Document? = null,
+            /** Why putting the dropped index back failed; the collection then has neither index. */
+            val restoreError: Exception? = null,
+        ) : EnsureResult() {
+            /** One line for the log: the error and, after a refused re-create, what became of the old index. */
+            fun describe(): String = (error.message ?: error.toString()) +
+                    when {
+                        restoredIndex != null -> "; the old index was put back"
+                        restoreError != null -> "; putting the old index back FAILED: ${restoreError.message}"
+                        else -> ""
+                    }
+        }
     }
 
     /** Builder for standard persistent indexes. */

@@ -2,6 +2,7 @@ package io.peekandpoke.karango.e2e
 
 import com.arangodb.entity.IndexEntity
 import com.arangodb.entity.IndexType
+import com.arangodb.model.PersistentIndexOptions
 import io.kotest.core.spec.style.FreeSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
@@ -9,6 +10,7 @@ import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.peekandpoke.karango.testdomain.TestPerson
 import io.peekandpoke.karango.testdomain.details
 import io.peekandpoke.karango.testdomain.middleName
@@ -241,6 +243,69 @@ class `E2E-IndexShape-Spec` : FreeSpec() {
                 after.deduplicate shouldBe false
                 after.id shouldNotBe before.id
 
+                // Converged: the next start keeps it.
+                repo.ensureIndexes()
+                repo.deployed("persistent-name").id shouldBe after.id
+
+                repo.drop()
+            }
+
+            "an index under another name with the same definition is left alone" {
+                val repo = freshRepo("index_shape_foreign_name") {}
+                repo.getArangoCollection()
+                    .ensurePersistentIndex(listOf("name"), PersistentIndexOptions().name("foo").deduplicate(false)).await()
+                val foo = repo.deployed("foo")
+
+                // The server hands back `foo` for this definition; it is not ours to drop.
+                repo.definition = { persistentIndex { field { name } } }
+                repo.ensureIndexes()
+
+                repo.deployed("foo").id shouldBe foo.id
+                repo.deployed().map { it.name } shouldContainExactly listOf("foo")
+
+                repo.drop()
+            }
+
+            "a rebuild the server refuses puts the old index back" {
+                val repo = freshRepo("index_shape_refused") { persistentIndex { field { name } } }
+                repo.ensureIndexes()
+                // Two documents with the same name: a unique index cannot be built over them.
+                repo.insert(TestPerson(name = "twin"))
+                repo.insert(TestPerson(name = "twin"))
+                repo.deployed("persistent-name").unique shouldBe false
+
+                repo.definition = { persistentIndex { field { name }; options { unique(true) } } }
+                val result = definitionsOf(repo, repo.definition).single().create()
+
+                result.shouldBeInstanceOf<KarangoIndexBuilder.EnsureResult.Error>().let {
+                    it.error.errorNum shouldBe 1210
+                    it.restoredIdx.shouldNotBeNull().unique shouldBe false
+                    it.restoreError shouldBe null
+                }
+
+                // ensureIndexes() as well: the old index survives, validateIndexes() reports the new one missing.
+                repo.ensureIndexes()
+                repo.deployed("persistent-name").let {
+                    it.unique shouldBe false
+                    it.deduplicate shouldBe true
+                }
+                repo.validateIndexes().missingIndexes.map { it.name } shouldContainExactly listOf("persistent-name")
+
+                repo.drop()
+            }
+
+            "a re-create whose old index is already gone (a concurrent start dropped it) goes on" {
+                val repo = freshRepo("index_shape_gone") { persistentIndex { field { name } } }
+                repo.ensureIndexes()
+                val stale = repo.deployed("persistent-name")
+                repo.getArangoCollection().deleteIndex(stale.id).await()
+
+                val result = definitionsOf(repo) { persistentIndex { field { name }; options { unique(true) } } }
+                    .single().reCreate(stale)
+
+                result.shouldBeInstanceOf<KarangoIndexBuilder.EnsureResult.ReCreated>()
+                repo.deployed("persistent-name").unique shouldBe true
+
                 repo.drop()
             }
 
@@ -251,6 +316,15 @@ class `E2E-IndexShape-Spec` : FreeSpec() {
                     persistentIndex { field { name }; field { details.title } }
                     persistentIndex { field { details.title }; options { unique(true) } }
                     persistentIndex { field { details.middleName }; options { unique(true); sparse(true) } }
+                    // Options away from the server default (none is declared in the repo today)
+                    persistentIndex { field { details.middleName }; field { name }; options { deduplicate(false) } }
+                    persistentIndex { field { details.title }; field { name }; options { estimates(false) } }
+                    persistentIndex {
+                        field { details.title }; field { details.middleName }; options { cacheEnabled(true) }
+                    }
+                    persistentIndex {
+                        field { details.middleName }; field { details.title }; options { storedValues("books") }
+                    }
                     ttlIndex { field { name } }
                 }
                 repo.ensureIndexes()
@@ -260,6 +334,10 @@ class `E2E-IndexShape-Spec` : FreeSpec() {
                     "persistent-name-details_title",
                     "persistent-details_title",
                     "persistent-details_middleName",
+                    "persistent-details_middleName-name",
+                    "persistent-details_title-name",
+                    "persistent-details_title-details_middleName",
+                    "persistent-details_middleName-details_title",
                     "ttl-name",
                 )
 

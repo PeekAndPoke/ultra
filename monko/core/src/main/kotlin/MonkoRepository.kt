@@ -68,7 +68,7 @@ abstract class MonkoRepository<T : Any>(
                 }
 
                 is MonkoIndexBuilder.EnsureResult.Error -> {
-                    driver.log.warning("Failed to create index ${result.name} on $name: ${result.error.message}")
+                    driver.log.warning("Failed to create index ${result.name} on $name: ${result.describe()}")
                 }
             }
         }
