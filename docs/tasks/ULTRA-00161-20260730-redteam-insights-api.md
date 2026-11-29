@@ -178,6 +178,23 @@ what the `isSuperUser()` floor guards. Scenarios 1-4, 15, 16 and 21 above now al
 48. **A host app's own Prism** — an app with a global Prism in auto mode highlights every `language-*` block on the
     page, including record data; see 44.
 
+## Added by ULTRA-00300 (driver and codec errors, 2026-11-29)
+
+49. **A stored record that fails to decode** - an anonymous sign-in against an account whose password record no longer
+    awakes (field removed by a model change, `_type` lost in a migration): does any sink (app log, persisted log,
+    insights `log` slice, the error answer on a host outside the production deny-list, ULTRA-00052) show the hash?
+    (`EmailAndPasswordAuth.kt:360-363` loads the records before the password check.)
+50. **A caller value as a Mongo filter KEY** (`$`-prefixed: a hash, `$where`): the error text, the insights query
+    text, the explain plan.
+51. **A duplicate-key race on a unique index over a value** (email, slug, dedupe key), both backends: the error and the
+    index-build log at boot.
+52. **A map keyed by a secret that fails to decode**: the awaker path (kept by decision) prints the key.
+53. **A raw AQL query** (`AqlTypedQuery.of`) with an inlined literal that fails: message, profiler, insights (the
+    explain failure string still lands raw in the vault slice for non-withheld repositories).
+54. **The persisted log as a store of secrets**: who reads `LoggingApi`, how long entries live (the Monko TTL index sits
+    on a Long and never expires), what a search for `$2b$`, `E11000`, `?token=` finds.
+55. **A call that bypasses the sanitising wrap**: a new direct `driver.database` (Monko) or `arangoDb` (Karango) use.
+
 ## Known, accepted, time-boxed
 
 17. The kotlinx.html GUI routes stay reachable **without any credential** until the Vue rewrite removes
@@ -188,3 +205,4 @@ what the `isSuperUser()` floor guards. Scenarios 1-4, 15, 16 and 21 above now al
 
 - 2026-10-21: numbered ULTRA-00161 (was `docs/tasks/20260730-redteam-insights-api.md`).
 - 2026-11-11: items 44-48 added from ULTRA-00198 (the Kraft insights GUI).
+- 2026-11-29: scenarios 49-55 added from ULTRA-00300 (driver and codec errors).

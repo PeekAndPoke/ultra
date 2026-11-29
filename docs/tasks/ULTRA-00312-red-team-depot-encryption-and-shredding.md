@@ -95,3 +95,5 @@ executed in normal feature work.
 ## History
 
 - 2026-11-12: created with ULTRA-00311 step 3.
+- 2026-11-29: scenario 28 (an `AwakerException` printing its input) is addressed by ULTRA-00300: the message no
+  longer carries the input value; the attack still applies to a map key in the path (ULTRA-00161 52).

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Breaking changes
+
+- `karango/core`: `KarangoQueryException(query, errorNum, responseCode, message)` replaces `(query, message, cause)`.
+  It no longer chains the `ArangoDBException`: read `e.errorNum` and `e.responseCode` instead of `e.cause`. Its message
+  no longer carries the server's error text, and raw AQL (`AqlTypedQuery.of`) is left out of it. Build one with
+  `KarangoQueryException.of(query, arangoDbException)` (ULTRA-00300).
+- `monko/core`: `MonkoDriver`'s writes and finds throw `MonkoQueryException` (`collection`, `operation`, `code`,
+  `category`) instead of `MongoWriteException`, `MongoCommandException` or `MongoQueryException`. A catch on a Mongo
+  exception type, e.g. for E11000, catches `MonkoQueryException` and tests `e.code == 11000` or
+  `e.category == ErrorCategory.DUPLICATE_KEY`. Code that uses `driver.database` directly wraps the call in
+  `driver.sanitisingErrors(collection, operation) { ... }`, with `fieldNameChecks = true` for a replace call alone.
+  BSON encoding errors (`org.bson.BSONException`) are thrown as `MonkoQueryException` too, with code
+  `MonkoQueryException.NO_CODE` (ULTRA-00300).
+- `ultra/slumber`: the `AwakerException` message no longer contains "Input value: ...". Read `e.input` for the value
+  (ULTRA-00300).
+
 ### New
 
 - `kraft/addons/pixijs`: `Application.renderer` (after `init`) with `resize(width, height, resolution?)`, to size the
@@ -11,6 +27,14 @@
 
 ### Fixes
 
+- `karango/core`, `monko/core`, `ultra/slumber`, security: a driver or codec error no longer carries a stored or
+  queried value into the app log, the persisted log, the insights record or a non-production error answer. Before, a
+  stored record that failed to decode was quoted whole (a password hash included), Mongo's E11000 quoted the duplicate
+  value, "unknown operator" quoted a hash used as a key, Arango's 1210 quoted a conflicting `_key`, and a raw AQL
+  parse error quoted the query with its literals. Index builds that fail log the error class and code (Monko) or
+  `errorNum` and `responseCode` (Karango), not the server text. A later batch of a streaming Karango cursor that fails
+  throws `KarangoQueryException` too. Monko BSON encoding errors (a NUL in a regex or a field name) and the driver's
+  refusal of a `$` field name in a replacement no longer quote the input (ULTRA-00300).
 - `funktor/codegen` (Vue insights): a 404 says what it means, worded like the Kraft GUI. The detail page says "This
   record does not exist, or insights are not active on this server.", the list page and the graphs say "Insights are
   not active on this server: it answers 404 to every insights call.", each followed by the refusal itself. Before, a

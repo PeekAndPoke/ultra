@@ -1,7 +1,6 @@
 # ULTRA-00300: Database driver exception messages carry query input into logs and insights
 
-> **Status (2026-11-29): IN PROGRESS.** Review done, fix decided (sanitise at the boundary) and implemented on
-> `wt/driver-errors`, tests first and mutation-checked. Next: the review gate.
+> **Status (2026-11-29): DONE.** Strict gate CLEAN in round 1 and round 2 (reviewer-fable-medium, two charters); merged into master (6600e25d); full suite on the branch 20 153 tests, 0 failures. `wt/driver-errors`, tests first and mutation-checked. Next: the review gate.
 >
 > **Part of:** ULTRA-00253 (Epic: Insights)
 
@@ -351,3 +350,7 @@ Security
   mutants killed.
 - 2026-11-29: gate round 2 CLEAN (0 CRITICAL, 0 MAJOR); last batch: the Monko docs name `fieldNameChecks`, A8 asserts
   `NO_CODE`, the ticket states the final suites once.
+- 2026-11-29: merged into master (6600e25d) after a full suite on the branch (20 153 tests, 0 failures, 4 skipped).
+  CHANGELOG written; red-team scenarios filed as ULTRA-00161 49-55. Docs changed in the same branch: no DOCS
+  follow-up. Open for the maintainer: the map key in the awaker path; the Monko persisted-log TTL. DONE.
+- 2026-11-29: DONE.

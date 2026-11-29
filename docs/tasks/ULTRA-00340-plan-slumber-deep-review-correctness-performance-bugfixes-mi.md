@@ -350,3 +350,5 @@ Track ownership per ULTRA-00316: the Slumber track owns `ultra/slumber` and `ult
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
   read-only planning agent; not yet confirmed.
+- 2026-11-29: ULTRA-00300 removed the input value from the `AwakerException` message (`Awaker.kt`); `input` stays
+  a property. The briefing's point 2 bullet on the 8,192 characters describes the code before that.
