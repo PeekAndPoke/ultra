@@ -1155,6 +1155,10 @@ val doc = DOCUMENT(repo, "persons/abc123")
 val docs = DOCUMENT(repo, listOf("id1", "id2", "id3"))
 ```
 
+`DOCUMENT(repo, id)` and `DOCUMENT(repo, ids)` take keys or ids of that repository. An id of another collection, or
+with more than one slash, throws `IllegalArgumentException` when the query is built; so does `REMOVE(entity) IN repo`,
+`INSERT(entity) INTO repo` and `UPSERT_*(entity) INTO repo` for an entity whose `_id` names another collection.
+
 ## Type checking and casting
 
 ```kotlin

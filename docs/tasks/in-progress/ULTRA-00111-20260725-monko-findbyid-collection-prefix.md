@@ -63,71 +63,94 @@ return null for an id whose collection prefix is present and is not this reposit
 with more than one slash is refused on both backends (null on lookup, an error on write); a `MatrixTest2d`
 differential test shows both backends agree. The auth adapters need no change.
 
-## Finding at implementation: Karango coerced too
+**Corrected premise:** Karango did NOT validate the prefix. Its `DOCUMENT(repo, id)`
+(`karango/core/src/main/kotlin/aql/functions_document.kt`) built `"${repo.name}/${id.ensureKey}"` and has done so since
+Karango was added; it never used ArangoDB's two-argument form. The RED run showed `findById("others/k")` returning
+things/k, and `remove("others/k")` deleting things/k, on BOTH backends. (`ensureKey` was also already
+`substringAfter('/')` since c4379183: "a/b/c" gave "b/c", not "b".)
 
-The premise above is wrong. Karango's `DOCUMENT(repo, id)` (`karango/core/src/main/kotlin/aql/functions_document.kt:28`)
-builds `"${repo.name}/${id.ensureKey}"` and has done so since Karango was added: it never used ArangoDB's two-argument
-form. The RED run (below) shows `findById("others/k")` on the things repository returning things/k on BOTH backends,
-and `remove("others/k")` removing things/k on both. The decided end state (null, both backends agree) therefore changes
-Karango as well; the change is breaking on both.
-
-`ensureKey` was already `substringAfter('/')` (since c4379183), not `split('/')[1]`: "a/b/c" gave "b/c".
+**Confirmed after the correction (maintainer, 2026-11-30): "Both backends, writes + DSL too (Recommended)".** The
+lookup and remove change on BOTH backends stands, and additionally a foreign collection prefix is refused on writes and
+in the DSL.
 
 ## Implementation notes
 
-Contract: an id or key names a document of a repository when it is a bare key, or `<repo name>/<key>`. An id of
-another collection finds nothing and removes nothing (count 0). A key never contains a slash: an id with more than one
-finds nothing on a lookup, and a write given one throws `IllegalArgumentException` (via `require`, as
-`VaultConfig.maxHookDepth` does; not `VaultException`, which extends `Throwable` and slips past `catch (e: Exception)`).
-The messages carry no part of the id (ULTRA-00300).
+Contract, on Karango and Monko alike:
+- A bare key, or `<repo name>/<key>`, names a document of a repository.
+- Lookups (`findById`, Karango `findByIds`, the `Stored<T>` route param through `findById`): an id of another
+  collection, or with more than one slash, finds nothing.
+- Removes by id (`remove(idOrKey)`, `remove(entity)`, the auth `removeIfClaimedBy`): an id of another collection
+  removes nothing (count 0); one with more than one slash throws.
+- Writes (`insert`, `insert(key, value)`, `save`, `batchInsert`, `batchInsertPairs`, the auth `replaceIfClaimedBy`):
+  a key with a slash, or an id with more than one slash or of another collection, throws.
+- Karango DSL (`DOCUMENT(repo, id)`, `DOCUMENT(type, collection, ids)`, `REMOVE(entity) IN repo`,
+  `INSERT(entity) INTO repo`, `UPSERT_*(entity) INTO repo`): the same refusal, when the query is built. Monko's query
+  DSL takes no ids (checked: `monko/core/src/main/kotlin/lang` has no `_id` / `_key` handling).
+- The exception is `IllegalArgumentException` (via `require`, as `VaultConfig.maxHookDepth` does), not `VaultException`,
+  which extends `Throwable` and slips past `catch (e: Exception)`. No message carries any part of the id (ULTRA-00300).
 
-- `ultra/vault/src/jvmMain/kotlin/helpers.kt:11` `ensureKey` throws for more than one slash; `:24` new `keyIn(collection)`
-  (null for a foreign prefix or several slashes); `:40` new `keyInForWrite(collection)` (as `keyIn`, but several slashes
-  throw); `:51` new `Storable.requireValidIds()` (key without slash, id with at most one).
-- `ultra/vault/src/jvmMain/kotlin/Repository.kt:259` `insert(key, new)` applies `ensureKey` for every backend (Karango's
-  own override did, Monko stored `"coll/k"` as a key with a slash); its override in `EntityRepository` is removed. KDoc
-  of `findById`, `insert`, `save`, `remove(idOrKey)`.
-- `monko/core/src/main/kotlin/MonkoRepository.kt:152` `findById` via `keyIn(name)`; `:162` / `:179` insert and save call
-  `requireValidIds()`; `:198` `remove(entity)` by `_id`, as Karango (was `_key`, so an entity of another collection was
-  removed here); `:240` `insert(key, value)` goes through `insert(key, new)`.
-- `monko/core/src/main/kotlin/MonkoDriver.kt:444` `deleteOne` via `keyInForWrite(collection)`.
-- `karango/core/src/main/kotlin/vault/EntityRepository.kt:273` / `:292` / `:516` insert, save and batchInsert call
-  `requireValidIds()`; `:351` `remove(idOrKey)` via `keyInForWrite(name)`; `:428` `findById` via `keyIn(name)`; `:450`
-  `findByIds` drops ids that `keyIn` refuses (Monko has no `findByIds`).
-- `funktor/cluster/src/jvmMain/kotlin/locks/monko/MonkoGlobalLocksRepo.kt:51` its own `findById` via `keyIn(name)`.
-- `ultra/vault/src/jvmMain/kotlin/slumber/RefCodec.kt`: KDoc only. A ref picks the repository by its own prefix, so a
-  foreign prefix there is a reference to that collection; an id with several slashes is "not found". The entity cache
-  is keyed by the full id string, unchanged.
-- Legitimate keys: Arango forbids `/` in `_key`; Monko generates ObjectId hex; the lock keys are cleaned to
-  `[a-zA-Z0-9-]`; depot key records use a SHA-256 hex key; no fixture or test uses a key with a slash.
-- `B2bMembersApi.b2bUserOf` keeps its round-trip guard (still needed: a BARE key `x` resolves as `b2b_users/x`). Its
-  KDoc ("findById matches by bare key ... `b2b2c_users/x` must not resolve as `b2b_users/x`") is now half stale; left
-  alone, the other track edits that file.
-
-Not changed (outside the decided scope, both backends agree):
-- The AQL DSL `DOCUMENT(repo, id)`, `DOCUMENT(type, collection, ids)` and `REMOVE(entity)` still replace a foreign
-  prefix with the repository's name (they use `ensureKey`, so several slashes now throw when the query is built).
-- `save(Stored(_id = "other/k", _key = "k"))` writes k of this repository, and `insert(key = "other/k")` stores k here,
-  on both backends: writes use the key, a foreign prefix is not refused.
+Where (path:line):
+- `ultra/vault/src/jvmMain/kotlin/helpers.kt`: `:11` `ensureKey` throws for more than one slash; `:24` `keyIn` (lookups);
+  `:40` `keyInForRemove` (removes); `:52` `requireKeyIn` (writes, DSL); `:64` `Storable.requireValidIds(collection)`.
+- `ultra/vault/src/jvmMain/kotlin/Repository.kt:259` `insert(key, new)` via `requireKeyIn(name)` for every backend
+  (Karango's own override, which only dropped the prefix, is removed; Monko stored `"coll/k"` as a key). KDoc of
+  `findById`, `insert`, `save`, `remove(idOrKey)`.
+- `ultra/vault/src/jvmMain/kotlin/repository_extensions.kt:47` `batchInsertPairs` via `requireKeyIn` when the batch
+  repository is a `Repository` (all are).
+- `monko/core/src/main/kotlin/MonkoRepository.kt`: `:171` `findById` via `keyIn`; `:181` / `:198` insert and save
+  `requireValidIds(name)`; `:217` `remove(entity)` by `_id`, as Karango (was `_key`, so an entity of another collection
+  was removed here); `:259` `insert(key, value)` through `insert(key, new)`.
+- `monko/core/src/main/kotlin/MonkoDriver.kt:451` `deleteOne` via `keyInForRemove`.
+- `karango/core/src/main/kotlin/vault/EntityRepository.kt`: `:297` / `:316` / `:540` insert, save, batchInsert
+  `requireValidIds(name)`; `:375` `remove(idOrKey)` via `keyInForRemove`; `:452` `findById` via `keyIn`; `:474`
+  `findByIds` drops what `keyIn` refuses (Monko has no `findByIds`).
+- `karango/core/src/main/kotlin/aql/functions_document.kt:33` / `:66` `DOCUMENT` via `requireKeyIn`;
+  `aql/remove.kt:23` `REMOVE(entity)` checks the entity's `_id` against the repository it is removed `IN` (the
+  pre-stage now builds its expression per repository); `aql/insert.kt:50` and `aql/upsert.kt:53` `INTO` call
+  `requireValidIds(repo.name)`.
+- `funktor/auth/src/jvmMain/kotlin/db/monko/MonkoAuthRecordsRepo.kt`: `:159` `removeAllByOwner(exceptId)` excepts only
+  an id of this collection (was `substringAfterLast("/")`, so `others/k` kept this k; Karango compares the full `_id`,
+  so both now except nothing for a foreign id); `:209` `replaceIfClaimedBy` `requireValidIds(name)`; `:229`
+  `removeIfClaimedBy` via `keyInForRemove` (was `substringAfterLast("/")`).
+- `funktor/auth/src/jvmMain/kotlin/db/karango/KarangoAuthRecordsRepo.kt`: `:213` `replaceIfClaimedBy`
+  `requireValidIds(name)`; `:224` `removeIfClaimedBy` via `keyInForRemove` (was `substringAfterLast("/")`).
+- `funktor/cluster/src/jvmMain/kotlin/locks/monko/MonkoGlobalLocksRepo.kt:51` its own `findById` via `keyIn`. The lock
+  repos' other writes (`heartbeat`, `removeIfHeld`, `removeIfUnchanged`) take bare lock keys from the provider (cleaned
+  to `[a-zA-Z0-9-]`) and match `_key` / `_id` exactly; their inserts go through `insert(key, new)`.
+- `funktor-demo/server/src/main/kotlin/b2b/B2bMembersApi.kt` `b2bUserOf`: KDoc made true; the round-trip guard stays (a
+  BARE key `x` still resolves as `b2b_users/x`).
+- `RefCodec`: KDoc only. A ref picks the repository by its own prefix, so a foreign prefix there is a reference to
+  that collection; an id with several slashes is "not found". The entity cache is keyed by the full id, unchanged.
+- Legitimate keys: Arango forbids `/` in `_key`; Monko generates ObjectId hex; lock keys are cleaned; depot key records
+  use SHA-256 hex; no fixture or test uses a key with a slash.
 - A `Stored` constructed, or awoken without `_key`, from an id with several slashes throws (its default `_key` is
   `_id.ensureKey`).
+- Karango `insert` / `save` check in the repository AND in the DSL `INTO` they build: the repository check runs before
+  the before-save hooks. Hence the designed survivor M12 below.
 
 ## Test evidence
 
-- New `funktor/all/src/jvmTest/kotlin/ForeignIdLookupE2eSpec.kt` (AppSpec, both backends, `matrixTest2d`):
-  backend x id shape (own prefix, bare key, foreign prefix, foreign prefix with a key that exists here, several
-  slashes) for `findById`, `findByIds` (Karango), the `Stored<T>` route param over HTTP (200 / 404, id URL-encoded),
-  `remove(idOrKey)`, `remove(entity)` and Ref resolution through the driver codec; and backend x write (insert with an
-  id with several slashes, `New` with a slash key, save with a slash key, batchInsert with a slash key (Karango),
-  insert with an own-prefixed id stored under the bare key) asserting `IllegalArgumentException` and nothing written.
-- `ultra/vault/src/jvmTest/kotlin/HelpersSpec.kt`: the new contract of `ensureKey`, `keyIn`, `keyInForWrite`,
-  `requireValidIds`, and that the messages carry no part of the id.
-- `funktor/cluster/src/jvmTest/kotlin/locks/VaultGlobalLocksProviderSpecBase.kt`: `findById` of the lock repos by key,
-  by own id, never by a foreign id or one with several slashes (Karango, Monko and the in-memory double, which now
-  honours the contract).
+- `funktor/all/src/jvmTest/kotlin/ForeignIdLookupE2eSpec.kt` (AppSpec, `matrixTest2d`, both backends, 99 tests):
+  - backend x id shape (own prefix, bare key, foreign prefix, foreign prefix with a key that exists here, several
+    slashes) for `findById`, `findByIds` (Karango), the `Stored<T>` route param over HTTP (200 / 404, id
+    URL-encoded), `remove(idOrKey)`, `remove(entity)`, Ref resolution through the driver codec;
+  - backend x write: slash key and several-slash id (insert, insert(key), save, batchInsert), foreign id (insert(key),
+    insert(New), save, batchInsert, batchInsertPairs), and own id accepted (insert(key), save); asserting
+    `IllegalArgumentException`, nothing written here and nothing in the other repository;
+  - Karango DSL x id shape: `DOCUMENT` one and many, `REMOVE(entity) IN`, `INSERT(entity) INTO`,
+    `UPSERT_REPLACE(entity) INTO`: refused at build time, nothing touched; accepted for own id and bare key.
+- `funktor/auth/src/jvmTest/kotlin/AuthRecordStorageBaseSpec.kt` (Karango and Monko): `removeIfUnclaimed` of a foreign
+  id removes nothing, of a several-slash id throws; `replaceIfUnclaimed` of a foreign entity throws; `removeAllByOwner`
+  with a foreign `exceptId` excepts nothing.
+- `ultra/vault/src/jvmTest/kotlin/HelpersSpec.kt`: `ensureKey`, `keyIn`, `keyInForRemove`, `requireKeyIn`,
+  `requireValidIds`; messages carry no part of the id.
+- `funktor/cluster/src/jvmTest/kotlin/locks/VaultGlobalLocksProviderSpecBase.kt`: the lock repos' `findById` (Karango,
+  Monko, the in-memory double, which now honours the contract).
 - `karango/core/src/test/kotlin/e2e/crud/E2E-Crud-RemoveErrors-Spec.kt` "(1203) remove(entity)": removed a persons
   entity through a repository of another name, which now removes nothing without a query; it now removes an entity of
   that repository.
+
+Round 1 (lookups, removes, strict keys):
 
 RED before the fix (unchanged code, new e2e spec): 64 tests, 22 failures, all for the right reason: foreign prefix
 with a local key found / removed on BOTH backends (findById, findByIds, route param 200, remove count 1); Monko
@@ -153,51 +176,78 @@ Mutants (each from a cp backup, restored, `cmp` clean):
 Survivors, by design: under M1 and M2 a lookup with several slashes stays null (no key with a slash exists to find);
 the write cases still throw under M2 because `requireValidIds` checks the key too.
 
-Suites (counts from the test-results XML, after the fix):
+Round 2 (writes and DSL refuse a foreign prefix), RED before: the new tests against the merged tree's code before the
+change (HEAD versions of the changed main files put in place from a cp backup, restored and `cmp` clean): e2e spec 99
+tests, 20 failures (every foreign-prefix write on both backends; every DSL builder for the foreign shapes, INSERT and
+UPSERT also for several slashes); auth 324 tests, 2 failures (Karango and Monko: `removeIfUnclaimed("other/k")` removed
+THIS collection's record, a real cross-collection delete).
+
+| Mutant | Result |
+|---|---|
+| M11 Monko save without `requireValidIds` | RED: Monko SAVE_SLASH_KEY, SAVE_FOREIGN_ID |
+| M12 Karango save without `requireValidIds` | SURVIVES by design: the `UPSERT_REPLACE ... INTO` check refuses the same |
+| M12b M12 plus the `UPSERT ... INTO` check removed | RED: Karango SAVE_SLASH_KEY, SAVE_FOREIGN_ID, UPSERT_ENTITY x3 |
+| M13 `insert(key, new)` back to `ensureKey` | RED: INSERT_KEY_FOREIGN_PREFIX on both backends |
+| M14 Karango batchInsert without `requireValidIds` | RED: BATCH_INSERT_SLASH_KEY, BATCH_INSERT_FOREIGN_ID |
+| M15 DSL `DOCUMENT(repo, id)` without the check | RED: DOCUMENT_ONE foreign, foreign local key, several slashes |
+| M16 DSL `DOCUMENT(type, collection, ids)` without the check | RED: DOCUMENT_MANY x3 |
+| M17 DSL `REMOVE(entity)` ignoring the repository | RED: REMOVE_ENTITY x3 |
+| M18 DSL `INSERT ... INTO` without the check | RED: INSERT_ENTITY x3 |
+| M19 / M20 auth `removeIfClaimedBy` back to `substringAfterLast` (Monko / Karango) | RED: the auth case on that backend |
+| M21 Monko auth `removeAllByOwner` except back to `substringAfterLast` | RED: the auth case, Monko |
+| M22 / M23 auth `replaceIfClaimedBy` without the check (Karango / Monko) | RED: the auth case on that backend |
+
+Suites on the merged tree (counts from the test-results XML), after round 2:
 
 | Module | Spec files | Tests | Failures | Errors |
 |---|---|---|---|---|
-| `:ultra:vault:jvmTest` | 25 | 319 | 0 | 0 |
-| `:karango:core:test` | 148 | 1681 | 0 | 0 |
-| `:monko:core:test` | 30 | 302 | 0 | 0 |
+| `:ultra:vault:jvmTest` | 25 | 323 | 0 | 0 |
+| `:karango:core:test` | 150 | 1707 | 0 | 0 |
+| `:monko:core:test` | 31 | 321 | 0 | 0 |
 | `:funktor:cluster:jvmTest` | 11 | 165 | 0 | 0 |
-| `:funktor:auth:jvmTest` | 27 | 322 | 0 | 0 |
-| `:funktor:saas:jvmTest` | 7 | 50 | 0 | 0 |
+| `:funktor:auth:jvmTest` | 27 | 324 | 0 | 0 |
+| `:funktor:saas:jvmTest` | 7 | 58 | 0 | 0 |
 | `:funktor:logging:jvmTest` | 2 | 14 | 0 | 0 |
 | `:funktor:messaging:jvmTest` | 10 | 67 | 0 | 0 |
 | `:funktor:core:jvmTest` | 9 | 775 (2 skipped) | 0 | 0 |
 | `:funktor:rest:jvmTest` | 16 | 126 | 0 | 0 |
-| `:funktor:all:jvmTest` | 31 | 359 | 0 | 0 |
-| `:funktor-demo:server:test` | 9 | 52 | 0 | 0 |
+| `:funktor:all:jvmTest` | 31 | 394 | 0 | 0 |
+| `:funktor-demo:server:test` | 9 | 57 | 0 | 0 |
 
-Karango first ran 1681 with 1 failure (the 1203 case above, an expected consequence), then 1681 / 0 after adjusting
-it. JVM compile sweep (`compileKotlinJvm compileTestKotlinJvm compileKotlin compileTestKotlin --continue`): no `e:`.
+Same run: JVM compile sweep (`compileKotlinJvm compileTestKotlinJvm compileKotlin compileTestKotlin --continue`), no
+`e:`. No KSP cache trouble in karango.
 
-Docs: `docs-site/src/pages/ultra/vault/repository.astro` + `docs-site/src/data/llms/vault.md` (the contract),
-`monko/entity-model.astro` + `llms/monko.md`, `karango/repositories.astro` + `llms/karango.md`. Site build: 119 pages,
-clean.
+Docs (page and mirror together): `vault/repository.astro` + `llms/vault.md` (the contract), `monko/entity-model.astro`
++ `llms/monko.md`, `karango/repositories.astro` + `llms/karango.md` (removes), `karango/advanced-queries.astro` +
+`llms/karango.md` (DSL), `karango/aql-functions.astro` (table cell; it has no mirror). Site build: 119 pages, clean.
 
 ## Changelog text
 
 ```
-- Breaking (vault, monko, karango): an id lookup only finds a document of its own repository. findById, Karango's
-  findByIds and remove(idOrKey) with an id of another collection ("other/key") now find nothing and remove nothing
-  (count 0) on BOTH backends; before, both stripped the prefix and used the key in their own collection. Monko's
-  remove(entity) removes by _id, as Karango does. (ULTRA-00111)
-- Breaking (vault, monko, karango): a document key never contains a slash. An id with more than one slash finds
-  nothing on a lookup; insert, save, batchInsert and remove given one throw IllegalArgumentException on both backends
+- Breaking (vault, monko, karango), on BOTH backends: an id or key names a document of its own repository only.
+  Lookups (findById, Karango findByIds) with an id of another collection ("other/key") find nothing, and removes
+  (remove(idOrKey), remove(entity)) remove nothing (count 0); before, both backends stripped the prefix and used the
+  key in their own collection. Writes (insert, insert(key, value), save, batchInsert, batchInsertPairs) given an id or
+  entity of another collection throw IllegalArgumentException. The Karango query builders DOCUMENT(repo, id),
+  DOCUMENT(type, collection, ids), REMOVE(entity) IN, INSERT(entity) INTO and UPSERT_*(entity) INTO throw the same when
+  the query is built. Monko remove(entity) removes by _id, as Karango does. (ULTRA-00111)
+- Breaking (vault, monko, karango): a document key never contains a slash. An id with more than one slash finds nothing
+  on a lookup; writes and removes given one, or a key with a slash, throw IllegalArgumentException on both backends
   (Karango threw KarangoQueryException, Monko wrote the key). ensureKey throws for such an id; new helpers keyIn,
-  keyInForWrite and requireValidIds. Monko's insert(key, value) drops an id's collection prefix, as Karango's did.
-  (ULTRA-00111)
+  keyInForRemove, requireKeyIn and requireValidIds. (ULTRA-00111)
+- Breaking (funktor auth): the auth record stores' removeIfClaimedBy with an id of another collection removes nothing
+  (it removed this collection's record of the same key), replaceIfClaimedBy of such an entity throws, and Monko's
+  removeAllByOwner excepts nothing for such an exceptId, as Karango. (ULTRA-00111)
 ```
 
 ## Proposed red-team note for ULTRA-00112
 
-- The AQL DSL `DOCUMENT(repo, id)` / `REMOVE(entity)` still map `other/k` to this collection's k: probe any hand-written
-  query that takes a caller-supplied id.
-- `save(stored)` with a caller-supplied `Stored` whose `_id` names another collection writes this repository's `_key`.
+- Raw AQL (`AqlTypedQuery.of`, hand-written `Aql(repo) { }` blocks) and raw Mongo filters that take a caller-supplied
+  id are outside every check here: probe each for an id of another collection.
 - A bare key still resolves in whichever repository it is given to: the realm-from-URL / id-from-token shape is closed
-  for prefixed ids only; `B2bMembersApi.b2bUserOf`'s round-trip guard is what closes the bare-key case there.
+  for prefixed ids only; `B2bMembersApi.b2bUserOf`'s round-trip guard closes the bare-key case there, and nothing else
+  does by default.
+- Refs resolve in the collection their own prefix names: a stored `Ref` whose id a caller controls can point anywhere.
 
 ## History
 
@@ -205,3 +255,4 @@ clean.
 - 2026-11-30: decided by the maintainer (align Monko + strict keys).
 - 2026-11-30: IN PROGRESS.
 - 2026-11-30: implemented (Monko and Karango aligned, strict keys); Karango found to coerce too. Review gate next.
+- 2026-11-30: maintainer confirmed after the corrected premise: both backends, writes and DSL refuse a foreign prefix too. Merged master (wt/vault-small, ULTRA-00060); implemented; review gate next.
