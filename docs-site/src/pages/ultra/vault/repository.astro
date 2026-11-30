@@ -209,8 +209,8 @@ repo.ensure()
 
 // Or separately
 repo.ensureRepository()  // create the collection if missing
-repo.ensureIndexes()     // create missing indexes, drop and re-create changed ones
-                         // (Karango: only when the fields of a named index change)
+repo.ensureIndexes()     // create missing indexes; drop and re-create one whose fields changed;
+                         // keep one whose type or options changed, with a warning
 
 // Validate index state
 val info: IndexesInfo = repo.validateIndexes()

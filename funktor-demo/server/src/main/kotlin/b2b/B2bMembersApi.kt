@@ -11,6 +11,7 @@ import io.peekandpoke.funktor.rest.docs.docs
 import io.peekandpoke.funktor.saas.domain.OrgMember
 import io.peekandpoke.funktor.saas.domain.Organisation
 import io.peekandpoke.funktor.saas.isolation.OrgAwareParam
+import io.peekandpoke.funktor.saas.storage.OrgMembersStorage
 import io.peekandpoke.ultra.remote.ApiResponse
 import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.OrgRole
@@ -28,8 +29,10 @@ import kotlin.time.Duration.Companion.seconds
  * the guard also checks the member belongs to `{org}`.
  *
  * Gating (floor `forUserType(B2bUser)` — b2b users only; operators use their own surface):
- * - **list**: any member of the org (the guard binds the caller's selected session org to `{org}`).
- * - **mutations**: owner/admin (`forAnyRole(OWNER, ADMIN)`).
+ * - **list**: any member of the org (the guard binds the caller's selected session org to `{org}`;
+ *   the membership is checked as stored, see the revocation note).
+ * - **mutations**: owner/admin (`forAnyRole(OWNER, ADMIN)` on the token, then the STORED roles, see
+ *   the revocation note).
  * - **owner-only ownership**: an op that ADDS or REMOVES ownership (grants OWNER, or targets a
  *   current owner to demote/remove) requires the CALLER to be an owner → else 403 (the standard SaaS
  *   model — admins manage members, owners manage ownership).
@@ -40,11 +43,11 @@ import kotlin.time.Duration.Companion.seconds
  * member is a 404, never resurrected), and the last-owner invariant is computed there over the FULL
  * (cross-realm) active owner set.
  *
- * NOTE (revocation): both removal and demotion leave the target ~1h of residual JWT owner-power
- * (gap #4 — the accepted staleness; a stale-token holder can still act on OTHER members until their
- * JWT refreshes). The difference is SELF-reversibility: a DEMOTED owner can use that window to
- * re-promote itself, whereas a REMOVED owner cannot — its self-targeted reload 404s (`notDeleted`).
- * So to make ownership revocation stick, REMOVE rather than demote.
+ * NOTE (revocation): a token carries the caller's roles for up to ~1h (gap #4). On THIS API that
+ * window is closed for reads and writes: `list` checks the CALLER's stored membership, and add, change
+ * roles and remove re-load it inside the per-org lock and decide on the stored roles, so a removed
+ * caller gets 403 and a demoted owner is treated as what it now is. Other APIs that act on the token's
+ * roles stay as they are until session revocation (ULTRA-00136).
  */
 class B2bMembersApi(
     private val services: B2bMembersServices,
@@ -62,6 +65,7 @@ class B2bMembersApi(
         data object OwnerOnly : Outcome   // ownership-touching op attempted by a non-owner
         data object LastOwner : Outcome   // would leave the org with no owner
         data object AlreadyMember : Outcome // add target is already an active member of the org
+        data object CallerNotAllowed : Outcome // the caller is no longer a stored owner/admin of the org
     }
 
     val list = B2bMembersApiClient.List.mount(OrgParam::class) {
@@ -70,7 +74,13 @@ class B2bMembersApi(
         }.codeGen {
             funcName = "list"
         }.handle { params ->
-            ApiResponse.ok(loadMembers(params.org))
+            // The caller's STORED membership, not the token's (a read: no lock needed)
+            when (services.orgMembers.findByOrgAndUser(params.org.asRef, user.record.userId)) {
+                null -> ApiResponse.forbidden<List<OrgMemberModel>>()
+                    .withError("you are not a member of this organisation")
+
+                else -> ApiResponse.ok(loadMembers(params.org))
+            }
         }
     }
 
@@ -82,10 +92,11 @@ class B2bMembersApi(
         }.codeGen {
             funcName = "add"
         }.handle { params, body ->
-            val callerIsOwner = user.permissions.roles.isOrgOwner
+            val callerId = user.record.userId
             respond(
                 withOrgLock(params.org) {
-                    addMember(params.org, body, callerIsOwner)
+                    val callerRoles = storedCallerRoles(params.org, callerId) ?: return@withOrgLock Outcome.CallerNotAllowed
+                    addMember(params.org, body, callerRoles.isOrgOwner)
                 }
             )
         }
@@ -99,9 +110,11 @@ class B2bMembersApi(
         }.codeGen {
             funcName = "changeRoles"
         }.handle { params, body ->
-            val callerIsOwner = user.permissions.roles.isOrgOwner
+            val callerId = user.record.userId
             respond(
                 withOrgLock(params.org) {
+                    val callerRoles = storedCallerRoles(params.org, callerId) ?: return@withOrgLock Outcome.CallerNotAllowed
+                    val callerIsOwner = callerRoles.isOrgOwner
                     resolveTarget(params)?.let { current ->
                         val touchesOwnership = body.roles.isOrgOwner || current.value().roles.isOrgOwner
                         when {
@@ -124,9 +137,11 @@ class B2bMembersApi(
         }.codeGen {
             funcName = "remove"
         }.handle { params ->
-            val callerIsOwner = user.permissions.roles.isOrgOwner
+            val callerId = user.record.userId
             respond(
                 withOrgLock(params.org) {
+                    val callerRoles = storedCallerRoles(params.org, callerId) ?: return@withOrgLock Outcome.CallerNotAllowed
+                    val callerIsOwner = callerRoles.isOrgOwner
                     resolveTarget(params)?.let { current ->
                         when {
                             current.value().roles.isOrgOwner && !callerIsOwner -> Outcome.OwnerOnly
@@ -140,6 +155,16 @@ class B2bMembersApi(
                 }
             )
         }
+    }
+
+    /**
+     * The CALLER's roles in [org] as stored, read INSIDE the lock, or `null` when it is no longer an
+     * owner or admin there (removed or demoted). The token's roles can be up to ~1h stale, so every
+     * mutation decides on these instead.
+     */
+    private suspend fun storedCallerRoles(org: Stored<Organisation>, callerId: UserId): Set<String>? {
+        val roles = services.orgMembers.findByOrgAndUser(org.asRef, callerId)?.value()?.roles ?: return null
+        return roles.takeIf { it.isOrgOwner || OrgRole.ADMIN in it }
     }
 
     /**
@@ -167,8 +192,8 @@ class B2bMembersApi(
     /**
      * Adds an EXISTING b2b user (resolved by [AddMemberRequest.email]) to [org]. b2b-scoped: an email
      * that does not resolve to a b2b user is [Outcome.NotFound], symmetric with the rest of the
-     * surface. Reactivates a soft-deleted `(org, userId)` slot rather than colliding on the unique
-     * index. Called INSIDE the per-org lock so the resolve-then-write is atomic.
+     * surface. A removed member is reactivated (`OrgMembersStorage.add` reuses the soft-deleted
+     * `(org, userId)` row). Called INSIDE the per-org lock so the resolve-then-write is atomic.
      *
      * NOTE (v1): reactivation is a DESTRUCTIVE overwrite — it clears the retained `SoftDelete` and the
      * prior roles/branchIds, so the "who-was-removed-and-when" record is lost, and `createdAt` is kept
@@ -183,22 +208,11 @@ class B2bMembersApi(
         // Owner-only ownership — granting OWNER on add requires the caller to be an owner.
         if (body.roles.isOrgOwner && !callerIsOwner) return Outcome.OwnerOnly
 
-        val existing = services.orgMembers.findByOrgAndUserIncludingDeleted(org.asRef, UserId(u._id))
-        return when {
-            existing == null ->
-                Outcome.Ok(services.orgMembers.add(org = org, userId = UserId(u._id), roles = body.roles))
-
-            existing.value().softDelete == null ->
-                Outcome.AlreadyMember
-
-            else ->
-                // Reactivate the retained slot: clear the soft-delete and apply the requested roles
-                // (a re-add behaves like a fresh add — branchIds reset to empty).
-                Outcome.Ok(
-                    services.orgMembers.save(
-                        existing.modify { it.copy(roles = body.roles, branchIds = emptySet(), softDelete = null) }
-                    )
-                )
+        // A removed member is reactivated by add() itself (a re-add behaves like a fresh add: branchIds empty).
+        return try {
+            Outcome.Ok(services.orgMembers.add(org = org, userId = UserId(u._id), roles = body.roles))
+        } catch (e: OrgMembersStorage.AlreadyMemberException) {
+            Outcome.AlreadyMember
         }
     }
 
@@ -214,6 +228,9 @@ class B2bMembersApi(
 
         is Outcome.LastOwner -> ApiResponse.badRequest<OrgMemberModel>()
             .withError("an organisation must keep at least one owner")
+
+        is Outcome.CallerNotAllowed -> ApiResponse.forbidden<OrgMemberModel>()
+            .withError("you are not an owner or admin of this organisation")
 
         is Outcome.AlreadyMember -> ApiResponse.conflict<OrgMemberModel>()
             .withError("this user is already a member of the organisation")
@@ -250,6 +267,4 @@ class B2bMembersApi(
         val u = b2bUserOf(member.userId)?.value() ?: return null
         return OrgMemberModel(id = m._id, userId = member.userId, name = u.name, email = u.email, roles = member.roles)
     }
-
-
 }
