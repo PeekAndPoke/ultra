@@ -1,6 +1,6 @@
 # ULTRA-00371: Monko TTL indexes expire nothing (expiresAt is a Long, not a BSON Date)
 
-> **Status (2026-11-30): IN PROGRESS.**
+> **Status (2026-11-30): DONE.** Gate CLEAN in round 1 (MINORs applied); merged into master (189b4356); full suite on the branch 20 264 tests, 0 failures.
 >
 > **Part of:** ULTRA-00254 (Epic: Persistence (vault, Karango, Monko))
 
@@ -184,3 +184,6 @@ For the coordinator to put into `CHANGELOG.md`:
   expiry fixed to 30 days); tests RED first, 8 mutants killed, suites green; review gate next.
 - 2026-11-30: review round 1 CLEAN; four MINORs applied (monitor parameter on the shared server, upgrade order,
   no mixed deployment, clean-up subtracts expireAfter); log reading confirmed by the coordinator.
+- 2026-11-30: merged into master (189b4356) after a full suite on the branch (20 264 tests, 0 failures, 4 skipped);
+  CHANGELOG written. Docs changed in the same branch: no DOCS follow-up. DONE. ULTRA-00136 is unblocked.
+- 2026-11-30: DONE.
