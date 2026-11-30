@@ -252,6 +252,45 @@ not fan-out: one hook that saves many entities is not limited by it. The depth t
 work a hook hands off outside it (another scope, an injected application scope, a background job, `runBlocking`)
 starts again at depth 1 and is not bounded.
 
+### Hook check at app start
+
+Some hooks belong to a marker interface on the entity: `Timestamped` needs `TimestampedHook`, `TimestampedMillis`
+needs `TimestampedMillisHook`. `Database.validateHooks()` checks the stored type of every repository against these
+pairs, including markers inherited through a super type, and returns a report without changing anything. A marker
+whose hook is not mounted is an error; a hook mounted on a repository whose entity lacks the marker is a warning.
+Polymorphic children of the stored type are not checked.
+
+There is no opt-out. A repository storing a marked entity without the built-in hook does not start, also when it
+stamps the fields another way or on purpose not at all. To use a different mechanism, roll your own: a repository
+that does not expose its hooks (`getHooks()` returns null, the default for a custom `Repository` implementation) is
+not checked. When its stored type carries a marker, the check logs a warning that the hook cannot be verified.
+Karango and Monko repositories expose their hooks.
+
+A Funktor app with the cluster module runs the check at start, before the repositories are ensured. An error, or a
+check that cannot run, stops the start with an `AppStartException`; an error names the repository, the stored type
+and the missing hook:
+
+```text
+Repository hook check failed, the app cannot start until each item below is fixed:
+  - Repository 'events' (com.example.EventsRepo) stores com.example.Event, which implements Timestamped,
+    but TimestampedHook is not mounted, so it never runs. Mount TimestampedHook in the repository's hooks.
+```
+
+Warnings are logged. Your own marker joins the check through a `HookMarkers` registered in the Kontainer, as a
+singleton without constructor dependencies:
+
+```kotlin
+class AuditHookMarkers : HookMarkers {
+    override val pairs = listOf(
+        HookMarkerPair(marker = Audited::class, hookName = "AuditHook") { it is AuditHook<*> },
+    )
+}
+
+kontainer {
+    singleton(AuditHookMarkers::class)
+}
+```
+
 ## EntityCache
 
 The `EntityCache` deduplicates entity lookups within a request scope. `Ref<T>` resolution goes through it, so a

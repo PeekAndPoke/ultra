@@ -2,6 +2,10 @@ package io.peekandpoke.ultra.vault
 
 import io.peekandpoke.ultra.common.Lookup
 import io.peekandpoke.ultra.common.SimpleLookup
+import io.peekandpoke.ultra.vault.hooks.HookCheck
+import io.peekandpoke.ultra.vault.hooks.HookCheckReport
+import io.peekandpoke.ultra.vault.hooks.HookMarkers
+import io.peekandpoke.ultra.vault.hooks.VaultHookMarkers
 import kotlin.reflect.KClass
 
 /**
@@ -10,27 +14,35 @@ import kotlin.reflect.KClass
  * Repositories can be found by their own class, by their [Repository.name] or by the entity type
  * they store. The latter two searches walk the full repository list, so their results are cached in
  * [repoClassLookup] — a kontainer singleton, while [Database] itself is dynamic (see [Ultra_Vault]).
+ *
+ * [hookMarkers] are all registered [HookMarkers]; [validateHooks] checks the repositories against their pairs.
  */
 class Database(
     private val repositories: Lookup<Repository<*>>,
     private val repoClassLookup: SharedRepoClassLookup,
+    private val hookMarkers: Lazy<List<HookMarkers>>,
 ) {
     companion object {
         /** A database without any repositories, e.g. as a placeholder in tests. */
         val withNoRepos = Database(
             repositories = SimpleLookup { emptyList() },
             repoClassLookup = SharedRepoClassLookup(),
+            hookMarkers = lazy { listOf(VaultHookMarkers()) },
         )
 
         /**
          * Creates a standalone database outside of a kontainer, e.g. for tests.
          *
          * [repos] is evaluated lazily on the first lookup and the result is kept, so repositories
-         * added afterwards are not picked up.
+         * added afterwards are not picked up. [hookMarkers] defaults to the pairs vault ships.
          */
-        fun of(repos: () -> List<Repository<*>>) = Database(
+        fun of(
+            hookMarkers: List<HookMarkers> = listOf(VaultHookMarkers()),
+            repos: () -> List<Repository<*>>,
+        ) = Database(
             repositories = SimpleLookup(repos),
             repoClassLookup = SharedRepoClassLookup(),
+            hookMarkers = lazy { hookMarkers },
         )
     }
 
@@ -51,6 +63,20 @@ class Database(
         return repositories.all().map { repo ->
             repo.validateIndexes()
         }
+    }
+
+    /**
+     * Checks every repository's stored type against the marker-to-hook pairs of all [HookMarkers], without changing
+     * anything.
+     *
+     * A marker without its hook is an error, a hook without its marker a warning. A Funktor app runs this at start
+     * and does not start on an error.
+     */
+    fun validateHooks(): HookCheckReport {
+        return HookCheck.check(
+            repositories = repositories.all(),
+            pairs = hookMarkers.value.flatMap { it.pairs },
+        )
     }
 
     /**

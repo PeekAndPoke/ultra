@@ -53,6 +53,8 @@ abstract class MonkoRepository<T : Any>(
 
     override val repo: MonkoRepository<T> get() = this
 
+    override fun getHooks(): Hooks<T> = hooks
+
     val repoExpr: MongoIterableExpr<T> = MongoIterableExpr("repo", this)
 
     override fun print(p: MongoPrinter) {
