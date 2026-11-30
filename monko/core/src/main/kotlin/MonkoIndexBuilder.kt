@@ -2,6 +2,7 @@ package io.peekandpoke.monko
 
 import com.mongodb.MongoClientSettings
 import com.mongodb.MongoCommandException
+import com.mongodb.MongoException
 import com.mongodb.client.model.IndexOptions
 import io.peekandpoke.monko.lang.MongoIterableExpr
 import io.peekandpoke.monko.lang.MongoPropertyPath
@@ -40,7 +41,7 @@ import kotlin.coroutines.cancellation.CancellationException
  */
 class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
 
-    private companion object {
+    internal companion object {
         /** Encodes the partial filters for comparison; holds the codecs for the values inside them. */
         val codecRegistry: CodecRegistry = MongoClientSettings.getDefaultCodecRegistry()
 
@@ -102,8 +103,9 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
         }
 
         /**
-         * How [existing] differs from this definition in fields, uniqueness, sparse, partial-filter expression
-         * or TTL, empty when it does not. An absent flag is false, as MongoDB does not store a false one.
+         * How [existing] differs from this definition in keys (names, order and direction or kind), uniqueness,
+         * sparse, partial-filter expression or TTL, empty when it does not. An absent flag is false, as MongoDB
+         * does not store a false one.
          */
         fun differencesTo(existing: Document): List<String> {
             val desired = buildOptions()
@@ -112,7 +114,7 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
             val desiredFilter = desired.partialFilterExpression?.toBsonDocument(BsonDocument::class.java, codecRegistry)
 
             return listOfNotNull(
-                difference("fields", fields, (existing["key"] as? Document)?.keys?.toList() ?: emptyList<String>()),
+                difference("keys", keysOf(buildKeys()), keysOf(existing["key"] as? Document)),
                 difference("unique", desired.isUnique, existing["unique"] as? Boolean ?: false),
                 difference("sparse", desired.isSparse, existing["sparse"] as? Boolean ?: false),
                 difference(
@@ -132,6 +134,13 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
         private fun difference(option: String, defined: Any?, deployed: Any?): String? =
             if (defined == deployed) null else "$option: defined $defined, deployed $deployed"
 
+        /** The key names in order with their direction or kind; 1 and 1.0 are the same direction. */
+        private fun keysOf(key: Document?): List<Pair<String, Any?>> = key.orEmpty().map { (name, kind) ->
+            name to ((kind as? Number)?.toInt() ?: kind)
+        }
+
+        private fun keyNamesOf(index: Document?): List<String>? = (index?.get("key") as? Document)?.keys?.toList()
+
         /**
          * Create this index on the given driver/collection.
          *
@@ -149,12 +158,11 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
                 // Index already exists with same name — check if it still matches what we want.
                 try {
                     val existing = driver.listIndexes(collection).firstOrNull { it["name"] == getEffectiveName() }
-                    val existingKeys = (existing?.get("key") as? Document)?.keys?.toList()
 
                     when {
                         existing == null -> EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e)
-                        // Other keys: drop and recreate
-                        existingKeys != fields -> reCreate(driver, collection, existing)
+                        // Other key NAMES: drop and recreate. Another direction is only reported.
+                        keyNamesOf(existing) != fields -> reCreate(driver, collection, existing)
                         else -> EnsureResult.Kept(repo, getEffectiveName(), getFieldPaths(), differencesTo(existing))
                     }
                 } catch (e2: CancellationException) {
@@ -174,12 +182,21 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
          */
         internal suspend fun reCreate(driver: MonkoDriver, collection: String, existing: Document): EnsureResult =
             withContext(NonCancellable) {
+                // Read again right before the drop: drop only if the index under our name still has the stale
+                // keys. Another instance may have rebuilt it in the meantime; that one is kept.
+                val current = driver.listIndexes(collection).firstOrNull { it["name"] == getEffectiveName() }
+                if (current != null && keyNamesOf(current) != keyNamesOf(existing)) {
+                    return@withContext EnsureResult.Kept(repo, getEffectiveName(), getFieldPaths(), differencesTo(current))
+                }
+
                 // One already gone (dropped by another instance starting at the same time) counts as dropped
-                try {
-                    driver.dropIndex(collection, getEffectiveName())
-                } catch (e: MongoCommandException) {
-                    if (e.errorCode != INDEX_NOT_FOUND) {
-                        return@withContext EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e)
+                if (current != null) {
+                    try {
+                        driver.dropIndex(collection, getEffectiveName())
+                    } catch (e: MongoCommandException) {
+                        if (e.errorCode != INDEX_NOT_FOUND) {
+                            return@withContext EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e)
+                        }
                     }
                 }
 
@@ -246,13 +263,18 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
             /** Why putting the dropped index back failed; the collection then has neither index (an ERROR). */
             val restoreError: Exception? = null,
         ) : EnsureResult() {
-            /** One line for the log: the error and, after a refused re-create, what became of the old index. */
-            fun describe(): String = (error.message ?: error.toString()) +
+            /**
+             * One line for the log: the error and, after a refused re-create, what became of the old index. The
+             * class and the code, not the text: an E11000 quotes a stored value (ULTRA-00300).
+             */
+            fun describe(): String = codeOf(error) +
                     when {
                         restoredIndex != null -> "; the old index was put back"
-                        restoreError != null -> "; putting the old index back FAILED: ${restoreError.message}"
+                        restoreError != null -> "; putting the old index back FAILED, ${codeOf(restoreError)}"
                         else -> ""
                     }
+
+            private fun codeOf(e: Exception) = "${e::class.simpleName}, code ${(e as? MongoException)?.code}"
         }
     }
 

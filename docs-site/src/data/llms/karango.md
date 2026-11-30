@@ -681,7 +681,8 @@ class PersonsRepo(driver: KarangoDriver) : EntityRepository<Person>(
 Indexes are automatically created when the repository is ensured. If an index with the same name exists with other
 fields, Karango drops and recreates it. With the same fields but another type or other options (`unique`, `sparse`, TTL
 `expireAfter`, ...) it is kept and a warning names the differences; `validateIndexes()` reports it and
-`recreateIndexes()` rebuilds it. An option left unset means the ArangoDB default.
+`recreateIndexes()` rebuilds it. So is a TTL index (one per collection) with other fields, and an index of a type Karango
+cannot put back (geo, inverted, ...) is never dropped. An option left unset means the ArangoDB default.
 
 ## TTL indexes
 
@@ -944,12 +945,15 @@ database.validateIndexes()
 ```
 
 `ensureIndexes()` creates missing indexes. An index with the same name but other fields is dropped and re-created, so
-it is briefly missing; if the server refuses the new one (a unique index over duplicate values, say), the old one is
-put back and an error is logged. An index with the same name and fields but another type or other options is kept,
-with a warning; `validateIndexes()` reports it as missing and excess. `recreateIndexes()` drops every index and
-creates the definitions: one the server refuses is then missing (an error is logged, nothing is put back), so run
-`validateIndexes()` before tightening an index. Indexes that are not defined are kept by `ensureIndexes()`; they show
-in `excessIndexes`, and only `recreateIndexes()` removes them.
+it is briefly missing. If the server refuses the new one (a unique index over duplicate values, say), the old one is
+put back and an error is logged, and that is tried again at every start until the data is fixed, the old index briefly
+missing each time; if putting it back fails too, the collection has neither. An index with the same name and fields
+but another type or other options is kept, with a warning; `validateIndexes()` reports it as missing and excess.
+`recreateIndexes()` drops EVERY index of the repository and creates the definitions: one the server refuses is then
+missing (an error is logged, nothing is put back). For a single index, drop it by hand and let `ensureIndexes()`
+create it. Before tightening an index, check the data for duplicates; `validateIndexes()` afterwards shows what is
+missing. Indexes that are not defined are kept by `ensureIndexes()`; they show in `excessIndexes`, and only
+`recreateIndexes()` removes them.
 
 ## Real-world example: Funktor app setup
 

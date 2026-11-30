@@ -29,7 +29,8 @@ import kotlin.time.Duration.Companion.seconds
  * the guard also checks the member belongs to `{org}`.
  *
  * Gating (floor `forUserType(B2bUser)` — b2b users only; operators use their own surface):
- * - **list**: any member of the org (the guard binds the caller's selected session org to `{org}`).
+ * - **list**: any member of the org (the guard binds the caller's selected session org to `{org}`;
+ *   the membership is checked as stored, see the revocation note).
  * - **mutations**: owner/admin (`forAnyRole(OWNER, ADMIN)` on the token, then the STORED roles, see
  *   the revocation note).
  * - **owner-only ownership**: an op that ADDS or REMOVES ownership (grants OWNER, or targets a
@@ -43,10 +44,10 @@ import kotlin.time.Duration.Companion.seconds
  * (cross-realm) active owner set.
  *
  * NOTE (revocation): a token carries the caller's roles for up to ~1h (gap #4). On THIS API that
- * window is closed: every mutation re-loads the CALLER's own membership inside the per-org lock and
- * decides on the stored roles, so a removed caller gets 403 and a demoted owner is treated as what it
- * now is. Other APIs that act on the token's roles keep the window until session revocation
- * (ULTRA-00136).
+ * window is closed for reads and writes: `list` checks the CALLER's stored membership, and add, change
+ * roles and remove re-load it inside the per-org lock and decide on the stored roles, so a removed
+ * caller gets 403 and a demoted owner is treated as what it now is. Other APIs that act on the token's
+ * roles stay as they are until session revocation (ULTRA-00136).
  */
 class B2bMembersApi(
     private val services: B2bMembersServices,
@@ -73,7 +74,13 @@ class B2bMembersApi(
         }.codeGen {
             funcName = "list"
         }.handle { params ->
-            ApiResponse.ok(loadMembers(params.org))
+            // The caller's STORED membership, not the token's (a read: no lock needed)
+            when (services.orgMembers.findByOrgAndUser(params.org.asRef, user.record.userId)) {
+                null -> ApiResponse.forbidden<List<OrgMemberModel>>()
+                    .withError("you are not a member of this organisation")
+
+                else -> ApiResponse.ok(loadMembers(params.org))
+            }
         }
     }
 
@@ -260,6 +267,5 @@ class B2bMembersApi(
         val u = b2bUserOf(member.userId)?.value() ?: return null
         return OrgMemberModel(id = m._id, userId = member.userId, name = u.name, email = u.email, roles = member.roles)
     }
-
 
 }

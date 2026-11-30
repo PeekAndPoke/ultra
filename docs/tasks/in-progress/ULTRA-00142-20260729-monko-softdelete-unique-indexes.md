@@ -72,8 +72,9 @@ Ticked against the decision above; items it dropped are struck, not done.
 - [x] Invert `OrgMembersStorageBaseSpec.kt:127`: re-adding a soft-deleted member SUCCEEDS
 - [x] Audit every other `uniqueIndex { }`: `Organisation` is not `SoftDeletable`; `OrgMember` is the only
       `SoftDeletable` entity with a unique index.
-- [x] A changed definition is re-created on an existing database (`MonkoIndexShapeSpec`), and `validateIndexes()`
-      now sees it too
+- [x] A changed definition on an existing database: `validateIndexes()` reports it; `ensureIndexes()` re-creates it
+      only when its key NAMES changed, otherwise keeps it with a warning (maintainer decision 1); `recreateIndexes()`
+      rebuilds it (`MonkoIndexShapeSpec`)
 
 ## Careful with
 
@@ -169,6 +170,14 @@ Recorded in full in ULTRA-00141 ("Review gate round 1 fixes"); the Monko parts:
   definition MongoDB refuses is then missing (warning logged, nothing put back).
 - Tests and mutants: see ULTRA-00141 ("Review gate round 2 fixes").
 
+### Review gate round 3 fixes (2026-11-30)
+
+Recorded in ULTRA-00141 ("Review gate round 3 fixes"); the Monko parts: `describe()` prints class and code only
+(`MonkoIndexBuilder.kt:270`, ULTRA-00300), a failed restore logged as an ERROR (`MonkoRepository.kt:79`);
+`recreateIndexes()` (`MonkoRepository.kt:129`) logs a non-27 drop error and goes on, `ensureIndexes()` in `finally`;
+`reCreate` (`:183`) reads the index again right before the drop; keys are compared with their direction / kind
+(`keysOf`, `:138`): another direction is reported and kept, only other key names rebuild.
+
 Suite counts: see ULTRA-00141 "Suite counts".
 
 ### Changelog text
@@ -180,15 +189,14 @@ Suite counts: see ULTRA-00141 "Suite counts".
 - monko: `ensureIndexes()` no longer throws `CodecConfigurationException` when an index with a partial filter
   clashes by name with an existing one. (ULTRA-00142)
 - monko: a keys rebuild MongoDB refuses (a unique index over duplicate values, say) puts the old index back instead
-  of leaving the collection without it; an index already dropped by another instance no longer fails the rebuild.
-  (ULTRA-00142)
-
-### Changed
-- monko: `ensureIndexes()` keeps an index whose unique, sparse, partial filter or TTL differ from its definition and
-  logs a warning naming them; it used to drop and rebuild a changed unique, sparse or partial filter, and kept a
-  changed TTL silently. `validateIndexes()` reports it, `recreateIndexes()` rebuilds it. (ULTRA-00142)
+  of leaving the collection without it; an index already dropped by another instance no longer fails the rebuild,
+  and `recreateIndexes()` logs a failed drop and goes on. Logs carry the class and code only. (ULTRA-00142)
 
 ### Breaking changes
+- monko, behaviour change (no compile signal): `ensureIndexes()` keeps an index whose unique, sparse, partial filter,
+  TTL or key direction differ from its definition and logs a warning naming them; a tightened unique, sparse or
+  partial filter is no longer applied at start (it used to be dropped and rebuilt). `validateIndexes()` reports it,
+  `recreateIndexes()` rebuilds it. Only other key NAMES are still rebuilt by `ensureIndexes()`. (ULTRA-00142)
 - monko: `MonkoIndexBuilder.EnsureResult.Kept` has `differences`, `EnsureResult.Error` has `restoredIndex` and
   `restoreError`, which changes their `copy` / `componentN`. (ULTRA-00142)
 ```
@@ -203,3 +211,4 @@ The `OrgMembersStorage.add()` entry is in ULTRA-00141 (one entry for both).
 - 2026-11-29: implemented with ULTRA-00141 on `wt/vault-small`: Monko matches() compares the shape, TTL compared, codec registry fixed; mutation-checked. Review gate next.
 - 2026-11-29: review gate round 1 fixes (M-1 restore, IndexNotFound, catch-block try, docs m-5).
 - 2026-11-29: maintainer decision 1 after round 2 (detect, do not rebuild) implemented for Monko.
+- 2026-11-30: review gate round 3 fixes for Monko (codes-only describe, re-read before drop, key direction, recreate).

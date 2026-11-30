@@ -30,7 +30,13 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
         private const val ERROR_BAD_PARAMETER = 10
 
         /** ArangoDB: index not found. */
-        private const val ERROR_INDEX_NOT_FOUND = 1212
+        internal const val ERROR_INDEX_NOT_FOUND = 1212
+
+        /** ArangoDB: unique constraint violated, e.g. a unique index over duplicate values. */
+        private const val ERROR_UNIQUE_CONSTRAINT_VIOLATED = 1210
+
+        /** Errors by which the data or the definition refuse an index; trying again cannot help. */
+        private val refusals = setOf(ERROR_UNIQUE_CONSTRAINT_VIOLATED, ERROR_BAD_PARAMETER)
 
         /** Index types [BaseBuilder.reCreate] can put back if the re-create fails. */
         private val restorableTypes = setOf(IndexType.persistent, IndexType.hash, IndexType.skiplist, IndexType.ttl)
@@ -100,17 +106,21 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
             val restoredIdx: IndexEntity? = null,
             /** Why putting the dropped index back failed; the collection then has neither index (an ERROR). */
             val restoreError: ArangoDBException? = null,
-            /** False when trying again cannot change the outcome. */
+            /** False when trying again cannot change the outcome (the data or the definition refuses it). */
             val retryable: Boolean = true,
+            /** Why, when the builder itself refused (no server error); never server text. */
+            val reason: String? = null,
         ) : EnsureResult() {
-            /** One line for the log: the server's error and, after a refused re-create, what became of the old index. */
+            /**
+             * One line for the log: the codes of the error and, after a refused re-create, what became of the
+             * old index. Codes only, never the server's text: a 1210 quotes the conflicting key (ULTRA-00300).
+             */
             fun describe(): String =
-                "ErrNum: ${error.errorNum} ResponseCode: ${error.responseCode} " +
-                        "Message: ${error.errorMessage ?: error.message}" +
+                (reason ?: "ErrNum: ${error.errorNum} ResponseCode: ${error.responseCode}") +
                         when {
                             restoredIdx != null -> "; the old index '${restoredIdx.name}' was put back"
-                            restoreError != null -> "; putting the old index back FAILED: " +
-                                    (restoreError.errorMessage ?: restoreError.message)
+                            restoreError != null -> "; putting the old index back FAILED, " +
+                                    "ErrNum: ${restoreError.errorNum} ResponseCode: ${restoreError.responseCode}"
 
                             else -> ""
                         }
@@ -173,7 +183,7 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
          *
          * An existing index with this definition's name is kept, also when its type or options differ: then
          * the result carries the differences, for a warning, and only `recreateIndexes()` rebuilds it. Only
-         * an index whose FIELDS differ is dropped and re-created (see [reCreate]).
+         * an index whose FIELDS differ, refused as a name clash (1005), is dropped and re-created ([reCreate]).
          */
         internal suspend fun create(): EnsureResult {
             val effectiveName = getEffectiveName()
@@ -183,31 +193,35 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
                 // We try to set the index
                 coll.ensureIndex()
             } catch (e: ArangoDBException) {
+                // A refusal by the data or the definition (a unique index over duplicates, say) is final
                 if (e.errorNum !in conflictErrors) {
-                    return error(e)
+                    return error(e, retryable = e.errorNum !in refusals)
                 }
 
                 // Is there an index with our name that is in the way?
                 val existing = coll.indexes.await().firstOrNull { it.name == effectiveName }
-                    ?: return error(e)
+                    ?: return error(e, retryable = e.errorNum !in refusals)
 
-                return keepOrReCreate(existing)
+                return when {
+                    // Other fields, refused as a name clash: rebuilt, as it always was
+                    e.errorNum == ERROR_DUPLICATE_IDENTIFIER && getFieldPaths() != existing.fields.toList() ->
+                        reCreate(existing)
+                    // Anything else (other options, or a second TTL index): kept, with the differences
+                    else -> kept(existing)
+                }
             }
 
             // The server hands back an EXISTING index when it deems the definition equal, comparing only
             // part of the options (not deduplicate, estimates, cacheEnabled, storedValues). One under another
-            // name is left alone; one with our name is checked like a clash.
+            // name is left alone; one with our name that differs is kept, with the differences.
             return when (ensured.name == effectiveName && !hasShapeOf(ensured)) {
-                true -> keepOrReCreate(ensured)
+                true -> kept(ensured)
                 false -> EnsureResult.Ensured(repo = repo, idx = ensured)
             }
         }
 
-        private suspend fun keepOrReCreate(existing: IndexEntity): EnsureResult =
-            when (getFieldPaths() == existing.fields.toList()) {
-                true -> EnsureResult.Kept(repo = repo, idx = existing, differences = differencesTo(existing))
-                false -> reCreate(existing)
-            }
+        private fun kept(existing: IndexEntity) =
+            EnsureResult.Kept(repo = repo, idx = existing, differences = differencesTo(existing))
 
         /**
          * Drops [existing] and creates this definition's index in its place. When the server refuses the new
@@ -218,13 +232,9 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
             val coll = repo.getArangoCollection()
 
             if (existing.type !in restorableTypes) {
-                return@withContext error(
-                    ArangoDBException(
-                        "Index '${existing.name}' of type ${existing.type} is in the way; it is not dropped, " +
-                                "as it could not be put back if the new index were refused"
-                    ),
-                    retryable = false,
-                )
+                val reason = "Index '${existing.name}' of type ${existing.type} is in the way; it is not dropped, " +
+                        "as it could not be put back if the new index were refused"
+                return@withContext error(ArangoDBException(reason), retryable = false, reason = reason)
             }
 
             // Drop the clashing index. One already gone (dropped by another instance starting at the same
@@ -241,12 +251,13 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
             try {
                 EnsureResult.ReCreated(repo = repo, idx = coll.ensureIndex(), old = existing)
             } catch (e: ArangoDBException) {
-                // Refused: put the dropped index back, so the collection keeps the index it had. Trying again
-                // cannot change either outcome.
+                // Failed: put the dropped index back, so the collection keeps the index it had. A refusal by the
+                // data or the definition is final; anything else (a timeout, say) is tried again, and so is a
+                // failed restore (the retry is then a plain create of the new definition).
                 try {
-                    error(e, restoredIdx = coll.restore(existing), retryable = false)
+                    error(e, restoredIdx = coll.restore(existing), retryable = e.errorNum !in refusals)
                 } catch (restoreError: ArangoDBException) {
-                    error(e, restoreError = restoreError, retryable = false)
+                    error(e, restoreError = restoreError)
                 }
             }
         }
@@ -272,6 +283,7 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
             restoredIdx: IndexEntity? = null,
             restoreError: ArangoDBException? = null,
             retryable: Boolean = true,
+            reason: String? = null,
         ) = EnsureResult.Error(
             repo = repo,
             name = getEffectiveName(),
@@ -280,6 +292,7 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
             restoredIdx = restoredIdx,
             restoreError = restoreError,
             retryable = retryable,
+            reason = reason,
         )
 
         /**
@@ -336,7 +349,9 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
             difference("unique", options.unique ?: false, index.unique ?: false),
             difference("sparse", options.sparse ?: false, index.sparse ?: false),
             difference("deduplicate", options.deduplicate ?: true, index.deduplicate ?: true),
-            difference("estimates", options.estimates ?: true, index.estimates ?: true),
+            // ArangoDB 3.12 keeps estimates on for a unique index whatever it is asked (probed); not a difference
+            difference("estimates", options.estimates ?: true, index.estimates ?: true)
+                .takeUnless { options.unique == true },
             difference("cacheEnabled", options.cacheEnabled ?: false, index.cacheEnabled ?: false),
             difference("storedValues", options.storedValues.orEmpty().toList(), index.storedValues.orEmpty().toList()),
         )

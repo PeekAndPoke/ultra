@@ -110,6 +110,37 @@ class B2bMembersApiTest : AppSpec<FunktorDemoConfig>(testApp) {
                 }
             }
 
+            "a removed member's stale token gets 403 on list; once back, it lists again" {
+                val acme = org("acme")
+                val singleId = b2bUsers.findByEmail(EmailAddress("single@b2b.test"))!!._id
+
+                apiApp {
+                    var token = ""
+                    anonymous {
+                        signInRoute(RealmParam(RealmId("b2b")), body = signIn("single@b2b.test")) {
+                            token = apiResponseData<AuthSignInResponse>()
+                                .shouldBeInstanceOf<AuthSignInResponse.Success>().bearerToken
+                        }
+                    }
+
+                    // Removed after sign-in: the token still carries the membership
+                    orgMembers.remove(b2bMember("acme", "single@b2b.test"))
+                    authenticate(token) {
+                        list(B2bMembersApi.OrgParam(org = acme)) {
+                            status shouldBe HttpStatusCode.Forbidden
+                        }
+                    }
+
+                    // Back as a live member (the fixture's roles): the same token lists again
+                    orgMembers.add(acme, UserId(singleId), roles = setOf(OrgRole.ADMIN))
+                    authenticate(token) {
+                        list(B2bMembersApi.OrgParam(org = acme)) {
+                            status shouldBe HttpStatusCode.OK
+                        }
+                    }
+                }
+            }
+
             "an admin cannot list a foreign org's members (guard caller-binding → 404)" {
                 val globex = org("globex")
 
@@ -377,6 +408,61 @@ class B2bMembersApiTest : AppSpec<FunktorDemoConfig>(testApp) {
             // `remove` route directly and invoke it via the request DSL.
             val remove = api.members.remove
             val signInRoute = authApi.authLogin.signIn
+
+            "remove and add by stale tokens: a removed owner cannot remove, a demoted owner cannot touch ownership" {
+                val acme = org("acme")
+                val add = api.members.add
+                val ownerId = b2bUsers.findByEmail(EmailAddress("owner@b2b.test"))!!._id
+                val single = b2bMember("acme", "single@b2b.test") // an admin
+
+                apiApp {
+                    var token = ""
+                    anonymous {
+                        signInRoute(RealmParam(RealmId("b2b")), body = signIn("owner@b2b.test")) {
+                            token = apiResponseData<AuthSignInResponse>()
+                                .shouldBeInstanceOf<AuthSignInResponse.Success>().bearerToken
+                        }
+                    }
+
+                    // Removed after sign-in: it cannot remove anybody
+                    orgMembers.remove(b2bMember("acme", "owner@b2b.test"))
+                    authenticate(token) {
+                        remove(B2bMembersApi.MemberParam(org = acme, member = single)) {
+                            status shouldBe HttpStatusCode.Forbidden
+                        }
+                    }
+                    b2bMember("acme", "single@b2b.test").value().roles shouldBe setOf(OrgRole.ADMIN)
+
+                    // Back, but demoted to admin; multi@ is the owner now
+                    orgMembers.add(acme, UserId(ownerId), roles = setOf(OrgRole.ADMIN))
+                    val multi = b2bMember("acme", "multi@b2b.test")
+                    orgMembers.save(multi.modify { it.copy(roles = setOf(OrgRole.OWNER)) })
+
+                    authenticate(token) {
+                        // removing an owner is owner-only
+                        remove(B2bMembersApi.MemberParam(org = acme, member = multi)) {
+                            status shouldBe HttpStatusCode.Forbidden
+                        }
+                        // granting OWNER on add is owner-only
+                        add(
+                            B2bMembersApi.OrgParam(org = acme),
+                            AddMemberRequest(email = "noorg@b2b.test", roles = setOf(OrgRole.OWNER)),
+                        ) {
+                            status shouldBe HttpStatusCode.Forbidden
+                        }
+                    }
+
+                    b2bMember("acme", "multi@b2b.test").value().roles shouldBe setOf(OrgRole.OWNER)
+                    orgMembers.findByOrgAndUser(
+                        acme.asRef,
+                        UserId(b2bUsers.findByEmail(EmailAddress("noorg@b2b.test"))!!._id),
+                    ) shouldBe null
+                }
+
+                // Put the fixtures back: owner@ owner, multi@ admin
+                b2bMember("acme", "owner@b2b.test").let { orgMembers.save(it.modify { m -> m.copy(roles = setOf(OrgRole.OWNER)) }) }
+                b2bMember("acme", "multi@b2b.test").let { orgMembers.save(it.modify { m -> m.copy(roles = setOf(OrgRole.ADMIN)) }) }
+            }
 
             "a demoted owner's stale token (owner in the token) is judged by its STORED roles" {
                 val acme = org("acme")

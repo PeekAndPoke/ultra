@@ -2,6 +2,7 @@ package io.peekandpoke.karango.e2e
 
 import com.arangodb.entity.IndexEntity
 import com.arangodb.entity.IndexType
+import com.arangodb.model.GeoIndexOptions
 import com.arangodb.model.PersistentIndexOptions
 import com.arangodb.model.TtlIndexOptions
 import io.kotest.core.spec.style.FreeSpec
@@ -11,6 +12,8 @@ import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.peekandpoke.karango.testdomain.TestPerson
 import io.peekandpoke.karango.testdomain.TestPersonDetails
@@ -23,13 +26,22 @@ import io.peekandpoke.karango.vault.EntityRepository
 import io.peekandpoke.karango.vault.KarangoDriver
 import io.peekandpoke.karango.vault.KarangoIndexBuilder
 import io.peekandpoke.karango.vault.KarangoIndexBuilder.Companion.matches
+import io.peekandpoke.ultra.log.Log
+import io.peekandpoke.ultra.log.LogLevel
 import io.peekandpoke.ultra.reflection.kType
+import io.peekandpoke.ultra.vault.New
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
+import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Index definitions are compared by their full shape (type, fields, unique, sparse, TTL, ...), not by name and
- * fields only: validateIndexes() reports a changed index, ensureIndexes() rebuilds it on an existing collection,
- * and an unchanged one is kept (ULTRA-00141).
+ * fields only: validateIndexes() reports a changed index; ensureIndexes() keeps one whose options changed (with a
+ * warning) and rebuilds only one whose fields changed, putting the old one back if the server refuses the new one.
+ * Logs carry codes, never the server's text (ULTRA-00141, ULTRA-00300).
  */
 @Suppress("ClassName")
 class `E2E-IndexShape-Spec` : FreeSpec() {
@@ -42,12 +54,29 @@ class `E2E-IndexShape-Spec` : FreeSpec() {
         override fun KarangoIndexBuilder<TestPerson>.buildIndexes() = definition()
     }
 
+    /** Every line the driver logs, with its level. */
+    private class CapturingLog : Log {
+        val lines = CopyOnWriteArrayList<Pair<LogLevel, String>>()
+
+        override fun log(level: LogLevel, message: String, error: Throwable?) {
+            lines.add(level to listOfNotNull(message, error?.stackTraceToString()).joinToString("\n"))
+        }
+    }
+
+    /** Seeded per JVM, so a value from an earlier run can never make a check pass by accident. */
+    private val secret = "index-shape-secret-${UUID.randomUUID()}"
+
     /** A fresh collection: dropped if present, then created. */
-    private suspend fun freshRepo(name: String, definition: KarangoIndexBuilder<TestPerson>.() -> Unit): ShapeRepo {
+    private suspend fun freshRepo(
+        name: String,
+        log: Log? = null,
+        definition: KarangoIndexBuilder<TestPerson>.() -> Unit,
+    ): ShapeRepo {
         val coll = karangoDriver.arangoDb.collection(name)
         if (coll.exists().await()) coll.drop().await()
 
-        return ShapeRepo(karangoDriver, name, definition).also { it.ensureRepository() }
+        val driver = log?.let { karangoDriver.withLog(it) } ?: karangoDriver
+        return ShapeRepo(driver, name, definition).also { it.ensureRepository() }
     }
 
     private suspend fun ShapeRepo.deployed(): List<IndexEntity> =
@@ -170,7 +199,8 @@ class `E2E-IndexShape-Spec` : FreeSpec() {
         "on a pre-existing collection" - {
 
             "a definition that became unique is reported by validateIndexes(), KEPT by ensureIndexes() with a warning" {
-                val repo = freshRepo("index_shape_unique") { persistentIndex { field { name } } }
+                val log = CapturingLog()
+                val repo = freshRepo("index_shape_unique", log) { persistentIndex { field { name } } }
                 repo.ensureIndexes()
                 val before = repo.deployed("persistent-name")
                 before.unique shouldBe false
@@ -183,12 +213,22 @@ class `E2E-IndexShape-Spec` : FreeSpec() {
                     it.excessIndexes.map { i -> i.name } shouldContainExactly listOf("persistent-name")
                 }
 
-                // The ensure step keeps it and says how it differs (EntityRepository logs that as a WARNING).
+                // validateIndexes() names the differing option of the same-name pair
+                log.lines.filter { it.second.contains("[MISSING]") }.single().second shouldContain
+                        "unique: defined true, deployed false"
+
+                // The ensure step keeps it and says how it differs, as a WARNING naming the index and the option
                 definitionsOf(repo, repo.definition).single().create()
                     .shouldBeInstanceOf<KarangoIndexBuilder.EnsureResult.Kept>()
                     .differences shouldContainExactly listOf("unique: defined true, deployed false")
 
+                log.lines.clear()
                 repo.ensureIndexes()
+                log.lines.filter { it.first == LogLevel.WARNING }.single().second.let {
+                    it shouldContain "index_shape_unique::persistent-name"
+                    it shouldContain "unique: defined true, deployed false"
+                }
+
                 repo.deployed("persistent-name").let {
                     it.id shouldBe before.id
                     it.unique shouldBe false
@@ -232,6 +272,37 @@ class `E2E-IndexShape-Spec` : FreeSpec() {
                 repo.drop()
             }
 
+            "a TTL definition with an explicit name and other fields is kept, not dropped (error 10, as on master)" {
+                val repo = freshRepo("index_shape_ttl_fields") { ttlIndex { name("t"); field { name } } }
+                repo.ensureIndexes()
+                val before = repo.deployed("t")
+
+                repo.definition = { ttlIndex { name("t"); field { addresses } } }
+
+                definitionsOf(repo, repo.definition).single().create()
+                    .shouldBeInstanceOf<KarangoIndexBuilder.EnsureResult.Kept>()
+                    .differences shouldContainExactly listOf("fields: defined [addresses], deployed [name]")
+                repo.ensureIndexes()
+                repo.deployed("t").id shouldBe before.id
+
+                repo.drop()
+            }
+
+            "a unique definition asking estimates(false) is not reported: the server keeps estimates on for it" {
+                // Probed on ArangoDB 3.12.6: unique + estimates(false) is reported with estimates = true
+                val repo = freshRepo("index_shape_unique_estimates") {
+                    persistentIndex { field { name }; options { unique(true); estimates(false) } }
+                }
+                repo.ensureIndexes()
+                repo.deployed("persistent-name").estimates shouldBe true
+
+                definitionsOf(repo, repo.definition).single().create()
+                    .shouldBeInstanceOf<KarangoIndexBuilder.EnsureResult.Ensured>()
+                repo.validateIndexes().missingIndexes.shouldBeEmpty()
+
+                repo.drop()
+            }
+
             "a definition whose FIELDS changed is rebuilt by ensureIndexes(), as before" {
                 val repo = freshRepo("index_shape_fields") { persistentIndex { name("idx"); field { name } } }
                 repo.ensureIndexes()
@@ -248,7 +319,6 @@ class `E2E-IndexShape-Spec` : FreeSpec() {
                 repo.drop()
             }
 
-
             "an index under another name with the same definition is left alone" {
                 val repo = freshRepo("index_shape_foreign_name") {}
                 repo.getArangoCollection()
@@ -257,6 +327,8 @@ class `E2E-IndexShape-Spec` : FreeSpec() {
 
                 // The server hands back `foo` for this definition; it is not ours to drop.
                 repo.definition = { persistentIndex { field { name } } }
+                definitionsOf(repo, repo.definition).single().create()
+                    .shouldBeInstanceOf<KarangoIndexBuilder.EnsureResult.Ensured>().idx.name shouldBe "foo"
                 repo.ensureIndexes()
 
                 repo.deployed("foo").id shouldBe foo.id
@@ -265,12 +337,14 @@ class `E2E-IndexShape-Spec` : FreeSpec() {
                 repo.drop()
             }
 
-            "a fields rebuild the server refuses puts the old index back" {
-                val repo = freshRepo("index_shape_refused") { persistentIndex { name("idx"); field { name } } }
+            "a fields rebuild the server refuses puts the old index back, once, and logs no stored value" {
+                val log = CapturingLog()
+                val repo = freshRepo("index_shape_refused", log) { persistentIndex { name("idx"); field { name } } }
                 repo.ensureIndexes()
-                // Two documents with the same title: a unique index cannot be built over them.
-                repo.insert(TestPerson(name = "a", details = TestPersonDetails(title = "twin")))
-                repo.insert(TestPerson(name = "b", details = TestPersonDetails(title = "twin")))
+                // Two documents with the same title: a unique index cannot be built over them. The secret is the
+                // duplicate value and part of the _key, both of which a 1210 quotes.
+                repo.insert(New(_key = "$secret-1", value = TestPerson(name = "a", details = TestPersonDetails(title = secret))))
+                repo.insert(New(_key = "$secret-2", value = TestPerson(name = "b", details = TestPersonDetails(title = secret))))
 
                 repo.definition = { persistentIndex { name("idx"); field { details.title }; options { unique(true) } } }
                 val result = definitionsOf(repo, repo.definition).single().create()
@@ -280,15 +354,66 @@ class `E2E-IndexShape-Spec` : FreeSpec() {
                     it.restoredIdx.shouldNotBeNull().fields.toList() shouldBe listOf("name")
                     it.restoreError shouldBe null
                     it.retryable shouldBe false
+                    it.describe() shouldNotContain secret
+                    it.describe() shouldContain "ErrNum: 1210"
                 }
 
-                // ensureIndexes() as well: the old index survives, validateIndexes() reports the new one missing.
+                // ensureIndexes() as well: tried ONCE (a refusal is final), the old index survives, validate
+                // reports the new one missing, and no log line quotes the stored value.
+                log.lines.clear()
                 repo.ensureIndexes()
+                log.lines.count { it.second.contains("idx") && it.second.contains("ErrNum: 1210") } shouldBe 1
+                log.lines.none { it.second.contains("Will retry") } shouldBe true
+                log.lines.forEach { it.second shouldNotContain secret }
                 repo.deployed("idx").let {
                     it.fields.toList() shouldBe listOf("name")
                     it.unique shouldBe false
                 }
                 repo.validateIndexes().missingIndexes.map { it.name } shouldContainExactly listOf("idx")
+
+                repo.drop()
+            }
+
+            "a restore that fails too leaves neither index, logs an ERROR, and no stored value" {
+                val log = CapturingLog()
+                val repo = freshRepo("index_shape_restore_fails", log) {
+                    persistentIndex { name("idx"); field { name }; options { unique(true) } }
+                }
+                repo.ensureIndexes()
+                // The new definition is refused over these duplicate titles
+                repo.insert(New(_key = "$secret-1", value = TestPerson(name = secret, details = TestPersonDetails(title = secret))))
+                repo.insert(New(_key = "$secret-2", value = TestPerson(name = "other", details = TestPersonDetails(title = secret))))
+
+                repo.definition = { persistentIndex { name("idx"); field { details.title }; options { unique(true) } } }
+
+                log.lines.clear()
+                val ensure = async { repo.ensureIndexes() }
+                // Between the drop and the restore (the re-create waits a second after the drop) a duplicate NAME
+                // arrives, so the old unique index cannot be put back either.
+                while (repo.deployed().any { it.name == "idx" }) delay(20.milliseconds)
+                repo.insert(New(_key = "$secret-3", value = TestPerson(name = secret)))
+                ensure.await()
+
+                log.lines.any { it.first == LogLevel.ERROR && it.second.contains("idx") } shouldBe true
+                log.lines.forEach { it.second shouldNotContain secret }
+                repo.deployed().none { it.name == "idx" } shouldBe true
+
+                repo.drop()
+            }
+
+            "an index of our name with other fields and a type that cannot be put back is not dropped" {
+                val log = CapturingLog()
+                val repo = freshRepo("index_shape_not_restorable", log) {}
+                repo.getArangoCollection().ensureGeoIndex(listOf("name"), GeoIndexOptions().name("idx")).await()
+                val geo = repo.deployed("idx")
+
+                repo.definition = { persistentIndex { name("idx"); field { details.title } } }
+                definitionsOf(repo, repo.definition).single().create()
+                    .shouldBeInstanceOf<KarangoIndexBuilder.EnsureResult.Error>().retryable shouldBe false
+
+                repo.ensureIndexes()
+                repo.deployed("idx").id shouldBe geo.id
+                log.lines.any { it.first == LogLevel.ERROR && it.second.contains("is not dropped") } shouldBe true
 
                 repo.drop()
             }
@@ -299,6 +424,11 @@ class `E2E-IndexShape-Spec` : FreeSpec() {
                 coll.ensurePersistentIndex(
                     listOf("name"),
                     PersistentIndexOptions().name("p").unique(true).sparse(true).storedValues("books"),
+                ).await()
+                // Non-unique, as a unique index keeps estimates on whatever it is asked
+                coll.ensurePersistentIndex(
+                    listOf("details.title"),
+                    PersistentIndexOptions().name("q").deduplicate(false).estimates(false).cacheEnabled(true),
                 ).await()
                 coll.ensureTtlIndex(listOf("addresses"), TtlIndexOptions().name("t").expireAfter(3600)).await()
                 val reported = repo.deployed().associateBy { it.name }
@@ -317,6 +447,12 @@ class `E2E-IndexShape-Spec` : FreeSpec() {
                     it.deduplicate shouldBe reported.getValue("p").deduplicate
                     it.estimates shouldBe reported.getValue("p").estimates
                     it.cacheEnabled shouldBe reported.getValue("p").cacheEnabled
+                }
+                repo.deployed("q").let {
+                    it.fields.toList() shouldBe listOf("details.title")
+                    it.deduplicate shouldBe false
+                    it.estimates shouldBe false
+                    it.cacheEnabled shouldBe true
                 }
                 repo.deployed("t").let {
                     it.type shouldBe IndexType.ttl

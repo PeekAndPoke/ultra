@@ -1,6 +1,5 @@
 package io.peekandpoke.monko
 
-import com.mongodb.MongoCommandException
 import com.mongodb.MongoException
 import com.mongodb.client.model.Filters.eq
 import io.peekandpoke.monko.lang.MongoExpression
@@ -76,12 +75,12 @@ abstract class MonkoRepository<T : Any>(
                 is MonkoIndexBuilder.EnsureResult.ReCreated -> { /* recreated with new fields */
                 }
 
-                is MonkoIndexBuilder.EnsureResult.Error -> {
-                    // The code, not the text: an E11000 quotes a stored value (ULTRA-00300).
-                    val code = (result.error as? MongoException)?.code
-                    driver.log.warning(
-                        "Failed to create index ${result.name} on $name: ${result.error::class.simpleName}, code $code"
-                    )
+                // The code, not the text: an E11000 quotes a stored value (ULTRA-00300). describe() prints codes only.
+                is MonkoIndexBuilder.EnsureResult.Error -> when (result.restoreError) {
+                    // The old index is still there (or there was none)
+                    null -> driver.log.warning("Failed to create index ${result.name} on $name: ${result.describe()}")
+                    // Neither the old nor the new index is there
+                    else -> driver.log.error("Failed to create index ${result.name} on $name: ${result.describe()}")
                 }
             }
         }
@@ -128,24 +127,29 @@ abstract class MonkoRepository<T : Any>(
     }
 
     override suspend fun recreateIndexes() = withContext(NonCancellable) {
-        val indexes = driver.listIndexes(collection = name)
-
-        indexes.forEach { index ->
-            val indexName = index["name"].toString()
-            // MongoDB forbids dropping the _id_ index
-            if (indexName != "_id_") {
-                try {
-                    driver.dropIndex(collection = name, indexName = indexName)
-                } catch (e: MongoCommandException) {
-                    // Already gone (another instance recreating at the same time) is fine
-                    if (e.errorCode != 27) throw e
+        try {
+            driver.listIndexes(collection = name).forEach { index ->
+                val indexName = index["name"].toString()
+                // MongoDB forbids dropping the _id_ index
+                if (indexName != "_id_") {
+                    try {
+                        driver.dropIndex(collection = name, indexName = indexName)
+                    } catch (e: MongoException) {
+                        // Already gone (another instance recreating at the same time) is fine; anything else is
+                        // logged (the code, not the text) and the next index is dropped
+                        if (e.code != MonkoIndexBuilder.INDEX_NOT_FOUND) {
+                            driver.log.error(
+                                "Failed to drop index $indexName on $name: ${e::class.simpleName}, code ${e.code}"
+                            )
+                        }
+                    }
                 }
             }
+        } finally {
+            // One the server refuses (a unique index over duplicate values, say) is then missing: nothing is put
+            // back here, the failure is logged.
+            ensureIndexes()
         }
-
-        // One the server refuses (a unique index over duplicate values, say) is then missing: nothing is put
-        // back here, the failure is logged.
-        ensureIndexes()
     }
 
     override suspend fun findAll(): MonkoCursor<Stored<T>> {

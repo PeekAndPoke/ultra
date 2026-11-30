@@ -132,13 +132,16 @@ val report: List<VaultModels.IndexesInfo> = database.ensureIndexes()
 database.validateIndexes()`} lang="kotlin" theme="vitesse-dark"/>
 
     <p><code>ensureIndexes()</code> creates missing indexes. An index with the same name but other fields is dropped
-        and re-created, so it is briefly missing; if the server refuses the new one (a unique index over duplicate
-        values, say), the old one is put back and an error is logged. An index with the same name and fields but
-        another type or other options is kept, with a warning; <code>validateIndexes()</code> reports it as missing
-        and excess. <code>recreateIndexes()</code> drops every index and creates the definitions: one the server
-        refuses is then missing (an error is logged, nothing is put back), so run <code>validateIndexes()</code>
-        before tightening an index. Indexes that are not defined are kept by <code>ensureIndexes()</code>; they show
-        in <code>excessIndexes</code>, and only <code>recreateIndexes()</code> removes them.</p>
+        and re-created, so it is briefly missing. If the server refuses the new one (a unique index over duplicate
+        values, say), the old one is put back and an error is logged, and that is tried again at every start until
+        the data is fixed, the old index briefly missing each time; if putting it back fails too, the collection has
+        neither. An index with the same name and fields but another type or other options is kept, with a warning;
+        <code>validateIndexes()</code> reports it as missing and excess. <code>recreateIndexes()</code> drops EVERY
+        index of the repository and creates the definitions: one the server refuses is then missing (an error is
+        logged, nothing is put back). For a single index, drop it by hand and let <code>ensureIndexes()</code>
+        create it. Before tightening an index, check the data for duplicates; <code>validateIndexes()</code>
+        afterwards shows what is missing. Indexes that are not defined are kept by <code>ensureIndexes()</code>;
+        they show in <code>excessIndexes</code>, and only <code>recreateIndexes()</code> removes them.</p>
 
     <h2>Real-world example: Funktor app setup</h2>
 

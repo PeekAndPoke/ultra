@@ -122,6 +122,13 @@ Recorded verbatim (relayed by the coordinator; round 2 ended without a clean rou
    as owner-only; a live owner still works. Correct the class KDoc (:44-49): on this API the stale window is closed
    for removed and demoted callers; other APIs that act on token roles stay as they are until ULTRA-00136.
 
+3. (maintainer, 2026-11-30, "Check caller on list too (Recommended)"), relayed by the coordinator: B2bMembersApi
+   `list` also loads the caller's stored membership (findByOrgAndUser, notDeleted; a read, no org lock needed); gone
+   means 403 (CallerNotAllowed or the API's forbidden outcome). Test: a removed member's stale token gets 403 on
+   list; a live member still lists. Mutant: list back to the token. This replaces item 13 of the batch: the class
+   KDoc now says the stale window is closed on this API for reads and writes (other APIs that act on token roles stay
+   as they are until ULTRA-00136).
+
 The sections "Implementation", "Rollout check" and "Review gate round 1 fixes" below describe the state before
 this decision where they say option changes are rebuilt; "Review gate round 2 fixes" is the current state.
 
@@ -390,16 +397,87 @@ Mutants, round 3 (each from a `cp` backup, `cmp` clean, all RED):
 Not killable any more: the round-2 R7 mutant (own-name guard on the success path) only changes the result type now,
 as both outcomes keep the index; no test pins it.
 
+### Review gate round 3 fixes (2026-11-30), current state
+
+Round 3: one MAJOR in both charters, an integration one: master had ULTRA-00300 (index logs print codes only), and
+this branch's `describe()` printed the server text, also of a NEW site (a refused restore quotes the duplicate).
+
+- **Merge:** `master` merged (`1e9e212a`, conflicts in the two repositories resolved to master's code-only lines),
+  then this batch on top. Every catch checked: index management still gets raw driver exceptions on both drivers
+  (`ArangoDBException`, `MongoException` / `MongoCommandException`); nothing here catches `KarangoQueryException`.
+- **Codes only:** Karango `Error.describe()` (`KarangoIndexBuilder.kt:118`): `ErrNum` / `ResponseCode` of the error
+  and of `restoreError`, or the builder's own `reason` (new property, our text, e.g. the not-restorable guard).
+  Monko `describe()` (`MonkoIndexBuilder.kt:270`): class simple name and code, for both. The "put back / putting it
+  back FAILED" suffix stays. `recreateIndexes` delete logs as on master.
+- **1 Retry:** `EntityRepository.ensureIndexes()` (`:179`) re-runs only definitions whose result was a retryable Error.
+- **2 retryable:** false only for a refusal by the data or the definition (1210, 10; `refusals`, `:39`), on the plain
+  create path too; a transient failure and a FAILED restore stay retryable. A failed restore is logged as an ERROR
+  also when it will be retried (`EntityRepository.kt:223`).
+- **3 Success path:** an index of our name that differs is always `Kept` with differences.
+- **4 TTL error 10:** an explicitly named TTL with other fields is `Kept` with the differences (a warning), never
+  dropped (`:207`: only 1005 with other fields reaches `reCreate`). The non-restorable guard stays (not dropped).
+- **5 Monko:** `recreateIndexes()` (`MonkoRepository.kt:129`) logs a non-27 drop error and goes on, `ensureIndexes()`
+  in `finally`. `reCreate` (`MonkoIndexBuilder.kt:183`) reads the index again right before the drop and drops only
+  if its key names are still the stale ones; else it is kept.
+- **6 WARNING pinned** on both drivers (capturing log).
+- **9 Probe, ArangoDB 3.12.6:** unique + `estimates(false)` is reported with `estimates = true` (also with sparse);
+  unique + `cacheEnabled(true)` is honoured; non-unique `estimates(false)` is honoured. So `estimates` is not compared
+  for a unique definition (`:354`), with a test.
+- **10 Monko keys:** names, order AND direction / kind are compared (`keysOf`, `:138`); another direction is
+  reported and kept, only other names rebuild.
+- **11** `validateIndexes()` names the differing options of a same-name MISSING / EXCESS pair (`EntityRepository.kt:156`).
+- **12 Texts:** `Database.kt` `ensureIndexes` KDoc, `VaultIndexesEnsureCommand`, `VaultRepositoriesEnsureCommand`,
+  `docs-site/.../vault/repository.astro` (no llms mirror holds that snippet), both spec headers, the
+  `MonkoRepository` Error arm, ULTRA-00142's Spec line; docs: a refused fields rebuild is tried at every start (old
+  index briefly missing each time), a failed restore leaves neither index, "check the data for duplicates first;
+  validateIndexes() afterwards shows what is missing", `recreateIndexes` drops every index (the smaller tool: drop
+  the one index by hand, `ensureIndexes()` creates it), TTL and non-restorable types are kept.
+- **13, replaced by decision 3:** `list` loads the caller's stored membership too (any role; a read, no lock) and
+  answers 403 when it is gone; the class KDoc says the stale window is closed on this API for reads and writes.
+- **15** constants instead of 1212 / 27; stray blank lines removed.
+
+New tests (this round): refused fields rebuild with a per-run secret as duplicate value and `_key` (`describe()` and
+every log line free of it, tried once, ERROR, `E2E-IndexShape-Spec.kt:340`); a restore that fails too (duplicates
+written between the drop and the restore, `:377`: ERROR, neither index, no secret); non-restorable geo index not
+dropped (`:404`); restore fidelity with deduplicate(false) / estimates(false) / cacheEnabled(true) (`:421`); TTL
+error 10 kept (`:275`); unique + estimates(false) not reported (`:291`); `foo` case is `Ensured` (`:322`); WARNING
+and the validate MISSING detail pinned (`:201`). Monko: refused keys rebuild with a secret (`MonkoIndexShapeSpec.kt:165`),
+failed restore (`:196`), stale listing (`:230`), key direction (`:251`), WARNING pinned (`:102`). B2b: removed owner
+cannot remove, demoted owner (admin) cannot remove an owner or grant OWNER on add (`B2bMembersApiTest.kt:381`);
+decision 3: a removed member's stale token gets 403 on `list`, back as a member it lists (`B2bMembersApiTest.kt:113`,
+RED against the code before: 200).
+ULTRA-00300's B4 (`E2E-Crud-ErrorMessages-Spec`) and A6 (`MonkoDriverErrorMessagesSpec`) run green on the merged tree.
+
+Written after the code again (the merge forced the order); RED evidence is the mutants below.
+
+Mutants, round 4 (each from a `cp` backup, `cmp` clean; karango KSP test output cleaned before each run), all RED:
+
+| Mutant | RED |
+|---|---|
+| S1 Karango `describe()` adds the server message | refused-rebuild and failed-restore tests (secret in log / describe), and ULTRA-00300's B4 |
+| S2 Karango adds the restore error's message | failed-restore test |
+| S3 / S4 the same on Monko | Monko refused-rebuild and failed-restore tests, and ULTRA-00300's A6 (S3) |
+| RT1 a refused fields rebuild stays retryable | "tried once" (no "Will retry", one 1210 line) |
+| W1 / W2 the kept-index WARNING removed | the WARNING pins, each driver |
+| E1 estimates compared for unique again | unique + estimates(false) test |
+| T1 error 10 with other fields rebuilds | TTL explicit-name test |
+| G1 not-restorable guard removed | geo index test |
+| R7 success-path own-name guard removed | `foo` case (`Ensured`) |
+| K1 Monko key direction ignored | key direction test |
+| RR2 Monko re-read before the drop ignored | stale-listing test (the first variant, RR, did not compile and was replaced) |
+| CA / CC / CR add / change roles / remove back to token roles | the stale-token cases of each route (CA 5, CC 3, CR 5 failures) |
+| LIST `list` trusts the token | the list stale-token test (the other failures are its cascade: single@ stays removed) |
+
 ### Suite counts
 
-Final run after the round-2 decisions, counted from `.build-claude/<module>/test-results` XML (0 failures, 0 errors
-everywhere): `:ultra:vault:jvmTest` 287, `:karango:core:test` 1696 (`E2E-IndexShape-Spec` 17),
-`:monko:core:test` 307 (`MonkoIndexShapeSpec` 7), `:funktor:saas:jvmTest` 58, `:funktor-demo:server:test` 55,
+Final run on the merged tree after the round-3 fixes, counted from `.build-claude/<module>/test-results` XML (0
+failures, 0 errors everywhere): `:ultra:vault:jvmTest` 287, `:karango:core:test` 1705 (`E2E-IndexShape-Spec` 21,
+`E2E-Crud-ErrorMessages-Spec` 5 incl. B4), `:monko:core:test` 321 (`MonkoIndexShapeSpec` 10,
+`MonkoDriverErrorMessagesSpec` 11 incl. A6), `:funktor:saas:jvmTest` 58, `:funktor-demo:server:test` 57,
 `:funktor:cluster:jvmTest` 162, `:funktor:auth:jvmTest` 322, `:funktor:logging:jvmTest` 14,
-`:funktor:messaging:jvmTest` 67. `:funktor:all:compileTestKotlinJvm` compiles. Docs site builds (119 pages).
-KSP trap seen twice more: after a change to a `karango/core` MAIN file (a mutant) the incremental `kspTestKotlin`
-dropped the generated `ultra.datetime` accessors; cleared with `rm -rf .build-claude/karango/core/kspCaches/test
-.build-claude/karango/core/generated/ksp/test` and `kspTestKotlin --rerun --no-build-cache`.
+`:funktor:messaging:jvmTest` 67, `:funktor:all:jvmTest` 295 (incl. `DriverErrorsLeakE2eSpec`). Docs site builds
+(119 pages). KSP trap: karango `kspCaches/test` + `generated/ksp/test` cleaned before every karango run, with
+`--no-build-cache`.
 
 ### Changelog text
 
@@ -407,17 +485,23 @@ dropped the generated `ultra.datetime` accessors; cleared with `rm -rf .build-cl
 ### Fixes
 - karango: `validateIndexes()` compares an index by its full shape (type, fields, unique, sparse, deduplicate,
   estimates, cacheEnabled, storedValues, TTL expireAfter), not by name and fields only; a changed definition was
-  reported healthy. An option a definition leaves unset counts as the ArangoDB default. (ULTRA-00141)
+  reported healthy. An option a definition leaves unset counts as the ArangoDB default; estimates is not compared
+  for a unique index, which ArangoDB keeps estimated. Its log names the differing options. (ULTRA-00141)
 - karango: a fields rebuild the server refuses (a unique index over duplicate values, say) puts the old index back
-  and logs an error instead of leaving the collection without it; an index already dropped by another instance no
-  longer fails the rebuild. (ULTRA-00141)
+  and logs an error instead of leaving the collection without it; a refusal is not retried within the same start;
+  an index already dropped by another instance no longer fails the rebuild or `recreateIndexes()`. Logs carry
+  codes only. (ULTRA-00141)
 
 ### Changed
 - karango: `ensureIndexes()` keeps an index whose type or options differ from its definition and logs a warning
   naming them (it used to keep it silently); `validateIndexes()` reports it, `recreateIndexes()` rebuilds it. An
-  index whose fields changed is still dropped and re-created. (ULTRA-00141)
-- funktor-demo: `B2bMembersApi` decides add, change roles and remove on the caller's STORED membership: a removed or
-  demoted caller with a still-valid token gets 403 Forbidden where it used to succeed. (ULTRA-00141)
+  index whose fields changed is still dropped and re-created. Compared with master: a TTL index of our name with
+  other fields is kept with a warning (was an error at every start), and an index of our name with other fields
+  whose type cannot be put back (geo, inverted, ...) is no longer dropped (it was). (ULTRA-00141)
+- karango: `ensureIndexes()` retries only the definitions that failed for a retryable reason. (ULTRA-00141)
+- funktor-demo: `B2bMembersApi` decides list, add, change roles and remove on the caller's STORED membership: a
+  removed or demoted caller with a still-valid token gets 403 Forbidden where it used to succeed (list: a removed
+  member can no longer read the members' names and emails until its token expires). (ULTRA-00141)
 
 ### Breaking changes
 - funktor/saas, behaviour change (no compile signal): `OrgMembersStorage.add()` reactivates a removed
@@ -427,7 +511,7 @@ dropped the generated `ultra.datetime` accessors; cleared with `rm -rf .build-cl
   under concurrent adds of the same pair the backend's unique error (or Arango 1200, write-write conflict) can still
   come. (ULTRA-00141, ULTRA-00142)
 - karango: `KarangoIndexBuilder.EnsureResult.Kept` has `differences`, `EnsureResult.Error` has `restoredIdx`,
-  `restoreError` and `retryable`, which changes their `copy` / `componentN`. (ULTRA-00141)
+  `restoreError`, `retryable` and `reason`, which changes their `copy` / `componentN`. (ULTRA-00141)
 ```
 
 ## History
@@ -438,3 +522,4 @@ dropped the generated `ultra.datetime` accessors; cleared with `rm -rf .build-cl
 - 2026-11-29: implemented with ULTRA-00142 on `wt/vault-small`: add() reactivates, full-shape index comparison, mutation-checked. Review gate next.
 - 2026-11-29: review gate round 1 fixes (M-1 restore, M-2 self-add, MINORs); add() under Breaking.
 - 2026-11-29: maintainer decisions after round 2 (detect, do not rebuild; check the caller in the DB); implemented.
+- 2026-11-30: review gate round 3 fixes (master merged, codes-only describe, retry, TTL, probe, docs).
