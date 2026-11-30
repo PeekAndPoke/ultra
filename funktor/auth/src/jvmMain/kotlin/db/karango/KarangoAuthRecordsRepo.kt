@@ -35,6 +35,8 @@ import io.peekandpoke.ultra.vault.RemoveResult
 import io.peekandpoke.ultra.vault.Repository
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.hooks.TimestampedHook
+import io.peekandpoke.ultra.vault.keyInForRemove
+import io.peekandpoke.ultra.vault.requireValidIds
 import kotlinx.coroutines.delay
 import kotlin.random.Random
 
@@ -208,6 +210,8 @@ class KarangoAuthRecordsRepo(
     override suspend fun <T : AuthRecord> replaceIfClaimedBy(
         stored: Stored<T>, expected: String?, expectedResends: Int?,
     ): Stored<T>? {
+        stored.requireValidIds(name)
+
         @Suppress("UNCHECKED_CAST")
         return retryOnConflict {
             findFirst {
@@ -217,8 +221,10 @@ class KarangoAuthRecordsRepo(
     }
 
     override suspend fun removeIfClaimedBy(id: String, expected: String?): RemoveResult {
+        val key = id.keyInForRemove(name) ?: return RemoveResult(count = 0, query = null)
+
         val removed = retryOnConflict {
-            find { IfClaimedBy(id.substringAfterLast("/"), expected, repo, replaceWith = null) }.toList()
+            find { IfClaimedBy(key, expected, repo, replaceWith = null) }.toList()
         }
 
         return RemoveResult(count = removed.size.toLong(), query = null)

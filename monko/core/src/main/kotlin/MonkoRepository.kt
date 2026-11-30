@@ -178,7 +178,7 @@ abstract class MonkoRepository<T : Any>(
     }
 
     override suspend fun <X : T> insert(new: New<X>): Stored<X> {
-        new.requireValidIds()
+        new.requireValidIds(name)
 
         // Apply before save hooks
         val beforeHookApplied = hooks.applyOnBeforeSaveHooks(this, new)
@@ -195,7 +195,7 @@ abstract class MonkoRepository<T : Any>(
 
     @Suppress("UNCHECKED_CAST")
     override suspend fun <X : T> save(stored: Stored<X>): Stored<X> {
-        stored.requireValidIds()
+        stored.requireValidIds(name)
 
         val beforeHookApplied = hooks.applyOnBeforeSaveHooks(this, stored) as Stored<X>
 

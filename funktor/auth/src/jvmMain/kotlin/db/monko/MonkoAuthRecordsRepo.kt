@@ -31,6 +31,9 @@ import io.peekandpoke.ultra.vault.Repository
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.firstOrNull
 import io.peekandpoke.ultra.vault.hooks.TimestampedHook
+import io.peekandpoke.ultra.vault.keyIn
+import io.peekandpoke.ultra.vault.keyInForRemove
+import io.peekandpoke.ultra.vault.requireValidIds
 import org.bson.Document
 import org.bson.types.ObjectId
 
@@ -151,14 +154,10 @@ class MonkoAuthRecordsRepo(
             Filters.eq(repoExpr.realm.toFieldPath(), realm.value),
             Filters.eq(repoExpr.ownerId.toFieldPath(), owner.value),
         )
-        if (exceptId != null) {
-            // Stored._id is formatted "$collection/$stringKey"; the Mongo document's _id is
-            // either an ObjectId (auto-generated) or the raw string key. substringAfterLast
-            // rather than substringAfter so collection names containing '/' don't break the
-            // split. Try both ObjectId + raw string for the _id filter.
-            val key = exceptId.substringAfterLast("/")
-            val idValue: Any = if (ObjectId.isValid(key)) ObjectId(key) else key
-            filters.add(Filters.ne("_id", idValue))
+        // Stored._id is "$collection/$key"; the Mongo _id is an ObjectId (auto-generated) or the raw string key. An
+        // id of another collection excepts nothing, as on Karango, which compares the full _id (ULTRA-00111).
+        exceptId?.keyIn(name)?.let { key ->
+            filters.add(Filters.ne("_id", bsonIdOf(key)))
         }
 
         val result = driver.sanitisingErrors(name, "deleteMany") { coll.deleteMany(Filters.and(filters)) }
@@ -207,6 +206,8 @@ class MonkoAuthRecordsRepo(
     override suspend fun <T : AuthRecord> replaceIfClaimedBy(
         stored: Stored<T>, expected: String?, expectedResends: Int?,
     ): Stored<T>? {
+        stored.requireValidIds(name)
+
         // As the sealed AuthRecord, so the document carries its `_type` exactly like an inserted one.
         @Suppress("UNCHECKED_CAST")
         val document = Document(driver.codec.slumber(kType<AuthRecord>().type, stored.resolve()) as Map<String, Any?>)
@@ -225,9 +226,11 @@ class MonkoAuthRecordsRepo(
     }
 
     override suspend fun removeIfClaimedBy(id: String, expected: String?): RemoveResult {
+        val key = id.keyInForRemove(name) ?: return RemoveResult(count = 0, query = null)
+
         val result = driver.sanitisingErrors(name, "deleteOne") {
             driver.database.getCollection<Document>(name)
-                .deleteOne(claimedBy(bsonIdOf(id.substringAfterLast("/")), expected))
+                .deleteOne(claimedBy(bsonIdOf(key), expected))
         }
 
         return RemoveResult(count = result.deletedCount, query = null)
@@ -245,6 +248,6 @@ class MonkoAuthRecordsRepo(
         )
     )
 
-    /** The same key mapping as removeAllByOwner: an ObjectId when the key is one, else the raw string. */
+    /** The Mongo `_id` of [key]: an ObjectId when the key is one, else the raw string. */
     private fun bsonIdOf(key: String): Any = if (ObjectId.isValid(key)) ObjectId(key) else key
 }

@@ -34,7 +34,7 @@ import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.VaultModels
 import io.peekandpoke.ultra.vault.firstOrNull
 import io.peekandpoke.ultra.vault.keyIn
-import io.peekandpoke.ultra.vault.keyInForWrite
+import io.peekandpoke.ultra.vault.keyInForRemove
 import io.peekandpoke.ultra.vault.map
 import io.peekandpoke.ultra.vault.requireValidIds
 import kotlinx.coroutines.NonCancellable
@@ -294,7 +294,7 @@ abstract class EntityRepository<T : Any>(
      * Inserts the given object into the database and returns the saved version
      */
     override suspend fun <X : T> insert(new: New<X>): Stored<X> {
-        new.requireValidIds()
+        new.requireValidIds(name)
 
         // Apply before save hooks
         val beforeHookApplied = hooks.applyOnBeforeSaveHooks(this, new)
@@ -313,7 +313,7 @@ abstract class EntityRepository<T : Any>(
      * Updates the given obj in the database and returns the saved version
      */
     override suspend fun <X : T> save(stored: Stored<X>): Stored<X> {
-        stored.requireValidIds()
+        stored.requireValidIds(name)
 
         // Apply before save hooks
         val beforeHookApplied = hooks.applyOnBeforeSaveHooks(this, stored)
@@ -372,7 +372,7 @@ abstract class EntityRepository<T : Any>(
      * throws [IllegalArgumentException] (ULTRA-00111).
      */
     override suspend fun remove(idOrKey: String): RemoveResult {
-        val key = idOrKey.keyInForWrite(name) ?: return RemoveResult(count = 0, query = null)
+        val key = idOrKey.keyInForRemove(name) ?: return RemoveResult(count = 0, query = null)
 
         if (key.isEmpty()) {
             return RemoveResult(count = 0, query = null)
@@ -537,7 +537,7 @@ abstract class EntityRepository<T : Any>(
      * see [BatchInsertRepository.batchInsert]
      */
     override suspend fun <X : T> batchInsert(values: List<New<X>>): List<Stored<X>> {
-        values.forEach { it.requireValidIds() }
+        values.forEach { it.requireValidIds(name) }
 
         val mapped: List<Storable<X>> = values.map {
             hooks.applyOnBeforeSaveHooks(this, it)

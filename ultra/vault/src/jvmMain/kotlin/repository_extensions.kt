@@ -35,11 +35,17 @@ interface BatchInsertRepository<T> {
      * Inserts multiple element with a single query.
      *
      * The [values] are pair of KEY to VALUE, where the KEY will be used as the _id / _key of the document.
+     * A KEY may be an id of this repository; one of another collection, or with more than one slash, throws
+     * [IllegalArgumentException] (ULTRA-00111).
      *
      * The result is a list of the inserted values, in the same order as [values].
      */
     suspend fun <X : T> batchInsertPairs(values: List<Pair<String, X>>): List<Stored<X>> {
-        val mapped = values.map { New(_key = it.first.ensureKey, _value = it.second) }
+        val name = (this as? Repository<*>)?.name
+
+        val mapped = values.map { (idOrKey, value) ->
+            New(_key = name?.let { idOrKey.requireKeyIn(it) } ?: idOrKey.ensureKey, _value = value)
+        }
 
         return batchInsert(mapped)
     }

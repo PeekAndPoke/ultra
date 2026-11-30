@@ -19,7 +19,7 @@ import io.peekandpoke.ultra.slumber.slumber
 import io.peekandpoke.ultra.vault.RemoveResult
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.VaultHookScope
-import io.peekandpoke.ultra.vault.keyInForWrite
+import io.peekandpoke.ultra.vault.keyInForRemove
 import io.peekandpoke.ultra.vault.profiling.NullQueryProfiler
 import io.peekandpoke.ultra.vault.profiling.QueryProfiler
 import io.peekandpoke.ultra.vault.profiling.withholdingValues
@@ -448,7 +448,7 @@ class MonkoDriver(
      * [IllegalArgumentException] (ULTRA-00111).
      */
     suspend fun deleteOne(collection: String, idOrKey: String): RemoveResult {
-        val key = idOrKey.keyInForWrite(collection) ?: return RemoveResult(count = 0, query = null)
+        val key = idOrKey.keyInForRemove(collection) ?: return RemoveResult(count = 0, query = null)
 
         val coll = database.getCollection<Document>(collection)
         val result = sanitisingErrors(collection, "deleteOne") {

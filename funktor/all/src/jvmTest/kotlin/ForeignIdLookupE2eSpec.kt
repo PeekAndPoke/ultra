@@ -13,6 +13,14 @@ import io.peekandpoke.funktor.rest.ApiFeature
 import io.peekandpoke.funktor.rest.ApiRoutes
 import io.peekandpoke.funktor.testing.AppSpec
 import io.peekandpoke.funktor.testing.matrixTest2d
+import io.peekandpoke.karango.KarangoQueryException
+import io.peekandpoke.karango.aql.DOCUMENT
+import io.peekandpoke.karango.aql.FOR
+import io.peekandpoke.karango.aql.INSERT
+import io.peekandpoke.karango.aql.INTO
+import io.peekandpoke.karango.aql.REMOVE
+import io.peekandpoke.karango.aql.RETURN
+import io.peekandpoke.karango.aql.UPSERT_REPLACE
 import io.peekandpoke.karango.config.ArangoDbConfig
 import io.peekandpoke.karango.karango
 import io.peekandpoke.karango.vault.EntityRepository
@@ -80,8 +88,8 @@ enum class FidShape(val found: Boolean) {
     SEVERAL_SLASHES(false),
 }
 
-/** The writes that take an id or key from the caller. */
-enum class FidWrite {
+/** The writes that take an id or key from the caller; [accepted] when the write must succeed. */
+enum class FidWrite(val accepted: Boolean = false, val karangoOnly: Boolean = false) {
     /** `insert(key = "things/k/x", value)`. */
     INSERT_KEY_SEVERAL_SLASHES,
 
@@ -92,10 +100,46 @@ enum class FidWrite {
     SAVE_SLASH_KEY,
 
     /** `batchInsert(New(_key = "a/k"))`: Karango only, Monko has no batch insert. */
-    BATCH_INSERT_SLASH_KEY,
+    BATCH_INSERT_SLASH_KEY(karangoOnly = true),
+
+    /** `insert(key = "others/k", value)`. */
+    INSERT_KEY_FOREIGN_PREFIX,
+
+    /** `insert(New(_id = "others/k", _key = "k"))`. */
+    INSERT_NEW_FOREIGN_ID,
+
+    /** `save(Stored(_id = "others/k", _key = "k"))`. */
+    SAVE_FOREIGN_ID,
+
+    /** `batchInsert(New(_id = "others/k", _key = "k"))`: Karango only. */
+    BATCH_INSERT_FOREIGN_ID(karangoOnly = true),
+
+    /** `batchInsertPairs("others/k" to value)`: Karango only. */
+    BATCH_INSERT_PAIRS_FOREIGN_PREFIX(karangoOnly = true),
 
     /** `insert(key = "things/k", value)` is stored under the key k on both backends. */
-    INSERT_KEY_OWN_PREFIX,
+    INSERT_KEY_OWN_PREFIX(accepted = true),
+
+    /** `save(Stored(_id = "things/k", _key = "k"))` is stored under the key k on both backends. */
+    SAVE_OWN_ID(accepted = true),
+}
+
+/** The Karango query builders that take an id or an entity with an id (Monko's query DSL has none). */
+enum class FidDsl {
+    /** `DOCUMENT(repo, id)`. */
+    DOCUMENT_ONE,
+
+    /** `DOCUMENT(repo, ids)`, i.e. `DOCUMENT(type, collection, ids)`. */
+    DOCUMENT_MANY,
+
+    /** `REMOVE(entity) IN repo`. */
+    REMOVE_ENTITY,
+
+    /** `INSERT(entity) INTO repo`. */
+    INSERT_ENTITY,
+
+    /** `UPSERT_REPLACE(entity) INTO repo`. */
+    UPSERT_ENTITY,
 }
 
 data class FidParams<T>(val id: Stored<T>)
@@ -150,8 +194,9 @@ private val fidTestApp = funktorApp<FunktorAllTestConfig>(
 /**
  * ULTRA-00111: both backends agree on every id lookup. An id whose collection prefix names another repository, or that
  * has more than one slash, finds nothing (findById, findByIds, remove, the Stored route param); a write given a key
- * with a slash, or an id with several, throws [IllegalArgumentException]. Refs resolve in the collection their prefix
- * names, so a foreign prefix there is a reference to that collection.
+ * with a slash, or an id with several or of another collection, throws [IllegalArgumentException], and so does a
+ * Karango query builder. Refs resolve in the collection their prefix names, so a foreign prefix there is a reference
+ * to that collection.
  */
 class ForeignIdLookupE2eSpec : AppSpec<FunktorAllTestConfig>(fidTestApp) {
 
@@ -347,7 +392,7 @@ class ForeignIdLookupE2eSpec : AppSpec<FunktorAllTestConfig>(fidTestApp) {
 
                 default("throws IllegalArgumentException and writes nothing") { backend, write ->
                     // Monko repositories have no batch insert
-                    if (backend == FidBackend.MONKO && write == FidWrite.BATCH_INSERT_SLASH_KEY) return@default
+                    if (backend == FidBackend.MONKO && write.karangoOnly) return@default
 
                     val side = Side(backend)
 
@@ -372,6 +417,36 @@ class ForeignIdLookupE2eSpec : AppSpec<FunktorAllTestConfig>(fidTestApp) {
                                 kaThings.batchInsert(listOf(New(_key = "a/$key", value = FidKaThing(name))))
                             }
 
+                            FidWrite.INSERT_KEY_FOREIGN_PREFIX -> shouldThrow<IllegalArgumentException> {
+                                side.insertWithKey("${side.others.name}/$key", name)
+                            }
+
+                            FidWrite.INSERT_NEW_FOREIGN_ID -> shouldThrow<IllegalArgumentException> {
+                                when (backend) {
+                                    FidBackend.KARANGO -> kaThings.insert(
+                                        New(_id = "${side.others.name}/$key", _key = key, value = FidKaThing(name))
+                                    )
+
+                                    FidBackend.MONKO -> moThings.insert(
+                                        New(_id = "${side.others.name}/$key", _key = key, value = FidMoThing(name))
+                                    )
+                                }
+                            }
+
+                            FidWrite.SAVE_FOREIGN_ID -> shouldThrow<IllegalArgumentException> {
+                                side.saveStored(id = "${side.others.name}/$key", key = key, name = name)
+                            }
+
+                            FidWrite.BATCH_INSERT_FOREIGN_ID -> shouldThrow<IllegalArgumentException> {
+                                kaThings.batchInsert(
+                                    listOf(New(_id = "${side.others.name}/$key", _key = key, value = FidKaThing(name)))
+                                )
+                            }
+
+                            FidWrite.BATCH_INSERT_PAIRS_FOREIGN_PREFIX -> shouldThrow<IllegalArgumentException> {
+                                kaThings.batchInsertPairs(listOf("${side.others.name}/$key" to FidKaThing(name)))
+                            }
+
                             FidWrite.INSERT_KEY_OWN_PREFIX -> {
                                 val stored = side.insertWithKey("${side.things.name}/$key", name)
 
@@ -379,9 +454,74 @@ class ForeignIdLookupE2eSpec : AppSpec<FunktorAllTestConfig>(fidTestApp) {
                                 stored._id shouldBe "${side.things.name}/$key"
                                 side.things.findById(key).shouldNotBeNull()
                             }
+
+                            FidWrite.SAVE_OWN_ID -> {
+                                side.saveStored(id = "${side.things.name}/$key", key = key, name = name)
+
+                                side.things.findById(key).shouldNotBeNull()
+                            }
                         }
 
-                        side.countNamed(name) shouldBe (if (write == FidWrite.INSERT_KEY_OWN_PREFIX) 1 else 0)
+                        side.countNamed(name) shouldBe (if (write.accepted) 1 else 0)
+
+                        withClue("nothing was written to the other repository either") {
+                            side.others.findById(key).shouldBeNull()
+                        }
+                    }
+                }
+            }
+        }
+
+        "a Karango query builder given an id of another collection, or with several slashes, throws (ULTRA-00111)" - {
+            matrixTest2d<FidDsl, FidShape> {
+                dim1(FidDsl.entries)
+                dim2(FidShape.entries)
+
+                default("as the query is built, and touches nothing") { dsl, shape ->
+                    "$dsl / $shape" {
+                        val fx = Fixture(Side(FidBackend.KARANGO), shape).apply { seed() }
+                        val entity = Stored(value = FidKaThing("dsl ${fx.localKey}"), _id = fx.id, _key = fx.localKey)
+
+                        // A bare key and an own id name things/k; the rest is refused
+                        val accepted = shape == FidShape.OWN_PREFIX || shape == FidShape.BARE_KEY
+
+                        val run: suspend () -> Any? = when (dsl) {
+                            FidDsl.DOCUMENT_ONE -> {
+                                { kaThings.queryFirst { RETURN(DOCUMENT(kaThings, fx.id)) } }
+                            }
+
+                            FidDsl.DOCUMENT_MANY -> {
+                                { kaThings.queryList { FOR(DOCUMENT(kaThings, listOf(fx.id))) { d -> RETURN(d) } } }
+                            }
+
+                            FidDsl.REMOVE_ENTITY -> {
+                                { kaThings.queryList { REMOVE(entity) IN kaThings } }
+                            }
+
+                            FidDsl.INSERT_ENTITY -> {
+                                { kaThings.queryList { INSERT(entity) INTO kaThings } }
+                            }
+
+                            FidDsl.UPSERT_ENTITY -> {
+                                { kaThings.queryList { UPSERT_REPLACE(entity) INTO kaThings } }
+                            }
+                        }
+
+                        when {
+                            !accepted -> shouldThrow<IllegalArgumentException> { run() }
+
+                            // Inserting a key that exists fails in Arango (1210), past the builder
+                            dsl == FidDsl.INSERT_ENTITY -> shouldThrow<KarangoQueryException> { run() }
+
+                            else -> run()
+                        }
+
+                        withClue("the local document is there, unless an accepted REMOVE removed it") {
+                            (kaThings.findById(fx.localKey) != null) shouldBe !(accepted && dsl == FidDsl.REMOVE_ENTITY)
+                        }
+                        withClue("the document of the other repository is untouched") {
+                            kaOthers.findById(fx.otherKey).shouldNotBeNull()
+                        }
                     }
                 }
             }

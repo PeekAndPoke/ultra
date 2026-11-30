@@ -5,6 +5,7 @@ package io.peekandpoke.karango.aql
 import io.peekandpoke.karango.vault.KarangoRepository
 import io.peekandpoke.ultra.reflection.TypeRef
 import io.peekandpoke.ultra.vault.Storable
+import io.peekandpoke.ultra.vault.requireValidIds
 
 /**
  * Inserts or updates a document.
@@ -44,8 +45,12 @@ class AqlUpsertPartial<T> internal constructor(
     internal val mode: AqlUpsertMode,
 )
 
+/**
+ * Upserts the entity into [repo]. A `_key` with a slash, or an `_id` of another collection, throws
+ * [IllegalArgumentException] when the query is built (ULTRA-00111).
+ */
 infix fun <T : Any, X : T> AqlUpsertPartial<X>.INTO(repo: KarangoRepository<T>): AqlTerminalExpr<T> =
-    AqlUpsertIntoExpr(entity = entity, repo = repo, mode = mode)
+    AqlUpsertIntoExpr(entity = entity.requireValidIds(repo.name), repo = repo, mode = mode)
 
 internal class AqlUpsertIntoExpr<T : Any, X : T>(
     private val entity: Storable<X>,

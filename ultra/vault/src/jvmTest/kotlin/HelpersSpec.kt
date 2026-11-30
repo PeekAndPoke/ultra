@@ -59,38 +59,65 @@ class HelpersSpec : StringSpec({
         "collection/".keyIn("collection") shouldBe ""
     }
 
-    // keyInForWrite: as keyIn, but an id with several slashes throws  ////////////////////////////////////////////////
+    // keyInForRemove: as keyIn, but an id with several slashes throws  ///////////////////////////////////////////////
 
-    "keyInForWrite returns the key of a bare key and of an id of that collection" {
-        "abc123".keyInForWrite("collection") shouldBe "abc123"
-        "collection/abc123".keyInForWrite("collection") shouldBe "abc123"
+    "keyInForRemove returns the key of a bare key and of an id of that collection" {
+        "abc123".keyInForRemove("collection") shouldBe "abc123"
+        "collection/abc123".keyInForRemove("collection") shouldBe "abc123"
     }
 
-    "keyInForWrite is null for an id of another collection" {
-        "other/abc123".keyInForWrite("collection").shouldBeNull()
+    "keyInForRemove is null for an id of another collection" {
+        "other/abc123".keyInForRemove("collection").shouldBeNull()
     }
 
-    "keyInForWrite refuses an id with more than one slash" {
-        shouldThrow<IllegalArgumentException> { "collection/abc123/x".keyInForWrite("collection") }
+    "keyInForRemove refuses an id with more than one slash" {
+        shouldThrow<IllegalArgumentException> { "collection/abc123/x".keyInForRemove("collection") }
     }
 
-    // requireValidIds: a key has no slash, an id at most one  ////////////////////////////////////////////////////////
+    // requireKeyIn: for writes and query builders, a foreign or malformed id throws  //////////////////////////////////
+
+    "requireKeyIn returns the key of a bare key and of an id of that collection" {
+        "abc123".requireKeyIn("collection") shouldBe "abc123"
+        "collection/abc123".requireKeyIn("collection") shouldBe "abc123"
+        "".requireKeyIn("collection") shouldBe ""
+    }
+
+    "requireKeyIn refuses an id of another collection" {
+        shouldThrow<IllegalArgumentException> { "other/abc123".requireKeyIn("collection") }
+        shouldThrow<IllegalArgumentException> { "/abc123".requireKeyIn("collection") }
+    }
+
+    "requireKeyIn refuses an id with more than one slash" {
+        shouldThrow<IllegalArgumentException> { "collection/abc123/x".requireKeyIn("collection") }
+    }
+
+    // requireValidIds: a key has no slash, an id at most one and of this collection  /////////////////////////////////
 
     "requireValidIds accepts a well-formed new and stored entity" {
-        New(value = 1, _key = "abc123").requireValidIds()._key shouldBe "abc123"
-        New(value = 1).requireValidIds()._key shouldBe ""
-        Stored(value = 1, _id = "collection/abc123").requireValidIds()._key shouldBe "abc123"
+        New(value = 1, _key = "abc123").requireValidIds("collection")._key shouldBe "abc123"
+        New(value = 1).requireValidIds("collection")._key shouldBe ""
+        Stored(value = 1, _id = "collection/abc123").requireValidIds("collection")._key shouldBe "abc123"
+        Stored(value = 1, _id = "abc123").requireValidIds("collection")._key shouldBe "abc123"
     }
 
     "requireValidIds refuses a key with a slash" {
-        shouldThrow<IllegalArgumentException> { New(value = 1, _key = "a/b").requireValidIds() }
+        shouldThrow<IllegalArgumentException> { New(value = 1, _key = "a/b").requireValidIds("collection") }
         shouldThrow<IllegalArgumentException> {
-            Stored(value = 1, _id = "collection/abc123", _key = "a/b").requireValidIds()
+            Stored(value = 1, _id = "collection/abc123", _key = "a/b").requireValidIds("collection")
         }
     }
 
     "requireValidIds refuses an id with more than one slash" {
-        shouldThrow<IllegalArgumentException> { New(value = 1, _id = "collection/a/b", _key = "b").requireValidIds() }
+        shouldThrow<IllegalArgumentException> {
+            New(value = 1, _id = "collection/a/b", _key = "b").requireValidIds("collection")
+        }
+    }
+
+    "requireValidIds refuses an id of another collection" {
+        shouldThrow<IllegalArgumentException> { Stored(value = 1, _id = "other/abc123").requireValidIds("collection") }
+        shouldThrow<IllegalArgumentException> {
+            New(value = 1, _id = "other/abc123", _key = "abc123").requireValidIds("collection")
+        }
     }
 
     "Stored refuses an id with more than one slash when it derives the key from it" {
@@ -98,8 +125,8 @@ class HelpersSpec : StringSpec({
     }
 
     "error messages carry no part of the id" {
-        val error = shouldThrow<IllegalArgumentException> { "collection/secret/x".ensureKey }
-
-        error.message.shouldNotContain("secret")
+        shouldThrow<IllegalArgumentException> { "collection/secret/x".ensureKey }.message.shouldNotContain("secret")
+        shouldThrow<IllegalArgumentException> { "other/secret".requireKeyIn("collection") }.message
+            .shouldNotContain("secret")
     }
 })

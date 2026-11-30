@@ -35,22 +35,35 @@ fun String.keyIn(collection: String): String? {
 /**
  * As [keyIn], but throws [IllegalArgumentException] for a string with more than one slash.
  *
- * For writes that take an id or key, such as a remove: an id of another collection names nothing to write.
+ * For removes by id or key: an id of another collection names nothing to remove here (count 0).
  */
-fun String.keyInForWrite(collection: String): String? {
+fun String.keyInForRemove(collection: String): String? {
     require(hasAtMostOneSlash()) { "An id has at most one slash, a key none" }
 
     return keyIn(collection)
 }
 
 /**
- * Returns this storable, or throws [IllegalArgumentException] when its `_key` has a slash or its `_id` more than one.
+ * The key this id or key names in the collection [collection]; throws [IllegalArgumentException] when it names another
+ * collection or has more than one slash.
  *
- * For writes: such a key or id is refused on every backend (ULTRA-00111).
+ * For writes, and for query builders, given an id or key (ULTRA-00111).
  */
-fun <S : Storable<*>> S.requireValidIds(): S {
-    require(_id.hasAtMostOneSlash()) { "An id has at most one slash" }
+fun String.requireKeyIn(collection: String): String {
+    require(hasAtMostOneSlash()) { "An id has at most one slash, a key none" }
+
+    return requireNotNull(keyIn(collection)) { "The id names another collection" }
+}
+
+/**
+ * Returns this storable, or throws [IllegalArgumentException] when its `_key` has a slash, or its `_id` has more than
+ * one or names a collection other than [collection].
+ *
+ * For writes into [collection]: on every backend (ULTRA-00111). An empty or bare `_id` passes.
+ */
+fun <S : Storable<*>> S.requireValidIds(collection: String): S {
     require(!_key.contains('/')) { "A document key has no slash" }
+    _id.requireKeyIn(collection)
 
     return this
 }
