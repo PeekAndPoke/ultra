@@ -25,6 +25,17 @@
   `setColor(String)` and `alpha`. Set the alpha after `setColor`: a number, or a colour without alpha, resets it to
   1.0; it shows only on an app initialized with `backgroundAlpha` below 1 (ULTRA-00286).
 
+### Changed
+
+- `ultra/vault`: after-save and after-delete hooks that trigger further hooks (a hook that saves into its own
+  repository, or two repositories whose hooks save into each other) are bounded in depth, in both
+  `VaultHookScope.Inline` and `DeferredVaultHookScope`. Past the limit the hook is skipped and an ERROR is logged; the
+  write that fired it still succeeds. The limit defaults to 5 and is set with `VaultConfig(maxHookDepth = ...)`, in a
+  Funktor app config as `funktor.vault.maxHookDepth`. Before, a deferred hook loop ran without end. Work a hook hands
+  off outside its own coroutine (another scope, a background job, `runBlocking`) starts again at depth 1 and is not
+  bounded. Binary change: `VaultHookScope.Inline` gains a constructor parameter (`maxHookDepth`), so code calling its
+  constructor must be recompiled (ULTRA-00060).
+
 ### Fixes
 
 - `karango/core`, `monko/core`, `ultra/slumber`, security: a driver or codec error no longer carries a stored or

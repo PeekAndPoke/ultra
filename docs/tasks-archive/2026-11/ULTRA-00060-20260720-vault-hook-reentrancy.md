@@ -1,6 +1,6 @@
 # ULTRA-00060: Vault after-save/after-delete hooks: re-entrancy can loop forever
 
-> **Status (2026-11-30): IN PROGRESS.** Depth guard built on `wt/hook-depth`; review gate next.
+> **Status (2026-11-30): DONE.** Gate CLEAN in round 1 (MINORs applied); merged into master (e001225a); full suite on the branch 20 190 tests, 0 failures.
 >
 > **Part of:** ULTRA-00254 (Persistence epic)
 
@@ -300,3 +300,7 @@ Fixes applied: ...
 - 2026-11-30: review round 1 CLEAN (0 CRITICAL, 0 MAJOR); the five MINORs applied: hand-off limit in KDoc and docs,
   implementations must bound depth themselves, binary note in the changelog text, the Deferred limit-chain test
   bound to a real scope, fail-fast config test through Slumber. Vault 306 green, M3b and M8 killed, docs built.
+- 2026-11-30: merged into master (e001225a) after a full suite on the branch (20 190 tests, 0 failures, 4 skipped);
+  CHANGELOG written. Docs changed in the same branch: no DOCS follow-up. Noted by the gate, not in scope: an
+  OnBeforeSave hook that saves into its own repository still recurses without bound. DONE.
+- 2026-11-30: DONE.
