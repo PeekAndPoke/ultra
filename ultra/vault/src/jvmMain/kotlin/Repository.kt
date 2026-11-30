@@ -231,7 +231,10 @@ interface Repository<T : Any> : Expression<List<T>>, Aliased {
     suspend fun findAll(): Cursor<Stored<T>> = Cursor.empty()
 
     /**
-     * Retrieves a document by id or null if there is none.
+     * Retrieves a document by id or key, or null if there is none.
+     *
+     * An id of another collection (`"other/key"`) or with more than one slash finds nothing, on every backend (see
+     * [keyIn]).
      */
     suspend fun findById(id: String?): Stored<T>?
 
@@ -246,15 +249,20 @@ interface Repository<T : Any> : Expression<List<T>>, Aliased {
     suspend fun <X : T> insert(new: X, modify: suspend (X) -> X): Stored<X> = insert(New(modify(new)))
 
     /**
-     * Inserts the given object with the given key into the database and returns the saved version
+     * Inserts the given object with the given key into the database and returns the saved version.
+     *
+     * [key] may be an id: its collection prefix is dropped (see [ensureKey]), and one with more than one slash throws
+     * [IllegalArgumentException].
      */
     suspend fun <X : T> insert(key: String?, new: X): Stored<X> = when (key) {
         null -> insert(new)
-        else -> insert(New(_key = key, _value = new))
+        else -> insert(New(_key = key.ensureKey, _value = new))
     }
 
     /**
-     * Inserts the given object into the database and returns the saved version
+     * Inserts the given object into the database and returns the saved version.
+     *
+     * A `_key` with a slash throws [IllegalArgumentException] (see [requireValidIds]).
      */
     suspend fun <X : T> insert(new: New<X>): Stored<X>
 
@@ -273,7 +281,9 @@ interface Repository<T : Any> : Expression<List<T>>, Aliased {
     }
 
     /**
-     * Updates the given obj in the database and returns the saved version
+     * Updates the given obj in the database and returns the saved version.
+     *
+     * A `_key` with a slash, or an `_id` with more than one, throws [IllegalArgumentException] (see [requireValidIds]).
      */
     suspend fun <X : T> save(stored: Stored<X>): Stored<X>
 
@@ -324,7 +334,10 @@ interface Repository<T : Any> : Expression<List<T>>, Aliased {
     suspend fun <X : T> remove(entity: Stored<X>): RemoveResult = remove(entity._id)
 
     /**
-     * Remove the document with the given id or key
+     * Remove the document with the given id or key.
+     *
+     * An id of another collection removes nothing (count 0); one with more than one slash throws
+     * [IllegalArgumentException] (see [keyInForWrite]).
      */
     suspend fun remove(idOrKey: String): RemoveResult
 

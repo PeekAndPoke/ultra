@@ -3,13 +3,59 @@ package io.peekandpoke.ultra.vault
 import kotlin.reflect.KClass
 
 /**
- * Extracts the document key from an id of the form `"collection/key"`.
+ * Extracts the document key from an id of the form `"collection/key"`; a string without a slash is already a key.
  *
- * A string without a slash is returned unchanged, assuming it is already a bare key. Document keys
- * must not contain slashes — ArangoDB rejects them and the id format would be ambiguous — so this
- * splits at the FIRST slash rather than returning a middle segment if a malformed id shows up.
+ * The collection prefix is not checked, see [keyIn] for that. Throws [IllegalArgumentException] for a string with
+ * more than one slash: document keys never contain one (ArangoDB forbids it), so such an id is refused (ULTRA-00111).
  */
-val String.ensureKey get() = substringAfter('/')
+val String.ensureKey: String
+    get() {
+        require(hasAtMostOneSlash()) { "An id has at most one slash, a key none" }
+
+        return substringAfter('/')
+    }
+
+/**
+ * The key this id or key names in the collection [collection], or null when it names no document there.
+ *
+ * `"key"` and `"collection/key"` give `"key"`. An id of another collection and a string with more than one slash give
+ * null, on every backend: a lookup with them finds nothing (ULTRA-00111).
+ */
+fun String.keyIn(collection: String): String? {
+    val slash = indexOf('/')
+
+    return when {
+        slash < 0 -> this
+        !hasAtMostOneSlash() -> null
+        substring(0, slash) != collection -> null
+        else -> substring(slash + 1)
+    }
+}
+
+/**
+ * As [keyIn], but throws [IllegalArgumentException] for a string with more than one slash.
+ *
+ * For writes that take an id or key, such as a remove: an id of another collection names nothing to write.
+ */
+fun String.keyInForWrite(collection: String): String? {
+    require(hasAtMostOneSlash()) { "An id has at most one slash, a key none" }
+
+    return keyIn(collection)
+}
+
+/**
+ * Returns this storable, or throws [IllegalArgumentException] when its `_key` has a slash or its `_id` more than one.
+ *
+ * For writes: such a key or id is refused on every backend (ULTRA-00111).
+ */
+fun <S : Storable<*>> S.requireValidIds(): S {
+    require(_id.hasAtMostOneSlash()) { "An id has at most one slash" }
+    require(!_key.contains('/')) { "A document key has no slash" }
+
+    return this
+}
+
+private fun String.hasAtMostOneSlash() = indexOf('/') == lastIndexOf('/')
 
 /**
  * Filters a collection of [Storable] items, keeping only those whose value is an instance of [T].

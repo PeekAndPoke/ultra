@@ -21,7 +21,7 @@ import io.peekandpoke.ultra.datetime.ts
 import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.slumber.slumber
 import io.peekandpoke.ultra.vault.Stored
-import io.peekandpoke.ultra.vault.ensureKey
+import io.peekandpoke.ultra.vault.keyIn
 import kotlinx.coroutines.flow.firstOrNull
 import org.bson.Document
 import org.bson.conversions.Bson
@@ -46,8 +46,9 @@ class MonkoGlobalLocksRepo(driver: MonkoDriver, repoName: String) :
     private val collection get() = driver.database.getCollection<Document>(name)
 
     // The default lookup turns a key that looks like an ObjectId into one, and would then miss the lock.
+    // An id of another collection finds nothing, as in the default (ULTRA-00111).
     override suspend fun findById(id: String?): Stored<GlobalLockEntry>? {
-        val key = id?.ensureKey ?: return null
+        val key = id?.keyIn(name) ?: return null
 
         return find {
             filter(byKey(key))

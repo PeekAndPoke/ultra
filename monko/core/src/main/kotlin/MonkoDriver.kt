@@ -19,7 +19,7 @@ import io.peekandpoke.ultra.slumber.slumber
 import io.peekandpoke.ultra.vault.RemoveResult
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.VaultHookScope
-import io.peekandpoke.ultra.vault.ensureKey
+import io.peekandpoke.ultra.vault.keyInForWrite
 import io.peekandpoke.ultra.vault.profiling.NullQueryProfiler
 import io.peekandpoke.ultra.vault.profiling.QueryProfiler
 import io.peekandpoke.ultra.vault.profiling.withholdingValues
@@ -434,10 +434,18 @@ class MonkoDriver(
         return stored
     }
 
+    /**
+     * Deletes the document with the given id or key.
+     *
+     * An id of another collection deletes nothing (count 0); one with more than one slash throws
+     * [IllegalArgumentException] (ULTRA-00111).
+     */
     suspend fun deleteOne(collection: String, idOrKey: String): RemoveResult {
+        val key = idOrKey.keyInForWrite(collection) ?: return RemoveResult(count = 0, query = null)
+
         val coll = database.getCollection<Document>(collection)
         val result = sanitisingErrors(collection, "deleteOne") {
-            coll.deleteOne(Filters.eq("_id", toBsonId(idOrKey.ensureKey)))
+            coll.deleteOne(Filters.eq("_id", toBsonId(key)))
         }
 
         return RemoveResult(

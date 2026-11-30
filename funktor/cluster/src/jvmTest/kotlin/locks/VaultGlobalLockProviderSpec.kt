@@ -11,6 +11,7 @@ import io.peekandpoke.ultra.vault.Cursor
 import io.peekandpoke.ultra.vault.New
 import io.peekandpoke.ultra.vault.RemoveResult
 import io.peekandpoke.ultra.vault.Stored
+import io.peekandpoke.ultra.vault.keyIn
 import io.peekandpoke.ultra.vault.value
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
@@ -68,8 +69,8 @@ class VaultGlobalLockProviderSpec : VaultGlobalLocksProviderSpecBase() {
         }
 
         override suspend fun findById(id: String?): Stored<GlobalLockEntry>? {
-            if (id == null) return null
-            return synchronized(entries) { entries[id] }
+            val key = id?.keyIn(name) ?: return null
+            return synchronized(entries) { entries[key] }
         }
 
         override suspend fun <X : GlobalLockEntry> save(stored: Stored<X>): Stored<X> {

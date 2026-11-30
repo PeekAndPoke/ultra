@@ -24,6 +24,9 @@ import io.peekandpoke.ultra.vault.VaultException
  * when the collection has no repository or the document does not exist. [VaultException] extends
  * `Throwable`, not `Exception`, so a surrounding `catch (e: Exception)` does NOT catch it.
  *
+ * The repository is the one the id's prefix names, so a ref never resolves in another collection; an id with more
+ * than one slash finds nothing (ULTRA-00111).
+ *
  * **Slumbering:** serializes a [Ref] back to its `_id` string; any other input slumbers to `null`.
  */
 object RefCodec : Awaker, Slumberer {

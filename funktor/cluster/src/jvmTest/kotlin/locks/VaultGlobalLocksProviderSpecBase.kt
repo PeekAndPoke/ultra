@@ -391,6 +391,16 @@ abstract class VaultGlobalLocksProviderSpecBase : GlobalLockProviderSpecBase() {
             storedKeys().shouldBeEmpty()
         }
 
+        "findById finds a lock by its key or its id, never by an id of another collection (ULTRA-00111)" {
+            val key = "5f2b8c1e9d3a4b6c7e8f9a0c"
+            insertLock(key)
+
+            repo.findById(key)?.resolve()?.key shouldBe key
+            repo.findById("${repo.name}/$key")?.resolve()?.key shouldBe key
+            repo.findById("other_locks/$key") shouldBe null
+            repo.findById("${repo.name}/$key/x") shouldBe null
+        }
+
         "A holder whose lock was taken over leaves the new owner's lock alone, and warns once" {
             val log = CapturingLog()
             val subject = createSubject(ttl = 300.milliseconds, heartbeatInterval = 50.milliseconds, log = log)

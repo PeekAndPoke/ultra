@@ -15,7 +15,8 @@ import io.peekandpoke.ultra.vault.Repository
 import io.peekandpoke.ultra.vault.Repository.Hooks
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.VaultModels
-import io.peekandpoke.ultra.vault.ensureKey
+import io.peekandpoke.ultra.vault.keyIn
+import io.peekandpoke.ultra.vault.requireValidIds
 import kotlinx.coroutines.flow.firstOrNull
 import org.bson.Document
 
@@ -146,8 +147,9 @@ abstract class MonkoRepository<T : Any>(
         }
     }
 
+    /** Finds by id or key; an id of another collection, or with more than one slash, finds nothing (ULTRA-00111). */
     override suspend fun findById(id: String?): Stored<T>? {
-        val key = id?.ensureKey ?: return null
+        val key = id?.keyIn(name) ?: return null
         val result = driver.findStored(collection = name, type = storedType) {
             filter(eq("_id", MonkoDriver.toBsonId(key)))
             limit(1)
@@ -157,6 +159,8 @@ abstract class MonkoRepository<T : Any>(
     }
 
     override suspend fun <X : T> insert(new: New<X>): Stored<X> {
+        new.requireValidIds()
+
         // Apply before save hooks
         val beforeHookApplied = hooks.applyOnBeforeSaveHooks(this, new)
 
@@ -172,6 +176,8 @@ abstract class MonkoRepository<T : Any>(
 
     @Suppress("UNCHECKED_CAST")
     override suspend fun <X : T> save(stored: Stored<X>): Stored<X> {
+        stored.requireValidIds()
+
         val beforeHookApplied = hooks.applyOnBeforeSaveHooks(this, stored) as Stored<X>
 
         driver.replaceOne(collection = name, stored = beforeHookApplied)
@@ -183,9 +189,13 @@ abstract class MonkoRepository<T : Any>(
         return driver.deleteOne(collection = name, idOrKey = idOrKey)
     }
 
-    /** Removes the given entity and fires the OnAfterDelete hooks, only when something was deleted. */
+    /**
+     * Removes the given entity and fires the OnAfterDelete hooks, only when something was deleted.
+     *
+     * By its `_id`, as on Karango: an entity of another collection removes nothing here.
+     */
     override suspend fun <X : T> remove(entity: Stored<X>): RemoveResult {
-        val result = remove(entity._key)
+        val result = remove(entity._id)
 
         if (result.count > 0) {
             fireOnAfterDeleteHooks(entity)
@@ -224,9 +234,10 @@ abstract class MonkoRepository<T : Any>(
         return save(modified)
     }
 
+    /** Inserts [value] under [key], which may be an id, as `insert(key, new)` does. */
     @JvmName("insertWithKey")
     suspend fun insert(key: String, value: T): Stored<T> {
-        return insert(New(_key = key, value = value))
+        return insert(key = key, new = value)
     }
 
     override suspend fun removeAll(): RemoveResult {
