@@ -44,7 +44,7 @@ class MonkoRandomCacheRepository(
         }
 
         ttlIndex {
-            field { it.expiresAt }
+            fromEpochSeconds { it.expiresAt }
             expireAfter(0)
         }
     }

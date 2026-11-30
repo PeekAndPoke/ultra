@@ -1,6 +1,6 @@
 # ULTRA-00313: Karango: remove(idOrKey) swallows every database error as 'nothing removed'
 
-> **Status (2026-11-12): DESIGNED.**
+> **Status (2026-11-30): DONE.** Closed as a duplicate of ULTRA-00367 (only 1202 gives count 0; every other Arango error throws).
 
 ## Why this exists
 
@@ -21,3 +21,5 @@ through.
 ## History
 
 - 2026-11-12: created on the maintainer's word ("yes to the two new tickets").
+- 2026-11-30: closed as a duplicate of ULTRA-00367 (DONE 2026-11-27), found by the ULTRA-00140 re-verification.
+- 2026-11-30: DONE.

@@ -1,6 +1,6 @@
 # ULTRA-00140: Vault module scan — findings backlog
 
-> **Status (2026-07-28): PAUSED.** IN PROGRESS (triaged 2026-07-28)
+> **Status (2026-11-30): DONE.** Re-verified and closed; open work moved to ULTRA-00372, 00373, 00374, 00375.
 >
 > **Part of:** ULTRA-00254 (Persistence epic)
 
@@ -290,7 +290,42 @@ Agents pushed back on four things during the documentation pass. All four checke
 - Graph-builder recursion terminates on cyclic and mutually-recursive type graphs.
 - Clock injection for the timestamp hooks is sound; no stale clock captured at boot.
 
+## Re-verification against master d76f8dd0 (2026-11-30) and closure
+
+A read-only reviewer re-checked every item not in the DONE table against the current code; the coordinator
+spot-checked the C4 Monko cache claim (true: Monko never writes the entity cache) and the ULTRA-00313 duplicate (true).
+All 12 DONE fixes are still in place.
+
+| Item | Verdict |
+|---|---|
+| B1 | FIXED for Ref (Q6); Stored not wrapped by decision. RefCodec KDoc now wrong -> ULTRA-00374 |
+| B2 | FIXED by Q5 |
+| B4, A6 | STILL PRESENT -> ULTRA-00375 (decided: sequential work, explain apart) |
+| B5 | By design; closed as documented (maintainer 2026-11-30) |
+| C1 | Documented, no production caller; kept (maintainer) |
+| C2, C3 | FIXED (NullableCache rewrite) |
+| C4 | STILL PRESENT and wider (Monko never writes the cache) -> ULTRA-00372 |
+| C5 | Narrowed, still present -> ULTRA-00373 |
+| C6, C7 | By design; KDoc notes -> ULTRA-00374 |
+| C8 | FIXED by ULTRA-00366 / ULTRA-00367 |
+| C9 | Documented; owned by ULTRA-00369 |
+| C10, C12 | STILL PRESENT -> ULTRA-00373 |
+| C11 | Not a bug as written (code changed); `findPartial` hazard latent, zero callers |
+| C13, C14 | Documented; kept (maintainer) |
+| C15 | Documented; cheap runtime check added to ULTRA-00373 (maintainer) |
+| C16 | Documented, superuser-only path; closed |
+| S1 / Q2 | Parked by decision (maintainer) |
+| S2 | Done by ULTRA-00141 / ULTRA-00142 (add() reactivates) |
+| Q4 follow-on | By decision; Ref KDoc imprecision -> ULTRA-00374 |
+| D items | Fixed: unused import, wildcard, @Vault.Ignore doc, queryExplained KDoc, DslMarkers. Kept as cosmetic or documented (maintainer): FUNCTION target, Reference.Type.Lazy, New write-only, _rev, VaultException, graph dedupe. To tracks: measureSerializer (00375), NullQueryProfiler / Cursor KDoc (00374), profiler visibility, RepoFixtureLoader, Database per-repo isolation, TimestampedMillisHook test, MonkoWorkerHistoryRepo batch insert (00373), RefCodec clearer error (00374) |
+
+Closed 2026-11-30 at the maintainer's request ("Close both, 4 tickets"): the open work lives in ULTRA-00372 (entity
+cache coherence), ULTRA-00373 (vault small code), ULTRA-00374 (vault KDoc corrections), ULTRA-00375 (query
+profiling). ULTRA-00313 closed as a duplicate of ULTRA-00367.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00140 (was `docs/tasks/20260728-vault-scan-findings.md`).
 - 2026-11-27: C8 first half resolved by ULTRA-00366; second half taken by ULTRA-00367.
+- 2026-11-30: re-verified against master; closed; open work moved to ULTRA-00372 to ULTRA-00375.
+- 2026-11-30: DONE.

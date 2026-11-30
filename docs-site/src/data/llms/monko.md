@@ -551,9 +551,10 @@ class PersonsRepo(driver: MonkoDriver) : MonkoRepository<Person>(
             field { it.email }
         }
 
-        // TTL index: MongoDB deletes expired documents (the field must hold a BSON Date)
+        // TTL index over a Long of epoch seconds: insert and save also write its BSON Date
+        // copy _ttl, which the index covers, so MongoDB deletes the document once it is past
         ttlIndex {
-            field { it.expiresAt }
+            fromEpochSeconds { it.expiresAt }
             expireAfter(0)  // delete when expiresAt is in the past
         }
 
@@ -575,7 +576,24 @@ class PersonsRepo(driver: MonkoDriver) : MonkoRepository<Person>(
 | `ttlIndex`        | TTL index      | Auto-expire documents      |
 
 A TTL index only expires documents whose field holds a BSON Date. Slumber stores every date type (`MpInstant`,
-`Instant`, `Date`, ...) as an object and an epoch timestamp as a number, so a TTL index on such a field deletes nothing.
+`Instant`, `Date`, ...) as an object and an epoch timestamp as a number, so `ttlIndex { field { ... } }` on an entity
+field deletes nothing. Use `fromEpochSeconds` on a `Long` (or `Long?`) of epoch seconds: insert and save write its BSON
+Date copy into `_ttl` (none while it is null), and the index covers `_ttl`. One per repository; the default name stays
+`ttl-<field>`. Reading ignores `_ttl`. Code that writes whole documents itself calls the repository's
+`withTtlDate(document)`; an update that sets the epoch field must set `_ttl` too.
+
+Switching a `ttlIndex { field { it.expiresAt } }` to `fromEpochSeconds` keeps the name and changes the keys, so
+`ensureIndexes()` drops the old index and builds the new one over the whole collection at the next start; the start
+waits for it. Documents written before carry no `_ttl` and never expire. Delete them by hand BEFORE upgrading, while
+the old index on `expiresAt` still serves the query (afterwards it scans the whole collection). `expiresAt` is in epoch
+SECONDS; subtract the index's `expireAfter` seconds:
+
+```js
+db.<collection>.deleteMany({ _ttl: { $exists: false }, expiresAt: { $lt: Math.floor(Date.now() / 1000) - <expireAfter seconds> } })
+```
+
+Do not run instances of the previous release beside the upgraded ones, nor roll back: an old instance rebuilds
+`ttl-<field>` on the epoch field again, the next new one back on `_ttl`.
 
 ## Index management
 

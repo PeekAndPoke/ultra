@@ -72,12 +72,9 @@ class MonkoAuthRecordsRepo(
             field { it.tokenHash }
         }
 
-        // Meant to mirror Karango's TTL index, but it culls NOTHING today: `expiresAt` is a Long of epoch
-        // seconds and a MongoDB TTL index only expires BSON Date fields. The code-level `hasNotExpired()`
-        // filter in AuthRecordStorage is therefore the ONLY expiry boundary on Mongo, and expired rows
-        // accumulate. Tracked in the parallel plan's backlog (`e4076e46`).
+        // Culls expired records; `hasNotExpired()` in AuthRecordStorage still guards reads until the server does.
         ttlIndex {
-            field { it.expiresAt }
+            fromEpochSeconds { it.expiresAt }
             expireAfter(0)
         }
     }
@@ -213,6 +210,8 @@ class MonkoAuthRecordsRepo(
         val document = Document(driver.codec.slumber(kType<AuthRecord>().type, stored.resolve()) as Map<String, Any?>)
         val bsonId = bsonIdOf(stored._key)
         document["_id"] = bsonId
+        // The Date copy that the TTL index covers, as insert and save write it
+        withTtlDate(document)
 
         val coll = driver.database.getCollection<Document>(name)
         val filter = claimedBy(bsonId, expected, expectedResends)

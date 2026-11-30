@@ -398,12 +398,19 @@ class MonkoDriver(
         return sanitisingErrors(collection, "insertOne") { coll.insertOne(document) }
     }
 
-    suspend fun <T : Any> insertOne(collection: String, value: T, key: String?): Stored<T> {
+    /** Inserts [value] under [key] (null: a new ObjectId); [beforeWrite] may add to the document. */
+    suspend fun <T : Any> insertOne(
+        collection: String,
+        value: T,
+        key: String?,
+        beforeWrite: (Document) -> Unit = {},
+    ): Stored<T> {
         @Suppress("UNCHECKED_CAST")
         val slumbered = codec.slumber(value) as Map<String, Any?>
 
         val document = Document(slumbered)
         key?.let { document["_id"] = it }
+        beforeWrite(document)
 
         val result: InsertOneResult = insertOne(collection, document)
 
@@ -422,18 +429,34 @@ class MonkoDriver(
         )
     }
 
-    /** Replaces the document with the `_key` of [stored], or inserts it when there is none. */
-    suspend fun <T : Any> replaceOne(collection: String, stored: Stored<T>): Stored<T> {
-        replace(collection = collection, stored = stored, upsert = true)
+    /** Replaces (upserts) the document of [stored]; [beforeWrite] may add to the document. */
+    suspend fun <T : Any> replaceOne(
+        collection: String,
+        stored: Stored<T>,
+        beforeWrite: (Document) -> Unit = {},
+    ): Stored<T> {
+        replace(collection = collection, stored = stored, upsert = true, beforeWrite = beforeWrite)
 
         return stored
     }
 
-    /** Replaces the document with the `_key` of [stored] only if it exists; true when it did. Never inserts. */
-    suspend fun <T : Any> replaceExisting(collection: String, stored: Stored<T>): Boolean =
-        replace(collection = collection, stored = stored, upsert = false).matchedCount > 0
+    /**
+     * Replaces the document with the `_key` of [stored] only if it exists; true when it did. Never inserts.
+     * [beforeWrite] may add to the document.
+     */
+    suspend fun <T : Any> replaceExisting(
+        collection: String,
+        stored: Stored<T>,
+        beforeWrite: (Document) -> Unit = {},
+    ): Boolean =
+        replace(collection = collection, stored = stored, upsert = false, beforeWrite = beforeWrite).matchedCount > 0
 
-    private suspend fun <T : Any> replace(collection: String, stored: Stored<T>, upsert: Boolean): UpdateResult {
+    private suspend fun <T : Any> replace(
+        collection: String,
+        stored: Stored<T>,
+        upsert: Boolean,
+        beforeWrite: (Document) -> Unit,
+    ): UpdateResult {
         @Suppress("UNCHECKED_CAST")
         val slumbered = codec.slumber(stored.resolve()) as Map<String, Any?>
 
@@ -441,6 +464,7 @@ class MonkoDriver(
 
         val document = Document(slumbered)
         document["_id"] = bsonId
+        beforeWrite(document)
 
         val coll = database.getCollection<Document>(collection)
         val filter = Filters.eq("_id", bsonId)

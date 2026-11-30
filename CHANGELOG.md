@@ -30,6 +30,19 @@
 - `karango/core`, `monko/core`: `EnsureResult.Kept` has `differences`; `EnsureResult.Error` has `restoredIdx`
   (Karango) / `restoredIndex` (Monko), `restoreError`, and on Karango `retryable` and `reason`. This changes their
   `copy` / `componentN` (ULTRA-00141, ULTRA-00142).
+- `monko/core`, `funktor/logging`, `funktor/auth`, `funktor/cluster`, stored shape (no compile signal): the Monko TTL
+  indexes of the log, the auth records, the random cache and the background jobs archive now cover `_ttl`, a BSON Date
+  copy of `expiresAt` that every insert and save writes beside it. At the next start `ensureIndexes()` rebuilds each
+  `ttl-expiresAt` index on `_ttl` (same name, other keys), over the whole collection; the start waits for it. Documents
+  written before carry no `_ttl` and are not expired. Delete them by hand BEFORE upgrading, while the old index on
+  `expiresAt` still serves the query (afterwards it is a full collection scan):
+  `db.<collection>.deleteMany({ _ttl: { $exists: false }, expiresAt: { $lt: <now in epoch SECONDS> - <expireAfter
+  seconds> } })`; expireAfter is 0 for `system_auth_records`, `system_random_cache` and
+  `system_background_jobs_archive`, 2592000 for `system_logs`. Do not run instances of the previous release beside
+  upgraded ones, nor roll back: an old instance rebuilds `ttl-expiresAt` on `expiresAt`, the next new one back on
+  `_ttl`, so the TTL index flaps (ULTRA-00371).
+- `funktor/logging`, behaviour change: on MongoDB a log line now expires 30 days after it was written, as on ArangoDB
+  (`expireAfterSecs`; it was `expireAfter(0)` on an index that expired nothing) (ULTRA-00371).
 
 ### New
 
@@ -90,6 +103,13 @@
   when an index with a partial filter clashes by name with an existing one. A keys rebuild MongoDB refuses puts the
   old index back; an index already dropped by another instance no longer fails the rebuild, and
   `recreateIndexes()` logs a failed drop and goes on. Logs carry the class and code only (ULTRA-00142).
+- `monko/core`: Monko TTL indexes expired nothing: MongoDB expires only BSON Date fields, and Slumber stores
+  `expiresAt` as a Long of epoch seconds. New `ttlIndex { fromEpochSeconds { it.expiresAt } }`: insert and save write
+  the Date copy `_ttl` (none while the field is null), the index covers it, its default name stays `ttl-<field>`. One
+  per repository. Code that writes whole documents itself calls the repository's `withTtlDate(document)`.
+  `MonkoDriver.insertOne(collection, value, key)` and `replaceOne(collection, stored)` take an optional `beforeWrite`.
+  Expired auth records, cache entries, archived jobs and log lines on MongoDB are deleted by the server again, as on
+  ArangoDB (ULTRA-00371).
 
 
 ## 0.120.0

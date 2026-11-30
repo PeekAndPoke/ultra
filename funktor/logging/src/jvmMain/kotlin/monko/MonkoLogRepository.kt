@@ -48,9 +48,10 @@ class MonkoLogRepository(
             field { it.state }
         }
 
+        // `expiresAt` is the creation time in epoch seconds: a line expires [expireAfterSecs] after it, as on Karango
         ttlIndex {
-            field { it.expiresAt }
-            expireAfter(0)
+            fromEpochSeconds { it.expiresAt }
+            expireAfter(expireAfterSecs.toLong())
         }
     }
 
