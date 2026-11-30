@@ -376,6 +376,13 @@ class MonkoDriver(
         coll.dropIndex(indexName = indexName, options = options)
     }
 
+    /** Drops the index with the key pattern [keys]; the server answers 27 (IndexNotFound) when there is none. */
+    suspend fun dropIndex(collection: String, keys: Document, options: DropIndexOptions = DropIndexOptions()) {
+        val coll = database.getCollection<Document>(collection)
+
+        coll.dropIndex(keys = keys, options = options)
+    }
+
     suspend fun createIndex(collection: String, keys: Document, options: IndexOptions = IndexOptions()): String {
         val coll = database.getCollection<Document>(collection)
 

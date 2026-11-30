@@ -8,9 +8,10 @@ import kotlinx.coroutines.runBlocking
  * CLI command `vault:indexes:ensure` — brings indexes in line with their definitions, via
  * [Database.ensureIndexes].
  *
- * Not purely additive: missing indexes are created, but an index whose definition changed is
- * dropped and re-created rather than left in place. Always exits 0 and prints nothing itself;
- * check the driver's log output for failures.
+ * Not purely additive: missing indexes are created, and an index whose fields changed is dropped
+ * and re-created. One whose type or options changed is kept, with a warning (`vault:indexes:re-create`
+ * rebuilds it). Always exits 0 and prints nothing itself; check the driver's log output for failures
+ * and warnings.
  */
 class VaultIndexesEnsureCommand(
     database: Lazy<Database>,

@@ -1,6 +1,6 @@
 # ULTRA-00103: Vault: startup hook-consistency checks / auto-attach hooks
 
-> **Status (2026-07-27): NOT SCHEDULED.** FUTURE — not scheduled.
+> **Status (2026-11-30): DESIGNED.** FUTURE — not scheduled.
 >
 > **Part of:** ULTRA-00254 (Persistence epic)
 
@@ -43,6 +43,15 @@ just never get written, with no error. Two escalation levels:
 - Should the check also catch the inverse (hook mounted but entity does NOT implement the marker) —
   probably a warning, not a failure.
 
+## Decided (maintainer, 2026-11-30)
+
+**"Fail fast (Recommended)":** at app start, alongside `Database.ensureRepositories()`, every registered repository's
+stored type is checked against a registry of marker-to-hook pairs (`Timestamped` -> `TimestampedHook`,
+`TimestampedMillis` -> `TimestampedMillisHook`; extensible so new hooks join). A marker without its hook stops the app
+with a message naming the repository, the stored type and the missing hook; a hook mounted on a repository whose
+entity lacks the marker is a startup WARNING. No auto-attach (hooks stay explicit). Auto-attach is not planned; it
+could be filed later under ULTRA-00370 if wanted.
+
 ## Related
 
 - [[ULTRA-00101]] — first big beneficiary of auto-attach.
@@ -52,3 +61,5 @@ just never get written, with no error. Two escalation levels:
 ## History
 
 - 2026-10-21: numbered ULTRA-00103 (was `docs/tasks/future/20260723-vault-hook-consistency-checks.md`).
+- 2026-11-30: decided by the maintainer (fail fast); starts after wt/vault-small merges.
+- 2026-11-30: DESIGNED.

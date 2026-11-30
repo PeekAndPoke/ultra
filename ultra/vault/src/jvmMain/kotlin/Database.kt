@@ -56,9 +56,11 @@ class Database(
     /**
      * Brings indexes in line with their definitions, then reports the state as [validateIndexes] would.
      *
-     * Missing indexes are created and changed ones are dropped and re-created — this is not a purely
-     * additive operation. Indexes that are not defined at all are left untouched, so `excessIndexes`
-     * in the result is informational here; only [recreateIndexes] clears those.
+     * Missing indexes are created. An index whose fields changed is dropped and re-created, so this is not
+     * purely additive; one whose type or options changed is kept and logged as a warning (it shows as
+     * missing and excess in the result; [recreateIndexes] rebuilds it). Indexes that are not defined at
+     * all are left untouched, so `excessIndexes` in the result is informational here; only
+     * [recreateIndexes] clears those.
      */
     suspend fun ensureIndexes(): List<VaultModels.IndexesInfo> {
         repositories.all().forEach { repo ->

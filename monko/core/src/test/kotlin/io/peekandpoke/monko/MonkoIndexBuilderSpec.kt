@@ -297,6 +297,93 @@ class MonkoIndexBuilderSpec : FreeSpec() {
                     builder.getIndexDefinitions()[0].matches(existing) shouldBe false
                 }
 
+                "should not match when the existing index is unique but the definition is not" {
+                    val builder = MonkoIndexBuilder(TestRepo())
+                    builder.persistentIndex { field { it.property<String>("name") } }
+
+                    val existing = Document("name", "persistent-name").append("key", Document("name", 1))
+                        .append("unique", true)
+
+                    builder.getIndexDefinitions()[0].matches(existing) shouldBe false
+                }
+
+                "should not match a unique definition when the existing index is not unique" {
+                    val builder = MonkoIndexBuilder(TestRepo())
+                    builder.uniqueIndex {
+                        name("persistent-name")
+                        field { it.property<String>("name") }
+                    }
+
+                    val existing = Document("name", "persistent-name").append("key", Document("name", 1))
+
+                    builder.getIndexDefinitions()[0].matches(existing) shouldBe false
+                }
+
+                "should compare sparse, an absent flag counting as false" {
+                    val builder = MonkoIndexBuilder(TestRepo())
+                    builder.uniqueIndex { field { it.property<String>("email") } }
+                    builder.uniqueIndex {
+                        name("unique-email-sparse")
+                        field { it.property<String>("email") }
+                        sparse()
+                    }
+                    val (plain, sparse) = builder.getIndexDefinitions()
+
+                    // MongoDB stores no "sparse" key for a non-sparse index (observed on 8.2).
+                    plain.matches(
+                        Document("name", "unique-email").append("key", Document("email", 1)).append("unique", true)
+                    ) shouldBe true
+                    sparse.matches(
+                        Document("name", "unique-email-sparse").append("key", Document("email", 1)).append("unique", true)
+                    ) shouldBe false
+                    sparse.matches(
+                        Document("name", "unique-email-sparse").append("key", Document("email", 1))
+                            .append("unique", true).append("sparse", true)
+                    ) shouldBe true
+                }
+
+                "should compare the partial filter" {
+                    val builder = MonkoIndexBuilder(TestRepo())
+                    builder.uniqueIndex {
+                        field { it.property<String>("email") }
+                        partial(Document("email", Document("\$type", "string")))
+                    }
+                    val def = builder.getIndexDefinitions()[0]
+
+                    fun existing(filter: Document?) = Document("name", "unique-email").append("key", Document("email", 1))
+                        .append("unique", true).apply { filter?.let { append("partialFilterExpression", it) } }
+
+                    def.matches(existing(Document("email", Document("\$type", "string")))) shouldBe true
+                    def.matches(existing(Document("email", Document("\$exists", true)))) shouldBe false
+                    def.matches(existing(null)) shouldBe false
+                }
+
+                "should compare the TTL, whatever number type the server stores it as" {
+                    val builder = MonkoIndexBuilder(TestRepo())
+                    builder.ttlIndex { field { it.property<Long>("age") } }
+                    val def = builder.getIndexDefinitions()[0]
+
+                    fun existing(expireAfterSeconds: Any?) = Document("name", "ttl-age").append("key", Document("age", 1))
+                        .apply { expireAfterSeconds?.let { append("expireAfterSeconds", it) } }
+
+                    def.matches(existing(0)) shouldBe true
+                    def.matches(existing(0L)) shouldBe true
+                    def.matches(existing(3600)) shouldBe false
+                    def.matches(existing(null)) shouldBe false
+                }
+
+                "should not match when the keys differ" {
+                    val builder = MonkoIndexBuilder(TestRepo())
+                    builder.persistentIndex {
+                        name("persistent-name")
+                        field { it.property<String>("name") }
+                    }
+
+                    val existing = Document("name", "persistent-name").append("key", Document("email", 1))
+
+                    builder.getIndexDefinitions()[0].matches(existing) shouldBe false
+                }
+
                 "should not match when name field is missing" {
                     val repo = TestRepo()
                     val builder = MonkoIndexBuilder(repo)

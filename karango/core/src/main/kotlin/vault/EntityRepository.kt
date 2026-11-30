@@ -37,8 +37,10 @@ import io.peekandpoke.ultra.vault.keyIn
 import io.peekandpoke.ultra.vault.keyInForWrite
 import io.peekandpoke.ultra.vault.map
 import io.peekandpoke.ultra.vault.requireValidIds
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
+import kotlinx.coroutines.withContext
 import kotlin.time.Duration.Companion.milliseconds
 
 /** Arango errors after which a remove reports count 0: document not found (1202). */
@@ -145,9 +147,16 @@ abstract class EntityRepository<T : Any>(
         } else {
             driver.log.warning("[FAILED] Checking repo $name with ${definitions.size} index definitions")
 
-            missing.forEach {
-                val name = "$name::${it.getEffectiveName()}"
-                driver.log.warning("[MISSING] Index $name with fields ${it.getFieldPaths()} is missing")
+            missing.forEach { definition ->
+                val name = "$name::${definition.getEffectiveName()}"
+                // One with our name that differs: say how
+                val differences = indexes.firstOrNull { it.name == definition.getEffectiveName() }
+                    ?.let { definition.differencesTo(it) }
+                    ?.let { " (deployed with our name, but ${it.joinToString("; ")})" }
+                    ?: ""
+                driver.log.warning(
+                    "[MISSING] Index $name with fields ${definition.getFieldPaths()} is missing$differences"
+                )
             }
 
             excess.forEach {
@@ -170,25 +179,31 @@ abstract class EntityRepository<T : Any>(
     }
 
     override suspend fun ensureIndexes() {
-        var attempts = 0
         val maxAttempts = 3
+        var attempt = 0
+        var definitions = KarangoIndexBuilder(this).apply { buildIndexes() }.getIndexDefinitions()
 
-        while (attempts++ < maxAttempts) {
-            val results = KarangoIndexBuilder(this).apply { buildIndexes() }.create()
+        while (definitions.isNotEmpty() && attempt++ < maxAttempts) {
+            // Only a definition whose result was a retryable Error is tried again; a final result is not re-run
+            val again = mutableListOf<KarangoIndexBuilder.BaseBuilder<T>>()
 
-            var hasErrors = false
-
-            results.forEach { r ->
-                when (r) {
+            definitions.forEach { definition ->
+                when (val r = definition.create()) {
                     is KarangoIndexBuilder.EnsureResult.Ensured -> {
                         driver.log.info(
                             "[OK] Ensured index '${r.qualifiedName()}' (${r.idx.type}) on fields ${r.fields}"
                         )
                     }
 
-                    is KarangoIndexBuilder.EnsureResult.Kept -> {
-                        driver.log.info(
+                    is KarangoIndexBuilder.EnsureResult.Kept -> when (r.differences.isEmpty()) {
+                        true -> driver.log.info(
                             "[OK] Kept index '${r.qualifiedName()}' (${r.idx.type}) on fields ${r.fields}"
+                        )
+
+                        false -> driver.log.warning(
+                            "[WARNING] Kept index '${r.qualifiedName()}' although it differs from its definition " +
+                                    "(${r.differences.joinToString("; ")}). validateIndexes() reports it, " +
+                                    "recreateIndexes() rebuilds it."
                         )
                     }
 
@@ -198,39 +213,44 @@ abstract class EntityRepository<T : Any>(
                         )
                     }
 
+                    // No server text, codes only: a 1210 quotes the conflicting _key (ULTRA-00300)
                     is KarangoIndexBuilder.EnsureResult.Error -> {
-                        hasErrors = true
+                        val retry = r.retryable && attempt < maxAttempts
+                        if (retry) {
+                            again += definition
+                        }
 
-                        if (attempts < maxAttempts) {
-                            // No server text: a 1210 quotes the conflicting _key (ULTRA-00300)
-                            driver.log.warning(
-                                "[WARNING] Will retry to create index '${r.qualifiedName()}' on fields ${r.fields}, " +
-                                        "ErrNum: ${r.error.errorNum} ResponseCode: ${r.error.responseCode}",
-                            )
-                        } else {
-                            driver.log.error(
+                        when {
+                            // Neither the old nor the new index is there: an ERROR, also when tried again
+                            r.restoreError != null -> driver.log.error(
                                 "[ERROR] Creating index '${r.qualifiedName()}' on fields ${r.fields} failed, " +
-                                        "ErrNum: ${r.error.errorNum} ResponseCode: ${r.error.responseCode}",
+                                        r.describe() + if (retry) " (will retry)" else "",
+                            )
+
+                            retry -> driver.log.warning(
+                                "[WARNING] Will retry to create index '${r.qualifiedName()}' on fields ${r.fields}, " +
+                                        r.describe(),
+                            )
+
+                            else -> driver.log.error(
+                                "[ERROR] Creating index '${r.qualifiedName()}' on fields ${r.fields} failed, " +
+                                        r.describe(),
                             )
                         }
                     }
                 }
             }
 
-            // All indexes processed successfully — no need to retry
-            if (!hasErrors) {
-                return
-            }
+            definitions = again
 
-            // Reload all indexes and wait before retrying (once per attempt, not per error)
-            if (attempts < maxAttempts) {
-                getArangoCollection().indexes.await()
+            // Wait before retrying (once per attempt, not per error)
+            if (definitions.isNotEmpty()) {
                 delay(1000.milliseconds)
             }
         }
     }
 
-    override suspend fun recreateIndexes() {
+    override suspend fun recreateIndexes() = withContext(NonCancellable) {
         // Delete all indexes
         val coll = getArangoCollection()
 
@@ -243,14 +263,18 @@ abstract class EntityRepository<T : Any>(
                 val deleted: String = coll.deleteIndex(it.id).await()
                 driver.log.info("[OK] Deleted index '$deleted'")
             } catch (e: ArangoDBException) {
-                driver.log.error(
-                    "[Error] Deleting index '$name' failed: ${e::class.simpleName}, " +
-                            "ErrNum: ${e.errorNum} ResponseCode: ${e.responseCode}"
-                )
+                // Already gone (another instance recreating at the same time) is fine
+                if (e.errorNum != KarangoIndexBuilder.ERROR_INDEX_NOT_FOUND) {
+                    driver.log.error(
+                        "[Error] Deleting index '$name' failed: ${e::class.simpleName}, " +
+                                "ErrNum: ${e.errorNum} ResponseCode: ${e.responseCode}"
+                    )
+                }
             }
         }
 
-        // Create the indexes
+        // Create the indexes. One the server refuses (a unique index over duplicate values, say) is then
+        // missing: nothing is put back here, the failure is logged as an ERROR.
         ensureIndexes()
     }
 

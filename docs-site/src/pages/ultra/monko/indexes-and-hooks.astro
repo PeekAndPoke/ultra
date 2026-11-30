@@ -98,17 +98,24 @@ import {Code} from 'astro:components';
 
     <h2>Index management</h2>
 
-    <Code code={`// Create missing indexes. An index whose name exists with other fields, unique, sparse or
-// partial filter is dropped and re-created; a changed TTL expiry is not detected. Default names
-// come from the index type and the fields, so changing either creates a new index and leaves the
-// old one (use recreateIndexes()).
-// A failed create is logged as a warning, not thrown.
+    <Code code={`// Create missing indexes. An index whose name exists with other key names is dropped and
+// re-created; if MongoDB refuses the new one (a unique index over duplicate values, say), the old
+// one is put back, and that is tried again at every start until the data is fixed (the old index
+// briefly missing each time); if putting it back fails too, neither index is there. One with the
+// same key names but another direction, unique, sparse, partial filter or TTL expiry is KEPT, with
+// a warning naming the differences. Default names come from the index type and the fields, so
+// changing either gives the index a new name: the old index stays, and on the same key pattern
+// MongoDB refuses the new one (IndexOptionsConflict). Use recreateIndexes() for those.
+// A failed create is logged (a warning; an error when the old index could not be put back), not thrown.
 repo.ensureIndexes()
 
-// Drop all indexes except _id_, then ensure
+// Drop EVERY index of the repository except _id_, then ensure. A definition MongoDB refuses is then
+// missing (logged, nothing is put back). For a single index: drop it by hand, ensureIndexes()
+// creates it. Before tightening an index, check the data for duplicates; validateIndexes()
+// afterwards shows what is missing.
 repo.recreateIndexes()
 
-// Validate without creating
+// Validate without creating; an index counts as healthy only with its name AND that shape
 val info = repo.validateIndexes()`} lang="kotlin" theme="vitesse-dark"/>
 
     <Aside>On application startup, Funktor calls <code>ensureIndexes()</code> automatically via the
