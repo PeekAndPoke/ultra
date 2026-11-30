@@ -76,11 +76,10 @@ interface AuthUserAdapter<USER : AuthUser> {
      * Loads a user by its id.
      *
      * [id] is the realm-qualified Vault `_id` (`<user collection>/<key>`). Implementations should
-     * pass `id.value` straight to their repository. NOTE that `Repository.findById` reduces an id to
-     * its bare `_key` on the Monko backend, so an `_id` from ANOTHER realm's collection can resolve
-     * a same-key document here — see ULTRA-00111 (monko findbyid collection prefix).
-     * Callers that use the result as an authorization subject must round-trip it
-     * (`?.takeIf { it._id == id.value }`), as `B2bMembersApi.b2bUserOf` does.
+     * pass `id.value` straight to their repository. `Repository.findById` finds nothing for an `_id`
+     * of ANOTHER realm's collection, on both backends (ULTRA-00111), but it accepts a BARE key, which
+     * resolves in this realm's collection. Callers that use the result as an authorization subject
+     * must round-trip it (`?.takeIf { it._id == id.value }`), as `B2bMembersApi.b2bUserOf` does.
      */
     suspend fun loadById(id: UserId): Stored<USER>?
 

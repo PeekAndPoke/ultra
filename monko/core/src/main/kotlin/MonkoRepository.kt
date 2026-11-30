@@ -193,13 +193,25 @@ abstract class MonkoRepository<T : Any>(
         return fireOnAfterSaveHooks(storedInDb)
     }
 
+    /**
+     * Saves [stored], whose `_id` must be exactly `"<name>/<_key>"` (else [IllegalArgumentException]).
+     *
+     * A `_key` with a slash is a legacy document, written before keys were checked (ULTRA-00111): it is updated in
+     * place and never created, so a missing one throws [IllegalArgumentException].
+     */
     @Suppress("UNCHECKED_CAST")
     override suspend fun <X : T> save(stored: Stored<X>): Stored<X> {
         stored.requireValidIds(name)
+        // An empty key would upsert the document with _id ""
+        require(stored._key.isNotEmpty()) { "A stored entity has a key" }
 
         val beforeHookApplied = hooks.applyOnBeforeSaveHooks(this, stored) as Stored<X>
 
-        driver.replaceOne(collection = name, stored = beforeHookApplied)
+        if (beforeHookApplied._key.contains('/')) {
+            require(driver.replaceExisting(collection = name, stored = beforeHookApplied)) { "A document key has no slash" }
+        } else {
+            driver.replaceOne(collection = name, stored = beforeHookApplied)
+        }
 
         return fireOnAfterSaveHooks(beforeHookApplied)
     }
@@ -211,10 +223,12 @@ abstract class MonkoRepository<T : Any>(
     /**
      * Removes the given entity and fires the OnAfterDelete hooks, only when something was deleted.
      *
-     * By its `_id`, as on Karango: an entity of another collection removes nothing here.
+     * Its `_id` must be exactly `"<name>/<_key>"` (else [IllegalArgumentException]); the `_key` is then used verbatim,
+     * so a legacy document with a slash in it can be removed (ULTRA-00111).
      */
     override suspend fun <X : T> remove(entity: Stored<X>): RemoveResult {
-        val result = remove(entity._id)
+        val key = entity.requireValidIds(name)._key
+        val result = driver.deleteMany(collection = name, filter = eq("_id", MonkoDriver.toBsonId(key)))
 
         if (result.count > 0) {
             fireOnAfterDeleteHooks(entity)

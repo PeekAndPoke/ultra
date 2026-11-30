@@ -80,6 +80,29 @@ class StoredAwakerSpec : StringSpec({
         result.shouldBeNull()
     }
 
+    "awake returns null for an _id with more than one slash and no _key, instead of throwing (ULTRA-00111)" {
+        val data = mapOf(
+            "_id" to "users/a/b",
+            "name" to "Ada",
+            "age" to 36,
+        )
+
+        val result = codec.awake<Stored<AwakerUser>>(data)
+
+        result.shouldBeNull()
+    }
+
+    "awake keeps a given _key verbatim, even with an _id of several slashes" {
+        val data = mapOf(
+            "_id" to "users/a/b",
+            "_key" to "a/b",
+            "name" to "Ada",
+            "age" to 36,
+        )
+
+        codec.awake<Stored<AwakerUser>>(data)!!._key shouldBe "a/b"
+    }
+
     "awake returns null when _id is present but not a String" {
         val data = mapOf(
             "_id" to 123,

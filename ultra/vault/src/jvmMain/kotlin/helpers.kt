@@ -45,28 +45,45 @@ fun String.keyInForRemove(collection: String): String? {
 
 /**
  * The key this id or key names in the collection [collection]; throws [IllegalArgumentException] when it names another
- * collection or has more than one slash.
+ * collection, has more than one slash, or is an id without a key (`"collection/"`).
  *
  * For writes, and for query builders, given an id or key (ULTRA-00111).
  */
 fun String.requireKeyIn(collection: String): String {
     require(hasAtMostOneSlash()) { "An id has at most one slash, a key none" }
 
-    return requireNotNull(keyIn(collection)) { "The id names another collection" }
+    val key = requireNotNull(keyIn(collection)) { "The id names another collection" }
+    require(key.isNotEmpty() || !contains('/')) { "The id has no key" }
+
+    return key
 }
 
 /**
- * Returns this storable, or throws [IllegalArgumentException] when its `_key` has a slash, or its `_id` has more than
- * one or names a collection other than [collection].
+ * Returns this storable, or throws [IllegalArgumentException] when it cannot be written into [collection]
+ * (ULTRA-00111), on every backend:
  *
- * For writes into [collection]: on every backend (ULTRA-00111). An empty or bare `_id` passes.
+ * - a [Stored] must be one of [collection]: its `_id` is exactly `"<collection>/<_key>"`. The `_key` is then used
+ *   verbatim, even with a slash: legacy Monko documents written before keys were checked.
+ * - anything else (a [New]) must have a `_key` without a slash, and an `_id` that is empty, a bare key, or of
+ *   [collection].
  */
 fun <S : Storable<*>> S.requireValidIds(collection: String): S {
-    require(!_key.contains('/')) { "A document key has no slash" }
-    _id.requireKeyIn(collection)
+    when (this) {
+        is Stored<*> -> require(_id == "$collection/$_key") {
+            "A stored entity's _id is its collection and its _key"
+        }
+
+        else -> {
+            require(!_key.contains('/')) { "A document key has no slash" }
+            _id.requireKeyIn(collection)
+        }
+    }
 
     return this
 }
+
+/** The part of an id after its slash, or null for a string with more than one slash; never throws. */
+internal fun String.keyPartOrNull(): String? = if (hasAtMostOneSlash()) substringAfter('/') else null
 
 private fun String.hasAtMostOneSlash() = indexOf('/') == lastIndexOf('/')
 

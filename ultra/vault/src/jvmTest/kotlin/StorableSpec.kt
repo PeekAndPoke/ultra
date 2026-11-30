@@ -15,6 +15,17 @@ class StorableSpec : StringSpec({
 
     // Stored /////////////////////////////////////////////////////////////////////////////////
 
+    "Ref._key of an id with more than one slash is empty, never thrown; resolve reports it (ULTRA-00111)" {
+        val ref = Ref.lazy<String>(_id = "col/a/b") { throw VaultException("Referenced entity not found: col/a/b") }
+
+        ref._key shouldBe ""
+        shouldThrow<VaultException> { ref.resolve() }
+    }
+
+    "Ref._key of a well-formed id is its key part" {
+        Ref.lazy<String>(_id = "col/123") { error("not resolved") }._key shouldBe "123"
+    }
+
     "Stored.resolve returns value instantly" {
         stored.resolve() shouldBe "hello"
     }

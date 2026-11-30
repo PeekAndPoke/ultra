@@ -44,7 +44,12 @@ interface BatchInsertRepository<T> {
         val name = (this as? Repository<*>)?.name
 
         val mapped = values.map { (idOrKey, value) ->
-            New(_key = name?.let { idOrKey.requireKeyIn(it) } ?: idOrKey.ensureKey, _value = value)
+            val key = when (name) {
+                null -> idOrKey.also { require(!it.contains('/')) { "A document key has no slash" } }
+                else -> idOrKey.requireKeyIn(name)
+            }
+
+            New(_key = key, _value = value)
         }
 
         return batchInsert(mapped)

@@ -1,7 +1,9 @@
 package io.peekandpoke.funktor
 
+import com.mongodb.client.model.Filters
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -39,6 +41,7 @@ import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.security.user.UserPermissions
 import io.peekandpoke.ultra.slumber.Codec
 import io.peekandpoke.ultra.slumber.awake
+import io.peekandpoke.ultra.slumber.slumber
 import io.peekandpoke.ultra.vault.New
 import io.peekandpoke.ultra.vault.Ref
 import io.peekandpoke.ultra.vault.RemoveResult
@@ -46,6 +49,7 @@ import io.peekandpoke.ultra.vault.Repository
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.VaultException
 import io.peekandpoke.ultra.vault.value
+import org.bson.Document
 import java.net.URLEncoder
 import java.util.UUID
 
@@ -89,7 +93,12 @@ enum class FidShape(val found: Boolean) {
 }
 
 /** The writes that take an id or key from the caller; [accepted] when the write must succeed. */
-enum class FidWrite(val accepted: Boolean = false, val karangoOnly: Boolean = false) {
+enum class FidWrite(
+    val accepted: Boolean = false,
+    val karangoOnly: Boolean = false,
+    val monkoOnly: Boolean = false,
+    val seeded: Boolean = false,
+) {
     /** `insert(key = "things/k/x", value)`. */
     INSERT_KEY_SEVERAL_SLASHES,
 
@@ -122,6 +131,30 @@ enum class FidWrite(val accepted: Boolean = false, val karangoOnly: Boolean = fa
 
     /** `save(Stored(_id = "things/k", _key = "k"))` is stored under the key k on both backends. */
     SAVE_OWN_ID(accepted = true),
+
+    /** `save(Stored(_id = "things/a", _key = "k"))`: the halves of the id do not match. */
+    SAVE_MISMATCHED_ID,
+
+    /** `save(Stored(_id = "k", _key = "k"))`: a bare `_id` is not an entity of this repository. */
+    SAVE_BARE_ID,
+
+    /** `save(Stored(_id = "things/", _key = ""))`: no key to address (Monko would upsert `_id ""`). */
+    SAVE_EMPTY_KEY,
+
+    /** `remove(Stored(_id = "things/a", _key = "k"))` with k stored: refused, k stays. */
+    REMOVE_MISMATCHED_ID(seeded = true),
+
+    /** `insert(key = "things/", value)`: an id without a key is not an auto key. */
+    INSERT_KEY_EMPTY,
+
+    /** Monko's own `insert(key: String, value: T)`, positional, with `"things/k/x"`. */
+    INSERT_POSITIONAL_SEVERAL_SLASHES(monkoOnly = true),
+
+    /** Monko's own `insert(key: String, value: T)`, positional, with `"others/k"`. */
+    INSERT_POSITIONAL_FOREIGN_PREFIX(monkoOnly = true),
+
+    /** Monko's own `insert(key: String, value: T)`, positional, with `"things/k"`: stored under k. */
+    INSERT_POSITIONAL_OWN_PREFIX(accepted = true, monkoOnly = true),
 }
 
 /** The Karango query builders that take an id or an entity with an id (Monko's query DSL has none). */
@@ -353,15 +386,17 @@ class ForeignIdLookupE2eSpec : AppSpec<FunktorAllTestConfig>(fidTestApp) {
 
                     "$backend / $shape: remove(entity)" {
                         val fx = Fixture(side, shape).apply { seed() }
-                        // The entity's _key is the local one: only its _id says which collection it belongs to
+                        // The entity's _key is the local one: only its _id says which collection it belongs to.
+                        // Only "<this repo>/<_key>" is an entity of this repository; anything else is refused.
+                        val removable = shape == FidShape.OWN_PREFIX
 
-                        if (shape == FidShape.SEVERAL_SLASHES) {
-                            shouldThrow<IllegalArgumentException> { side.removeEntity(fx.id, fx.localKey) }
+                        if (removable) {
+                            side.removeEntity(fx.id, fx.localKey).count shouldBe 1L
                         } else {
-                            side.removeEntity(fx.id, fx.localKey).count shouldBe (if (shape.found) 1L else 0L)
+                            shouldThrow<IllegalArgumentException> { side.removeEntity(fx.id, fx.localKey) }
                         }
 
-                        fx.assertRemaining(stillThere = !shape.found)
+                        fx.assertRemaining(stillThere = !removable)
                     }
 
                     "$backend / $shape: a Ref resolves in the collection its prefix names" {
@@ -393,12 +428,15 @@ class ForeignIdLookupE2eSpec : AppSpec<FunktorAllTestConfig>(fidTestApp) {
                 default("throws IllegalArgumentException and writes nothing") { backend, write ->
                     // Monko repositories have no batch insert
                     if (backend == FidBackend.MONKO && write.karangoOnly) return@default
+                    if (backend == FidBackend.KARANGO && write.monkoOnly) return@default
 
                     val side = Side(backend)
 
                     "$backend / $write" {
                         val key = "k-${UUID.randomUUID()}"
                         val name = "write $key"
+
+                        if (write.seeded) side.putThing(key, name)
 
                         when (write) {
                             FidWrite.INSERT_KEY_SEVERAL_SLASHES -> shouldThrow<IllegalArgumentException> {
@@ -455,6 +493,39 @@ class ForeignIdLookupE2eSpec : AppSpec<FunktorAllTestConfig>(fidTestApp) {
                                 side.things.findById(key).shouldNotBeNull()
                             }
 
+                            FidWrite.SAVE_MISMATCHED_ID -> shouldThrow<IllegalArgumentException> {
+                                side.saveStored(id = "${side.things.name}/a", key = key, name = name)
+                            }
+
+                            FidWrite.SAVE_BARE_ID -> shouldThrow<IllegalArgumentException> {
+                                side.saveStored(id = key, key = key, name = name)
+                            }
+
+                            FidWrite.SAVE_EMPTY_KEY -> shouldThrow<IllegalArgumentException> {
+                                side.saveStored(id = "${side.things.name}/", key = "", name = name)
+                            }
+
+                            FidWrite.REMOVE_MISMATCHED_ID -> shouldThrow<IllegalArgumentException> {
+                                side.removeEntity(id = "${side.things.name}/a", key = key)
+                            }
+
+                            FidWrite.INSERT_KEY_EMPTY -> shouldThrow<IllegalArgumentException> {
+                                side.insertWithKey("${side.things.name}/", name)
+                            }
+
+                            FidWrite.INSERT_POSITIONAL_SEVERAL_SLASHES -> shouldThrow<IllegalArgumentException> {
+                                moThings.insert("${side.things.name}/$key/x", FidMoThing(name))
+                            }
+
+                            FidWrite.INSERT_POSITIONAL_FOREIGN_PREFIX -> shouldThrow<IllegalArgumentException> {
+                                moThings.insert("${side.others.name}/$key", FidMoThing(name))
+                            }
+
+                            FidWrite.INSERT_POSITIONAL_OWN_PREFIX -> {
+                                moThings.insert("${side.things.name}/$key", FidMoThing(name))._key shouldBe key
+                                side.things.findById(key).shouldNotBeNull()
+                            }
+
                             FidWrite.SAVE_OWN_ID -> {
                                 side.saveStored(id = "${side.things.name}/$key", key = key, name = name)
 
@@ -462,13 +533,51 @@ class ForeignIdLookupE2eSpec : AppSpec<FunktorAllTestConfig>(fidTestApp) {
                             }
                         }
 
-                        side.countNamed(name) shouldBe (if (write.accepted) 1 else 0)
+                        side.countNamed(name) shouldBe (if (write.accepted || write.seeded) 1 else 0)
 
                         withClue("nothing was written to the other repository either") {
                             side.others.findById(key).shouldBeNull()
                         }
                     }
                 }
+            }
+        }
+
+        "a legacy Monko document with a slash in its _id is saved and removed through its Stored (ULTRA-00111)" {
+            // Written verbatim by insert(key, value) before keys were checked: raw, through the driver
+            val key = "legacy/${UUID.randomUUID()}"
+
+            @Suppress("UNCHECKED_CAST")
+            val raw = moDriver.codec.slumber(FidMoThing("legacy $key")) as Map<String, Any?>
+            moDriver.insertOne(moThings.name, Document(raw + ("_id" to key)))
+
+            val loaded = moThings.find { filter(Filters.eq("_id", key)) }.toList().single()
+            loaded._id shouldBe "${moThings.name}/$key"
+            loaded._key shouldBe key
+
+            withClue("not found by id: an id has at most one slash") {
+                moThings.findById(loaded._id).shouldBeNull()
+            }
+
+            moThings.save(loaded.modify { it.copy(name = "saved $key") })
+
+            withClue("save updated it in place") {
+                moThings.find { filter(Filters.eq("_id", key)) }.toList().map { it.value.name } shouldBe
+                        listOf("saved $key")
+            }
+
+            withClue("save never creates a new document with a slash in its key") {
+                val stray = "legacy/${UUID.randomUUID()}"
+                shouldThrow<IllegalArgumentException> {
+                    moThings.save(Stored(value = FidMoThing("stray"), _id = "${moThings.name}/$stray", _key = stray))
+                }
+                moThings.find { filter(Filters.eq("_id", stray)) }.toList().shouldBeEmpty()
+            }
+
+            moThings.remove(loaded).count shouldBe 1L
+
+            withClue("remove removed it") {
+                moThings.find { filter(Filters.eq("_id", key)) }.toList().shouldBeEmpty()
             }
         }
 
@@ -482,8 +591,10 @@ class ForeignIdLookupE2eSpec : AppSpec<FunktorAllTestConfig>(fidTestApp) {
                         val fx = Fixture(Side(FidBackend.KARANGO), shape).apply { seed() }
                         val entity = Stored(value = FidKaThing("dsl ${fx.localKey}"), _id = fx.id, _key = fx.localKey)
 
-                        // A bare key and an own id name things/k; the rest is refused
-                        val accepted = shape == FidShape.OWN_PREFIX || shape == FidShape.BARE_KEY
+                        // An own id names things/k; so does a bare key given as an id. An entity written INTO a
+                        // repository must be one of it: its _id is "<repo>/<_key>", a bare _id is refused.
+                        val accepted = shape == FidShape.OWN_PREFIX ||
+                                (shape == FidShape.BARE_KEY && dsl != FidDsl.INSERT_ENTITY && dsl != FidDsl.UPSERT_ENTITY)
 
                         val run: suspend () -> Any? = when (dsl) {
                             FidDsl.DOCUMENT_ONE -> {

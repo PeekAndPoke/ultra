@@ -87,6 +87,10 @@ class HelpersSpec : StringSpec({
         shouldThrow<IllegalArgumentException> { "/abc123".requireKeyIn("collection") }
     }
 
+    "requireKeyIn refuses an id without a key" {
+        shouldThrow<IllegalArgumentException> { "collection/".requireKeyIn("collection") }
+    }
+
     "requireKeyIn refuses an id with more than one slash" {
         shouldThrow<IllegalArgumentException> { "collection/abc123/x".requireKeyIn("collection") }
     }
@@ -97,14 +101,26 @@ class HelpersSpec : StringSpec({
         New(value = 1, _key = "abc123").requireValidIds("collection")._key shouldBe "abc123"
         New(value = 1).requireValidIds("collection")._key shouldBe ""
         Stored(value = 1, _id = "collection/abc123").requireValidIds("collection")._key shouldBe "abc123"
-        Stored(value = 1, _id = "abc123").requireValidIds("collection")._key shouldBe "abc123"
     }
 
-    "requireValidIds refuses a key with a slash" {
-        shouldThrow<IllegalArgumentException> { New(value = 1, _key = "a/b").requireValidIds("collection") }
+    "requireValidIds accepts a stored entity whose _key has a slash when its _id is exactly <collection>/<_key>" {
+        // Legacy Monko documents, written before keys were checked
+        Stored(value = 1, _id = "collection/a/b", _key = "a/b").requireValidIds("collection")._key shouldBe "a/b"
+    }
+
+    "requireValidIds refuses a stored entity whose _id is not exactly <collection>/<_key>" {
         shouldThrow<IllegalArgumentException> {
             Stored(value = 1, _id = "collection/abc123", _key = "a/b").requireValidIds("collection")
         }
+        shouldThrow<IllegalArgumentException> {
+            Stored(value = 1, _id = "collection/a", _key = "b").requireValidIds("collection")
+        }
+        shouldThrow<IllegalArgumentException> { Stored(value = 1, _id = "abc123").requireValidIds("collection") }
+        shouldThrow<IllegalArgumentException> { Stored(value = 1, _id = "collection/", _key = "").requireValidIds("other") }
+    }
+
+    "requireValidIds refuses a new entity whose key has a slash" {
+        shouldThrow<IllegalArgumentException> { New(value = 1, _key = "a/b").requireValidIds("collection") }
     }
 
     "requireValidIds refuses an id with more than one slash" {
@@ -118,6 +134,12 @@ class HelpersSpec : StringSpec({
         shouldThrow<IllegalArgumentException> {
             New(value = 1, _id = "other/abc123", _key = "abc123").requireValidIds("collection")
         }
+    }
+
+    "keyPartOrNull is the key part, or null for more than one slash" {
+        "collection/abc123".keyPartOrNull() shouldBe "abc123"
+        "abc123".keyPartOrNull() shouldBe "abc123"
+        "collection/a/b".keyPartOrNull().shouldBeNull()
     }
 
     "Stored refuses an id with more than one slash when it derives the key from it" {

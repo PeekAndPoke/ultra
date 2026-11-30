@@ -284,8 +284,8 @@ interface Repository<T : Any> : Expression<List<T>>, Aliased {
     /**
      * Updates the given obj in the database and returns the saved version.
      *
-     * A `_key` with a slash, or an `_id` with more than one or of another collection, throws [IllegalArgumentException]
-     * (see [requireValidIds]).
+     * Its `_id` must be exactly `"<name>/<_key>"`, else [IllegalArgumentException] (see [requireValidIds]). The `_key`
+     * is used verbatim: legacy Monko documents with a slash in it can be saved through the [Stored] that was read.
      */
     suspend fun <X : T> save(stored: Stored<X>): Stored<X>
 
@@ -331,9 +331,11 @@ interface Repository<T : Any> : Expression<List<T>>, Aliased {
     }
 
     /**
-     * Removes the given entity
+     * Removes the given entity.
+     *
+     * Its `_id` must be exactly `"<name>/<_key>"`, else [IllegalArgumentException] (see [requireValidIds]).
      */
-    suspend fun <X : T> remove(entity: Stored<X>): RemoveResult = remove(entity._id)
+    suspend fun <X : T> remove(entity: Stored<X>): RemoveResult = remove(entity.requireValidIds(name)._id)
 
     /**
      * Remove the document with the given id or key.

@@ -7,6 +7,7 @@ import com.mongodb.client.model.Filters
 import com.mongodb.client.model.IndexOptions
 import com.mongodb.client.model.ReplaceOptions
 import com.mongodb.client.result.InsertOneResult
+import com.mongodb.client.result.UpdateResult
 import com.mongodb.kotlin.client.coroutine.FindFlow
 import com.mongodb.kotlin.client.coroutine.MongoClient
 import com.mongodb.kotlin.client.coroutine.MongoDatabase
@@ -421,7 +422,18 @@ class MonkoDriver(
         )
     }
 
+    /** Replaces the document with the `_key` of [stored], or inserts it when there is none. */
     suspend fun <T : Any> replaceOne(collection: String, stored: Stored<T>): Stored<T> {
+        replace(collection = collection, stored = stored, upsert = true)
+
+        return stored
+    }
+
+    /** Replaces the document with the `_key` of [stored] only if it exists; true when it did. Never inserts. */
+    suspend fun <T : Any> replaceExisting(collection: String, stored: Stored<T>): Boolean =
+        replace(collection = collection, stored = stored, upsert = false).matchedCount > 0
+
+    private suspend fun <T : Any> replace(collection: String, stored: Stored<T>, upsert: Boolean): UpdateResult {
         @Suppress("UNCHECKED_CAST")
         val slumbered = codec.slumber(stored.resolve()) as Map<String, Any?>
 
@@ -432,13 +444,11 @@ class MonkoDriver(
 
         val coll = database.getCollection<Document>(collection)
         val filter = Filters.eq("_id", bsonId)
-        val options = ReplaceOptions().upsert(true)
+        val options = ReplaceOptions().upsert(upsert)
 
-        sanitisingErrors(collection, "replaceOne", fieldNameChecks = true) {
+        return sanitisingErrors(collection, "replaceOne", fieldNameChecks = true) {
             coll.replaceOne(filter, document, options)
         }
-
-        return stored
     }
 
     /**

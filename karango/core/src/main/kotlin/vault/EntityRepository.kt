@@ -314,6 +314,9 @@ abstract class EntityRepository<T : Any>(
      */
     override suspend fun <X : T> save(stored: Stored<X>): Stored<X> {
         stored.requireValidIds(name)
+        // ArangoDB forbids a slash in a key, so no legacy document has one
+        require(!stored._key.contains('/')) { "A document key has no slash" }
+        require(stored._key.isNotEmpty()) { "A stored entity has a key" }
 
         // Apply before save hooks
         val beforeHookApplied = hooks.applyOnBeforeSaveHooks(this, stored)
@@ -331,10 +334,11 @@ abstract class EntityRepository<T : Any>(
     /**
      * Removes the given entity and fires the OnAfterDelete hooks, only when something was deleted.
      *
-     * Errors as for `remove(idOrKey)`: count 0 when the entity is already gone, else thrown.
+     * Errors as for `remove(idOrKey)`: count 0 when the entity is already gone, else thrown. Its `_id` must be exactly
+     * `"<name>/<_key>"`, else [IllegalArgumentException] (ULTRA-00111).
      */
     override suspend fun <X : T> remove(entity: Stored<X>): RemoveResult {
-        val result = remove(entity._id)
+        val result = remove(entity.requireValidIds(name)._id)
 
         if (result.count > 0) {
             fireOnAfterDeleteHooks(entity)
