@@ -1,6 +1,6 @@
 # ULTRA-00103: Vault: startup hook-consistency checks / auto-attach hooks
 
-> **Status (2026-11-30): IN PROGRESS.** Implemented on wt/hook-check; review gate next.
+> **Status (2026-11-30): DONE.** Gate CLEAN in round 1 (MINORs applied); merged into master; full suite on the branch 20 267 tests, 0 failures.
 >
 > **Part of:** ULTRA-00254 (Persistence epic)
 
@@ -173,3 +173,8 @@ Breaking
 - 2026-11-30: implemented on wt/hook-check (startup check, registry, docs, tests, mutants); review gate next.
 - 2026-11-30: gate round 1 CLEAN; maintainer: no opt-out. Applied: WARN for unverifiable repositories, fail closed,
   start-order e2e, distinct test, Breaking text and docs on rolling your own.
+- 2026-11-30: merged into master after a full suite on the branch (20 267 tests, 0 failures, 4 skipped); monko, vault
+  and funktor-all re-run on master after the merge (MonkoRepository.kt changed on both sides), green. CHANGELOG
+  written. Docs changed in the same branch: no DOCS follow-up. Auto-attach: asked by the maintainer as a
+  possibility (driver-level, no kontainer support needed); not filed yet. DONE.
+- 2026-11-30: DONE.
