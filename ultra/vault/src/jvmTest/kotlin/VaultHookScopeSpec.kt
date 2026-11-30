@@ -1,7 +1,10 @@
 package io.peekandpoke.ultra.vault
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.peekandpoke.ultra.log.Log
 import io.peekandpoke.ultra.log.LogLevel
 import io.peekandpoke.ultra.log.NullLog
@@ -10,9 +13,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -197,5 +202,249 @@ class VaultHookScopeSpec : StringSpec({
         job.cancelAndJoin()
 
         withTimeout(5.seconds) { cancelled.await() }
+    }
+
+    // Depth guard: hooks that trigger hooks (ULTRA-00060) /////////////////////////////////////////
+
+    // A regressed guard must fail these tests, never hang or overflow CI: every chain stops here
+    val saveCap = 200
+
+    /** Stands in for a repository: counts its saves and hands its after-save hook to [scope]. */
+    class FakeRepo(val name: String, private val scope: VaultHookScope) {
+        val saves = AtomicInteger(0)
+        var onAfterSave: suspend () -> Unit = {}
+
+        suspend fun save() {
+            if (saves.incrementAndGet() >= saveCap) return
+            scope.runHook("$name.onAfterSave") { onAfterSave() }
+        }
+    }
+
+    fun RecordingLog.errors() = snapshot().filter { it.startsWith("ERROR") }
+
+    /** Waits until the guard logged, or a runaway chain hit [saveCap]. */
+    suspend fun awaitGuardOrCap(log: RecordingLog, vararg repos: FakeRepo) {
+        withTimeout(10.seconds) {
+            while (log.errors().isEmpty() && repos.sumOf { it.saves.get() } < saveCap) {
+                delay(10)
+            }
+        }
+    }
+
+    "Inline: a hook that re-saves its own entity stops at the depth limit" {
+        val log = RecordingLog()
+        val repo = FakeRepo("a", VaultHookScope.Inline(log))
+        repo.onAfterSave = { repo.save() }
+
+        val thrown = runCatching { withTimeout(10.seconds) { repo.save() } }.exceptionOrNull()
+
+        // The originating save succeeds; the hook ran 5 times, each saving once
+        thrown shouldBe null
+        repo.saves.get() shouldBe 6
+
+        // Skipped and logged, not thrown: one ERROR, no exception attached
+        val error = log.errors().single()
+        error shouldContain "a.onAfterSave"
+        error shouldContain "skipped"
+        error shouldContain "depth 6"
+        error shouldContain "limit of 5"
+        error shouldNotContain "<"
+    }
+
+    "Deferred: a hook that re-saves its own entity stops at the depth limit" {
+        val log = RecordingLog()
+        val job = SupervisorJob()
+        val repo = FakeRepo("a", DeferredVaultHookScope().apply { bind(CoroutineScope(job), log) })
+        repo.onAfterSave = { repo.save() }
+
+        val thrown = runCatching { repo.save() }.exceptionOrNull()
+        awaitGuardOrCap(log, repo)
+
+        // Each hop is a fresh coroutine in the bound scope. Without the depth carried into it
+        // explicitly, every hop starts again at depth 1 and the chain runs into saveCap.
+        thrown shouldBe null
+        repo.saves.get() shouldBe 6
+
+        val error = log.errors().single()
+        error shouldContain "a.onAfterSave"
+        error shouldContain "skipped"
+        error shouldContain "depth 6"
+        error shouldContain "limit of 5"
+        error shouldNotContain "<"
+
+        // A tripped guard must not take the application scope down
+        job.isActive shouldBe true
+        job.cancelAndJoin()
+    }
+
+    "Inline: mutual recursion across two repositories stops at the depth limit" {
+        val log = RecordingLog()
+        val scope = VaultHookScope.Inline(log)
+        val a = FakeRepo("a", scope)
+        val b = FakeRepo("b", scope)
+        a.onAfterSave = { b.save() }
+        b.onAfterSave = { a.save() }
+
+        withTimeout(10.seconds) { a.save() }
+
+        // a -> b -> a -> b -> a -> b, and b's sixth-level hook is skipped
+        a.saves.get() shouldBe 3
+        b.saves.get() shouldBe 3
+        log.errors().single() shouldContain "b.onAfterSave"
+    }
+
+    "Deferred: mutual recursion across two repositories stops at the depth limit" {
+        val log = RecordingLog()
+        val job = SupervisorJob()
+        val scope = DeferredVaultHookScope().apply { bind(CoroutineScope(job), log) }
+        val a = FakeRepo("a", scope)
+        val b = FakeRepo("b", scope)
+        a.onAfterSave = { b.save() }
+        b.onAfterSave = { a.save() }
+
+        a.save()
+        awaitGuardOrCap(log, a, b)
+
+        a.saves.get() shouldBe 3
+        b.saves.get() shouldBe 3
+        log.errors().single() shouldContain "b.onAfterSave"
+
+        job.cancelAndJoin()
+    }
+
+    "Inline: a legitimate 3-deep chain is not blocked" {
+        val log = RecordingLog()
+        val scope = VaultHookScope.Inline(log)
+        val order = FakeRepo("order", scope)
+        val customer = FakeRepo("customer", scope)
+        val search = FakeRepo("search", scope)
+        var indexed = false
+        // save order -> denormalise into customer -> customer re-indexes -> index hook runs
+        order.onAfterSave = { customer.save() }
+        customer.onAfterSave = { search.save() }
+        search.onAfterSave = { indexed = true }
+
+        withTimeout(10.seconds) { order.save() }
+
+        indexed shouldBe true
+        log.errors() shouldBe emptyList()
+    }
+
+    "Deferred: a legitimate 3-deep chain is not blocked" {
+        val log = RecordingLog()
+        val job = SupervisorJob()
+        val scope = DeferredVaultHookScope().apply { bind(CoroutineScope(job), log) }
+        val order = FakeRepo("order", scope)
+        val customer = FakeRepo("customer", scope)
+        val search = FakeRepo("search", scope)
+        val indexed = CompletableDeferred<Unit>()
+        order.onAfterSave = { customer.save() }
+        customer.onAfterSave = { search.save() }
+        search.onAfterSave = { indexed.complete(Unit) }
+
+        order.save()
+
+        withTimeout(10.seconds) { indexed.await() }
+        log.errors() shouldBe emptyList()
+
+        job.cancelAndJoin()
+    }
+
+    "Deferred carries the depth into the launched hook" {
+        val job = SupervisorJob()
+        val scope = DeferredVaultHookScope().apply { bind(CoroutineScope(job), NullLog) }
+        val seen = CompletableDeferred<List<Int?>>()
+
+        // The launched coroutine does not inherit the caller's context: the depth must be re-attached
+        scope.runHook("outer") {
+            val outer = currentCoroutineContext()[HookDepth]?.depth
+            scope.runHook("inner") {
+                seen.complete(listOf(outer, currentCoroutineContext()[HookDepth]?.depth))
+            }
+        }
+
+        withTimeout(10.seconds) { seen.await() } shouldBe listOf(1, 2)
+
+        job.cancelAndJoin()
+    }
+
+    "Inline makes the depth visible to the hook body" {
+        val seen = mutableListOf<Int?>()
+        val scope = VaultHookScope.Inline()
+
+        scope.runHook("outer") {
+            seen.add(currentCoroutineContext()[HookDepth]?.depth)
+            scope.runHook("inner") { seen.add(currentCoroutineContext()[HookDepth]?.depth) }
+        }
+
+        seen shouldBe listOf(1, 2)
+    }
+
+    "Inline honours a configured limit" {
+        val log = RecordingLog()
+        val repo = FakeRepo("a", VaultHookScope.Inline(log, maxHookDepth = 2))
+        repo.onAfterSave = { repo.save() }
+
+        withTimeout(10.seconds) { repo.save() }
+
+        repo.saves.get() shouldBe 3
+        log.errors().single() shouldContain "depth 3 exceeds the limit of 2"
+    }
+
+    "Deferred honours a configured limit" {
+        val log = RecordingLog()
+        val job = SupervisorJob()
+        val repo = FakeRepo("a", DeferredVaultHookScope(maxHookDepth = 2).apply { bind(CoroutineScope(job), log) })
+        repo.onAfterSave = { repo.save() }
+
+        repo.save()
+        awaitGuardOrCap(log, repo)
+
+        repo.saves.get() shouldBe 3
+        log.errors().single() shouldContain "depth 3 exceeds the limit of 2"
+
+        job.cancelAndJoin()
+    }
+
+    "Inline: a chain exactly as deep as the limit still runs its last hook" {
+        val log = RecordingLog()
+        val scope = VaultHookScope.Inline(log, maxHookDepth = 3)
+        val order = FakeRepo("order", scope)
+        val customer = FakeRepo("customer", scope)
+        val search = FakeRepo("search", scope)
+        var indexed = false
+        order.onAfterSave = { customer.save() }
+        customer.onAfterSave = { search.save() }
+        search.onAfterSave = { indexed = true }
+
+        withTimeout(10.seconds) { order.save() }
+
+        indexed shouldBe true
+        log.errors() shouldBe emptyList()
+    }
+
+    "Deferred: a chain exactly as deep as the limit still runs its last hook" {
+        val log = RecordingLog()
+        val job = SupervisorJob()
+        val scope = DeferredVaultHookScope(maxHookDepth = 3).apply { bind(CoroutineScope(job), log) }
+        val order = FakeRepo("order", scope)
+        val customer = FakeRepo("customer", scope)
+        val search = FakeRepo("search", scope)
+        val indexed = CompletableDeferred<Unit>()
+        order.onAfterSave = { customer.save() }
+        customer.onAfterSave = { search.save() }
+        search.onAfterSave = { indexed.complete(Unit) }
+
+        order.save()
+
+        withTimeout(10.seconds) { indexed.await() }
+        log.errors() shouldBe emptyList()
+
+        job.cancelAndJoin()
+    }
+
+    "A limit below 1 is rejected" {
+        shouldThrow<IllegalArgumentException> { VaultHookScope.Inline(maxHookDepth = 0) }
+        shouldThrow<IllegalArgumentException> { DeferredVaultHookScope(maxHookDepth = 0) }
     }
 })
