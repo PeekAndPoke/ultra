@@ -257,12 +257,18 @@ starts again at depth 1 and is not bounded.
 Some hooks belong to a marker interface on the entity: `Timestamped` needs `TimestampedHook`, `TimestampedMillis`
 needs `TimestampedMillisHook`. `Database.validateHooks()` checks the stored type of every repository against these
 pairs, including markers inherited through a super type, and returns a report without changing anything. A marker
-whose hook is not mounted is an error; a hook mounted on a repository whose entity lacks the marker is a warning. A
-repository that does not expose its hooks (`getHooks()` returns null) is skipped. Karango and Monko repositories
-expose theirs. Polymorphic children of the stored type are not checked.
+whose hook is not mounted is an error; a hook mounted on a repository whose entity lacks the marker is a warning.
+Polymorphic children of the stored type are not checked.
 
-A Funktor app with the cluster module runs the check at start, before the repositories are ensured. An error stops the
-start with an `AppStartException` that names the repository, the stored type and the missing hook:
+There is no opt-out. A repository storing a marked entity without the built-in hook does not start, also when it
+stamps the fields another way or on purpose not at all. To use a different mechanism, roll your own: a repository
+that does not expose its hooks (`getHooks()` returns null, the default for a custom `Repository` implementation) is
+not checked. When its stored type carries a marker, the check logs a warning that the hook cannot be verified.
+Karango and Monko repositories expose their hooks.
+
+A Funktor app with the cluster module runs the check at start, before the repositories are ensured. An error, or a
+check that cannot run, stops the start with an `AppStartException`; an error names the repository, the stored type
+and the missing hook:
 
 ```text
 Repository hook check failed, the app cannot start until each item below is fixed:

@@ -25,6 +25,7 @@ import io.peekandpoke.ultra.vault.Database
 import io.peekandpoke.ultra.vault.Repository
 import io.peekandpoke.ultra.vault.hooks.Timestamped
 import io.peekandpoke.ultra.vault.hooks.TimestampedHook
+import kotlinx.coroutines.future.await
 
 //  ULTRA-00103: an entity with a hook marker whose repository does not mount the hook stops the app at start  //////
 
@@ -102,6 +103,10 @@ private suspend fun AppSpec<FunktorAllTestConfig>.startsCleanly() {
 class RepositoryHookCheckE2eSpec : AppSpec<FunktorAllTestConfig>(hc0MisconfiguredApp) {
     init {
         "an app whose repository lacks the hook for its entity's marker does not start, and says why" {
+            // AppSpec ensured every repository before this test; drop the bad one so the start alone decides
+            val collection = kontainer.get(KarangoDriver::class).arangoDb.collection("hook_check_e2e_unstamped")
+            if (collection.exists().await()) collection.drop().await()
+
             val thrown = shouldThrowAny {
                 testApp(host = "api.funktor.local").anonymous {
                     request(HttpMethod.Get, "/") {}
@@ -119,6 +124,10 @@ class RepositoryHookCheckE2eSpec : AppSpec<FunktorAllTestConfig>(hc0Misconfigure
                 message shouldContain "'hook_check_e2e_unstamped'"
                 message shouldContain Hc0Stamped::class.qualifiedName!!
                 message shouldContain "TimestampedHook"
+            }
+
+            withClue("the check runs before the repositories are ensured: the bad repository's collection was not created") {
+                collection.exists().await() shouldBe false
             }
         }
     }

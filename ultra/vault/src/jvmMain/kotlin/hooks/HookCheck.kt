@@ -8,8 +8,10 @@ import kotlin.reflect.full.isSubclassOf
  * The result of `Database.validateHooks`.
  *
  * @param errors A marker on the stored type without its hook mounted. An app must not start with any.
- * @param warnings A hook mounted on a repository whose stored type lacks the marker.
- * @param skipped Repositories that could not be inspected: no exposed hooks, or a stored type that is not a class.
+ * @param warnings A hook mounted on a repository whose stored type lacks the marker, or a stored type with a marker
+ *   on a repository that does not expose its hooks, so the hook cannot be verified.
+ * @param skipped Repositories that could not be inspected and store no marker: no exposed hooks, or a stored type
+ *   that is not a class.
  */
 class HookCheckReport(
     val errors: List<String>,
@@ -36,13 +38,26 @@ object HookCheck {
             val hooks = repo.getHooks()
             val storedClass = repo.storedType.type.classifier as? KClass<*>
 
-            if (hooks == null) {
-                skipped.add("$label does not expose its hooks")
+            if (storedClass == null) {
+                skipped.add("$label stores ${repo.storedType.type}, which is not a class")
                 continue
             }
 
-            if (storedClass == null) {
-                skipped.add("$label stores ${repo.storedType.type}, which is not a class")
+            if (hooks == null) {
+                // Nothing to verify against: a warning when the stored type carries a marker, else a plain skip
+                val unverifiable = distinctPairs.filter { storedClass.isSubclassOf(it.marker) }
+
+                if (unverifiable.isEmpty()) {
+                    skipped.add("$label does not expose its hooks")
+                }
+
+                unverifiable.forEach { pair ->
+                    warnings.add(
+                        "$label stores ${storedClass.qualifiedName} (${pair.marker.simpleName}) but does not expose " +
+                                "its hooks; cannot verify ${pair.hookName}."
+                    )
+                }
+
                 continue
             }
 

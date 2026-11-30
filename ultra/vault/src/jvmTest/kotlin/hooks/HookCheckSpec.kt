@@ -97,7 +97,7 @@ class HookCheckSpec : StringSpec({
     }
 
     "a repository that does not expose its hooks is skipped, not failed" {
-        val report = check(HcTestRepo("opaque_things", kType<HcStampedThing>(), hooks = null))
+        val report = check(HcTestRepo("opaque_things", kType<PlainThing>(), hooks = null))
 
         report.errors.shouldBeEmpty()
         report.warnings.shouldBeEmpty()
@@ -105,8 +105,27 @@ class HookCheckSpec : StringSpec({
         report.skipped[0] shouldContain "'opaque_things'"
     }
 
+    "a repository that does not expose its hooks but stores a marker is a warning: the hook cannot be verified" {
+        val report = check(HcTestRepo("opaque_stamped", kType<HcStampedThing>(), hooks = null))
+
+        report.errors.shouldBeEmpty()
+        report.skipped.shouldBeEmpty()
+        report.warnings shouldHaveSize 1
+        report.warnings[0] shouldContain "'opaque_stamped'"
+        report.warnings[0] shouldContain "${HcStampedThing::class.qualifiedName} (Timestamped)"
+        report.warnings[0] shouldContain "does not expose its hooks; cannot verify TimestampedHook"
+    }
+
     "Database.of checks against the pairs vault ships" {
         val database = Database.of { listOf(HcTestRepo("stamped_things", kType<HcStampedThing>(), Hooks.empty())) }
+
+        database.validateHooks().errors shouldHaveSize 1
+    }
+
+    "the same pair registered twice gives one error, not two" {
+        val database = Database.of(hookMarkers = listOf(VaultHookMarkers(), VaultHookMarkers())) {
+            listOf(HcTestRepo("stamped_things", kType<HcStampedThing>(), Hooks.empty()))
+        }
 
         database.validateHooks().errors shouldHaveSize 1
     }
