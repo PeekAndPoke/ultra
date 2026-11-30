@@ -175,6 +175,38 @@ val hooks = Repository.Hooks.of(
     MyCustomHook(),
 )`} lang="kotlin" theme="vitesse-dark"/>
 
+    <h3>Hook check at app start</h3>
+
+    <p>Some hooks belong to a marker interface on the entity: <code>Timestamped</code> needs
+        <code>TimestampedHook</code>, <code>TimestampedMillis</code> needs <code>TimestampedMillisHook</code>.
+        <code>Database.validateHooks()</code> checks the stored type of every repository against these pairs,
+        including markers inherited through a super type, and returns a report without changing anything. A marker
+        whose hook is not mounted is an error; a hook mounted on a repository whose entity lacks the marker is a
+        warning. A repository that does not expose its hooks (<code>getHooks()</code> returns null) is skipped. Karango
+        and Monko repositories expose theirs. Polymorphic children of the stored type are not checked.</p>
+
+    <p>A Funktor app with the cluster module runs the check at start, before the repositories are ensured. An error
+        stops the start with an <code>AppStartException</code> that names the repository, the stored type and the
+        missing hook:</p>
+
+    <Code code={`Repository hook check failed, the app cannot start until each item below is fixed:
+  - Repository 'events' (com.example.EventsRepo) stores com.example.Event, which implements Timestamped,
+    but TimestampedHook is not mounted, so it never runs. Mount TimestampedHook in the repository's hooks.`}
+          lang="text" theme="vitesse-dark"/>
+
+    <p>Warnings are logged. Your own marker joins the check through a <code>HookMarkers</code> registered in the
+        Kontainer, as a singleton without constructor dependencies:</p>
+
+    <Code code={`class AuditHookMarkers : HookMarkers {
+    override val pairs = listOf(
+        HookMarkerPair(marker = Audited::class, hookName = "AuditHook") { it is AuditHook<*> },
+    )
+}
+
+kontainer {
+    singleton(AuditHookMarkers::class)
+}`} lang="kotlin" theme="vitesse-dark"/>
+
     <h2>EntityCache</h2>
 
     <p>The <code>EntityCache</code> deduplicates entity lookups during deserialization.

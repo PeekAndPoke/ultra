@@ -1,6 +1,6 @@
 # ULTRA-00103: Vault: startup hook-consistency checks / auto-attach hooks
 
-> **Status (2026-11-30): IN PROGRESS.** FUTURE — not scheduled.
+> **Status (2026-11-30): IN PROGRESS.** Implemented on wt/hook-check; review gate next.
 >
 > **Part of:** ULTRA-00254 (Persistence epic)
 
@@ -52,6 +52,84 @@ with a message naming the repository, the stored type and the missing hook; a ho
 entity lacks the marker is a startup WARNING. No auto-attach (hooks stay explicit). Auto-attach is not planned; it
 could be filed later under ULTRA-00370 if wanted.
 
+## Implementation (2026-11-30, wt/hook-check)
+
+API chosen (the ticket did not fix one):
+
+- `Repository.getHooks(): Hooks<T>?`, default null = "not inspectable" (`ultra/vault/src/jvmMain/kotlin/Repository.kt:167`).
+  Karango `EntityRepository` and `MonkoRepository` return their hooks (`karango/core/src/main/kotlin/vault/EntityRepository.kt:64`,
+  `monko/core/src/main/kotlin/MonkoRepository.kt:37`). The in-memory test doubles keep null and are skipped.
+- Registry: `HookMarkers` interface with `pairs: List<HookMarkerPair>`; `HookMarkerPair(marker, hookName, isHook)`
+  (`ultra/vault/src/jvmMain/kotlin/hooks/HookMarkers.kt:12,25`). Kontainer-registered, matching how `Database` gets
+  its repositories: every registered `HookMarkers` joins. Vault ships `VaultHookMarkers` (`HookMarkers.kt:32`),
+  registered as a dependency-free singleton (`vault_module.kt:51`), so no semi-dynamic trap. The built-in pairs live
+  in the hooks' companions (`TimestampedHook.kt:22`, `TimestampedMillisHook.kt:23`), so `isHook` can see the private
+  hook class.
+- Check: `HookCheck.check(repositories, pairs)` (`ultra/vault/src/jvmMain/kotlin/hooks/HookCheck.kt:28`) returns a
+  `HookCheckReport(errors, warnings, skipped)`. Marker via `isSubclassOf` (interfaces and super classes, `:53`); a
+  hook counts in any of the three hook lists. Only the stored type is checked, not its polymorphic children (a hook
+  typed to the parent cannot be mounted when only a child has the marker). Pairs are de-duplicated.
+- `Database.validateHooks()` (`ultra/vault/src/jvmMain/kotlin/Database.kt:75`) runs it. `Database` takes a third
+  constructor parameter `hookMarkers: Lazy<List<HookMarkers>>` (`:23`); `Database.of(hookMarkers = built-ins, repos)`
+  and `withNoRepos` default to the built-in pairs.
+- App start: `ValidateRepositoryHooksOnAppStarting` (`funktor/cluster/src/jvmMain/kotlin/vault/ValidateRepositoryHooksOnAppStarting.kt`),
+  order `ExtremelyEarly + 1` (`:21`), so before `EnsureRepositoriesOnAppStarting`; registered next to it
+  (`funktor/cluster/src/jvmMain/kotlin/index_jvm.kt:158`). Logs skipped at DEBUG, warnings at WARN, throws
+  `AppStartException` (the only throwable the lifecycle does not swallow) listing every error (`:33`).
+- Not done: no CLI command; `vault:repositories:ensure` does not run the check. Apps without the funktor cluster
+  module do not run it at start; they can call `Database.validateHooks()` themselves.
+
+In-repo violations found: none. Static scan of every main-source repository (funktor modules, funktor-demo): all
+19 repositories storing a `Timestamped` entity (12 in funktor auth, messaging, cluster, saas; 7 in funktor-demo) mount
+`TimestampedHook`; no `TimestampedMillis` entity exists. The
+e2e specs run the check on the funktor-all app on Karango and on an app with every funktor module on Monko: no
+error, no warning, nothing skipped. The funktor-demo suite boots the demo app with the check on (8 spec files): green.
+
+## Test evidence
+
+- Unit: `ultra/vault/src/jvmTest/kotlin/hooks/HookCheckSpec.kt` (11 tests): marker without hook (error naming repo,
+  type, hook), unrelated hook does not count, TimestampedMillis pair, clean case, inheritance through an interface
+  and through a super class, hook without marker (warning), unexposed hooks (skipped), `Database.of` built-ins, a
+  kontainer-registered custom pair (after-save hook) joining the built-ins, custom hook without marker (warning).
+- E2E: `funktor/all/src/jvmTest/kotlin/RepositoryHookCheckE2eSpec.kt`: a Funktor app with an `EntityRepository` of a
+  `Timestamped` entity and no hook does not start; the `AppStartException` names repo, type and `TimestampedHook`.
+  Clean counterpart on Karango and on Monko (no errors, warnings or skips).
+- RED before: with `HookCheck.check` stubbed to an empty report, HookCheckSpec 11 tests / 10 failures (all on the
+  assertions; the clean case passed). Before the start hook was registered, the misconfigured-app e2e failed with
+  "Expected a throwable, but nothing was thrown."
+- Mutants (backups by cp in the track scratchpad, restored and checked with cmp):
+  - warning branch removed: 2 failures (both warning tests). Killed.
+  - inheritance not followed (direct supertypes only): 2 failures (interface and super class). Killed.
+  - only before-save hooks scanned: 2 failures (kontainer custom pair, custom warning). Killed.
+  - `Database.validateHooks` ignoring registered `HookMarkers`: 1 failure (kontainer custom pair). Killed.
+  - start check skipped (`throwOnErrors` not called): misconfigured-app e2e failed. Killed.
+  - Karango and Monko `getHooks()` overrides removed: all three e2e specs failed (no throw; skipped not empty). Killed.
+- Suites, counts from the test-results XML (one run, `--no-build-cache`, karango KSP test caches cleared):
+  ultra/vault 317/0 failed, karango/core 1707/0, monko/core 321/0, funktor/core 775/0 (2 skipped), funktor/cluster
+  162/0, funktor/auth 322/0, funktor/messaging 67/0, funktor/saas 58/0, funktor/logging 14/0, funktor/insights
+  119/0, funktor/rest 126/0, funktor/all 298/0, funktor-demo/server 57/0.
+- Docs: vault repository page and `llms/vault.md` gained "Hook check at app start"; `pnpm astro build` green
+  (119 pages).
+
+## Changelog text
+
+```text
+New
+- vault: Database.validateHooks() checks every repository's stored type against marker-to-hook pairs
+  (Timestamped -> TimestampedHook, TimestampedMillis -> TimestampedMillisHook) and reports errors (marker without
+  its hook), warnings (hook without its marker) and skipped repositories. Register your own pairs with a
+  HookMarkers singleton in the kontainer. (ULTRA-00103)
+- vault: Repository.getHooks() exposes a repository's hooks; Karango and Monko repositories implement it.
+- funktor: apps with the cluster module run the check at start. (ULTRA-00103)
+
+Breaking
+- funktor: an app whose repository stores a Timestamped or TimestampedMillis entity without mounting the matching
+  hook no longer starts; it fails with an AppStartException that names the repository, the stored type and the
+  missing hook. Such an app started before and silently never wrote the timestamps. Fix: mount the hook.
+- vault: the Database constructor takes a third parameter, hookMarkers: Lazy<List<HookMarkers>>. Database.of and
+  the kontainer module supply it; only code calling the constructor directly must pass it.
+```
+
 ## Related
 
 - [[ULTRA-00101]] — first big beneficiary of auto-attach.
@@ -64,3 +142,4 @@ could be filed later under ULTRA-00370 if wanted.
 - 2026-11-30: decided by the maintainer (fail fast); starts after wt/vault-small merges.
 - 2026-11-30: DESIGNED.
 - 2026-11-30: IN PROGRESS.
+- 2026-11-30: implemented on wt/hook-check (startup check, registry, docs, tests, mutants); review gate next.
