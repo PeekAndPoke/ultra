@@ -112,6 +112,13 @@
 - [ ] **Add double-submit / TOCTOU**: two concurrent adds of the same `(org,userId)` — confirm the
       per-org lock + unique index prevent a double-insert / inconsistent reactivate (409 or single row).
 
+## Added from ULTRA-00141 (2026-11-30)
+
+- **A removed or demoted owner or admin with a still-valid token** (gap #4): try list, add (also adding a second
+  account as owner, and re-adding itself), change roles and remove on `B2bMembersApi`. Expected since ULTRA-00141:
+  403 on every route, decided on the stored membership. Then try the same on every OTHER org-scoped API: they still
+  decide on the token until ULTRA-00136 (permission version) lands.
+
 ## Notes
 - Current CRUD is platform-super-user only; per-tenant authorization does not exist yet, so the
   cross-org isolation items are pre-registered for after O2/O3 add memberships + org-scoped rules.
@@ -121,3 +128,4 @@
 ## History
 
 - 2026-10-21: numbered ULTRA-00039 (was `docs/tasks/20260718-redteam-saas-orgs.md`).
+- 2026-11-30: stale-token scenario added from ULTRA-00141.

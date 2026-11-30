@@ -1,6 +1,6 @@
 # ULTRA-00142: Monko: exclude soft-deleted rows from unique indexes
 
-> **Status (2026-11-29): IN PROGRESS.** Built on `wt/vault-small`; review gate next.
+> **Status (2026-11-30): DONE.** Gate CLEAN in round 4 (rounds 1-3 not clean; maintainer decisions after round 2); merged into master (4c59c42c); full suite on the branch 20 248 tests, 0 failures.
 >
 > **Part of:** ULTRA-00254 (Persistence epic)
 
@@ -213,3 +213,6 @@ The `OrgMembersStorage.add()` entry is in ULTRA-00141 (one entry for both).
 - 2026-11-29: maintainer decision 1 after round 2 (detect, do not rebuild) implemented for Monko.
 - 2026-11-30: review gate round 3 fixes for Monko (codes-only describe, re-read before drop, key direction, recreate).
 - 2026-11-30: review gate round 4 CLEAN; Monko reCreate drops the stale index by its key pattern (27 pinned), see ULTRA-00141.
+- 2026-11-30: merged into master (4c59c42c) with ULTRA-00141/00142/00173 after a full suite on the branch
+  (20 248 tests, 0 failures, 4 skipped). CHANGELOG written. Docs changed in the same branch: no DOCS follow-up. DONE.
+- 2026-11-30: DONE.

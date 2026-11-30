@@ -17,6 +17,19 @@
   `MonkoQueryException.NO_CODE` (ULTRA-00300).
 - `ultra/slumber`: the `AwakerException` message no longer contains "Input value: ...". Read `e.input` for the value
   (ULTRA-00300).
+- `funktor/saas`, behaviour change (no compile signal): `OrgMembersStorage.add()` reactivates a removed
+  (soft-deleted) membership: the retained row, same `_id`, comes back live with the given roles and branchIds, and
+  the record of the removal is overwritten. It used to fail on the unique (org, userId) index. Adding a member that is
+  already live throws `OrgMembersStorage.AlreadyMemberException` instead of the backend's unique-index error; under
+  concurrent adds of the same pair the backend's unique error (or Arango 1200, write-write conflict) can still come
+  (ULTRA-00141, ULTRA-00142).
+- `monko/core`, behaviour change (no compile signal): `ensureIndexes()` keeps an index whose unique, sparse, partial
+  filter, TTL or key direction differ from its definition and logs a warning naming them; a tightened unique, sparse
+  or partial filter is no longer applied at start (it used to be dropped and rebuilt). `validateIndexes()` reports it,
+  `recreateIndexes()` rebuilds it. Only other key NAMES are still rebuilt by `ensureIndexes()` (ULTRA-00142).
+- `karango/core`, `monko/core`: `EnsureResult.Kept` has `differences`; `EnsureResult.Error` has `restoredIdx`
+  (Karango) / `restoredIndex` (Monko), `restoreError`, and on Karango `retryable` and `reason`. This changes their
+  `copy` / `componentN` (ULTRA-00141, ULTRA-00142).
 
 ### New
 
@@ -35,6 +48,15 @@
   off outside its own coroutine (another scope, a background job, `runBlocking`) starts again at depth 1 and is not
   bounded. Binary change: `VaultHookScope.Inline` gains a constructor parameter (`maxHookDepth`), so code calling its
   constructor must be recompiled (ULTRA-00060).
+- `karango/core`: `ensureIndexes()` keeps an index whose type or options differ from its definition and logs a
+  warning naming them (it used to keep it silently); `validateIndexes()` reports it, `recreateIndexes()` rebuilds it.
+  An index whose fields changed is still dropped and re-created. A TTL index of our name with other fields is kept
+  with a warning (it was an error at every start), and an index of our name with other fields whose type cannot be
+  put back (geo, inverted, ...) is no longer dropped. `ensureIndexes()` retries only the definitions that failed for a
+  retryable reason (ULTRA-00141).
+- `funktor-demo`: `B2bMembersApi` decides list, add, change roles and remove on the caller's STORED membership: a
+  removed or demoted caller with a still-valid token gets 403 Forbidden where it used to succeed (list: a removed
+  member can no longer read the members' names and emails until its token expires) (ULTRA-00141).
 
 ### Fixes
 
@@ -55,6 +77,20 @@
   Kraft does. The SDK exports `insightsRefusal` and `INSIGHTS_OFF` (ULTRA-00190).
 - `ultra/codegen` (TS runtime): the `unwrap()` and `ApiResponse` comments no longer claim `okOrNotFound()` sends null
   (ULTRA-00190).
+- `karango/core`: `validateIndexes()` compares an index by its full shape (type, fields, unique, sparse,
+  deduplicate, estimates, cacheEnabled, storedValues, TTL expireAfter), not by name and fields only; a changed
+  definition was reported healthy. An option a definition leaves unset counts as the ArangoDB default; estimates is
+  not compared for a unique index, which ArangoDB keeps estimated. Its log names the differing options. A fields
+  rebuild the server refuses (a unique index over duplicate values, say) puts the old index back and logs an error
+  instead of leaving the collection without it; a refusal is not retried within the same start; an index already
+  dropped by another instance no longer fails the rebuild or `recreateIndexes()`. Logs carry codes only
+  (ULTRA-00141).
+- `monko/core`: `validateIndexes()` compares an index by name and shape (keys with direction, unique, sparse,
+  partial filter, TTL); it compared the name only. `ensureIndexes()` no longer throws `CodecConfigurationException`
+  when an index with a partial filter clashes by name with an existing one. A keys rebuild MongoDB refuses puts the
+  old index back; an index already dropped by another instance no longer fails the rebuild, and
+  `recreateIndexes()` logs a failed drop and goes on. Logs carry the class and code only (ULTRA-00142).
+
 
 ## 0.120.0
 

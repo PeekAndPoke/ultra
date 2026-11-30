@@ -1,6 +1,6 @@
 # ULTRA-00141: Karango: exclude soft-deleted rows from unique indexes
 
-> **Status (2026-11-29): IN PROGRESS.** Built on `wt/vault-small`; review gate next.
+> **Status (2026-11-30): DONE.** Gate CLEAN in round 4 (rounds 1-3 not clean; maintainer decisions after round 2); merged into master (4c59c42c); full suite on the branch 20 248 tests, 0 failures.
 >
 > **Part of:** ULTRA-00254 (Persistence epic)
 
@@ -572,3 +572,6 @@ failures, 0 errors everywhere): `:ultra:vault:jvmTest` 287, `:karango:core:test`
 - 2026-11-29: maintainer decisions after round 2 (detect, do not rebuild; check the caller in the DB); implemented.
 - 2026-11-30: review gate round 3 fixes (master merged, codes-only describe, retry, TTL, probe, docs).
 - 2026-11-30: review gate round 4 CLEAN; last batch (master merged again, Monko drop by key pattern, retry test, TTL reason).
+- 2026-11-30: merged into master (4c59c42c) with ULTRA-00141/00142/00173 after a full suite on the branch
+  (20 248 tests, 0 failures, 4 skipped). CHANGELOG written. Docs changed in the same branch: no DOCS follow-up. DONE.
+- 2026-11-30: DONE.

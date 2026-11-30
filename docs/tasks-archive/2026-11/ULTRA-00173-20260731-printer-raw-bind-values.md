@@ -1,6 +1,6 @@
 # ULTRA-00173: AqlPrinter / MongoPrinter render RAW bind values, not slumbered ones
 
-> **Status (2026-11-29): IN PROGRESS.** Fix landed (`1bb495c8`), tests added on `wt/vault-small`; review gate next.
+> **Status (2026-11-30): DONE.** Gate CLEAN in round 4 (rounds 1-3 not clean; maintainer decisions after round 2); merged into master (4c59c42c); full suite on the branch 20 248 tests, 0 failures.
 >
 > **Part of:** ULTRA-00254 (Persistence epic)
 
@@ -135,3 +135,6 @@ and `CHANGELOG.md` never mentions it, so the coordinator may add it as a late no
 - 2026-11-29: the maintainer asked to close ULTRA-00254; the three tests are built on `wt/vault-small`.
 - 2026-11-29: IN PROGRESS.
 - 2026-11-29: tests for both printers added and mutation-checked; KDoc of `render` corrected. Review gate next.
+- 2026-11-30: merged into master (4c59c42c) with ULTRA-00141/00142/00173 after a full suite on the branch
+  (20 248 tests, 0 failures, 4 skipped). CHANGELOG written. Docs changed in the same branch: no DOCS follow-up. DONE.
+- 2026-11-30: DONE.
