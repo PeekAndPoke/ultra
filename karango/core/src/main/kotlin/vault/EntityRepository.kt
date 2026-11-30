@@ -356,7 +356,8 @@ abstract class EntityRepository<T : Any>(
     /**
      * Removes multiple entities and fires no hooks.
      *
-     * Runs with `ignoreErrors`, so a document that cannot be removed is skipped and not counted.
+     * Runs with `ignoreErrors`, so a document that cannot be removed is skipped and not counted. Clears the request's
+     * entity cache: which documents went is not known, and a later Ref must not find a removed one (ULTRA-00372).
      */
     suspend fun <X : T> remove(entities: Iterable<Stored<X>>): RemoveResult {
         return query {
@@ -368,6 +369,8 @@ abstract class EntityRepository<T : Any>(
                 }
             }
         }.let {
+            driver.codec.entityCache.clear()
+
             RemoveResult(count = it.count, query = it.query)
         }
     }
@@ -388,7 +391,7 @@ abstract class EntityRepository<T : Any>(
             return RemoveResult(count = 0, query = null)
         }
 
-        return try {
+        val result = try {
             query {
                 REMOVE(key) IN repo
             }.let {
@@ -397,16 +400,23 @@ abstract class EntityRepository<T : Any>(
         } catch (e: KarangoQueryException) {
             if (e.errorNum in nothingRemovedErrorNums) RemoveResult(count = 0, query = e.query) else throw e
         }
+
+        // Gone: a Ref resolved later in this request fails "not found" (ULTRA-00372)
+        driver.codec.entityCache.put("$name/$key", null)
+
+        return result
     }
 
     /**
-     * Remove all entries from the collection
+     * Removes all entries from the collection and clears the request's entity cache (ULTRA-00372).
      */
     override suspend fun removeAll() = query {
         FOR(repo) { c ->
             REMOVE(c._key) IN repo
         }
     }.let {
+        driver.codec.entityCache.clear()
+
         RemoveResult(count = it.count, query = it.query)
     }
 

@@ -2,6 +2,8 @@ package io.peekandpoke.ultra.vault
 
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -102,6 +104,25 @@ class EntityCacheSpec : StringSpec({
         cache.put("id1", "now-here")
 
         cache.getOrPut<String>("id1") { "from-provider" } shouldBe "now-here"
+    }
+
+    "a removal put as null while a lookup is still loading wins over the loaded entity (ULTRA-00372)" {
+        val cache = DefaultEntityCache()
+        val gate = CompletableDeferred<Unit>()
+
+        coroutineScope {
+            // UNDISPATCHED: the lookup has claimed the id and waits in its provider before the removal is put
+            val loading = async(start = CoroutineStart.UNDISPATCHED) {
+                cache.getOrPutAsync<String>("id1") { gate.await(); "loaded before the removal" }
+            }
+
+            cache.put("id1", null)
+            gate.complete(Unit)
+
+            loading.await() shouldBe null
+        }
+
+        cache.getOrPutAsync<String>("id1") { "from-provider" } shouldBe null
     }
 
     "DefaultEntityCache.getOrPut with different keys stores independently" {

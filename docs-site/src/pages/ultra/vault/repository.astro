@@ -246,6 +246,11 @@ kontainer {
     <p>In practice, you rarely interact with the EntityCache directly. It is managed by the cursor
         and used automatically during <code>Ref</code> resolution.</p>
 
+    <p>Reads and writes keep it current, on Karango and Monko alike: every <code>Stored</code> a find, insert or save
+        returns is put into it, a remove marks the id as gone (a later <code>Ref</code> to it fails "not found"), and a
+        bulk remove or <code>removeAll</code> clears it. A write the repository does not see (a raw AQL
+        <code>REMOVE</code>, the Monko driver's <code>deleteMany</code> or <code>updateMany</code>) leaves it as it was.</p>
+
     <h2>Repository setup</h2>
 
     <p>Repositories can ensure their own infrastructure (collections, indexes) exists:</p>

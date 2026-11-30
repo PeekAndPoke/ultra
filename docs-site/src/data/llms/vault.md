@@ -301,8 +301,12 @@ kontainer {
 ## EntityCache
 
 The `EntityCache` deduplicates entity lookups within a request scope. `Ref<T>` resolution goes through it, so a
-referenced entity is loaded once per cache. Karango cursors put every `Stored` they read into it; `findById` does not
-read from it.
+referenced entity is loaded once per cache. `findById` does not read from it.
+
+Reads and writes keep it current, on Karango and Monko alike: every `Stored` a find, insert or save returns is put
+into it, a remove marks the id as gone (a later `Ref` to it fails "not found"), and a bulk remove or `removeAll` clears
+it. A write the repository does not see (a raw AQL `REMOVE`, the Monko driver's `deleteMany` or `updateMany`) leaves
+it as it was.
 
 ```kotlin
 // Synchronous

@@ -421,11 +421,13 @@ class MonkoDriver(
             else -> insertedId.toString()
         }
 
-        return Stored(
-            _id = "$collection/$stringId",
-            _key = stringId,
-            _rev = "",
-            value = value,
+        return remember(
+            Stored(
+                _id = "$collection/$stringId",
+                _key = stringId,
+                _rev = "",
+                value = value,
+            )
         )
     }
 
@@ -437,7 +439,7 @@ class MonkoDriver(
     ): Stored<T> {
         replace(collection = collection, stored = stored, upsert = true, beforeWrite = beforeWrite)
 
-        return stored
+        return remember(stored)
     }
 
     /**
@@ -449,7 +451,8 @@ class MonkoDriver(
         stored: Stored<T>,
         beforeWrite: (Document) -> Unit = {},
     ): Boolean =
-        replace(collection = collection, stored = stored, upsert = false, beforeWrite = beforeWrite).matchedCount > 0
+        (replace(collection = collection, stored = stored, upsert = false, beforeWrite = beforeWrite).matchedCount > 0)
+            .also { replaced -> if (replaced) remember(stored) }
 
     private suspend fun <T : Any> replace(
         collection: String,
@@ -489,6 +492,8 @@ class MonkoDriver(
             coll.deleteOne(Filters.eq("_id", toBsonId(key)))
         }
 
+        forget(collection = collection, key = key)
+
         return RemoveResult(
             count = result.deletedCount,
             query = null,
@@ -523,14 +528,34 @@ class MonkoDriver(
         }
     }
 
+    /** Removes every document of [collection] and clears the request's entity cache (ULTRA-00372). */
     suspend fun removeAll(collection: String): RemoveResult {
         val coll = database.getCollection<Document>(collection)
         val result = sanitisingErrors(collection, "removeAll") { coll.deleteMany(Document()) }
+
+        codec.entityCache.clear()
 
         return RemoveResult(
             count = result.deletedCount,
             query = null,
         )
+    }
+
+    /**
+     * Puts [stored], just read or written, into the request's entity cache, as Karango's cursor does (ULTRA-00372): a
+     * later Ref sees it. A legacy key with a slash stays out: a Ref never finds an id with two slashes (ULTRA-00111).
+     */
+    internal fun <T> remember(stored: Stored<T>): Stored<T> {
+        if (!stored._key.contains('/')) {
+            codec.entityCache.put(stored._id, stored)
+        }
+
+        return stored
+    }
+
+    /** Marks the document [key] of [collection] as gone in the request's entity cache (ULTRA-00372), see [remember]. */
+    internal fun forget(collection: String, key: String) {
+        codec.entityCache.put("$collection/$key", null)
     }
 
     /** [queryLanguage] is required: each call site states what kind of text it records. */
@@ -578,7 +603,7 @@ class MonkoDriver(
                     _rev = "",
                     value = value,
                 )
-            }
+            }.let { stored -> remember(stored) }
         }
 
         val storedType = type.wrapWith<Stored<T>>()
