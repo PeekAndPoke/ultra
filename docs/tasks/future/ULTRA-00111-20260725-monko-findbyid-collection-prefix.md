@@ -57,6 +57,14 @@ Option 1 and 2 are complementary — 1 fixes the framework, 2 makes the call sit
 `ensureKey` uses `split('/')[1]`, i.e. the segment after the FIRST slash — a key that itself contains
 a slash is silently truncated. Decide whether that is a documented constraint or a latent bug.
 
+## Decided (maintainer, 2026-11-30)
+
+**"Align Monko + strict keys (Recommended)":** Monko's id lookups (`findById` and every lookup that uses `ensureKey`)
+return null for an id whose collection prefix is present and is not this repository's name, as Karango does; an id
+with more than one slash is refused on both backends (null on lookup, an error on write); a `MatrixTest2d`
+differential test shows both backends agree. The auth adapters need no change.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00111 (was `docs/tasks/future/20260725-monko-findbyid-collection-prefix.md`).
+- 2026-11-30: decided by the maintainer (align Monko + strict keys).

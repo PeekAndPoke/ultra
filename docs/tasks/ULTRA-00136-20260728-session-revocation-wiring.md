@@ -1,7 +1,6 @@
 # ULTRA-00136: Session revocation — wire the JWT half
 
-> **Status (2026-11-06): NOT STARTED, waiting on the maintainer for open questions 1-5** (recommendations below).
-> Decided 2026-11-06: session ids are stored hashed. The storage half exists; the JWT integration does not.
+> **Status (2026-11-30): DESIGNED.** All open questions decided by the maintainer on 2026-11-30 (section below); built after wt/vault-small and ULTRA-00371. Decided 2026-11-06: session ids are stored hashed. The storage half exists; the JWT integration does not.
 >
 > **Part of:** ULTRA-00248 (Auth and sessions epic)
 
@@ -83,6 +82,47 @@ These are design decisions, not implementation details. Settle them before build
   `tokenHash = TokenHash.of(sessionId)` and `token = null`, like the one-shot tokens; the raw id lives only in the JWT
   claim. The `_key` no longer mirrors the raw id: the lookup is `findByTokenHash` (indexed), which ULTRA-00291 built.
 
+## Decided by the maintainer (2026-11-30)
+
+Asked one at a time; the plan as a whole confirmed ("Plan OK, build it (Recommended)"):
+
+0. **Coupling** ("C: permission version (Recommended)"): the session row carries a permission version; the JWT
+   carries `funktor:sid` (session id) and `funktor:sv` (the version it was minted with). Every permission change bumps
+   that user's version on their session rows. The cached per-request check answers 401 `session_stale` on a version
+   mismatch (the client refreshes; `refreshToken` re-derives memberships from the DB and refuses org access that is
+   gone) and 401 `session_ended` when the row is gone, revoked or expired.
+1. **Default store** ("Vault by default (Recommended)"): `Vault` for every app using funktor auth; `Null` only for
+   tests or an explicit opt-out. ULTRA-00371 (Monko TTL) is sequenced before this, so session rows expire on Monko.
+2. + 3. **Devices** ("No devices, one row per sign-in (Recommended)"): `userAgent` / `ipAddress` kept as information;
+   `deviceFingerprint` loses its device meaning (removed or unused); one row per sign-in, no reuse; a list sorts by
+   `lastSeenAt`. A real device feature gets its own ticket.
+4. **Who revokes** ("Self-service + on password change (Recommended)"): sign out, sign out everywhere else, list own
+   sessions, end one own session; a password change or reset revokes all the user's other sessions. Admin /
+   super-user revocation: own ticket later.
+5. **Lifetimes** (the maintainer: "I think this might be cumbersome to the user when the session expires on normal
+   usage of an app. I would recommend extending the session." Then "Sliding + optional cap, off (Recommended)"):
+   each successful refresh extends the row to now + `sessionLifetime` (30 days default); an optional absolute cap
+   `RealmTokenConfig.sessionMaxLifetime` (null = off by default) caps it per realm. Refresh needs a live, unrevoked
+   row with the current version (this is what blocks laundering a token after a key compromise). `touch` updates
+   `lastSeenAt` only, debounced by `sessionTouchInterval`.
+
+The plan:
+1. Sign-in creates a session row (id stored hashed) and the JWT carries `funktor:sid` + `funktor:sv`.
+2. The middleware resolves the row on every request, cached per instance (30 s): gone / revoked / expired ->
+   401 `session_ended`; a newer version on the row -> 401 `session_stale`.
+3. Version bumps: the library bumps on org member add, remove and role change (funktor/saas `OrgMembersStorage`);
+   retiring an account revokes all its sessions; a password change or reset revokes all the user's other sessions.
+   Apps call `AuthSystem.permissionsChanged(realm, userId)` for their own permission changes (documented).
+4. Refresh: live, unrevoked row with the current version; re-derives memberships from the DB; extends the row
+   (sliding, optional cap).
+5. Self-service endpoints: sign out, sign out everywhere else, list own sessions, end one own session.
+6. Clients (Kraft `AuthState`, the TS SDK): on `session_stale` refresh once and retry the request; on
+   `session_ended` sign out.
+7. Default store `Vault`; API keys and other callers unaffected. B2bMembersApi keeps its DB checks as an immediate
+   second layer (no cache window).
+8. Sequence: wt/vault-small merges first (OrgMembersStorage, B2b); ULTRA-00371 before this; then this track, strict
+   gate, red-team scenarios. A version bump reaches other instances within the 30 s cache (documented).
+
 ## Recommendations on the open questions (2026-11-06, for the maintainer)
 
 1. **Default: `Vault`**, revocation on. A security control that is silently off is what this repo rejects, and no
@@ -115,3 +155,6 @@ mirrored as the row's `_key`. When sessions are issued, decide whether the id is
 ## History
 
 - 2026-10-21: numbered ULTRA-00136 (was `docs/tasks/20260728-session-revocation-wiring.md`).
+- 2026-11-30: coupling (permission version), default, devices, revocation and lifetimes decided by the maintainer;
+  plan confirmed. Sequenced after wt/vault-small and ULTRA-00371.
+- 2026-11-30: DESIGNED.
