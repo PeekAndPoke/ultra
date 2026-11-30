@@ -248,7 +248,9 @@ Hooks that trigger hooks are bounded in depth, in both scopes. A hook fired from
 hook that saves into its own repository, or two repositories whose hooks save into each other) runs one level deeper.
 Past the limit the hook is skipped and an ERROR is logged; the write that fired it still succeeds. The limit is 5,
 set with `VaultConfig(maxHookDepth = ...)` or `funktor.vault.maxHookDepth` in a Funktor app config. It bounds depth,
-not fan-out: one hook that saves many entities is not limited by it.
+not fan-out: one hook that saves many entities is not limited by it. The depth travels in the hook's coroutine, so
+work a hook hands off outside it (another scope, an injected application scope, a background job, `runBlocking`)
+starts again at depth 1 and is not bounded.
 
 ## EntityCache
 

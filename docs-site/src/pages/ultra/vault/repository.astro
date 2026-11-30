@@ -154,7 +154,9 @@ repo.removeAll()`} lang="kotlin" theme="vitesse-dark"/>
         runs one level deeper. Past the limit the hook is skipped and an ERROR is logged; the write that fired it
         still succeeds. The limit is 5, set with <code>VaultConfig(maxHookDepth = ...)</code> or
         <code>funktor.vault.maxHookDepth</code> in a Funktor app config. It bounds depth, not fan-out: one hook
-        that saves many entities is not limited by it.</p>
+        that saves many entities is not limited by it. The depth travels in the hook's coroutine, so work a hook
+        hands off outside it (another scope, an injected application scope, a background job,
+        <code>runBlocking</code>) starts again at depth 1 and is not bounded.</p>
 
     <Code code={`// A custom hook
 class MyCustomHook : Repository.Hooks.OnBeforeSave<MyEntity> {

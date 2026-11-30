@@ -406,20 +406,41 @@ class VaultHookScopeSpec : StringSpec({
         job.cancelAndJoin()
     }
 
-    "A chain exactly as deep as the limit still runs its last hook" {
-        for (scope in listOf(VaultHookScope.Inline(maxHookDepth = 3), DeferredVaultHookScope(maxHookDepth = 3))) {
-            val order = FakeRepo("order", scope)
-            val customer = FakeRepo("customer", scope)
-            val search = FakeRepo("search", scope)
-            var indexed = false
-            order.onAfterSave = { customer.save() }
-            customer.onAfterSave = { search.save() }
-            search.onAfterSave = { indexed = true }
+    "Inline: a chain exactly as deep as the limit still runs its last hook" {
+        val log = RecordingLog()
+        val scope = VaultHookScope.Inline(log, maxHookDepth = 3)
+        val order = FakeRepo("order", scope)
+        val customer = FakeRepo("customer", scope)
+        val search = FakeRepo("search", scope)
+        var indexed = false
+        order.onAfterSave = { customer.save() }
+        customer.onAfterSave = { search.save() }
+        search.onAfterSave = { indexed = true }
 
-            withTimeout(10.seconds) { order.save() }
+        withTimeout(10.seconds) { order.save() }
 
-            indexed shouldBe true
-        }
+        indexed shouldBe true
+        log.errors() shouldBe emptyList()
+    }
+
+    "Deferred: a chain exactly as deep as the limit still runs its last hook" {
+        val log = RecordingLog()
+        val job = SupervisorJob()
+        val scope = DeferredVaultHookScope(maxHookDepth = 3).apply { bind(CoroutineScope(job), log) }
+        val order = FakeRepo("order", scope)
+        val customer = FakeRepo("customer", scope)
+        val search = FakeRepo("search", scope)
+        val indexed = CompletableDeferred<Unit>()
+        order.onAfterSave = { customer.save() }
+        customer.onAfterSave = { search.save() }
+        search.onAfterSave = { indexed.complete(Unit) }
+
+        order.save()
+
+        withTimeout(10.seconds) { indexed.await() }
+        log.errors() shouldBe emptyList()
+
+        job.cancelAndJoin()
     }
 
     "A limit below 1 is rejected" {

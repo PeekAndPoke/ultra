@@ -1,6 +1,7 @@
 package io.peekandpoke.ultra.vault
 
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.throwables.shouldThrowAny
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.peekandpoke.ultra.slumber.Codec
@@ -50,5 +51,11 @@ class VaultConfigSpec : StringSpec({
 
     "VaultConfig rejects a hook depth limit below 1" {
         shouldThrow<IllegalArgumentException> { VaultConfig(maxHookDepth = 0) }
+    }
+
+    "VaultConfig fails fast on a hook depth limit below 1 read from config" {
+        val error = shouldThrowAny { Codec.default.awake(VaultConfig::class, mapOf("maxHookDepth" to 0)) }
+
+        generateSequence(error) { it.cause }.any { it is IllegalArgumentException } shouldBe true
     }
 })

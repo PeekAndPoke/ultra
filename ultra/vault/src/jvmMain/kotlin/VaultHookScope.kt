@@ -31,6 +31,11 @@ import kotlin.coroutines.CoroutineContext
  *
  * Both also bound hooks that trigger hooks, e.g. an after-save hook that saves into its own or another
  * repository: past the depth limit the hook is skipped and an ERROR is logged, the write still succeeds.
+ * The depth travels in the hook's coroutine context, so work a hook hands off outside its own coroutine
+ * (another scope, an injected application scope, a background job, `runBlocking`) starts again at depth 1
+ * and is not bounded.
+ *
+ * Implementations must bound the depth themselves; only [Inline] and [DeferredVaultHookScope] do.
  */
 interface VaultHookScope {
 
