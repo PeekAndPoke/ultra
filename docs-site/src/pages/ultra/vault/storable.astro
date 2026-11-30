@@ -154,10 +154,12 @@ val eager = Ref.eager(person, id, key, rev)   // already-loaded value
 val lazy  = Ref.lazy(id) { repo.findById(id)!! }   // deferred resolution`} lang="kotlin" theme="vitesse-dark"/>
 
     <p>When serialized to the database, <code>Ref&lt;T&gt;</code> is stored as just the ID string. When deserialized,
-        a lazy resolver is attached that loads the entity from the cache or database on first access.</p>
+        a lazy resolver is attached that loads the entity from the cache or database on first access. That
+        <code>resolve()</code> throws a <code>VaultException</code> when the ID has no collection prefix, names a
+        collection without a repository, has an empty key, or the document does not exist.</p>
 
-    <p>Equality for <code>Ref</code> is based on <code>_id</code> only. Two Refs with the same ID are equal
-        regardless of their resolution state.</p>
+    <p>Equality for <code>Ref</code> is based on <code>_id</code> only. Two Refs with the same non-empty ID are
+        equal regardless of their resolution state; a Ref with an empty <code>_id</code> equals only itself.</p>
 
     <h2>Converting between types</h2>
 

@@ -152,14 +152,16 @@ class Database(
 
     /** Gets the repository with the given [Repository.name], or throws a [VaultException]. */
     fun getRepository(name: String): Repository<*> {
+        return getRepositoryOrNull(name)
+            ?: throw VaultException("No repository with name '$name' was found")
+    }
+
+    /** Gets the repository with the given [Repository.name], or null. */
+    internal fun getRepositoryOrNull(name: String): Repository<*>? {
         val cls = repoClassLookup.getOrPut(name) {
             repositories.all().firstOrNull { it.name == name }?.let { it::class }
         }
 
-        if (cls != null) {
-            return getRepository(cls)
-        }
-
-        throw VaultException("No repository with name '$name' was found")
+        return cls?.let { getRepository(it) }
     }
 }

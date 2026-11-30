@@ -156,7 +156,9 @@ repo.removeAll()`} lang="kotlin" theme="vitesse-dark"/>
         (<code>VaultHookScope.Inline</code>). A driver from the Kontainer module gets
         <code>DeferredVaultHookScope</code>, which runs them inline until something binds it to an application
         scope. Funktor binds it at app start, so in a Funktor app they run in the background, and a read right
-        after a save may not yet see what a hook writes. Hook failures are logged, never thrown.</p>
+        after a save may not yet see what a hook writes. In the background the hooks of one write still run in
+        order, but those of different writes, including the entities of one batch insert, may run in any order.
+        Hook failures are logged, never thrown.</p>
 
     <p>Hooks that trigger hooks are bounded in depth, in both scopes. A hook fired from inside another hook (an
         after-save hook that saves into its own repository, or two repositories whose hooks save into each other)

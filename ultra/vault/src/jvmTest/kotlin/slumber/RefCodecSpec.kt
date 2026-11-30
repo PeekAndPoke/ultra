@@ -4,6 +4,7 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.peekandpoke.ultra.common.TypedAttributes
 import io.peekandpoke.ultra.reflection.TypeRef
@@ -104,6 +105,42 @@ class RefCodecSpec : StringSpec({
 
         // EntityCache deduplicates: findById called only once
         findByIdCount shouldBe 1
+    }
+
+    // malformed ids fail at resolve time, naming the wrong part (ULTRA-00374) ///////////////////////
+
+    "resolve of a ref id without a collection prefix says so, without a lookup" {
+        listOf("abc123", "/abc123", "").forEach { id ->
+            var findByIdCount = 0
+            val codec = createCodec(onFindById = { findByIdCount++ })
+            val ref = codec.awake<Ref<String>>(id)!!
+
+            val ex = shouldThrow<VaultException> { ref.resolve() }
+
+            ex.message shouldBe "A ref id has no collection prefix"
+            findByIdCount shouldBe 0
+        }
+    }
+
+    "resolve of a ref id naming an unknown collection names the collection, not the key" {
+        val codec = createCodec()
+        val ref = codec.awake<Ref<String>>("nowhere/abc123")!!
+
+        val ex = shouldThrow<VaultException> { ref.resolve() }
+
+        ex.message shouldBe "A ref id names the collection 'nowhere', which has no repository"
+        ex.message shouldNotContain "abc123"
+    }
+
+    "resolve of a ref id with an empty key says so, without a lookup" {
+        var findByIdCount = 0
+        val codec = createCodec(onFindById = { findByIdCount++ })
+        val ref = codec.awake<Ref<String>>("test_things/")!!
+
+        val ex = shouldThrow<VaultException> { ref.resolve() }
+
+        ex.message shouldBe "A ref id of the collection 'test_things' has an empty key"
+        findByIdCount shouldBe 0
     }
 
     // slumber (Ref serialization) /////////////////////////////////////////////////////////////////

@@ -125,7 +125,12 @@ val lazy: Ref<Person> = Ref.lazy(id) { repo.findById(id)!! }
 ```
 
 When serialized to the database, `Ref<T>` is stored as just the ID string. When deserialized, a lazy ref is created
-and the entity is resolved on demand from the cache or database.
+and the entity is resolved on demand from the cache or database. That `resolve()` throws a `VaultException` when the
+ID has no collection prefix, names a collection without a repository, has an empty key, or the document does not
+exist.
+
+Equality for `Ref` is based on `_id` only. Two Refs with the same non-empty ID are equal regardless of their
+resolution state; a Ref with an empty `_id` equals only itself.
 
 ---
 
@@ -249,7 +254,9 @@ Hooks run during entity lifecycle events. Three hook interfaces:
 OnAfterSave and OnAfterDelete run through the driver's `VaultHookScope`. A driver you construct yourself awaits them
 (`VaultHookScope.Inline`). A driver from the Kontainer module gets `DeferredVaultHookScope`, which runs them inline
 until something binds it to an application scope. Funktor binds it at app start, so in a Funktor app they run in the
-background, and a read right after a save may not yet see what a hook writes. Hook failures are logged, never thrown.
+background, and a read right after a save may not yet see what a hook writes. In the background the hooks of one
+write still run in order, but those of different writes, including the entities of one batch insert, may run in any
+order. Hook failures are logged, never thrown.
 
 Hooks that trigger hooks are bounded in depth, in both scopes. A hook fired from inside another hook (an after-save
 hook that saves into its own repository, or two repositories whose hooks save into each other) runs one level deeper.

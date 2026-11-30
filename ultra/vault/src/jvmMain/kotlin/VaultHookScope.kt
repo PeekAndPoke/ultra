@@ -36,6 +36,12 @@ import kotlin.coroutines.CoroutineContext
  * and is not bounded.
  *
  * Implementations must bound the depth themselves; only [Inline] and [DeferredVaultHookScope] do.
+ *
+ * The hooks one write fires for one entity run in order. Deferred hooks of different writes, including the entities
+ * of one batch insert, are launched independently and may run in any order or at the same time.
+ *
+ * A deferred hook keeps using the repository, driver, codec and entity cache of the request that fired it after that
+ * request has finished, and records its queries into that request's profiler.
  */
 interface VaultHookScope {
 

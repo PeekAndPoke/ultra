@@ -214,8 +214,8 @@ data class Stored<out T>(
  * [Ref] is typically created during deserialization by [io.peekandpoke.ultra.vault.slumber.RefCodec].
  * Use [Ref.eager] for already-loaded values, and [Ref.lazy] for deferred resolution.
  *
- * Equality is based on [_id] only — two Refs with the same ID are equal regardless of
- * their resolution state.
+ * Equality is based on [_id] only — two Refs with the same non-empty ID are equal regardless of
+ * their resolution state. A Ref with an empty `_id` equals only itself.
  */
 @SerialName(Ref.SERIAL_NAME)
 class Ref<out T> private constructor(

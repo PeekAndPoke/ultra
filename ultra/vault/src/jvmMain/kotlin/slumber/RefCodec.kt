@@ -14,15 +14,14 @@ import io.peekandpoke.ultra.vault.VaultException
  * The actual entity lookup is deferred to the [Ref.resolve] call, which runs in a suspend context.
  * No `runBlocking` — the caller pays for the resolution on their own coroutine.
  *
- * Awaking returns `null` — it never raises — both when the incoming data is not a String and when
- * [VaultSlumberModule.DatabaseKey] is absent from the context attributes. A `null` here propagates
- * outwards silently: the enclosing data class awakes to `null` as well (or falls back to a default
- * for an optional field), so a codec configured without the database attribute drops whole documents
- * instead of reporting the missing attribute.
+ * Awaking returns `null` when the incoming data is not a String or [VaultSlumberModule.DatabaseKey] is absent from
+ * the context attributes. [VaultSlumberModule] wraps this codec for a non-nullable `Ref`, so there the `null` becomes
+ * an `AwakerException` naming the field's path; a nullable `Ref?` awakes to `null`.
  *
- * Failures of the deferred lookup surface only at resolve time: [Ref.resolve] throws [VaultException]
- * when the collection has no repository or the document does not exist. [VaultException] extends
- * `Throwable`, not `Exception`, so a surrounding `catch (e: Exception)` does NOT catch it.
+ * Failures surface only at resolve time: [Ref.resolve] throws [VaultException] when the id has no collection prefix,
+ * names a collection without a repository, has an empty key, or the document does not exist. For a malformed id the
+ * message names the collection at most, never the key. [VaultException] extends `Throwable`, not `Exception`, so a
+ * surrounding `catch (e: Exception)` does NOT catch it.
  *
  * The repository is the one the id's prefix names, so a ref never resolves in another collection; an id with more
  * than one slash finds nothing (ULTRA-00111).
@@ -39,14 +38,26 @@ object RefCodec : Awaker, Slumberer {
 
         val database = context.attributes[VaultSlumberModule.DatabaseKey] ?: return null
         val cache = context.attributes[VaultSlumberModule.EntityCacheKey] ?: NullEntityCache
-        val coll = data.split("/").first()
 
         // Lazy — the suspend resolver is stored, NOT executed during awake().
         // Resolution happens when the user calls ref.resolve() or ref() in a suspend context.
         @Suppress("UNCHECKED_CAST")
         return Ref.lazy(_id = data) {
+            val coll = data.substringBefore('/', missingDelimiterValue = "")
+
+            if (coll.isEmpty()) {
+                throw VaultException("A ref id has no collection prefix")
+            }
+
+            val repo = database.getRepositoryOrNull(coll)
+                ?: throw VaultException("A ref id names the collection '$coll', which has no repository")
+
+            if (data.substringAfter('/').isEmpty()) {
+                throw VaultException("A ref id of the collection '$coll' has an empty key")
+            }
+
             val found = cache.getOrPutAsync(data) {
-                database.getRepository(coll).findById(data)
+                repo.findById(data)
             }
             found as? Storable<Any> ?: throw VaultException("Referenced entity not found: $data")
         }
