@@ -246,7 +246,9 @@ Monko maps MongoDB document IDs as follows:
   `insert(key, value)` takes an id of this collection, and refuses one of another
 - Legacy: documents written before keys were checked may have a slash in `_id` (`db.<coll>.find({_id: /\//})` finds
   them). They load through queries, and can be saved and removed through the `Stored` the repository returned, but are
-  not found by id. Re-keying them is advised.
+  not found by id: a `Ref` to one no longer resolves (`resolve()` throws `VaultException`), `modifyById(stored._id)`
+  returns null, and `tryToLockReloadAndSave` fails for it. A legacy document with `_id ""` can be removed but
+  not saved. Re-keying them is advised.
 - `findById("other_collection/key")` finds nothing, though `key` may exist here
 
 ---
