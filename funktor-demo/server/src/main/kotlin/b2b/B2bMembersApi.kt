@@ -267,5 +267,4 @@ class B2bMembersApi(
         val u = b2bUserOf(member.userId)?.value() ?: return null
         return OrgMemberModel(id = m._id, userId = member.userId, name = u.name, email = u.email, roles = member.roles)
     }
-
 }

@@ -35,6 +35,9 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
         /** ArangoDB: unique constraint violated, e.g. a unique index over duplicate values. */
         private const val ERROR_UNIQUE_CONSTRAINT_VIOLATED = 1210
 
+        /** Why a TTL definition is refused when another TTL index is there. */
+        private const val SECOND_TTL_INDEX = "another TTL index exists; ArangoDB allows one per collection"
+
         /** Errors by which the data or the definition refuse an index; trying again cannot help. */
         private val refusals = setOf(ERROR_UNIQUE_CONSTRAINT_VIOLATED, ERROR_BAD_PARAMETER)
 
@@ -200,7 +203,12 @@ class KarangoIndexBuilder<T : Any>(private val repo: BaseRepository<T>) {
 
                 // Is there an index with our name that is in the way?
                 val existing = coll.indexes.await().firstOrNull { it.name == effectiveName }
-                    ?: return error(e, retryable = e.errorNum !in refusals)
+                    ?: return when (e.errorNum) {
+                        // No TTL index of our name, so another one is there (a TTL whose field, and so its
+                        // default name, changed): final, and the log says why
+                        ERROR_BAD_PARAMETER -> error(e, retryable = false, reason = SECOND_TTL_INDEX)
+                        else -> error(e, retryable = e.errorNum !in refusals)
+                    }
 
                 return when {
                     // Other fields, refused as a name clash: rebuilt, as it always was

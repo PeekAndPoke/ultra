@@ -312,7 +312,11 @@ Mutants (`cp` backup, `cmp` clean), with M1, M2, M3, M8 re-run on the restructur
 The non-converging Error (`notApplied`) has no test: ArangoDB 3.12.6 applies every option the builder can set
 (the kept test shows it), so no server at hand produces the case.
 
-### Review gate round 2 fixes (2026-11-29), current state
+### Review gate round 2 fixes (2026-11-29)
+
+SUPERSEDED by "Review gate round 3 fixes" on: which paths drop (the TTL error-10 and success paths no longer reach
+`reCreate`), retrying (a refused rebuild is final only for 1210 / 10, a failed restore IS retried), and logging
+(codes only; a failed restore is an ERROR also when retried). The rest still holds.
 
 Round 2: domain + security CLEAN (7 MINOR), implementation NOT clean (R2-I1: an option the server does not apply
 made every later start drop and rebuild; R2-I2: the uniqueness test passed on `add()`'s own pre-check, so the unique
@@ -328,8 +332,9 @@ index was unpinned). Fixed per the decisions above.
   warned about. With other fields and a type that cannot be restored (not persistent / hash / skiplist / ttl) it is
   not dropped: an Error, logged as ERROR.
 - Removed: `notApplied`, the post-create shape check, the `isNewlyCreated` branch. Kept, for the fields path only:
-  the restore (`restore`, `:255`), `restoredIdx`, `restoreError`, `retryable` (a refused fields rebuild is not retried).
-  A failed restore leaves the collection with NEITHER index; it is logged as an ERROR (`restoreError`, not retryable).
+  the restore (`restore`, `:255`), `restoredIdx`, `restoreError`, `retryable` (a refused fields rebuild is not retried
+  when the refusal is 1210 / 10, round 3). A failed restore leaves the collection with NEITHER index; it is logged as
+  an ERROR and IS tried again (round 3).
 - `validateIndexes()` keeps the strict comparison: a differing index is missing AND excess.
 
 **Decision 1, `MonkoIndexBuilder.kt`:** `create()` (`:142`): same keys means `Kept` with `differences` (`:230`,
@@ -344,8 +349,8 @@ only. A failed restore is logged as an ERROR, a refused rebuild with the old ind
 2. Monko `reCreate()`: an index with the definition's name and OTHER KEYS (from 85 / 86). Restore on refusal.
    Under `NonCancellable`; 27 on the drop counts as dropped. `create()` rethrows `CancellationException`.
 3. `recreateIndexes()`, both drivers, run explicitly: drops every index (but `_id_` / primary), then ensures. No
-   restore there: a definition the server refuses is MISSING afterwards, logged (Karango ERROR after the retries,
-   Monko warning). Under `NonCancellable`; 1212 / 27 on a drop count as dropped.
+   restore there: a definition the server refuses is MISSING afterwards, logged (Karango ERROR once final, a 1210
+   refusal at once; Monko warning). Under `NonCancellable`; 1212 / 27 on a drop count as dropped.
 4. `ensureIndexes()` drops nothing else.
 
 **Decision 2, `B2bMembersApi.kt`:** `storedCallerRoles()` (`:158`) loads the caller's membership inside the per-org
@@ -434,7 +439,25 @@ this branch's `describe()` printed the server text, also of a NEW site (a refuse
   the one index by hand, `ensureIndexes()` creates it), TTL and non-restorable types are kept.
 - **13, replaced by decision 3:** `list` loads the caller's stored membership too (any role; a read, no lock) and
   answers 403 when it is gone; the class KDoc says the stale window is closed on this API for reads and writes.
-- **15** constants instead of 1212 / 27; stray blank lines removed.
+- **15** constants instead of 1212 / 27; stray blank lines removed. Also removed on purpose: master's
+  `getArangoCollection().indexes.await()` before a retry in `EntityRepository.ensureIndexes()`, a reload whose
+  result nobody used.
+
+**Which paths still drop (current):**
+1. Karango `reCreate()` (`KarangoIndexBuilder.kt:239`): only from a 1005 name clash whose index has OTHER FIELDS
+   (`:215`), and only for a type that can be put back (persistent / hash / skiplist / ttl); else nothing is dropped.
+   Restore on refusal. A refusal (1210 / 10) with the old index back is final; a transient failure, or a restore
+   that failed too (neither index, an ERROR), is tried again in the same start. `NonCancellable`; 1212 on the drop
+   counts as dropped.
+2. Monko `reCreate()` (`MonkoIndexBuilder.kt:183`): only for an index of our name with other key NAMES. It reads
+   the index again, keeps it if another instance already rebuilt it, else drops by the STALE KEY PATTERN (`:196`,
+   new `MonkoDriver.dropIndex(collection, keys)`), so the server drops only an index that still has those keys; 27
+   counts as dropped. Restore on refusal. `NonCancellable`.
+3. `recreateIndexes()`, both drivers (`EntityRepository.kt:251`, `MonkoRepository.kt:129`), run explicitly: drops
+   every index but primary / `_id_`, then ensures. No restore there: a definition the server refuses is missing
+   afterwards (Karango: an ERROR once it is final; Monko: a warning). `NonCancellable`; 1212 / 27 count as dropped.
+4. Nothing else drops: option, type or key-direction changes, a TTL with other fields, and an index the server hands
+   back on the success path are all kept, with a warning.
 
 New tests (this round): refused fields rebuild with a per-run secret as duplicate value and `_key` (`describe()` and
 every log line free of it, tried once, ERROR, `E2E-IndexShape-Spec.kt:340`); a restore that fails too (duplicates
@@ -468,7 +491,32 @@ Mutants, round 4 (each from a `cp` backup, `cmp` clean; karango KSP test output 
 | CA / CC / CR add / change roles / remove back to token roles | the stale-token cases of each route (CA 5, CC 3, CR 5 failures) |
 | LIST `list` trusts the token | the list stale-token test (the other failures are its cascade: single@ stays removed) |
 
+### Review gate round 4 (2026-11-30)
+
+Round 4 CLEAN on both charters. Last batch:
+- master merged again (`330dd9d6`, ULTRA-00060; no conflicts).
+- n-1: Monko drops the stale index by its key pattern (see the drop paths above); the 27 branch is pinned
+  deterministically by `MonkoIndexShapeSpec` "a re-create whose old index is already gone" (the drop by the stale
+  pattern answers 27). Mutant Q3 (27 not tolerated): RED.
+- n-2 / N1: `E2E-IndexShape-Spec.kt:424`, two definitions in one start: `a` (restore fails, retryable) logs
+  "... putting the old index back FAILED ... (will retry)" then one final 1210 line; `b` (refused, old index back,
+  final) logs exactly one 1210 line. Mutants Q1 (`retry = false`) and Q2 (re-run all definitions while any retries):
+  both RED.
+- n-3: the poll loops in the failed-restore tests run under `withTimeout(10.seconds)`.
+- N2: Monko's failed-restore ERROR arm (`MonkoRepository.kt:82-83`) is NOT reached through `ensureIndexes()` by a
+  test: Monko's `reCreate` has no wait between the drop and the create, so writing duplicates between the refused
+  create and the restore is a race, not a deterministic test. The arm's input is pinned by the direct `reCreate`
+  test (`restoreError` set, `describe()` codes only).
+- 6: a TTL whose field (and so its default name) changed gets error 10 with no index of our name: a final Error
+  with the builder's `reason` "another TTL index exists; ArangoDB allows one per collection"
+  (`KarangoIndexBuilder.kt:209`, test `E2E-IndexShape-Spec.kt:293`; mutant Q4 without the reason: RED).
+- 7: the stray blank line in `B2bMembersApi.kt` removed.
+
 ### Suite counts
+
+Round-4 batch, on the tree merged with master again: `:ultra:vault:jvmTest` 306 (master's ULTRA-00060 added tests),
+`:karango:core:test` 1707, `:monko:core:test` 321, `:funktor:saas:jvmTest` 58,
+`:funktor-demo:server:test` 57, `:funktor:all:jvmTest` 295; 0 failures, 0 errors (XML). No docs changed in this batch.
 
 Final run on the merged tree after the round-3 fixes, counted from `.build-claude/<module>/test-results` XML (0
 failures, 0 errors everywhere): `:ultra:vault:jvmTest` 287, `:karango:core:test` 1705 (`E2E-IndexShape-Spec` 21,
@@ -523,3 +571,4 @@ failures, 0 errors everywhere): `:ultra:vault:jvmTest` 287, `:karango:core:test`
 - 2026-11-29: review gate round 1 fixes (M-1 restore, M-2 self-add, MINORs); add() under Breaking.
 - 2026-11-29: maintainer decisions after round 2 (detect, do not rebuild; check the caller in the DB); implemented.
 - 2026-11-30: review gate round 3 fixes (master merged, codes-only describe, retry, TTL, probe, docs).
+- 2026-11-30: review gate round 4 CLEAN; last batch (master merged again, Monko drop by key pattern, retry test, TTL reason).

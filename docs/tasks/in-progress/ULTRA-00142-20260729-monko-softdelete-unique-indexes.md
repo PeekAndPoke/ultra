@@ -212,3 +212,4 @@ The `OrgMembersStorage.add()` entry is in ULTRA-00141 (one entry for both).
 - 2026-11-29: review gate round 1 fixes (M-1 restore, IndexNotFound, catch-block try, docs m-5).
 - 2026-11-29: maintainer decision 1 after round 2 (detect, do not rebuild) implemented for Monko.
 - 2026-11-30: review gate round 3 fixes for Monko (codes-only describe, re-read before drop, key direction, recreate).
+- 2026-11-30: review gate round 4 CLEAN; Monko reCreate drops the stale index by its key pattern (27 pinned), see ULTRA-00141.

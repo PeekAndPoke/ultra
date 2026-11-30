@@ -300,6 +300,7 @@ class MonkoIndexShapeSpec : FreeSpec() {
                     persistentIndex { name("idx"); field { it.property<String>("tag") } }
                 }.getIndexDefinitions().single()
 
+                // The drop by the stale key pattern answers 27 (IndexNotFound): counted as dropped
                 def.reCreate(driver, "monko_index_shape_gone", stale)
                     .shouldBeInstanceOf<MonkoIndexBuilder.EnsureResult.ReCreated>()
                 (repo.deployed("idx")["key"] as Document).keys.toList() shouldBe listOf("tag")

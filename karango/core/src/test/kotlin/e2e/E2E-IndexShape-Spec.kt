@@ -33,9 +33,11 @@ import io.peekandpoke.ultra.vault.New
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
+import kotlinx.coroutines.withTimeout
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Index definitions are compared by their full shape (type, fields, unique, sparse, TTL, ...), not by name and
@@ -288,6 +290,22 @@ class `E2E-IndexShape-Spec` : FreeSpec() {
                 repo.drop()
             }
 
+            "a TTL whose field (and so its default name) changed is refused once, saying why" {
+                val repo = freshRepo("index_shape_second_ttl") { ttlIndex { field { name } } }
+                repo.ensureIndexes()
+
+                repo.definition = { ttlIndex { field { addresses } } }
+
+                definitionsOf(repo, repo.definition).single().create()
+                    .shouldBeInstanceOf<KarangoIndexBuilder.EnsureResult.Error>().let {
+                        it.retryable shouldBe false
+                        it.describe() shouldBe "another TTL index exists; ArangoDB allows one per collection"
+                    }
+                repo.deployed().map { it.name } shouldContainExactly listOf("ttl-name")
+
+                repo.drop()
+            }
+
             "a unique definition asking estimates(false) is not reported: the server keeps estimates on for it" {
                 // Probed on ArangoDB 3.12.6: unique + estimates(false) is reported with estimates = true
                 val repo = freshRepo("index_shape_unique_estimates") {
@@ -390,13 +408,60 @@ class `E2E-IndexShape-Spec` : FreeSpec() {
                 val ensure = async { repo.ensureIndexes() }
                 // Between the drop and the restore (the re-create waits a second after the drop) a duplicate NAME
                 // arrives, so the old unique index cannot be put back either.
-                while (repo.deployed().any { it.name == "idx" }) delay(20.milliseconds)
+                withTimeout(10.seconds) {
+                    while (repo.deployed().any { it.name == "idx" }) delay(20.milliseconds)
+                }
                 repo.insert(New(_key = "$secret-3", value = TestPerson(name = secret)))
                 ensure.await()
 
                 log.lines.any { it.first == LogLevel.ERROR && it.second.contains("idx") } shouldBe true
                 log.lines.forEach { it.second shouldNotContain secret }
                 repo.deployed().none { it.name == "idx" } shouldBe true
+
+                repo.drop()
+            }
+
+            "two definitions in one start: only the retryable one (failed restore) is tried again" {
+                val log = CapturingLog()
+                val repo = freshRepo("index_shape_two", log) {
+                    persistentIndex { name("a"); field { name }; options { unique(true) } }
+                    persistentIndex { name("b"); field { name }; field { details.middleName } }
+                }
+                repo.ensureIndexes()
+                // Duplicate titles and middle names: both new definitions are refused (1210)
+                repo.insert(TestPerson(name = "$secret-n1", details = TestPersonDetails(title = "t", middleName = "m")))
+                repo.insert(TestPerson(name = "n2", details = TestPersonDetails(title = "t", middleName = "m")))
+
+                repo.definition = {
+                    persistentIndex { name("a"); field { details.title }; options { unique(true) } }
+                    persistentIndex { name("b"); field { details.middleName }; options { unique(true) } }
+                }
+
+                log.lines.clear()
+                val ensure = async { repo.ensureIndexes() }
+                // While `a` is dropped, a duplicate NAME arrives: `a`'s old unique index cannot be put back
+                withTimeout(10.seconds) {
+                    while (repo.deployed().any { it.name == "a" }) delay(20.milliseconds)
+                }
+                repo.insert(TestPerson(name = "$secret-n1"))
+                ensure.await()
+
+                fun linesOf(index: String) = log.lines.map { it.second }.filter { it.contains("index_shape_two::$index'") }
+
+                // `a`: the failed restore is retried ("(will retry)"), then the plain create is refused, final
+                linesOf("a").let { lines ->
+                    lines.size shouldBe 2
+                    lines[0] shouldContain "putting the old index back FAILED"
+                    lines[0] shouldContain "(will retry)"
+                    lines[1] shouldContain "ErrNum: 1210"
+                    lines[1] shouldNotContain "will retry"
+                }
+                // `b`: refused, old index put back, final: exactly one 1210 line, not tried again
+                linesOf("b").let { lines ->
+                    lines.count { it.contains("ErrNum: 1210") } shouldBe 1
+                    lines.single() shouldContain "was put back"
+                }
+                log.lines.forEach { it.second shouldNotContain secret }
 
                 repo.drop()
             }

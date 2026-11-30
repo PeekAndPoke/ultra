@@ -189,14 +189,14 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
                     return@withContext EnsureResult.Kept(repo, getEffectiveName(), getFieldPaths(), differencesTo(current))
                 }
 
-                // One already gone (dropped by another instance starting at the same time) counts as dropped
-                if (current != null) {
-                    try {
-                        driver.dropIndex(collection, getEffectiveName())
-                    } catch (e: MongoCommandException) {
-                        if (e.errorCode != INDEX_NOT_FOUND) {
-                            return@withContext EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e)
-                        }
+                // Dropped by its STALE key pattern, not by name, so the server drops only an index that still has
+                // those keys. One already gone (dropped by another instance starting at the same time) counts as
+                // dropped (27).
+                try {
+                    driver.dropIndex(collection, existing["key"] as Document)
+                } catch (e: MongoCommandException) {
+                    if (e.errorCode != INDEX_NOT_FOUND) {
+                        return@withContext EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e)
                     }
                 }
 
