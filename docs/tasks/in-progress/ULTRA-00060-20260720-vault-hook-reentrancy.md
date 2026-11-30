@@ -1,6 +1,6 @@
 # ULTRA-00060: Vault after-save/after-delete hooks: re-entrancy can loop forever
 
-> **Status (2026-07-20): NOT STARTED.** known issue, no fix decided yet
+> **Status (2026-11-30): IN PROGRESS.** known issue, no fix decided yet
 >
 > **Part of:** ULTRA-00254 (Persistence epic)
 
@@ -27,6 +27,16 @@ trails, search re-indexing, "touch the parent aggregate".
 - [ ] Tripping the guard is loud in logs — it must not look like normal operation
 - [ ] The depth limit is a named constant, ideally configurable
 - [ ] Tests cover both modes and cannot wedge CI if the guard regresses
+
+## Decided (maintainer, 2026-11-30)
+
+**"Build as designed (Recommended)":** a depth guard carried in the coroutine context (`HookDepth`, an internal
+`CoroutineContext.Element` next to `VaultHookScope`), explicitly re-attached on every deferred launch
+(`bound.launch(Dispatchers.IO + next)`); past the limit the hook is skipped and an ERROR is logged (skip-and-log, not
+throw); the originating write still succeeds; identical semantics in Inline and Deferred; the limit is a named
+constant, default 5, configurable in `VaultConfig`. Catches self- and mutual recursion; fan-out stays out of scope.
+Tests as listed under "Test evidence" (both modes, the re-attachment regression, mutual recursion, a legitimate 3-deep
+chain, bounded by `withTimeout`). Built on `wt/hook-depth`.
 
 ## Analysis
 
@@ -176,3 +186,5 @@ Fixes applied: ...
 ## History
 
 - 2026-10-21: numbered ULTRA-00060 (was `docs/tasks/20260720-vault-hook-reentrancy.md`).
+- 2026-11-30: design confirmed by the maintainer (build as designed); built on `wt/hook-depth`.
+- 2026-11-30: IN PROGRESS.
