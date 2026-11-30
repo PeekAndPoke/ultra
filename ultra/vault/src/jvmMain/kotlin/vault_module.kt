@@ -48,7 +48,8 @@ val Ultra_Vault = module { config: VaultConfig ->
 
         // Runs after-save / after-delete hooks. Injectable as VaultHookScope as well.
         // Stays inline until something binds an application scope to it.
-        singleton(DeferredVaultHookScope::class)
+        // The factory takes no services, so this stays a true singleton (see the class docs).
+        singleton(DeferredVaultHookScope::class) { DeferredVaultHookScope(maxHookDepth = config.maxHookDepth) }
 
         // Profiling
     dynamic(QueryProfiler::class) {
