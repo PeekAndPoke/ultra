@@ -8,6 +8,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 /**
  * Decides how repository after-save / after-delete hooks are executed.
@@ -25,8 +28,16 @@ import kotlinx.coroutines.launch
  *
  * The one thing that does propagate is cancellation of the surrounding coroutine itself, which stays
  * cooperative.
+ *
+ * Both also bound hooks that trigger hooks, e.g. an after-save hook that saves into its own or another
+ * repository: past the depth limit the hook is skipped and an ERROR is logged, the write still succeeds.
  */
 interface VaultHookScope {
+
+    companion object {
+        /** How deep hooks may trigger hooks before one is skipped. The default of `VaultConfig.maxHookDepth`. */
+        const val DEFAULT_MAX_HOOK_DEPTH = 5
+    }
 
     /**
      * Runs [block], which describes itself as [description] for error reporting.
@@ -41,10 +52,22 @@ interface VaultHookScope {
      * Awaits the hooks, so the repository operation does not return until they are done.
      *
      * This is the default for directly constructed drivers, and keeps tests deterministic.
+     *
+     * @param maxHookDepth how deep hooks may trigger hooks before one is skipped
      */
-    class Inline(private val log: Log = FallbackLog) : VaultHookScope {
+    class Inline(
+        private val log: Log = FallbackLog,
+        private val maxHookDepth: Int = DEFAULT_MAX_HOOK_DEPTH,
+    ) : VaultHookScope {
+
+        init {
+            requireValidMaxHookDepth(maxHookDepth)
+        }
+
         override suspend fun runHook(description: String, block: suspend () -> Unit) {
-            runHookContained(description = description, log = log, block = block)
+            val next = nextHookDepth(description = description, log = log, maxHookDepth = maxHookDepth) ?: return
+
+            runHookInline(description = description, log = log, depth = next, block = block)
         }
     }
 }
@@ -64,8 +87,16 @@ interface VaultHookScope {
  *
  * For work that must survive a restart prefer a durable queue such as funktor's `BackgroundJobs`:
  * hooks launched here are cancelled when the application shuts down.
+ *
+ * @param maxHookDepth how deep hooks may trigger hooks before one is skipped; a plain value, so no dependency
  */
-class DeferredVaultHookScope : VaultHookScope {
+class DeferredVaultHookScope(
+    private val maxHookDepth: Int = VaultHookScope.DEFAULT_MAX_HOOK_DEPTH,
+) : VaultHookScope {
+
+    init {
+        requireValidMaxHookDepth(maxHookDepth)
+    }
 
     @Volatile
     private var scope: CoroutineScope? = null
@@ -87,21 +118,72 @@ class DeferredVaultHookScope : VaultHookScope {
     }
 
     override suspend fun runHook(description: String, block: suspend () -> Unit) {
+        val next = nextHookDepth(description = description, log = log, maxHookDepth = maxHookDepth) ?: return
+
         val bound = scope
 
         // Launching into a cancelled scope would produce an already-cancelled coroutine, so the
         // hook would never run and nothing would be logged. Running inline is the lesser evil.
         if (bound == null || !bound.isActive) {
-            runHookContained(description = description, log = log, block = block)
+            runHookInline(description = description, log = log, depth = next, block = block)
             return
         }
 
+        // The launched coroutine derives its context from the bound scope, not from the caller, so the
+        // depth has to be re-attached here, or every deferred hop would start again at depth 1.
         // No Job is passed here on purpose: an explicit Job in the context would replace the
         // parent and detach the hook from the application's job tree, forfeiting cancellation on
         // shutdown. Failures are contained by runHookContained instead of by a SupervisorJob.
-        bound.launch(Dispatchers.IO) {
+        bound.launch(Dispatchers.IO + next) {
             runHookContained(description = description, log = log, block = block)
         }
+    }
+}
+
+/**
+ * How deep the running hook sits in a chain of hooks that trigger hooks; 1 for a hook fired by a plain write.
+ *
+ * Carried in the coroutine context, so it follows nested repository calls in the hook body.
+ */
+internal class HookDepth(val depth: Int) : AbstractCoroutineContextElement(HookDepth) {
+    companion object Key : CoroutineContext.Key<HookDepth>
+
+    /** The depth of a hook fired from within this one. */
+    fun next(): HookDepth = HookDepth(depth + 1)
+}
+
+/** Fails for a limit below 1, which would skip every hook. */
+internal fun requireValidMaxHookDepth(maxHookDepth: Int) {
+    require(maxHookDepth >= 1) { "maxHookDepth must be at least 1, but was $maxHookDepth" }
+}
+
+/**
+ * The depth for a hook fired from the current coroutine, or null when it would exceed [maxHookDepth].
+ *
+ * Null means: skip the hook. That is logged here as an ERROR, never thrown, so the write that fired it succeeds.
+ */
+internal suspend fun nextHookDepth(description: String, log: Log, maxHookDepth: Int): HookDepth? {
+    val next = currentCoroutineContext()[HookDepth]?.next() ?: HookDepth(1)
+
+    if (next.depth > maxHookDepth) {
+        log.error(
+            "Vault hook '$description' skipped: hook depth ${next.depth} exceeds the limit of $maxHookDepth. " +
+            "Hooks keep triggering hooks, e.g. an after-save hook that saves into its own repository."
+        )
+        return null
+    }
+
+    return next
+}
+
+/**
+ * Runs [block] on the caller's coroutine with [depth] visible to it, contained like [runHookContained].
+ */
+internal suspend fun runHookInline(description: String, log: Log, depth: HookDepth, block: suspend () -> Unit) {
+    // withContext inside the containment, so a caller cancelled before the hook started is logged like one
+    // cancelled while it ran
+    runHookContained(description = description, log = log) {
+        withContext(depth) { block() }
     }
 }
 

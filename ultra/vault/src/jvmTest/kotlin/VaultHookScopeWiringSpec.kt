@@ -7,6 +7,8 @@ import io.peekandpoke.ultra.kontainer.ServiceKind
 import io.peekandpoke.ultra.kontainer.ServiceType
 import io.peekandpoke.ultra.kontainer.kontainer
 import io.peekandpoke.ultra.log.ultraLogging
+import kotlinx.coroutines.withTimeout
+import kotlin.time.Duration.Companion.seconds
 
 class VaultHookScopeWiringSpec : StringSpec({
 
@@ -41,5 +43,27 @@ class VaultHookScopeWiringSpec : StringSpec({
 
         provider.type shouldBe ServiceType.Singleton
         provider.kind shouldBe ServiceKind.Static
+    }
+
+    "the hook scope uses the depth limit from the VaultConfig" {
+        val blueprint = kontainer {
+            singleton(Kronos::class) { Kronos.systemUtc }
+
+            ultraLogging()
+            ultraVault(VaultConfig(maxHookDepth = 2))
+        }
+
+        // Unbound, so hooks run inline and the chain is done when save() returns
+        val scope = blueprint.create().get(VaultHookScope::class)
+        var saves = 0
+        lateinit var save: suspend () -> Unit
+        save = {
+            saves++
+            if (saves < 100) scope.runHook("a.onAfterSave") { save() }
+        }
+
+        withTimeout(10.seconds) { save() }
+
+        saves shouldBe 3
     }
 })

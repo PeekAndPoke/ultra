@@ -1,6 +1,6 @@
 # ULTRA-00060: Vault after-save/after-delete hooks: re-entrancy can loop forever
 
-> **Status (2026-11-30): IN PROGRESS.** known issue, no fix decided yet
+> **Status (2026-11-30): IN PROGRESS.** Depth guard built on `wt/hook-depth`; review gate next.
 >
 > **Part of:** ULTRA-00254 (Persistence epic)
 
@@ -19,14 +19,14 @@ Nothing in `Repository.Hooks` or `VaultHookScope` bounds this. Same for `OnAfter
 that deletes. This is a realistic shape for the work these hooks invite — denormalisation, audit
 trails, search re-indexing, "touch the parent aggregate".
 
-- [ ] Hook re-entrancy is bounded in **both** `Inline` and `Deferred` modes, with identical
+- [x] Hook re-entrancy is bounded in **both** `Inline` and `Deferred` modes, with identical
       observable semantics
-- [ ] The guard catches direct self-recursion **and** mutual recursion across repositories
-- [ ] Tripping the guard does not fail the originating write (consistent with the established
+- [x] The guard catches direct self-recursion **and** mutual recursion across repositories
+- [x] Tripping the guard does not fail the originating write (consistent with the established
       contract that after-save hook failures are contained, never propagated)
-- [ ] Tripping the guard is loud in logs — it must not look like normal operation
-- [ ] The depth limit is a named constant, ideally configurable
-- [ ] Tests cover both modes and cannot wedge CI if the guard regresses
+- [x] Tripping the guard is loud in logs — it must not look like normal operation
+- [x] The depth limit is a named constant, ideally configurable
+- [x] Tests cover both modes and cannot wedge CI if the guard regresses
 
 ## Decided (maintainer, 2026-11-30)
 
@@ -39,6 +39,14 @@ Tests as listed under "Test evidence" (both modes, the re-attachment regression,
 chain, bounded by `withTimeout`). Built on `wt/hook-depth`.
 
 ## Analysis
+
+> **Line drift (checked 2026-11-30, before the change, master 49751904).** The `VaultHookScope.kt` references below
+> are from July. At master 49751904: `Inline` was at 45-49 (not 39-43), `DeferredVaultHookScope.runHook` at 89-105
+> (not 84-100), the `bound.launch(Dispatchers.IO)` at 102 (not 97), the no-Job comment at 99-101 (not 94-96),
+> `runHookContained` at 111 (not 106). Its catch is now split by ULTRA-00140's Q5: a `CancellationException` (114)
+> is logged and contained while the surrounding coroutine is active and rethrown only when it is not; every other
+> `Throwable` (126) is logged and contained. The analysis still holds; the lines in "Implementation notes" below are
+> the current ones.
 
 ### Current failure modes — verified
 
@@ -148,6 +156,34 @@ high just delays the runaway.
   disarming the trap before the first real hook lands — and therefore a good time to do it, since no
   existing behaviour can regress.
 
+### As built (2026-11-30)
+
+- `ultra/vault/src/jvmMain/kotlin/VaultHookScope.kt`
+  - `:37-40` `VaultHookScope.DEFAULT_MAX_HOOK_DEPTH = 5`, the named constant.
+  - `:58-72` `Inline(log, maxHookDepth)`: the shared check, then `runHookInline`, which runs the block under
+    `withContext(next)` so nested writes in the hook body see the deeper depth.
+  - `:93-141` `DeferredVaultHookScope(maxHookDepth)`: the shared check first (so it covers the unbound inline
+    fallback too, `:127-130`), then `bound.launch(Dispatchers.IO + next)` at `:137`, the explicit re-attachment.
+  - `:148-153` `internal class HookDepth : AbstractCoroutineContextElement`, `companion object Key`, `next()`.
+  - `:156-158` `requireValidMaxHookDepth`: a limit below 1 is rejected (it would skip every hook).
+  - `:165-177` `nextHookDepth`, the one shared check: past the limit it logs at ERROR with the hook description,
+    the depth and the limit, and returns null (skip). Never throws.
+  - `:182-188` `runHookInline`: `withContext(depth)` sits INSIDE `runHookContained`, so a caller cancelled before
+    the hook starts is logged and rethrown exactly as before.
+- `ultra/vault/src/jvmMain/kotlin/VaultConfig.kt:16` `maxHookDepth: Int = VaultHookScope.DEFAULT_MAX_HOOK_DEPTH`,
+  optional (a config without the key loads with 5, proven through Slumber), rejected below 1 (`:18-20`).
+- `ultra/vault/src/jvmMain/kotlin/vault_module.kt:52` `singleton(DeferredVaultHookScope::class) {
+  DeferredVaultHookScope(maxHookDepth = config.maxHookDepth) }`: the factory takes no services, so the scope stays
+  a true static singleton (`VaultHookScopeWiringSpec` still green).
+- Depth semantics: a hook fired by a plain write runs at depth 1; a hook fired from inside it at 2. With limit N
+  the hook at depth N runs, the one at N+1 is skipped. A self-saving hook therefore runs N times and causes N+1
+  saves in total (the original included).
+- Callers unchanged: karango `EntityRepository` and monko `MonkoRepository` call `runHook` as before.
+- In a Funktor app the setting is `funktor.vault.maxHookDepth` (`FunktorConfig.vault` is a `VaultConfig`). No
+  config file needs it; the demo's `vault {}` blocks load unchanged.
+- Not measured: the `withContext` cost on the Inline path (the ticket's "Cost" section). Same-dispatcher
+  `withContext` takes the undispatched fast path.
+
 ### Open questions
 
 - Should the guard count *total* hook invocations per originating request rather than depth? That
@@ -158,20 +194,78 @@ high just delays the runaway.
 
 ## Test evidence
 
-- [ ] Inline: a hook that unconditionally re-saves terminates, the originating `save` still
+- [x] Inline: a hook that unconditionally re-saves terminates, the originating `save` still
       succeeds, and the guard is logged
-- [ ] Deferred: same, asserting the number of saves is bounded by the limit — **must** be wrapped in
+- [x] Deferred: same, asserting the number of saves is bounded by the limit — **must** be wrapped in
       `withTimeout` and assert on a bounded counter, so a regressed guard fails the test instead of
       hanging CI
-- [ ] A regression test proving the deferred guard actually chains: without the explicit
+- [x] A regression test proving the deferred guard actually chains: without the explicit
       `+ next` on the `launch`, this test must fail
-- [ ] Mutual recursion across two repositories terminates
-- [ ] A legitimate 2–3 deep chain is **not** blocked (guards against a too-low limit)
-- [ ] End-to-end: not required — the guard is in `ultra/vault` and testable with a fake scope; the
+- [x] Mutual recursion across two repositories terminates
+- [x] A legitimate 2–3 deep chain is **not** blocked (guards against a too-low limit)
+- [x] End-to-end: not required — the guard is in `ultra/vault` and testable with a fake scope; the
       karango/monko e2e hook-routing test already exists
       (`karango/core/src/test/kotlin/e2e/crud/E2E-Crud-HookScope-Spec.kt`)
-- [ ] Full test command(s) run + green: `./gradlew :ultra:vault:jvmTest :karango:core:test
+- [x] Full test command(s) run + green: `./gradlew :ultra:vault:jvmTest :karango:core:test
       :monko:core:test`
+
+Tests (all in `ultra/vault/src/jvmTest/kotlin/`; a fake repository counts saves and hands its after-save hook to the
+scope; every chain is hard-capped at 200 saves and every wait sits in `withTimeout(10.seconds)`, so a regressed guard
+fails, never hangs):
+
+- `VaultHookScopeSpec.kt:234` Inline self-recursion: originating save does not throw, 6 saves, exactly one ERROR
+  naming `a.onAfterSave`, "skipped", "depth 6", "limit of 5", no exception attached.
+- `:254` Deferred self-recursion: same, plus the application scope stays active.
+- `:280` / `:296` mutual recursion a -> b -> a, Inline and Deferred: 3 saves each, the ERROR names `b.onAfterSave`.
+- `:315` / `:333` a legitimate 3-deep chain (order -> customer -> search index), both modes: runs, no ERROR.
+- `:353` Deferred carries the depth into the launched hook (1, then 2); `:371` Inline makes it visible (1, then 2).
+- `:383` / `:394` a configured limit of 2, both modes: 3 saves, "depth 3 exceeds the limit of 2".
+- `:409` a chain exactly as deep as the limit (3 with limit 3) still runs its last hook, both modes.
+- `:425` a limit below 1 is rejected by both scopes.
+- `VaultConfigSpec.kt`: default 5; `maxHookDepth` optional when awoken by Slumber (the path `AppConfig` uses);
+  read when present; below 1 rejected.
+- `VaultHookScopeWiringSpec.kt`: the kontainer's scope uses `VaultConfig(maxHookDepth = 2)` (3 saves).
+
+RED before the fix (tests that compile against the unchanged code, master 49751904): `:ultra:vault:jvmTest` 293
+tests, 4 failures, all four for the right reason: Inline and Deferred self-recursion "expected:<6> but was:<200>",
+Inline and Deferred mutual recursion "expected:<3> but was:<200>" (the runaway hit the cap). The 3-deep chain tests
+were green there, as they must be (nothing blocked a chain before). The API-dependent tests (configured limit,
+depth visibility, config, wiring) were added with the change and proven by the mutants below.
+
+Mutants (each: `cp` backup in the track's scratchpad, mutate, `:ultra:vault:jvmTest -x generateDocs`, restore,
+`cmp` OK, `git status` clean of leftovers). All killed:
+
+| Mutant | Failures (of 304) | Killed by |
+|---|---|---|
+| M1 no re-attachment: `bound.launch(Dispatchers.IO)` | 4 | Deferred self-recursion, Deferred mutual, Deferred carries the depth, Deferred configured limit |
+| M2 check removed (`if (false)`) | 7 | both self-recursions, both mutual, both configured limits, wiring |
+| M3 off-by-one (`>=` for `>`) | 8 | the above plus the "exactly as deep as the limit" chain |
+| M4 throw instead of skip-and-log | 6 | both self-recursions, both mutual, both configured limits (the log then shows a contained exception, not one skip ERROR) |
+| M5 Inline without `withContext(depth)` | 5 | Inline self-recursion, Inline mutual, Inline depth visible, Inline configured limit, wiring |
+| M6 module ignores `config.maxHookDepth` | 1 | wiring |
+| M7 Inline ignores its configured limit | 1 | Inline configured limit |
+
+Green after the fix, counts from the test-results XML (fresh runs, task not up-to-date):
+
+| Task | Tests | Failures | Errors | Skipped |
+|---|---|---|---|---|
+| `:ultra:vault:jvmTest` | 304 | 0 | 0 | 0 |
+| `:karango:core:test` (incl. `E2E-Crud-HookScope-Spec`) | 1681 | 0 | 0 | 0 |
+| `:monko:core:test` (incl. `MonkoRepositoryRemoveHookSpec`) | 302 | 0 | 0 | 0 |
+| `:funktor:core:jvmTest` (`VaultHookScopeBinder`) | 775 | 0 | 0 | 2 |
+
+Plus the root project's `:compileKotlinJvm` (it builds a `VaultConfig`). Docs: `docs-site` built with
+`pnpm astro build`, 119 pages, the new paragraph present in the page and the `vault.md` mirror.
+
+### Changelog text
+
+```
+Changed: ultra/vault: after-save and after-delete hooks that trigger further hooks (a hook that saves into its own
+repository, or two repositories whose hooks save into each other) are now bounded in depth, in both
+VaultHookScope.Inline and DeferredVaultHookScope. Past the limit the hook is skipped and an ERROR is logged; the
+write that fired it still succeeds. The limit defaults to 5 and is set with VaultConfig(maxHookDepth = ...), in a
+Funktor app config as funktor.vault.maxHookDepth. Before, a deferred hook loop ran without end. (ULTRA-00060)
+```
 
 ## Review record (filled by /feature-review)
 
@@ -188,3 +282,6 @@ Fixes applied: ...
 - 2026-10-21: numbered ULTRA-00060 (was `docs/tasks/20260720-vault-hook-reentrancy.md`).
 - 2026-11-30: design confirmed by the maintainer (build as designed); built on `wt/hook-depth`.
 - 2026-11-30: IN PROGRESS.
+- 2026-11-30: built on `wt/hook-depth`: `HookDepth` guard in both scopes, `VaultConfig.maxHookDepth` (default 5),
+  docs page and mirror; RED 4 of 293, 7 mutants killed, vault 304 / karango 1681 / monko 302 / funktor core 775
+  green. Review gate next.
