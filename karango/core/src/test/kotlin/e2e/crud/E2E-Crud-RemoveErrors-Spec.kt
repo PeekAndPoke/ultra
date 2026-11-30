@@ -157,7 +157,7 @@ class `E2E-Crud-RemoveErrors-Spec` : StringSpec() {
             val hook = RecordingDeleteHook()
             val repo = NeverCreatedRepository(driver = driver, hook = hook)
 
-            // An entity of the never-created collection: one of persons removes nothing there, without a query
+            // An entity of the never-created collection: one of persons would be refused (IllegalArgumentException)
             val entity = Stored(value = stored.value, _id = "${repo.name}/${stored._key}")
 
             val error = shouldThrow<KarangoQueryException> {

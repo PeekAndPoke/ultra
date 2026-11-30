@@ -313,10 +313,7 @@ abstract class EntityRepository<T : Any>(
      * Updates the given obj in the database and returns the saved version
      */
     override suspend fun <X : T> save(stored: Stored<X>): Stored<X> {
-        stored.requireValidIds(name)
-        // ArangoDB forbids a slash in a key, so no legacy document has one
-        require(!stored._key.contains('/')) { "A document key has no slash" }
-        require(stored._key.isNotEmpty()) { "A stored entity has a key" }
+        stored.requireArangoIds(name)
 
         // Apply before save hooks
         val beforeHookApplied = hooks.applyOnBeforeSaveHooks(this, stored)
@@ -335,10 +332,17 @@ abstract class EntityRepository<T : Any>(
      * Removes the given entity and fires the OnAfterDelete hooks, only when something was deleted.
      *
      * Errors as for `remove(idOrKey)`: count 0 when the entity is already gone, else thrown. Its `_id` must be exactly
-     * `"<name>/<_key>"`, else [IllegalArgumentException] (ULTRA-00111).
+     * `"<name>/<_key>"`, else [IllegalArgumentException] (ULTRA-00111). A `_key` with a slash gives count 0: ArangoDB
+     * cannot hold such a key, so the document is already gone, as Monko answers for a missing row.
      */
     override suspend fun <X : T> remove(entity: Stored<X>): RemoveResult {
-        val result = remove(entity.requireValidIds(name)._id)
+        entity.requireValidIds(name)
+
+        if (entity._key.contains('/')) {
+            return RemoveResult(count = 0, query = null)
+        }
+
+        val result = remove(entity._id)
 
         if (result.count > 0) {
             fireOnAfterDeleteHooks(entity)

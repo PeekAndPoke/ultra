@@ -144,6 +144,9 @@ enum class FidWrite(
     /** `remove(Stored(_id = "things/a", _key = "k"))` with k stored: refused, k stays. */
     REMOVE_MISMATCHED_ID(seeded = true),
 
+    /** `remove(Stored(_id = "things/a/k", _key = "a/k"))` with no such document: count 0 on both backends. */
+    REMOVE_SLASH_KEY_MISSING,
+
     /** `insert(key = "things/", value)`: an id without a key is not an auto key. */
     INSERT_KEY_EMPTY,
 
@@ -505,6 +508,9 @@ class ForeignIdLookupE2eSpec : AppSpec<FunktorAllTestConfig>(fidTestApp) {
                                 side.saveStored(id = "${side.things.name}/", key = "", name = name)
                             }
 
+                            FidWrite.REMOVE_SLASH_KEY_MISSING ->
+                                side.removeEntity(id = "${side.things.name}/a/$key", key = "a/$key").count shouldBe 0L
+
                             FidWrite.REMOVE_MISMATCHED_ID -> shouldThrow<IllegalArgumentException> {
                                 side.removeEntity(id = "${side.things.name}/a", key = key)
                             }
@@ -581,6 +587,26 @@ class ForeignIdLookupE2eSpec : AppSpec<FunktorAllTestConfig>(fidTestApp) {
             }
         }
 
+        "a Karango query builder refuses a stored entity with a slash in its key, or no key (ULTRA-00111)" - {
+            val key = "k-${UUID.randomUUID()}"
+            val slashKey = Stored(value = FidKaThing("dsl"), _id = "${kaThings.name}/a/$key", _key = "a/$key")
+            val emptyKey = Stored(value = FidKaThing("dsl"), _id = "${kaThings.name}/", _key = "")
+
+            listOf("a slash in the key" to slashKey, "no key" to emptyKey).forEach { (what, entity) ->
+                "INSERT INTO, $what" {
+                    shouldThrow<IllegalArgumentException> { kaThings.queryList { INSERT(entity) INTO kaThings } }
+                }
+
+                "UPSERT INTO, $what" {
+                    shouldThrow<IllegalArgumentException> { kaThings.queryList { UPSERT_REPLACE(entity) INTO kaThings } }
+                }
+
+                "REMOVE IN, $what" {
+                    shouldThrow<IllegalArgumentException> { kaThings.queryList { REMOVE(entity) IN kaThings } }
+                }
+            }
+        }
+
         "a Karango query builder given an id of another collection, or with several slashes, throws (ULTRA-00111)" - {
             matrixTest2d<FidDsl, FidShape> {
                 dim1(FidDsl.entries)
@@ -591,10 +617,11 @@ class ForeignIdLookupE2eSpec : AppSpec<FunktorAllTestConfig>(fidTestApp) {
                         val fx = Fixture(Side(FidBackend.KARANGO), shape).apply { seed() }
                         val entity = Stored(value = FidKaThing("dsl ${fx.localKey}"), _id = fx.id, _key = fx.localKey)
 
-                        // An own id names things/k; so does a bare key given as an id. An entity written INTO a
-                        // repository must be one of it: its _id is "<repo>/<_key>", a bare _id is refused.
+                        // An own id names things/k; so does a bare key given as an id to DOCUMENT. An entity written
+                        // INTO or removed IN a repository must be one of it: its _id is "<repo>/<_key>", a bare _id is
+                        // refused.
                         val accepted = shape == FidShape.OWN_PREFIX ||
-                                (shape == FidShape.BARE_KEY && dsl != FidDsl.INSERT_ENTITY && dsl != FidDsl.UPSERT_ENTITY)
+                                (shape == FidShape.BARE_KEY && (dsl == FidDsl.DOCUMENT_ONE || dsl == FidDsl.DOCUMENT_MANY))
 
                         val run: suspend () -> Any? = when (dsl) {
                             FidDsl.DOCUMENT_ONE -> {

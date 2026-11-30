@@ -179,6 +179,23 @@ class MonkoTtlSpec : FreeSpec() {
                 repo.collection.drop()
             }
 
+            "save of a legacy document with a slash in its _id writes the Date copy too (ULTRA-00111)" {
+                val repo = freshRepo("monko_ttl_legacy_slash_key")
+                val expiresAt = nowSeconds() + 3600
+                val key = "legacy/a"
+
+                // Written verbatim before keys were checked: raw, through the driver, without _ttl
+                repo.collection.insertOne(Document(mapOf("_id" to key, "name" to "a", "expiresAt" to expiresAt)))
+
+                val loaded = repo.find { filter(Filters.eq("_id", key)) }.toList().single()
+                repo.save(loaded.modify { it.copy(expiresAt = expiresAt + 60) })
+
+                val raw = repo.collection.find(Filters.eq("_id", key)).firstOrNull().shouldNotBeNull()
+                shouldHaveTtlDate(raw, expiresAt + 60)
+
+                repo.collection.drop()
+            }
+
             "the index covers _ttl" {
                 val repo = freshRepo("monko_ttl_index")
 

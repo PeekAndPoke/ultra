@@ -3,10 +3,10 @@
 package io.peekandpoke.karango.aql
 
 import io.peekandpoke.karango.vault.KarangoRepository
+import io.peekandpoke.karango.vault.requireArangoIds
 import io.peekandpoke.ultra.reflection.TypeRef
 import io.peekandpoke.ultra.vault.Storable
 import io.peekandpoke.ultra.vault.lang.VaultDslMarker
-import io.peekandpoke.ultra.vault.requireValidIds
 
 @Suppress("unused", "UnusedReceiverParameter")
 fun <T : Any> AqlStatementBuilder.INSERT(what: AqlExpression<T>) = AqlInsertExpression(what)
@@ -43,11 +43,11 @@ fun <T : Any> AqlStatementBuilder.INSERT(entity: Storable<T>) = AqlInsertNewStor
 class AqlInsertNewStorable<T> internal constructor(val entity: Storable<T>)
 
 /**
- * Inserts the entity into [repo]. A `_key` with a slash, or an `_id` of another collection, throws
- * [IllegalArgumentException] when the query is built (ULTRA-00111).
+ * Inserts the entity into [repo]. A `_key` with a slash, an `_id` of another collection, and a stored entity that is
+ * not one of [repo] or has no key, throw [IllegalArgumentException] when the query is built (ULTRA-00111).
  */
 infix fun <T : Any, X : T> AqlInsertNewStorable<X>.INTO(repo: KarangoRepository<T>): AqlTerminalExpr<T> =
-    AqlInsertNewStorableInto(entity.requireValidIds(repo.name), repo)
+    AqlInsertNewStorableInto(entity.requireArangoIds(repo.name), repo)
 
 internal class AqlInsertNewStorableInto<T : Any, X : T>(
     private val new: Storable<X>,
