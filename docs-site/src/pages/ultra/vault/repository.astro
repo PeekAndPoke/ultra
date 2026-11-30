@@ -73,10 +73,11 @@ val list: List<Stored<Person>> = repo.findAll().toList()`} lang="kotlin" theme="
     <p><code>findById</code>, <code>remove</code> and <code>insert(key, value)</code> take an id
         (<code>"persons/abc123"</code>) or a bare key (<code>"abc123"</code>). An id of another collection
         (<code>"orders/abc123"</code> given to the persons repository) finds nothing, and <code>remove</code> removes
-        nothing (count 0). A write refuses it: <code>insert</code>, <code>save</code> and <code>batchInsert</code> of an
-        id or entity of another collection throw <code>IllegalArgumentException</code>. A key never contains a slash:
-        an id with more than one finds nothing, and a write or remove given one throws. The same on Karango and
-        Monko.</p>
+        nothing (count 0). A write refuses it: <code>insert</code> and <code>batchInsert</code> of an id or key of another
+        collection throw <code>IllegalArgumentException</code>. <code>save</code> and <code>remove(entity)</code> take a
+        <code>Stored</code> whose <code>_id</code> is exactly <code>"&lt;repository name&gt;/&lt;_key&gt;"</code> and
+        refuse any other. A new key never contains a slash: an id with more than one finds nothing, and a write or
+        remove given one throws. The same on Karango and Monko.</p>
 
     <h3>Save</h3>
 

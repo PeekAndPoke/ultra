@@ -73,6 +73,34 @@ things/k, and `remove("others/k")` deleting things/k, on BOTH backends. (`ensure
 lookup and remove change on BOTH backends stands, and additionally a foreign collection prefix is refused on writes and
 in the DSL.
 
+**Gate round 1 MAJOR (legacy Monko slash keys), maintainer decision (2026-11-30): "Consistent Stored accepted
+(Recommended)":**
+- save and remove(entity) (both backends, incl. the auth records' replaceIfClaimedBy if it takes a Stored) accept a
+  Stored whose `_id` is exactly "<this repo name>/" + `_key` and address it by `_key` verbatim, even when the key
+  contains a slash (legacy Monko data). A Stored whose halves do not match (`_id = "things/a"`, `_key = "b"`, or a
+  foreign prefix) is refused (IllegalArgumentException, no id in the message); this also closes the security
+  reviewer's MINOR 3 (save wrote `_key`, remove targeted `_id`). Lookups by id string and writes from strings
+  (insert(key, ...), remove(idOrKey)) keep the strict rules. A New with a `_key` from a caller keeps the strict rules
+  (no new slash keys are written).
+- CHANGELOG text and docs (Monko entity-model page + mirror, the "A key never contains a slash" sentence becomes true
+  for new data and names the legacy case): existing Monko documents with a slash in `_id` can be read by query and
+  saved / removed through the Stored the repository returned, but not found by id; detection
+  `db.<coll>.find({_id: /\//})`; re-keying advised.
+- Test: seed a raw Mongo document with a slash `_id` (driver insert), then: query loads it, findById(its _id) null,
+  save(stored) works and updates it, remove(stored) removes it; a mismatched Stored refused on both backends.
+
+Readings of mine where the decision is silent (gate round 2 may overrule):
+- A Stored with a BARE `_id` (`_id = "k"`, `_key = "k"`) is not `"<repo>/<_key>"`, so save and remove(entity) refuse
+  it, and so do the DSL `INSERT` / `UPSERT ... INTO` (they check the entity with the same rule). No caller in the repo
+  builds one for a write (full suite green).
+- "No new slash keys are written" also covers save: Monko's save is an upsert, so a consistent Stored with a slash key
+  of a document that does not exist would have created one. Monko therefore updates a slash-key document in place
+  (`replaceExisting`, upsert off) and throws IllegalArgumentException when there is none. Karango refuses a slash key
+  on save outright (ArangoDB forbids one, so no legacy document has it); before, ArangoDB answered with a
+  KarangoQueryException.
+- An empty `_key` (`_id = "things/"`) matches the decision's rule, so remove(entity) gives count 0 as before (pinned by
+  `E2E-Crud-RemoveErrors-Spec`); only save refuses it, on both backends (Monko would upsert the document `_id ""`).
+
 ## Implementation notes
 
 Contract, on Karango and Monko alike:
@@ -123,8 +151,28 @@ Where (path:line):
   that collection; an id with several slashes is "not found". The entity cache is keyed by the full id, unchanged.
 - Legitimate keys: Arango forbids `/` in `_key`; Monko generates ObjectId hex; lock keys are cleaned; depot key records
   use SHA-256 hex; no fixture or test uses a key with a slash.
-- A `Stored` constructed, or awoken without `_key`, from an id with several slashes throws (its default `_key` is
-  `_id.ensureKey`).
+- Gate round 1 (Stored rule and MINORs):
+  - `ultra/vault/src/jvmMain/kotlin/helpers.kt:70` `requireValidIds`: a `Stored` must have `_id` exactly
+    `"<collection>/<_key>"` (the `_key` verbatim, slash allowed); a `New` keeps the strict rule. Both saves also
+    refuse an empty `_key`. `:52`
+    `requireKeyIn` also refuses `"collection/"` (no auto key from an id without a key). `:86` internal
+    `keyPartOrNull`, never throwing.
+  - `ultra/vault/src/jvmMain/kotlin/Repository.kt:338` default `remove(entity)` checks the Stored rule.
+  - `monko/core/src/main/kotlin/MonkoRepository.kt:209` save of a slash key goes through
+    `MonkoDriver.replaceExisting` (`MonkoDriver.kt:433`, upsert off) and throws when nothing matched; `:229`
+    `remove(entity)` deletes by the `_key` verbatim after the Stored rule.
+  - `karango/core/src/main/kotlin/vault/EntityRepository.kt:318` save refuses a slash key; `:340` `remove(entity)`
+    checks the Stored rule.
+  - Auth `replaceIfClaimedBy` gets the Stored rule through `requireValidIds` (Monko addresses `_key` verbatim, upsert
+    off, so a legacy record works there too).
+  - MINOR 1: `funktor/auth/src/jvmMain/kotlin/AuthUserAdapter.kt` `loadById` KDoc made true.
+  - MINOR 2: `slumber/StoredAwaker.kt:31` returns null for an `_id` with several slashes and no `_key` (as for a
+    missing `_id`; a given `_key` is kept verbatim); `domain.kt:282` `Ref._key` is `""` for such an id, never throws.
+  - MINOR 3: `repository_extensions.kt:48` `batchInsertPairs` on a non-`Repository` refuses anything with a slash
+    (no more `ensureKey` fallback).
+  - MINOR 5: `KarangoAuthRecordsRepo.kt:155` `removeAllByOwner(exceptId)` compares `_key` with `exceptId.keyIn(name)`
+    (no filter when null), so a bare key works as on Monko.
+  - MINOR 6: `insert(key = "things/")` throws (via `requireKeyIn`).
 - Karango `insert` / `save` check in the repository AND in the DSL `INTO` they build: the repository check runs before
   the before-save hooks. Hence the designed survivor M12 below.
 
@@ -197,6 +245,54 @@ THIS collection's record, a real cross-collection delete).
 | M21 Monko auth `removeAllByOwner` except back to `substringAfterLast` | RED: the auth case, Monko |
 | M22 / M23 auth `replaceIfClaimedBy` without the check (Karango / Monko) | RED: the auth case on that backend |
 
+Gate round 1 fixes. RED against mutants (the "old" behaviour put back), each from a cp backup, restored, `cmp` clean:
+
+| Mutant | Result |
+|---|---|
+| N1 Stored rule replaced by the strict rule (the code before this round) | RED: the legacy Monko test (the MAJOR), 2 HelpersSpec cases, bare-`_id` remove(entity) both backends, SAVE_MISMATCHED / SAVE_BARE / REMOVE_MISMATCHED both backends, DSL INSERT / UPSERT bare |
+| N2 Monko `remove(entity)` back to `remove(entity._id)` | RED: the legacy Monko test |
+| N3 Stored rule checks the prefix only, not the halves | RED: SAVE_MISMATCHED and REMOVE_MISMATCHED both backends, Monko remove(entity) several slashes, DSL INSERT / UPSERT several slashes |
+| N4 Monko save of a slash key upserts | RED: Monko SAVE_SLASH_KEY, the legacy test ("never creates") |
+| N5 StoredAwaker back to `id.ensureKey` | RED: the awaker case (throws instead of null) |
+| N6 `Ref._key` back to `_id.ensureKey` | RED: the Ref case |
+| N7 `requireKeyIn` without the empty-key check | RED: INSERT_KEY_EMPTY both backends |
+| N8b Karango auth `removeAllByOwner` back to `r._id NE exceptId` | RED: the bare-key case, Karango |
+| N9 `batchInsertPairs` fallback back to `ensureKey` | RED: BatchInsertRepositorySpec |
+| N10 Karango save without the slash-key check | RED: Karango SAVE_SLASH_KEY (ArangoDB's KarangoQueryException instead) |
+| N11 / N12 Monko / Karango save without the empty-key check | RED: SAVE_EMPTY_KEY on that backend |
+
+(A first N8 mutant, `exceptId?.substringAfterLast(" ")`, broke a different path and killed two older cases instead; N8b
+is the true old behaviour.)
+
+A first full run had one failure: `E2E-Crud-RemoveErrors-Spec` "an empty key gives count 0" removes
+`Stored(_id = "test-persons/")`, which an extra non-empty rule of mine refused. The decision's rule accepts it, so the
+non-empty check moved to save only (above).
+
+New tests this round: `ForeignIdLookupE2eSpec` now 113 (SAVE_MISMATCHED_ID, SAVE_BARE_ID, REMOVE_MISMATCHED_ID,
+SAVE_EMPTY_KEY, INSERT_KEY_EMPTY on both backends; Monko's positional `insert(key, value)` with several slashes, foreign and own
+prefix; the legacy Monko document test; remove(entity) now refused for every shape but own id);
+`AuthRecordStorageBaseSpec` bare-key except (both backends); `HelpersSpec`, `StoredAwakerSpec`, `StorableSpec` (Ref),
+new `ultra/vault/src/jvmTest/kotlin/BatchInsertRepositorySpec.kt`.
+
+Suites on the merged tree after gate round 1 (counts from the test-results XML), all 0 failures, 0 errors:
+
+| Module | Spec files | Tests |
+|---|---|---|
+| `:ultra:vault:jvmTest` | 26 | 333 |
+| `:karango:core:test` | 150 | 1707 |
+| `:monko:core:test` | 31 | 321 |
+| `:funktor:cluster:jvmTest` | 11 | 165 |
+| `:funktor:auth:jvmTest` | 27 | 326 |
+| `:funktor:saas:jvmTest` | 7 | 58 |
+| `:funktor:logging:jvmTest` | 2 | 14 |
+| `:funktor:messaging:jvmTest` | 10 | 67 |
+| `:funktor:core:jvmTest` | 9 | 775 (2 skipped) |
+| `:funktor:rest:jvmTest` | 16 | 126 |
+| `:funktor:all:jvmTest` | 31 | 408 |
+| `:funktor-demo:server:test` | 9 | 57 |
+
+Same run: JVM compile sweep, no `e:`; no KSP cache trouble. Docs site build: 119 pages, clean.
+
 Suites on the merged tree (counts from the test-results XML), after round 2:
 
 | Module | Spec files | Tests | Failures | Errors |
@@ -226,18 +322,25 @@ Docs (page and mirror together): `vault/repository.astro` + `llms/vault.md` (the
 ```
 - Breaking (vault, monko, karango), on BOTH backends: an id or key names a document of its own repository only.
   Lookups (findById, Karango findByIds) with an id of another collection ("other/key") find nothing, and removes
-  (remove(idOrKey), remove(entity)) remove nothing (count 0); before, both backends stripped the prefix and used the
-  key in their own collection. Writes (insert, insert(key, value), save, batchInsert, batchInsertPairs) given an id or
-  entity of another collection throw IllegalArgumentException. The Karango query builders DOCUMENT(repo, id),
+  (remove(idOrKey)) remove nothing (count 0); before, both backends stripped the prefix and used the key in their own
+  collection. Writes (insert, insert(key, value), batchInsert, batchInsertPairs) given an id or key of another
+  collection throw IllegalArgumentException. save and remove(entity) take a Stored whose _id is exactly
+  "<repository name>/<_key>" and throw IllegalArgumentException for any other (another collection, halves that do not
+  match, a bare _id). The Karango query builders DOCUMENT(repo, id),
   DOCUMENT(type, collection, ids), REMOVE(entity) IN, INSERT(entity) INTO and UPSERT_*(entity) INTO throw the same when
-  the query is built. Monko remove(entity) removes by _id, as Karango does. (ULTRA-00111)
+  the query is built. (ULTRA-00111)
 - Breaking (vault, monko, karango): a document key never contains a slash. An id with more than one slash finds nothing
   on a lookup; writes and removes given one, or a key with a slash, throw IllegalArgumentException on both backends
-  (Karango threw KarangoQueryException, Monko wrote the key). ensureKey throws for such an id; new helpers keyIn,
-  keyInForRemove, requireKeyIn and requireValidIds. (ULTRA-00111)
+  (Karango threw KarangoQueryException, Monko wrote the key). insert(key = "collection/") throws instead of generating a
+  key. ensureKey throws for such an id; new helpers keyIn, keyInForRemove, requireKeyIn and requireValidIds. A Stored
+  awoken from an _id with several slashes and no _key is null; Ref._key of such an id is "". (ULTRA-00111)
+- Monko legacy data: documents written before keys were checked may have a slash in _id (detect with
+  db.<coll>.find({_id: /\//})). They load through queries and can be saved and removed through the Stored the
+  repository returned, but are not found by id. Re-keying them is advised. (ULTRA-00111)
 - Breaking (funktor auth): the auth record stores' removeIfClaimedBy with an id of another collection removes nothing
   (it removed this collection's record of the same key), replaceIfClaimedBy of such an entity throws, and Monko's
-  removeAllByOwner excepts nothing for such an exceptId, as Karango. (ULTRA-00111)
+  removeAllByOwner excepts nothing for such an exceptId, as Karango; Karango's removeAllByOwner accepts a bare key as
+  exceptId, as Monko. (ULTRA-00111)
 ```
 
 ## Proposed red-team note for ULTRA-00112
@@ -248,6 +351,11 @@ Docs (page and mirror together): `vault/repository.astro` + `llms/vault.md` (the
   for prefixed ids only; `B2bMembersApi.b2bUserOf`'s round-trip guard closes the bare-key case there, and nothing else
   does by default.
 - Refs resolve in the collection their own prefix names: a stored `Ref` whose id a caller controls can point anywhere.
+- The typed raw `DOCUMENT` forms take a full id and check nothing: `DOCUMENT<T>(id)`, `DOCUMENT(cls, id)`,
+  `DOCUMENT<T>(ids)` (`karango/core/src/main/kotlin/aql/functions_document.kt:16,22,39,45`); probe each next to raw AQL
+  and raw Mongo filters.
+- Legacy Monko documents with a slash in `_id` are writable through any `Stored` whose halves match: a caller that can
+  hand the server a `Stored` (body param) can update such a document if it knows its key.
 
 ## History
 
@@ -256,3 +364,4 @@ Docs (page and mirror together): `vault/repository.astro` + `llms/vault.md` (the
 - 2026-11-30: IN PROGRESS.
 - 2026-11-30: implemented (Monko and Karango aligned, strict keys); Karango found to coerce too. Review gate next.
 - 2026-11-30: maintainer confirmed after the corrected premise: both backends, writes and DSL refuse a foreign prefix too. Merged master (wt/vault-small, ULTRA-00060); implemented; review gate next.
+- 2026-11-30: gate round 1: MAJOR (legacy Monko slash keys) decided by the maintainer ("Consistent Stored accepted"); MAJOR and 7 MINORs fixed; round 2 next.

@@ -242,8 +242,11 @@ Monko maps MongoDB document IDs as follows:
   `"collection/key"`
 - If no key is provided, MongoDB assigns an `ObjectId`; `_key` is its hex string
 - The `_key` is always the portion after the slash in `Stored._id`
-- A key never contains a slash: `insert` and `save` refuse one with `IllegalArgumentException`, as Karango does;
+- A new key never contains a slash: `insert` refuses one with `IllegalArgumentException`, as Karango does;
   `insert(key, value)` takes an id of this collection, and refuses one of another
+- Legacy: documents written before keys were checked may have a slash in `_id` (`db.<coll>.find({_id: /\//})` finds
+  them). They load through queries, and can be saved and removed through the `Stored` the repository returned, but are
+  not found by id. Re-keying them is advised.
 - `findById("other_collection/key")` finds nothing, though `key` may exist here
 
 ---
