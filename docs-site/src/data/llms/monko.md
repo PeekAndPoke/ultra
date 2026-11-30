@@ -577,12 +577,17 @@ Date copy into `_ttl` (none while it is null), and the index covers `_ttl`. One 
 `withTtlDate(document)`; an update that sets the epoch field must set `_ttl` too.
 
 Switching a `ttlIndex { field { it.expiresAt } }` to `fromEpochSeconds` keeps the name and changes the keys, so
-`ensureIndexes()` drops the old index and creates the new one at the next start. Documents written before carry no
-`_ttl` and never expire: delete them by hand once (`expiresAt` in epoch SECONDS):
+`ensureIndexes()` drops the old index and builds the new one over the whole collection at the next start; the start
+waits for it. Documents written before carry no `_ttl` and never expire. Delete them by hand BEFORE upgrading, while
+the old index on `expiresAt` still serves the query (afterwards it scans the whole collection). `expiresAt` is in epoch
+SECONDS; subtract the index's `expireAfter` seconds:
 
 ```js
-db.<collection>.deleteMany({ _ttl: { $exists: false }, expiresAt: { $lt: Math.floor(Date.now() / 1000) } })
+db.<collection>.deleteMany({ _ttl: { $exists: false }, expiresAt: { $lt: Math.floor(Date.now() / 1000) - <expireAfter seconds> } })
 ```
+
+Do not run instances of the previous release beside the upgraded ones, nor roll back: an old instance rebuilds
+`ttl-<field>` on the epoch field again, the next new one back on `_ttl`.
 
 ## Index management
 

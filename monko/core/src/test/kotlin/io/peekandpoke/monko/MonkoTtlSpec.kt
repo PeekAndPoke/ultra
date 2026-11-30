@@ -225,13 +225,19 @@ class MonkoTtlSpec : FreeSpec() {
                 repo.ensureIndexes()
 
                 val admin = client.getDatabase("admin")
-                // The monitor runs every 60 s by default. Lowered for this test, put back after.
+                // The monitor runs every 60 s by default; lowered to 1 s on this SHARED server for speed. Another
+                // worktree's run may overlap: one that finds it lowered already leaves it alone, and the restore
+                // sets the server default 60, never a value read (which could be another run's 1). A killed JVM
+                // leaves 1 s behind; harmless, only documents with `_ttl` expire sooner. The bound is 75 s
+                // either way (the poll ends as soon as the row is gone), so a restore by another run mid-wait
+                // cannot fail this one.
                 val before = try {
-                    admin.runCommand(Document("getParameter", 1).append("ttlMonitorSleepSecs", 1))["ttlMonitorSleepSecs"]
+                    (admin.runCommand(Document("getParameter", 1).append("ttlMonitorSleepSecs", 1))
+                            ["ttlMonitorSleepSecs"] as? Number)?.toInt()
                 } catch (e: MongoCommandException) {
                     null
                 }
-                val lowered = before != null && try {
+                val lowered = before != null && before > 1 && try {
                     admin.runCommand(Document("setParameter", 1).append("ttlMonitorSleepSecs", 1))
                     true
                 } catch (e: MongoCommandException) {
@@ -245,7 +251,7 @@ class MonkoTtlSpec : FreeSpec() {
                     val old = ObjectId()
                     repo.collection.insertOne(Document("_id", old).append("name", "old").append("expiresAt", nowSeconds() - 60))
 
-                    val deleted = withTimeoutOrNull(if (lowered) 30.seconds else 75.seconds) {
+                    val deleted = withTimeoutOrNull(75.seconds) {
                         while (repo.collection.countDocuments(Filters.eq("_id", ObjectId(expired._key))) > 0) {
                             delay(500)
                         }
@@ -263,7 +269,7 @@ class MonkoTtlSpec : FreeSpec() {
                     repo.findAll().toList().map { it.value.name } shouldContainExactly listOf("live")
                 } finally {
                     if (lowered) {
-                        admin.runCommand(Document("setParameter", 1).append("ttlMonitorSleepSecs", before))
+                        admin.runCommand(Document("setParameter", 1).append("ttlMonitorSleepSecs", 60))
                     }
                     repo.collection.drop()
                 }

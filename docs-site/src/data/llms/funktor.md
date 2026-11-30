@@ -499,7 +499,8 @@ Every app:
 
 `logging = { useKarango() }` or `useMonko()` stores the app's log lines in `system_logs`. A line expires 30 days after it
 was written (TTL index; on MongoDB over `_ttl`, a BSON Date copy of `expiresAt`, the creation time in epoch seconds).
-MongoDB lines written by an older release have no `_ttl` and stay until deleted by hand:
+MongoDB lines written by an older release have no `_ttl` and stay until deleted by hand, best BEFORE upgrading
+while the old index on `expiresAt` serves the query (the first start builds the new index and waits for it):
 `db.system_logs.deleteMany({ _ttl: { $exists: false }, expiresAt: { $lt: Math.floor(Date.now() / 1000) - 30 * 24 * 3600 } })`.
 
 ## Messaging Module

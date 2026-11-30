@@ -130,6 +130,20 @@ Docs: `docs-site/src/pages/ultra/monko/indexes-and-hooks.astro` and `docs-site/s
 the rebuild of the old index, the hand clean-up); `docs-site/src/pages/ultra/funktor/logging.astro` (a Retention
 section) and a short Logging section in `docs-site/src/data/llms/funktor.md` (it had none).
 
+## Review round 1 (2026-11-30)
+
+CLEAN (0 CRITICAL, 0 MAJOR). The coordinator confirmed the log reading: `KarangoLogEntry.expiresAt = createdAt / 1000`
+and Karango's log TTL is `expireAfter(expireAfterSecs)`, so `expireAfter(expireAfterSecs)` on Monko is right. Four
+MINORs applied in one batch:
+
+1. MonkoTtlSpec monitor test on the shared server: lowers `ttlMonitorSleepSecs` only when it reads more than 1,
+   restores the server default 60 (never the value read, which may be an overlapping run's 1), always polls with the
+   75 s bound; the comment says why and that a killed JVM leaves 1 s (harmless).
+2. Changelog text: no mixed deployment or rollback (the old release rebuilds the index on `expiresAt`, it flaps).
+3. Changelog text and both doc pages plus mirrors: clean up pre-upgrade rows BEFORE upgrading, while the old index
+   serves the query; the first start builds the new index over the whole collection and waits for it.
+4. The generic clean-up on the Monko page and mirror subtracts the index's `expireAfter` seconds.
+
 ## Changelog text
 
 For the coordinator to put into `CHANGELOG.md`:
@@ -139,10 +153,14 @@ For the coordinator to put into `CHANGELOG.md`:
 - `monko/core`, `funktor/logging`, `funktor/auth`, `funktor/cluster`, stored shape (no compile signal): the Monko
   TTL indexes of the log, the auth records, the random cache and the background jobs archive now cover `_ttl`, a BSON
   Date copy of `expiresAt` that every insert and save writes beside it. At the next start `ensureIndexes()` rebuilds
-  each `ttl-expiresAt` index on `_ttl` (same name, other keys). Documents written before carry no `_ttl` and are not
-  expired: delete them by hand once, e.g. `db.<collection>.deleteMany({ _ttl: { $exists: false }, expiresAt: { $lt:
-  <now in epoch SECONDS> } })`; for the log collection (`system_logs`, `expiresAt` is the creation time) use
-  `<now in epoch seconds> - 2592000` (ULTRA-00371).
+  each `ttl-expiresAt` index on `_ttl` (same name, other keys), over the whole collection; the start waits for it.
+  Documents written before carry no `_ttl` and are not expired. Delete them by hand BEFORE upgrading, while the old
+  index on `expiresAt` still serves the query (afterwards it is a full collection scan):
+  `db.<collection>.deleteMany({ _ttl: { $exists: false }, expiresAt: { $lt: <now in epoch SECONDS> - <expireAfter
+  seconds> } })`; expireAfter is 0 for `system_auth_records`, `system_random_cache` and
+  `system_background_jobs_archive`, 2592000 for `system_logs`. Do not run instances of the previous release beside
+  upgraded ones, nor roll back: an old instance rebuilds `ttl-expiresAt` on `expiresAt` (ULTRA-00142 rule), the next
+  new one back on `_ttl`, so the TTL index flaps (ULTRA-00371).
 - `funktor/logging`, behaviour change: on MongoDB a log line now expires 30 days after it was written, as on ArangoDB
   (`expireAfterSecs`, it was `expireAfter(0)` on an index that expired nothing) (ULTRA-00371).
 
@@ -164,3 +182,5 @@ For the coordinator to put into `CHANGELOG.md`:
 - 2026-11-30: IN PROGRESS.
 - 2026-11-30: implemented on wt/monko-ttl (`ttlIndex { fromEpochSeconds }`, `_ttl`, the four repos, the log
   expiry fixed to 30 days); tests RED first, 8 mutants killed, suites green; review gate next.
+- 2026-11-30: review round 1 CLEAN; four MINORs applied (monitor parameter on the shared server, upgrade order,
+  no mixed deployment, clean-up subtracts expireAfter); log reading confirmed by the coordinator.
