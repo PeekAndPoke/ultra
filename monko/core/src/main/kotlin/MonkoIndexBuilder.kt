@@ -29,7 +29,7 @@ import kotlin.coroutines.cancellation.CancellationException
  *     }
  *
  *     ttlIndex {
- *         field { it.expiresAt }
+ *         fromEpochSeconds { it.expiresAt }
  *     }
  *
  *     uniqueIndex {
@@ -50,7 +50,7 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
     }
 
     /** Base builder for all index types. */
-    abstract class BaseBuilder<T : Any>(private val repo: MonkoRepository<T>) {
+    abstract class BaseBuilder<T : Any>(protected val repo: MonkoRepository<T>) {
 
         private val fields = mutableListOf<String>()
         private var customName: String? = null
@@ -60,8 +60,16 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
 
         /** Add a field to this index using a type-safe property path. */
         fun field(block: (MongoIterableExpr<T>) -> MongoPropertyPath<*, *>) {
-            fields.add(block(repo.repoExpr).toFieldPath())
+            addField(block(repo.repoExpr).toFieldPath())
         }
+
+        /** Adds the field [path] to the keys. */
+        protected fun addField(path: String) {
+            fields.add(path)
+        }
+
+        /** The fields the default name is made of. */
+        protected open fun defaultNameFields(): List<String> = fields.toList()
 
         /** Set a custom name for this index. */
         fun name(name: String) {
@@ -73,7 +81,7 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
 
         /** Get the effective index name (custom or auto-generated). */
         fun getEffectiveName(): String {
-            val raw = customName ?: "$typePrefix${fields.joinToString("-")}"
+            val raw = customName ?: "$typePrefix${defaultNameFields().joinToString("-")}"
             return raw.replace(".", "_").trim()
         }
 
@@ -325,10 +333,36 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
         }
     }
 
-    /** Builder for TTL indexes. */
+    /**
+     * Builder for TTL indexes. MongoDB expires only documents whose indexed field holds a BSON Date; Slumber writes
+     * none (a date type is an object, an epoch timestamp a number). So for an entity field use [fromEpochSeconds];
+     * [field] only for a field that holds a BSON Date.
+     */
     class TtlIndexBuilder<T : Any> internal constructor(repo: MonkoRepository<T>) : BaseBuilder<T>(repo) {
+        companion object {
+            /** The BSON Date field that [fromEpochSeconds] writes and indexes. */
+            const val DATE_FIELD = "_ttl"
+        }
+
         override val typePrefix = "ttl-"
         private var expireAfterSeconds: Long = 0
+
+        /** The epoch-seconds field copied into [DATE_FIELD], or null. */
+        internal var epochSecondsField: String? = null
+            private set
+
+        /**
+         * Expires by [block], a field of epoch seconds: every insert and save of the repository writes its BSON
+         * Date copy into [DATE_FIELD] (none while it is null), and this index covers [DATE_FIELD]. The default name
+         * stays `ttl-<field>`. One per repository.
+         */
+        fun fromEpochSeconds(block: (MongoIterableExpr<T>) -> MongoPropertyPath<*, out Long?>) {
+            check(getFieldPaths().isEmpty()) { "A TTL index covers one field" }
+            epochSecondsField = block(repo.repoExpr).toFieldPath()
+            addField(DATE_FIELD)
+        }
+
+        override fun defaultNameFields(): List<String> = epochSecondsField?.let { listOf(it) } ?: super.defaultNameFields()
 
         /** Set the TTL expiration. 0 means expire at the exact date stored in the field. */
         fun expireAfter(seconds: Long) {
@@ -355,10 +389,21 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
         indexes.add(UniqueIndexBuilder(repo).apply(block))
     }
 
-    /** Define a TTL index. */
+    /** Define a TTL index; see [TtlIndexBuilder]. */
     fun ttlIndex(block: TtlIndexBuilder<T>.() -> Unit) {
-        indexes.add(TtlIndexBuilder(repo).apply(block))
+        val ttl = TtlIndexBuilder(repo).apply(block)
+
+        if (ttl.epochSecondsField != null) {
+            check(ttl.getFieldPaths().size == 1) { "A TTL index covers one field" }
+            check(ttlSourceField() == null) { "One fromEpochSeconds TTL index per repository" }
+        }
+
+        indexes.add(ttl)
     }
+
+    /** The epoch-seconds field of the [TtlIndexBuilder.fromEpochSeconds] index, or null. */
+    internal fun ttlSourceField(): String? =
+        indexes.firstNotNullOfOrNull { (it as? TtlIndexBuilder<*>)?.epochSecondsField }
 
     /** Create all defined indexes. */
     internal suspend fun create(driver: MonkoDriver, collection: String): List<EnsureResult> {

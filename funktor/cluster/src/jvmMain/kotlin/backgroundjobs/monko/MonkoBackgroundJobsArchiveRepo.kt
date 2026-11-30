@@ -30,7 +30,7 @@ class MonkoBackgroundJobsArchiveRepo(
 
     override fun MonkoIndexBuilder<BackgroundJobArchived>.buildIndexes() {
         ttlIndex {
-            field { it.expiresAt }
+            fromEpochSeconds { it.expiresAt }
             expireAfter(0)
         }
 

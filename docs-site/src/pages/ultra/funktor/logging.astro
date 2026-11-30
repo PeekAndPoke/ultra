@@ -47,6 +47,16 @@ import {Code} from 'astro:components';
     )
 }`} lang="kotlin" theme="vitesse-dark"/>
 
+    <h2>Retention</h2>
+
+    <p>A log entry expires 30 days after it was written: both backends keep a TTL index for it
+        (<code>expireAfterSecs</code> of the repository). On MongoDB the index covers <code>_ttl</code>, a BSON Date
+        copy of the entry's <code>expiresAt</code> (its creation time in epoch seconds). Entries written by an
+        older release have no <code>_ttl</code> and stay until deleted by hand:</p>
+
+    <Code code={`db.system_logs.deleteMany({ _ttl: { $exists: false }, expiresAt: { $lt: Math.floor(Date.now() / 1000) - 30 * 24 * 3600 } })`}
+          lang="js" theme="vitesse-dark"/>
+
     <h2>Features</h2>
 
     <div class="not-prose grid grid-cols-1 sm:grid-cols-2 gap-4 my-8">

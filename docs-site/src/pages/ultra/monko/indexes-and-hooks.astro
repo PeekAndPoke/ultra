@@ -44,9 +44,10 @@ import {Code} from 'astro:components';
             field { it.email }
         }
 
-        // TTL index: MongoDB deletes expired documents (the field must hold a BSON Date)
+        // TTL index over a Long of epoch seconds: insert and save also write its BSON Date
+        // copy _ttl, which the index covers, so MongoDB deletes the document once it is past
         ttlIndex {
-            field { it.expiresAt }
+            fromEpochSeconds { it.expiresAt }
             expireAfter(0)  // delete when expiresAt is in the past
         }
 
@@ -93,8 +94,20 @@ import {Code} from 'astro:components';
 
     <p>A TTL index only expires documents whose field holds a BSON Date. Slumber stores every
         date type (<code>MpInstant</code>, <code>Instant</code>, <code>Date</code>, ...) as an object and an epoch
-        timestamp as a number, so a TTL index on such a field
-        deletes nothing.</p>
+        timestamp as a number, so <code>ttlIndex {'{'} field {'{'} ... {'}'} {'}'}</code> on an entity field deletes
+        nothing. Use <code>fromEpochSeconds</code> on a <code>Long</code> (or <code>Long?</code>) of epoch seconds:
+        insert and save write its BSON Date copy into <code>_ttl</code> (none while it is null), and the index covers
+        <code>_ttl</code>. One per repository; the default name stays <code>ttl-&lt;field&gt;</code>. Reading ignores
+        <code>_ttl</code>. Code that writes whole documents itself calls the repository's
+        <code>withTtlDate(document)</code>; an update that sets the epoch field must set <code>_ttl</code> too.</p>
+
+    <p>Switching a <code>ttlIndex {'{'} field {'{'} it.expiresAt {'}'} {'}'}</code> to <code>fromEpochSeconds</code>
+        keeps the name and changes the keys, so <code>ensureIndexes()</code> drops the old index and creates the new
+        one at the next start. Documents written before carry no <code>_ttl</code> and never expire: delete them by
+        hand once (<code>expiresAt</code> in epoch SECONDS):</p>
+
+    <Code code={`db.<collection>.deleteMany({ _ttl: { $exists: false }, expiresAt: { $lt: Math.floor(Date.now() / 1000) } })`}
+          lang="js" theme="vitesse-dark"/>
 
     <h2>Index management</h2>
 

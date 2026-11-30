@@ -2,6 +2,7 @@ package io.peekandpoke.monko
 
 import com.mongodb.MongoException
 import com.mongodb.client.model.Filters.eq
+import io.peekandpoke.monko.MonkoIndexBuilder.TtlIndexBuilder
 import io.peekandpoke.monko.lang.MongoExpression
 import io.peekandpoke.monko.lang.MongoIterableExpr
 import io.peekandpoke.monko.lang.MongoNameExpr
@@ -20,6 +21,24 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withContext
 import org.bson.Document
+import java.util.Date
+
+/** See [MonkoRepository.withTtlDate]. */
+internal fun withTtlDate(document: Document, epochSecondsField: String?): Document {
+    epochSecondsField ?: return document
+
+    val seconds = epochSecondsField.split(".")
+        .fold<String, Any?>(document) { value, step -> (value as? Map<*, *>)?.get(step) } as? Number
+
+    when (seconds) {
+        null -> document.remove(TtlIndexBuilder.DATE_FIELD)
+        // Clamped, so that far-future seconds cannot overflow the millis
+        else -> document[TtlIndexBuilder.DATE_FIELD] =
+            Date(seconds.toLong().coerceIn(Long.MIN_VALUE / 1000, Long.MAX_VALUE / 1000) * 1000)
+    }
+
+    return document
+}
 
 abstract class MonkoRepository<T : Any>(
     override val name: String,
@@ -44,6 +63,17 @@ abstract class MonkoRepository<T : Any>(
 
     /** Override this to define indexes using the DSL. */
     protected open fun MonkoIndexBuilder<T>.buildIndexes() {}
+
+    /** The epoch-seconds field whose BSON Date copy every write adds, see [withTtlDate]. */
+    private val ttlSourceField: String? by lazy { MonkoIndexBuilder(this).apply { buildIndexes() }.ttlSourceField() }
+
+    /**
+     * Adds to [document] (an entity as slumbered) the BSON Date copy of its epoch-seconds TTL field
+     * ([MonkoIndexBuilder.TtlIndexBuilder.fromEpochSeconds]), or removes it while that field is null. Insert and save
+     * call it; so must code that writes whole documents itself, and an update that sets the TTL field must set the
+     * copy as well.
+     */
+    protected fun withTtlDate(document: Document): Document = withTtlDate(document, ttlSourceField)
 
     /** Extracts a dot-notation field path string from a KSP-generated property path. */
     fun <R> field(block: (MongoIterableExpr<T>) -> MongoPropertyPath<R, *>): String {
@@ -183,6 +213,7 @@ abstract class MonkoRepository<T : Any>(
             collection = name,
             value = beforeHookApplied.resolve(),
             key = new._key.takeIf { it.isNotBlank() },
+            beforeWrite = { withTtlDate(it) },
         )
 
         // Apply after save hooks
@@ -193,7 +224,7 @@ abstract class MonkoRepository<T : Any>(
     override suspend fun <X : T> save(stored: Stored<X>): Stored<X> {
         val beforeHookApplied = hooks.applyOnBeforeSaveHooks(this, stored) as Stored<X>
 
-        driver.replaceOne(collection = name, stored = beforeHookApplied)
+        driver.replaceOne(collection = name, stored = beforeHookApplied, beforeWrite = { withTtlDate(it) })
 
         return fireOnAfterSaveHooks(beforeHookApplied)
     }
