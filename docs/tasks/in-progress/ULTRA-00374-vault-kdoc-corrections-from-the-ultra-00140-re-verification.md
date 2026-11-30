@@ -1,6 +1,6 @@
 # ULTRA-00374: Vault KDoc corrections from the ULTRA-00140 re-verification
 
-> **Status (2026-11-30): NOT STARTED.** 
+> **Status (2026-11-30): IN PROGRESS.**
 >
 > **Part of:** ULTRA-00254 (Epic: Persistence (vault, Karango, Monko))
 
@@ -31,3 +31,4 @@ From the ULTRA-00140 re-verification against master d76f8dd0 (2026-11-30, read-o
 
 - 2026-11-30: created.
 - 2026-11-30: filed from the ULTRA-00140 re-verification (maintainer: "Close both, 4 tickets").
+- 2026-11-30: IN PROGRESS.

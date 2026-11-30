@@ -1,6 +1,6 @@
 # ULTRA-00136: Session revocation — wire the JWT half
 
-> **Status (2026-11-30): DESIGNED.** All open questions decided by the maintainer on 2026-11-30 (section below); built after wt/vault-small and ULTRA-00371. Decided 2026-11-06: session ids are stored hashed. The storage half exists; the JWT integration does not.
+> **Status (2026-11-30): IN PROGRESS.** All open questions decided by the maintainer on 2026-11-30 (section below); built after wt/vault-small and ULTRA-00371. Decided 2026-11-06: session ids are stored hashed. The storage half exists; the JWT integration does not.
 >
 > **Part of:** ULTRA-00248 (Auth and sessions epic)
 
@@ -158,3 +158,4 @@ mirrored as the row's `_key`. When sessions are issued, decide whether the id is
 - 2026-11-30: coupling (permission version), default, devices, revocation and lifetimes decided by the maintainer;
   plan confirmed. Sequenced after wt/vault-small and ULTRA-00371.
 - 2026-11-30: DESIGNED.
+- 2026-11-30: IN PROGRESS.
