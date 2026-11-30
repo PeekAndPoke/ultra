@@ -123,6 +123,55 @@ The plan:
 8. Sequence: wt/vault-small merges first (OrgMembersStorage, B2b); ULTRA-00371 before this; then this track, strict
    gate, red-team scenarios. A version bump reaches other instances within the 30 s cache (documented).
 
+## Questions from the implementer (2026-11-30, before building)
+
+Found while reading the code; the decisions above do not settle them. Nothing is built yet.
+
+**Q1. How the session claims get into the token.** Every app writes its own `AuthRealm.generateJwt(user, selectedOrg)`
+(`funktor/auth/src/jvmMain/kotlin/AuthRealm.kt:261`; the four demo realms, the test realms), so the library never
+builds the token itself. `JwtBuilder` can only add string, boolean and string-array claims, and `JwtGenerator.sign`
+is internal (`ultra/security/src/jvmMain/kotlin/jwt/JwtGenerator.kt:276`). Options:
+- **A (recommended):** an additive method in `ultra/security`, e.g. `JwtGenerator.addClaims(token, claims)`: verifies
+  the realm's token, adds `funktor:sid` / `funktor:sv` (and the realm, see below), refuses to overwrite any claim the
+  token already has, re-signs. No app changes. Touches `ultra/security`, which is outside this track's list.
+- B: `generateJwt(user, selectedOrg, session: JwtBuilder.() -> Unit)`: a breaking change for every realm; a realm
+  that forgets to apply it mints tokens without `funktor:sid`, which Q2 then refuses (fails closed, but late).
+- C: the realm re-mints with `createJwt(extractUser, extractPermissions) { copy claims }`: loses any numeric or
+  object claim an app adds. Not recommended.
+
+**Q2. A token without `funktor:sid`.** Refusing it is the stronger choice: with a compromised key an attacker
+would otherwise forge sid-less tokens with any expiry and bypass revocation altogether, which is the case this
+ticket exists for. But it breaks a test fixture design: seven `funktor/all` specs mint tokens directly with
+`jwt.createJwt(...)` against an app that installs funktor auth (`StoredParamMigrationE2eSpec`,
+`InsightsVaultBindValuesSpec`, `DriverErrorsLeakE2eSpec`, `ForeignIdLookupE2eSpec`,
+`InsightsDatabaseGraphBackendsSpec`, `OrgIsolationE2eSpec`, `GlobalLocksE2eSpec`). It also refuses any token an app
+mints outside its realms, and every token live at the upgrade (users sign in once more). Options:
+- **Refuse (recommended)**: those specs get a helper that issues a session-backed token (a session row plus the
+  claims), and the upgrade note says every user signs in once more.
+- Accept until it expires, refuse only on refresh: no forced sign-in, but no containment of a key compromise.
+
+**Choices the implementer will make unless told otherwise** (recorded here so they can be vetoed early):
+- The JWT also carries the realm (`funktor:realm`), so the per-request check looks the row up per realm, as
+  `SessionStore` already does. The row's owner must equal the token's user.
+- The per-request check sits inside `jwtCaller` (`funktor/rest`, `auth/jwtCaller.kt`), after `validate`, through an
+  optional kontainer seam that funktor auth fills; so custom `validate` lambdas are covered too. API keys untouched.
+  A refused session falls through to anonymous as today; a 401 then carries the reason.
+- The 401 carries the reason twice: an error message whose text is exactly `session_ended` or `session_stale` in the
+  `ApiResponse` envelope (both clients read the body; the TS `HttpResponse` has no headers, and a cross-origin
+  header needs `Access-Control-Expose-Headers` in every app), and `WWW-Authenticate: Bearer error="invalid_token",
+  error_description="session_ended"` for other clients.
+- A stale (not ended) session is still accepted on refresh and sign-out only (a route attribute), so the client can
+  recover or leave.
+- The session row is created BEFORE memberships are read, and refresh reads the row's version before re-deriving
+  them, so a bump that lands in between makes the new token stale instead of being lost.
+- The bump seam: an interface in `funktor/core` that `OrgMembersStorage` calls on add, remove and save, filled by
+  funktor auth; saas keeps no dependency on auth. The bump is one update per user over all their session rows
+  (Karango one AQL `UPDATE`, Monko one `updateMany` with `$inc` through `driver.sanitisingErrors`).
+- User agent and IP reach `issueSignIn` through a coroutine context element set by the auth API handlers, so no
+  public signature changes for them.
+- The cache and the touch debounce live in a zero-dependency singleton (kontainer: a singleton with a dynamic
+  dependency is rebuilt per request).
+
 ## Recommendations on the open questions (2026-11-06, for the maintainer)
 
 1. **Default: `Vault`**, revocation on. A security control that is silently off is what this repo rejects, and no
@@ -159,3 +208,5 @@ mirrored as the row's `_key`. When sessions are issued, decide whether the id is
   plan confirmed. Sequenced after wt/vault-small and ULTRA-00371.
 - 2026-11-30: DESIGNED.
 - 2026-11-30: IN PROGRESS.
+- 2026-11-30: implementer stopped before building: Q1 (how the claims reach an app-minted token) and Q2 (tokens
+  without `funktor:sid`, which breaks seven `funktor/all` fixtures if refused) need a decision.
