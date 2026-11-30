@@ -1,6 +1,6 @@
 # ULTRA-00103: Vault: startup hook-consistency checks / auto-attach hooks
 
-> **Status (2026-11-30): DESIGNED.** FUTURE — not scheduled.
+> **Status (2026-11-30): IN PROGRESS.** FUTURE — not scheduled.
 >
 > **Part of:** ULTRA-00254 (Persistence epic)
 
@@ -63,3 +63,4 @@ could be filed later under ULTRA-00370 if wanted.
 - 2026-10-21: numbered ULTRA-00103 (was `docs/tasks/future/20260723-vault-hook-consistency-checks.md`).
 - 2026-11-30: decided by the maintainer (fail fast); starts after wt/vault-small merges.
 - 2026-11-30: DESIGNED.
+- 2026-11-30: IN PROGRESS.

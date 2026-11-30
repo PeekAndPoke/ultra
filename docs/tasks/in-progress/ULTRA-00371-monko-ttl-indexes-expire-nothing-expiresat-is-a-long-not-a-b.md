@@ -1,6 +1,6 @@
 # ULTRA-00371: Monko TTL indexes expire nothing (expiresAt is a Long, not a BSON Date)
 
-> **Status (2026-11-29): NOT STARTED.** 
+> **Status (2026-11-30): IN PROGRESS.**
 >
 > **Part of:** ULTRA-00254 (Epic: Persistence (vault, Karango, Monko))
 
@@ -60,3 +60,4 @@ The maintainer (2026-11-29): "Ticket, this round (Recommended)".
 
 - 2026-11-29: created.
 - 2026-11-29: shape and old-document handling decided by the maintainer; starts after wt/vault-small merges.
+- 2026-11-30: IN PROGRESS.
