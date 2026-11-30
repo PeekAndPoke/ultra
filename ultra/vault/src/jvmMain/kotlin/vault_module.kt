@@ -8,6 +8,7 @@ import io.peekandpoke.ultra.vault.cli.VaultIndexesValidateCommand
 import io.peekandpoke.ultra.vault.cli.VaultRepositoriesEnsureCommand
 import io.peekandpoke.ultra.vault.hooks.TimestampedHook
 import io.peekandpoke.ultra.vault.hooks.TimestampedMillisHook
+import io.peekandpoke.ultra.vault.hooks.VaultHookMarkers
 import io.peekandpoke.ultra.vault.profiling.DefaultQueryProfiler
 import io.peekandpoke.ultra.vault.profiling.NullQueryProfiler
 import io.peekandpoke.ultra.vault.profiling.QueryProfiler
@@ -28,6 +29,7 @@ fun KontainerBuilder.ultraVault(config: VaultConfig) = module(Ultra_Vault, confi
  * [SharedRepoClassLookup], whose repository lookup cache has to outlive the per-request [Database],
  * and [DeferredVaultHookScope], which is bound to the application scope after the kontainer was
  * built and would be invisible to requests if it were rebuilt for each of them.
+ * [VaultHookMarkers] is a stateless singleton too, holding the built-in pairs for [Database.validateHooks].
  *
  * [DatabaseTools] and the CLI commands are declared as singletons but each reaches a dynamic
  * service, so the kontainer downgrades them to semi-dynamic — again one instance per kontainer.
@@ -45,6 +47,8 @@ val Ultra_Vault = module { config: VaultConfig ->
         // Hooks
         dynamic(TimestampedHook::class)
         dynamic(TimestampedMillisHook::class)
+        // Marker-to-hook pairs for Database.validateHooks. No constructor dependencies: a true singleton.
+        singleton(VaultHookMarkers::class)
 
         // Runs after-save / after-delete hooks. Injectable as VaultHookScope as well.
         // Stays inline until something binds an application scope to it.

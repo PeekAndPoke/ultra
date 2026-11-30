@@ -18,6 +18,13 @@ import io.peekandpoke.ultra.vault.Storable
 class TimestampedMillisHook(
     private val kronos: Lazy<Kronos>,
 ) {
+    companion object {
+        /** Pairs [TimestampedMillis] with this hook for `Database.validateHooks`. */
+        val markerPair = HookMarkerPair(marker = TimestampedMillis::class, hookName = "TimestampedMillisHook") {
+            it is OnBeforeSave<*>
+        }
+    }
+
     private class OnBeforeSave<T : TimestampedMillis>(kronos: Lazy<Kronos>) : Repository.Hooks.OnBeforeSave<T> {
 
         private val kronos: Kronos by kronos

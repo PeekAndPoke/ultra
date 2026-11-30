@@ -42,6 +42,7 @@ import io.peekandpoke.funktor.cluster.storage.karango.KarangoRandomDataRepositor
 import io.peekandpoke.funktor.cluster.storage.monko.MonkoRandomCacheRepository
 import io.peekandpoke.funktor.cluster.storage.monko.MonkoRandomDataRepository
 import io.peekandpoke.funktor.cluster.vault.EnsureRepositoriesOnAppStarting
+import io.peekandpoke.funktor.cluster.vault.ValidateRepositoryHooksOnAppStarting
 import io.peekandpoke.funktor.cluster.workers.WorkersFacade
 import io.peekandpoke.funktor.cluster.workers.fixtures.WorkerFixtures
 import io.peekandpoke.funktor.cluster.workers.monko.MonkoWorkerHistoryRepo
@@ -153,6 +154,8 @@ val Funktor_Cluster = module { builder: FunktorClusterBuilder.() -> Unit ->
     // //////////////////////////////////////////////////////////////////////////////
     // Vault
     // //
+    // Runs first: a marker without its hook stops the app before any repository is touched (ULTRA-00103)
+    singleton(ValidateRepositoryHooksOnAppStarting::class)
     singleton(EnsureRepositoriesOnAppStarting::class)
 
     // //////////////////////////////////////////////////////////////////////////////

@@ -63,6 +63,8 @@ abstract class EntityRepository<T : Any>(
 ) : BaseRepository<T>(name = name, storedType = storedType, driver = driver),
     BatchInsertRepository<T> {
 
+    override fun getHooks(): Hooks<T> = hooks
+
     override suspend fun ensureRepository() {
         driver.ensureEntityCollection(
             name = name,

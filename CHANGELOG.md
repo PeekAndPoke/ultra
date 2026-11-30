@@ -43,6 +43,15 @@
   `_ttl`, so the TTL index flaps (ULTRA-00371).
 - `funktor/logging`, behaviour change: on MongoDB a log line now expires 30 days after it was written, as on ArangoDB
   (`expireAfterSecs`; it was `expireAfter(0)` on an index that expired nothing) (ULTRA-00371).
+- `funktor/cluster`: an app whose repository stores a `Timestamped` or `TimestampedMillis` entity without mounting
+  the built-in hook (`TimestampedHook` / `TimestampedMillisHook`) no longer starts; it fails with an
+  `AppStartException` naming the repository, the stored type and the missing hook. This holds also when the app stamps
+  the fields another way or on purpose not at all. There is no opt-out: mount the hook, or roll your own mechanism (a
+  repository whose `getHooks()` returns null is not checked, only warned about) (ULTRA-00103).
+- `ultra/vault`: the `Database` constructor takes a third parameter, `hookMarkers: Lazy<List<HookMarkers>>`; the
+  kontainer module supplies it. `Database.of` has a new first parameter `hookMarkers` (defaulting to the built-in
+  pairs), so `Database.of(x)` with the repositories lambda as a positional, non-trailing argument no longer compiles;
+  use the trailing lambda or `Database.of(repos = x)` (ULTRA-00103).
 
 ### New
 
@@ -50,6 +59,13 @@
   canvas to a given size in place, and `background` with the live `color` (`toNumber()`, `toHex()`), `setColor(Int)` /
   `setColor(String)` and `alpha`. Set the alpha after `setColor`: a number, or a colour without alpha, resets it to
   1.0; it shows only on an app initialized with `backgroundAlpha` below 1 (ULTRA-00286).
+- `ultra/vault`: `Database.validateHooks()` checks every repository's stored type against marker-to-hook pairs
+  (`Timestamped` -> `TimestampedHook`, `TimestampedMillis` -> `TimestampedMillisHook`) and reports errors (marker
+  without its hook), warnings (hook without its marker, or a marker on a repository that does not expose its hooks)
+  and skipped repositories. Register your own pairs with a `HookMarkers` singleton in the kontainer.
+  `Repository.getHooks()` exposes a repository's hooks; Karango and Monko repositories implement it. Apps with the
+  funktor cluster module run the check at start, before the repositories are ensured; a check that cannot run stops
+  the start as well (ULTRA-00103).
 
 ### Changed
 

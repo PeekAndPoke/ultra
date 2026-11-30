@@ -160,6 +160,13 @@ interface Repository<T : Any> : Expression<List<T>>, Aliased {
     suspend fun getStats(): VaultModels.RepositoryStats = VaultModels.RepositoryStats.empty
 
     /**
+     * The hooks this repository runs, or null when the implementation does not expose them.
+     *
+     * Read by `Database.validateHooks`, which skips a repository that returns null.
+     */
+    fun getHooks(): Hooks<T>? = null
+
+    /**
      * Validates that all indexes are set properly and that there are not excess indexes
      */
     suspend fun validateIndexes(): VaultModels.IndexesInfo = VaultModels.IndexesInfo.empty
