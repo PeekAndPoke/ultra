@@ -175,6 +175,6 @@ Breaking
   start-order e2e, distinct test, Breaking text and docs on rolling your own.
 - 2026-11-30: merged into master after a full suite on the branch (20 267 tests, 0 failures, 4 skipped); monko, vault
   and funktor-all re-run on master after the merge (MonkoRepository.kt changed on both sides), green. CHANGELOG
-  written. Docs changed in the same branch: no DOCS follow-up. Auto-attach: asked by the maintainer as a
-  possibility (driver-level, no kontainer support needed); not filed yet. DONE.
+  written. Docs changed in the same branch: no DOCS follow-up. No auto-inject for now (maintainer,
+  2026-11-30). DONE.
 - 2026-11-30: DONE.

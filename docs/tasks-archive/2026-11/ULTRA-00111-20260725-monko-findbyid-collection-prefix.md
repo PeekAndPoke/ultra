@@ -1,6 +1,6 @@
 # ULTRA-00111: Monko `findById` silently coerces a foreign-collection `_id` — Karango does not
 
-> **Status (2026-11-30): IN PROGRESS.** / not scheduled. Surfaced 2026-07-25 by the security review of ULTRA-00113 (value class userid). **Pre-existing** — not introduced by that work, and
+> **Status (2026-11-30): DONE.** Strict gate: round 1 not clean (1 MAJOR, decided by the maintainer), round 2 CLEAN on both charters; merged into master (dbdd2dcb); full suite on the merged branch 20 439 tests, 0 failures.
 > **not exploitable today** (see the guards below).
 >
 > **Part of:** ULTRA-00254 (Persistence epic)
@@ -396,7 +396,7 @@ Docs (page and mirror together): `vault/repository.astro` + `llms/vault.md` (the
   `findById`, `save` and `remove(entity)` convert a 24-hex key to an ObjectId (`MonkoDriver.toBsonId`,
   `monko/core/src/main/kotlin/MonkoDriver.kt:85-87`, used at `:406` and `:440`): the lookup misses, and save upserts a
   second document. `funktor/cluster/src/jvmMain/kotlin/locks/monko/MonkoGlobalLocksRepo.kt:48` works around it. Not
-  introduced here; the coordinator asks the maintainer about a ticket.
+  introduced here; filed as ULTRA-00376 at the maintainer's request.
 
 ## Review record, the LEDGER (strict gate)
 
@@ -411,7 +411,7 @@ Docs (page and mirror together): `vault/repository.astro` + `llms/vault.md` (the
 | 1 | MINOR | `removeAllByOwner(exceptId)` | Karango compares the full `_id`, Monko accepts a bare key | FIXED | Karango compares `_key` with `keyIn(name)`; N8b |
 | 1 | MINOR | `insert(key = "things/")` | An id without a key gives an auto key | FIXED | `requireKeyIn` refuses it; N7 |
 | 1 | MINOR | ULTRA-00112 note | Typed raw `DOCUMENT` forms unchecked | FIXED | Added to the red-team note |
-| 1 | (others) | | Security round 1 reported 6 MINORs and implementation 6; the coordinator's summary itemised the ones above | n/a | Remaining items not handed to the implementer; recorded by the coordinator |
+| 1 | (completeness) | | Security round 1 reported 6 MINORs, implementation 6; they overlap and all are the rows above (legacy keys, halves, StoredAwaker / Ref, batchInsertPairs, Monko overload, removeAllByOwner, empty key, KDoc, red-team note) | n/a | Checked by the coordinator against both reports |
 | 1 | CLEAN | | IllegalArgumentException; both checks on Karango save; `removeAllByOwner` foreign except; `findByIds` dropping refused ids | ACCEPTED | Judged sound by the reviewers |
 | 2 | MINOR | `karango/core/src/main/kotlin/aql/insert.kt:45-50`, `aql/upsert.kt:49-53` | DSL `INTO` lacks the save rules (no slash, non-empty key) | FIXED | `requireArangoIds`; K1, K2 |
 | 2 | MINOR | `karango/core/src/main/kotlin/aql/remove.kt:22-23` | DSL `REMOVE(entity)` uses the id rule, not the Stored rule | FIXED | Stored rule; empty key refused (a statement cannot leave its REMOVE out); K4 |
@@ -446,3 +446,7 @@ Docs (page and mirror together): `vault/repository.astro` + `llms/vault.md` (the
 - 2026-11-30: maintainer confirmed after the corrected premise: both backends, writes and DSL refuse a foreign prefix too. Merged master (wt/vault-small, ULTRA-00060); implemented; review gate next.
 - 2026-11-30: gate round 1: MAJOR (legacy Monko slash keys) decided by the maintainer ("Consistent Stored accepted"); MAJOR and 7 MINORs fixed; round 2 next.
 - 2026-11-30: gate round 2 CLEAN (0 CRITICAL, 0 MAJOR); readings accepted; final batch of MINORs fixed; merged master (ULTRA-00371); ledger written.
+- 2026-11-30: merged into master (dbdd2dcb) after master was merged in and a full suite on the branch (20 439 tests,
+  0 failures, 4 skipped). CHANGELOG written. Docs changed in the same branch: no DOCS follow-up. The 24-hex String
+  key issue is ULTRA-00376. DONE.
+- 2026-11-30: DONE.

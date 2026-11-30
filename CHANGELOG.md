@@ -52,6 +52,31 @@
   kontainer module supplies it. `Database.of` has a new first parameter `hookMarkers` (defaulting to the built-in
   pairs), so `Database.of(x)` with the repositories lambda as a positional, non-trailing argument no longer compiles;
   use the trailing lambda or `Database.of(repos = x)` (ULTRA-00103).
+- `ultra/vault`, `karango/core`, `monko/core`, on both backends: an id or key names a document of its own repository
+  only. Lookups (`findById`, Karango `findByIds`) with an id of another collection (`"other/key"`) find nothing, and
+  `remove(idOrKey)` removes nothing (count 0); before, both backends stripped the prefix and used the key in their own
+  collection. Writes (`insert`, `insert(key, value)`, `batchInsert`, `batchInsertPairs`) given an id or key of another
+  collection throw `IllegalArgumentException`. `save` and `remove(entity)` take a `Stored` whose `_id` is exactly
+  `"<repository name>/<_key>"` and throw `IllegalArgumentException` for any other (another collection, halves that do
+  not match, a bare `_id`). The Karango query builders `DOCUMENT(repo, id)` and `DOCUMENT(type, collection, ids)` throw
+  the same when the query is built; `REMOVE(entity) IN`, `INSERT(entity) INTO` and `UPSERT_*(entity) INTO` apply the
+  Stored rule and also refuse a stored entity with an empty key or a slash in it. Karango `remove(entity)` of a stored
+  entity with a slash in its key gives count 0 (ULTRA-00111).
+- `ultra/vault`, `karango/core`, `monko/core`: a document key never contains a slash. An id with more than one slash
+  finds nothing on a lookup; writes and removes given one, or a key with a slash, throw `IllegalArgumentException` on
+  both backends (Karango threw `KarangoQueryException`, Monko wrote the key). `insert(key = "collection/")` throws
+  instead of generating a key. `ensureKey` throws for such an id; new helpers `keyIn`, `keyInForRemove`, `requireKeyIn`
+  and `requireValidIds`. A `Stored` awoken from an `_id` with several slashes and no `_key` is null; `Ref._key` of such
+  an id is `""` (ULTRA-00111).
+- `monko/core`, legacy data: documents written before keys were checked may have a slash in `_id` (detect with
+  `db.<coll>.find({_id: /\//})`). They load through queries and can be saved and removed through the `Stored` the
+  repository returned, but are not found by id: a `Ref` to one no longer resolves (`resolve()` throws
+  `VaultException`), `modifyById(stored._id)` returns null and `tryToLockReloadAndSave` fails for it. A legacy document
+  with `_id ""` can be removed but not saved. Re-keying them is advised (ULTRA-00111).
+- `funktor/auth`: the auth record stores' `removeIfClaimedBy` with an id of another collection removes nothing (it
+  removed this collection's record of the same key), `replaceIfClaimedBy` of such an entity throws, and Monko's
+  `removeAllByOwner` excepts nothing for such an `exceptId`, as Karango; Karango's `removeAllByOwner` accepts a bare key
+  as `exceptId`, as Monko (ULTRA-00111).
 
 ### New
 
