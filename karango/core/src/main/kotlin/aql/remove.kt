@@ -3,9 +3,9 @@
 package io.peekandpoke.karango.aql
 
 import io.peekandpoke.karango.vault.KarangoRepository
+import io.peekandpoke.karango.vault.requireArangoIds
 import io.peekandpoke.ultra.reflection.TypeRef
 import io.peekandpoke.ultra.vault.Stored
-import io.peekandpoke.ultra.vault.ensureKey
 import io.peekandpoke.ultra.vault.lang.VaultDslMarker
 
 @Suppress("unused")
@@ -14,17 +14,28 @@ fun REMOVE(what: String): AqlRemovePreStage<String> = REMOVE(what.aql)
 @Suppress("unused")
 fun <E> REMOVE(what: AqlExpression<E>): AqlRemovePreStage<E> = AqlRemovePreStage(what)
 
+/**
+ * Removes [entity] by its key. When the query is built, [IllegalArgumentException] for an entity that is not one of the
+ * repository it is removed `IN` (its `_id` is not exactly `"<repo>/<_key>"`), or whose `_key` is empty or has a slash
+ * (ULTRA-00111). Unlike `remove(entity)`, which answers count 0 for those two without a query, a statement cannot
+ * leave its REMOVE out.
+ */
 @Suppress("unused")
-fun <T> REMOVE(entity: Stored<T>): AqlRemovePreStage<String> = AqlRemovePreStage(entity._id.ensureKey.aql)
+fun <T> REMOVE(entity: Stored<T>): AqlRemovePreStage<String> =
+    AqlRemovePreStage { repo -> entity.requireArangoIds(repo.name)._key.aql }
 
 @VaultDslMarker
-class AqlRemovePreStage<E> internal constructor(private val what: AqlExpression<E>) {
+class AqlRemovePreStage<E> internal constructor(
+    /** The removed expression; it may depend on the repository it is removed `IN`. */
+    private val expressionFor: (repo: KarangoRepository<*>) -> AqlExpression<E>,
+) {
+    internal constructor(what: AqlExpression<E>) : this({ _ -> what })
 
     infix fun <T : Any> IN(repo: KarangoRepository<T>): AqlTerminalExpr<T> =
         IN(repo = repo, options = {})
 
     fun <T : Any> IN(repo: KarangoRepository<T>, options: AqlRemoveOptions.() -> Unit): AqlTerminalExpr<T> =
-        AqlRemoveIn(repo = repo, expression = what, options = AqlRemoveOptions().apply(options))
+        AqlRemoveIn(repo = repo, expression = expressionFor(repo), options = AqlRemoveOptions().apply(options))
 }
 
 class AqlRemoveOptions internal constructor() {

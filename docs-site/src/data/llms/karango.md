@@ -552,7 +552,10 @@ repo.removeAll()
 `remove(stored)` and `remove(idOrKey)` return count 0 when the document is already gone (Arango error 1202). Any other
 Arango error is thrown as `KarangoQueryException`, including 1200 when another transaction holds the document: the
 delete did not happen and may be retried. An empty key (e.g. from `"collection/"`) gives count 0, as on Monko; a key
-with illegal characters is not found (1202). `remove(entities)` skips a document it cannot remove.
+with illegal characters is not found (1202). `remove(idOrKey)` with an id of another collection gives count 0 too, one
+with more than one slash throws `IllegalArgumentException`, and `findById` and `findByIds` find nothing for either.
+`remove(entity)` refuses an entity whose `_id` is not exactly `"<repository name>/<_key>"` with
+`IllegalArgumentException`. `remove(entities)` skips a document it cannot remove.
 
 ## Batch insert
 
@@ -1152,6 +1155,10 @@ val doc = DOCUMENT(repo, "persons/abc123")
 // Fetch multiple documents
 val docs = DOCUMENT(repo, listOf("id1", "id2", "id3"))
 ```
+
+`DOCUMENT(repo, id)` and `DOCUMENT(repo, ids)` take keys or ids of that repository. An id of another collection, or
+with more than one slash, throws `IllegalArgumentException` when the query is built; so does `REMOVE(entity) IN repo`,
+`INSERT(entity) INTO repo` and `UPSERT_*(entity) INTO repo` for an entity whose `_id` names another collection.
 
 ## Type checking and casting
 

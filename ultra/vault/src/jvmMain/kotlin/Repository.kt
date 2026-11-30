@@ -238,7 +238,10 @@ interface Repository<T : Any> : Expression<List<T>>, Aliased {
     suspend fun findAll(): Cursor<Stored<T>> = Cursor.empty()
 
     /**
-     * Retrieves a document by id or null if there is none.
+     * Retrieves a document by id or key, or null if there is none.
+     *
+     * An id of another collection (`"other/key"`) or with more than one slash finds nothing, on every backend (see
+     * [keyIn]).
      */
     suspend fun findById(id: String?): Stored<T>?
 
@@ -253,15 +256,21 @@ interface Repository<T : Any> : Expression<List<T>>, Aliased {
     suspend fun <X : T> insert(new: X, modify: suspend (X) -> X): Stored<X> = insert(New(modify(new)))
 
     /**
-     * Inserts the given object with the given key into the database and returns the saved version
+     * Inserts the given object with the given key into the database and returns the saved version.
+     *
+     * [key] may be an id of this repository; an id of another collection, or with more than one slash, throws
+     * [IllegalArgumentException] (see [requireKeyIn]).
      */
     suspend fun <X : T> insert(key: String?, new: X): Stored<X> = when (key) {
         null -> insert(new)
-        else -> insert(New(_key = key, _value = new))
+        else -> insert(New(_key = key.requireKeyIn(name), _value = new))
     }
 
     /**
-     * Inserts the given object into the database and returns the saved version
+     * Inserts the given object into the database and returns the saved version.
+     *
+     * A `_key` with a slash, or an `_id` of another collection, throws [IllegalArgumentException] (see
+     * [requireValidIds]).
      */
     suspend fun <X : T> insert(new: New<X>): Stored<X>
 
@@ -280,7 +289,10 @@ interface Repository<T : Any> : Expression<List<T>>, Aliased {
     }
 
     /**
-     * Updates the given obj in the database and returns the saved version
+     * Updates the given obj in the database and returns the saved version.
+     *
+     * Its `_id` must be exactly `"<name>/<_key>"`, else [IllegalArgumentException] (see [requireValidIds]). The `_key`
+     * is used verbatim: legacy Monko documents with a slash in it can be saved through the [Stored] that was read.
      */
     suspend fun <X : T> save(stored: Stored<X>): Stored<X>
 
@@ -326,12 +338,17 @@ interface Repository<T : Any> : Expression<List<T>>, Aliased {
     }
 
     /**
-     * Removes the given entity
+     * Removes the given entity.
+     *
+     * Its `_id` must be exactly `"<name>/<_key>"`, else [IllegalArgumentException] (see [requireValidIds]).
      */
-    suspend fun <X : T> remove(entity: Stored<X>): RemoveResult = remove(entity._id)
+    suspend fun <X : T> remove(entity: Stored<X>): RemoveResult = remove(entity.requireValidIds(name)._id)
 
     /**
-     * Remove the document with the given id or key
+     * Remove the document with the given id or key.
+     *
+     * An id of another collection removes nothing (count 0); one with more than one slash throws
+     * [IllegalArgumentException] (see [keyInForRemove]).
      */
     suspend fun remove(idOrKey: String): RemoveResult
 

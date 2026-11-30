@@ -275,8 +275,11 @@ class Ref<out T> private constructor(
         }
     }
 
-    /** The key of the resolved entity, falling back to the one embedded in [_id]. */
-    override val _key: String get() = _cached?._key ?: _id.ensureKey
+    /**
+     * The key of the resolved entity, falling back to the one embedded in [_id]; empty for an id with more than one
+     * slash, which [resolve] reports as not found (ULTRA-00111).
+     */
+    override val _key: String get() = _cached?._key ?: _id.keyPartOrNull() ?: ""
 
     override val _rev: String get() = _cached?._rev ?: ""
 

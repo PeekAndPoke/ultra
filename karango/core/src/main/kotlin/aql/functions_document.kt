@@ -6,7 +6,7 @@ import io.peekandpoke.karango.vault.KarangoRepository
 import io.peekandpoke.ultra.reflection.TypeRef
 import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.reflection.unList
-import io.peekandpoke.ultra.vault.ensureKey
+import io.peekandpoke.ultra.vault.requireKeyIn
 
 val DOCUMENT = aqlFunc<Any?>("DOCUMENT")
 
@@ -23,12 +23,14 @@ fun <T : Any> DOCUMENT(cls: Class<T>, id: String): AqlExpression<T> =
     DOCUMENT.call(type = cls.kType(), id.aql("id"))
 
 /**
- * Get a single document from the given collection by its key.
+ * Get a single document from the given collection by its key or id.
+ *
+ * An id of another collection, or with more than one slash, throws [IllegalArgumentException] (ULTRA-00111).
  */
 fun <T : Any> DOCUMENT(collection: KarangoRepository<T>, id: String): AqlExpression<T> =
     DOCUMENT.call(
         collection.getType().unList,
-        "${collection.name}/${id.ensureKey}".aql("id")
+        "${collection.name}/${id.requireKeyIn(collection.name)}".aql("id")
     )
 
 /**
@@ -56,7 +58,9 @@ fun <T : Any> DOCUMENT(collection: KarangoRepository<T>, ids: List<String>) =
     DOCUMENT(type = collection.getType(), collection.name, ids)
 
 /**
- * Get a list of documents of the given type from the given collection by their keys.
+ * Get a list of documents of the given type from the given collection by their keys or ids.
+ *
+ * An id of another collection, or with more than one slash, throws [IllegalArgumentException] (ULTRA-00111).
  */
 fun <T> DOCUMENT(type: TypeRef<List<T>>, collection: String, ids: List<String>): AqlExpression<List<T>> =
-    DOCUMENT.call(type = type, ids.map { "$collection/${it.ensureKey}" }.aql("ids"))
+    DOCUMENT.call(type = type, ids.map { "$collection/${it.requireKeyIn(collection)}" }.aql("ids"))

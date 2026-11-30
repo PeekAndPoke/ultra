@@ -16,7 +16,8 @@ import io.peekandpoke.ultra.vault.Repository
 import io.peekandpoke.ultra.vault.Repository.Hooks
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.VaultModels
-import io.peekandpoke.ultra.vault.ensureKey
+import io.peekandpoke.ultra.vault.keyIn
+import io.peekandpoke.ultra.vault.requireValidIds
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withContext
@@ -197,8 +198,9 @@ abstract class MonkoRepository<T : Any>(
         }
     }
 
+    /** Finds by id or key; an id of another collection, or with more than one slash, finds nothing (ULTRA-00111). */
     override suspend fun findById(id: String?): Stored<T>? {
-        val key = id?.ensureKey ?: return null
+        val key = id?.keyIn(name) ?: return null
         val result = driver.findStored(collection = name, type = storedType) {
             filter(eq("_id", MonkoDriver.toBsonId(key)))
             limit(1)
@@ -208,6 +210,8 @@ abstract class MonkoRepository<T : Any>(
     }
 
     override suspend fun <X : T> insert(new: New<X>): Stored<X> {
+        new.requireValidIds(name)
+
         // Apply before save hooks
         val beforeHookApplied = hooks.applyOnBeforeSaveHooks(this, new)
 
@@ -222,11 +226,26 @@ abstract class MonkoRepository<T : Any>(
         return fireOnAfterSaveHooks(storedInDb)
     }
 
+    /**
+     * Saves [stored], whose `_id` must be exactly `"<name>/<_key>"` (else [IllegalArgumentException]).
+     *
+     * A `_key` with a slash is a legacy document, written before keys were checked (ULTRA-00111): it is updated in
+     * place and never created, so a missing one throws [IllegalArgumentException].
+     */
     @Suppress("UNCHECKED_CAST")
     override suspend fun <X : T> save(stored: Stored<X>): Stored<X> {
+        stored.requireValidIds(name)
+        // An empty key would upsert the document with _id ""
+        require(stored._key.isNotEmpty()) { "A stored entity has a key" }
+
         val beforeHookApplied = hooks.applyOnBeforeSaveHooks(this, stored) as Stored<X>
 
-        driver.replaceOne(collection = name, stored = beforeHookApplied, beforeWrite = { withTtlDate(it) })
+        if (beforeHookApplied._key.contains('/')) {
+            val replaced = driver.replaceExisting(name, beforeHookApplied, beforeWrite = { withTtlDate(it) })
+            require(replaced) { "A document key has no slash" }
+        } else {
+            driver.replaceOne(collection = name, stored = beforeHookApplied, beforeWrite = { withTtlDate(it) })
+        }
 
         return fireOnAfterSaveHooks(beforeHookApplied)
     }
@@ -235,9 +254,15 @@ abstract class MonkoRepository<T : Any>(
         return driver.deleteOne(collection = name, idOrKey = idOrKey)
     }
 
-    /** Removes the given entity and fires the OnAfterDelete hooks, only when something was deleted. */
+    /**
+     * Removes the given entity and fires the OnAfterDelete hooks, only when something was deleted.
+     *
+     * Its `_id` must be exactly `"<name>/<_key>"` (else [IllegalArgumentException]); the `_key` is then used verbatim,
+     * so a legacy document with a slash in it can be removed (ULTRA-00111).
+     */
     override suspend fun <X : T> remove(entity: Stored<X>): RemoveResult {
-        val result = remove(entity._key)
+        val key = entity.requireValidIds(name)._key
+        val result = driver.deleteMany(collection = name, filter = eq("_id", MonkoDriver.toBsonId(key)))
 
         if (result.count > 0) {
             fireOnAfterDeleteHooks(entity)
@@ -276,9 +301,10 @@ abstract class MonkoRepository<T : Any>(
         return save(modified)
     }
 
+    /** Inserts [value] under [key], which may be an id, as `insert(key, new)` does. */
     @JvmName("insertWithKey")
     suspend fun insert(key: String, value: T): Stored<T> {
-        return insert(New(_key = key, value = value))
+        return insert(key = key, new = value)
     }
 
     override suspend fun removeAll(): RemoveResult {

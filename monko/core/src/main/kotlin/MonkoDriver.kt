@@ -7,6 +7,7 @@ import com.mongodb.client.model.Filters
 import com.mongodb.client.model.IndexOptions
 import com.mongodb.client.model.ReplaceOptions
 import com.mongodb.client.result.InsertOneResult
+import com.mongodb.client.result.UpdateResult
 import com.mongodb.kotlin.client.coroutine.FindFlow
 import com.mongodb.kotlin.client.coroutine.MongoClient
 import com.mongodb.kotlin.client.coroutine.MongoDatabase
@@ -19,7 +20,7 @@ import io.peekandpoke.ultra.slumber.slumber
 import io.peekandpoke.ultra.vault.RemoveResult
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.VaultHookScope
-import io.peekandpoke.ultra.vault.ensureKey
+import io.peekandpoke.ultra.vault.keyInForRemove
 import io.peekandpoke.ultra.vault.profiling.NullQueryProfiler
 import io.peekandpoke.ultra.vault.profiling.QueryProfiler
 import io.peekandpoke.ultra.vault.profiling.withholdingValues
@@ -434,6 +435,28 @@ class MonkoDriver(
         stored: Stored<T>,
         beforeWrite: (Document) -> Unit = {},
     ): Stored<T> {
+        replace(collection = collection, stored = stored, upsert = true, beforeWrite = beforeWrite)
+
+        return stored
+    }
+
+    /**
+     * Replaces the document with the `_key` of [stored] only if it exists; true when it did. Never inserts.
+     * [beforeWrite] may add to the document.
+     */
+    suspend fun <T : Any> replaceExisting(
+        collection: String,
+        stored: Stored<T>,
+        beforeWrite: (Document) -> Unit = {},
+    ): Boolean =
+        replace(collection = collection, stored = stored, upsert = false, beforeWrite = beforeWrite).matchedCount > 0
+
+    private suspend fun <T : Any> replace(
+        collection: String,
+        stored: Stored<T>,
+        upsert: Boolean,
+        beforeWrite: (Document) -> Unit,
+    ): UpdateResult {
         @Suppress("UNCHECKED_CAST")
         val slumbered = codec.slumber(stored.resolve()) as Map<String, Any?>
 
@@ -445,19 +468,25 @@ class MonkoDriver(
 
         val coll = database.getCollection<Document>(collection)
         val filter = Filters.eq("_id", bsonId)
-        val options = ReplaceOptions().upsert(true)
+        val options = ReplaceOptions().upsert(upsert)
 
-        sanitisingErrors(collection, "replaceOne", fieldNameChecks = true) {
+        return sanitisingErrors(collection, "replaceOne", fieldNameChecks = true) {
             coll.replaceOne(filter, document, options)
         }
-
-        return stored
     }
 
+    /**
+     * Deletes the document with the given id or key.
+     *
+     * An id of another collection deletes nothing (count 0); one with more than one slash throws
+     * [IllegalArgumentException] (ULTRA-00111).
+     */
     suspend fun deleteOne(collection: String, idOrKey: String): RemoveResult {
+        val key = idOrKey.keyInForRemove(collection) ?: return RemoveResult(count = 0, query = null)
+
         val coll = database.getCollection<Document>(collection)
         val result = sanitisingErrors(collection, "deleteOne") {
-            coll.deleteOne(Filters.eq("_id", toBsonId(idOrKey.ensureKey)))
+            coll.deleteOne(Filters.eq("_id", toBsonId(key)))
         }
 
         return RemoveResult(

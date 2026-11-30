@@ -23,6 +23,7 @@ import io.peekandpoke.ultra.vault.Repository
 import io.peekandpoke.ultra.vault.Repository.Hooks
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.slumber.VaultSlumberModule
+import io.peekandpoke.ultra.vault.value
 import kotlinx.coroutines.future.await
 
 /**
@@ -156,8 +157,11 @@ class `E2E-Crud-RemoveErrors-Spec` : StringSpec() {
             val hook = RecordingDeleteHook()
             val repo = NeverCreatedRepository(driver = driver, hook = hook)
 
+            // An entity of the never-created collection: one of persons would be refused (IllegalArgumentException)
+            val entity = Stored(value = stored.value, _id = "${repo.name}/${stored._key}")
+
             val error = shouldThrow<KarangoQueryException> {
-                repo.remove(stored)
+                repo.remove(entity)
             }
 
             error.errorNum shouldBe 1203

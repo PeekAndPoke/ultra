@@ -25,7 +25,7 @@ import io.peekandpoke.karango.vault.EntityRepository
 import io.peekandpoke.karango.vault.KarangoDriver
 import io.peekandpoke.karango.vault.KarangoIndexBuilder
 import io.peekandpoke.karango.vault.KarangoRepository
-import io.peekandpoke.karango.vault._id
+import io.peekandpoke.karango.vault._key
 import io.peekandpoke.ultra.datetime.MpInstant
 import io.peekandpoke.ultra.datetime.ts
 import io.peekandpoke.ultra.reflection.TypeRef
@@ -35,6 +35,9 @@ import io.peekandpoke.ultra.vault.RemoveResult
 import io.peekandpoke.ultra.vault.Repository
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.hooks.TimestampedHook
+import io.peekandpoke.ultra.vault.keyIn
+import io.peekandpoke.ultra.vault.keyInForRemove
+import io.peekandpoke.ultra.vault.requireValidIds
 import kotlinx.coroutines.delay
 import kotlin.random.Random
 
@@ -148,14 +151,17 @@ class KarangoAuthRecordsRepo(
     override suspend fun removeAllByOwner(
         realm: RealmId, type: String, owner: UserId, exceptId: String?,
     ): RemoveResult {
+        // An id or bare key of this collection; one of another collection excepts nothing, as on Monko (ULTRA-00111)
+        val exceptKey = exceptId?.keyIn(name)
+
         val result = retryOnConflict {
             query {
                 FOR(repo) { r ->
                     FILTER(r._type EQ type)
                     FILTER(r.realm EQ realm)
                     FILTER(r.ownerId EQ owner)
-                    if (exceptId != null) {
-                        FILTER(r._id NE exceptId)
+                    if (exceptKey != null) {
+                        FILTER(r._key NE exceptKey)
                     }
                     REMOVE(r) IN repo
                 }
@@ -208,6 +214,8 @@ class KarangoAuthRecordsRepo(
     override suspend fun <T : AuthRecord> replaceIfClaimedBy(
         stored: Stored<T>, expected: String?, expectedResends: Int?,
     ): Stored<T>? {
+        stored.requireValidIds(name)
+
         @Suppress("UNCHECKED_CAST")
         return retryOnConflict {
             findFirst {
@@ -217,8 +225,10 @@ class KarangoAuthRecordsRepo(
     }
 
     override suspend fun removeIfClaimedBy(id: String, expected: String?): RemoveResult {
+        val key = id.keyInForRemove(name) ?: return RemoveResult(count = 0, query = null)
+
         val removed = retryOnConflict {
-            find { IfClaimedBy(id.substringAfterLast("/"), expected, repo, replaceWith = null) }.toList()
+            find { IfClaimedBy(key, expected, repo, replaceWith = null) }.toList()
         }
 
         return RemoveResult(count = removed.size.toLong(), query = null)

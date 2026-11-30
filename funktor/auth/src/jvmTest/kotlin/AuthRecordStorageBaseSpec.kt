@@ -1,5 +1,6 @@
 package io.peekandpoke.funktor.auth
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FreeSpec
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
@@ -14,6 +15,7 @@ import io.peekandpoke.ultra.datetime.MpInstant
 import io.peekandpoke.ultra.kontainer.Kontainer
 import io.peekandpoke.ultra.kontainer.KontainerBuilder
 import io.peekandpoke.ultra.security.user.UserId
+import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.value
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
@@ -472,6 +474,22 @@ abstract class AuthRecordStorageBaseSpec : FreeSpec() {
                 .shouldNotBeNull()
         }
 
+        "removeAllByOwner(exceptId) given the BARE key keeps that record too, on both backends (ULTRA-00111)" {
+            val kontainer = createKontainer()
+            val authRecords = kontainer.funktorAuth.deps.storage.authRecords
+            authRecords.adapter.removeAll()
+
+            authRecords.create(AuthRecord.PendingActivation(RealmId("realm"), UserId("owner1")))
+            val keep = authRecords.create(AuthRecord.PendingActivation(RealmId("realm"), UserId("owner1")))
+
+            authRecords.removeAllByOwner(
+                AuthRecord.PendingActivation, RealmId("realm"), UserId("owner1"), exceptId = keep._key,
+            ).count shouldBe 1L
+
+            authRecords.findAllByOwner(AuthRecord.PendingActivation, RealmId("realm"), UserId("owner1"))
+                .map { it._id } shouldBe listOf(keep._id)
+        }
+
         "A pending-activation marker's resend schedule must survive save and reload" {
             // The growing resend delay lives on the marker, so a backend that dropped these fields on
             // save would reset every account to the first, shortest delay — an unbounded faucet again.
@@ -798,6 +816,40 @@ abstract class AuthRecordStorageBaseSpec : FreeSpec() {
                 val other = authRecords.create(AuthRecord.PendingActivation(RealmId("realm"), UserId("owner2")))
                 authRecords.removeIfUnclaimed(other._id) shouldBe true
                 authRecords.removeIfUnclaimed(other._id) shouldBe false
+            }
+        }
+
+        "the conditional writes refuse an id of another collection, and one with several slashes (ULTRA-00111)" {
+            val kontainer = createKontainer()
+            val authRecords = kontainer.funktorAuth.deps.storage.authRecords
+            authRecords.adapter.removeAll()
+
+            val marker = authRecords.create(AuthRecord.PendingActivation(RealmId("realm"), UserId("owner1")))
+            val collection = marker._id.substringBefore('/')
+            val foreignId = "other_auth_records/${marker._key}"
+
+            withClue("a remove by an id of another collection removes nothing here") {
+                authRecords.removeIfUnclaimed(foreignId) shouldBe false
+                authRecords.findLatestRecordBy(AuthRecord.PendingActivation, RealmId("realm"), UserId("owner1"))
+                    .shouldNotBeNull()
+            }
+
+            withClue("a remove by an id with several slashes is refused") {
+                shouldThrow<IllegalArgumentException> { authRecords.removeIfUnclaimed("$collection/${marker._key}/x") }
+            }
+
+            withClue("a replace of an entity of another collection is refused") {
+                shouldThrow<IllegalArgumentException> {
+                    authRecords.replaceIfUnclaimed(
+                        Stored(value = marker.value, _id = foreignId, _key = marker._key)
+                    )
+                }
+            }
+
+            withClue("removeAllByOwner excepts nothing for an id of another collection, as for any unknown id") {
+                authRecords.removeAllByOwner(
+                    AuthRecord.PendingActivation, RealmId("realm"), UserId("owner1"), exceptId = foreignId,
+                ).count shouldBe 1L
             }
         }
 

@@ -137,6 +137,11 @@ val doc = DOCUMENT(repo, "persons/abc123")
 // Fetch multiple documents
 val docs = DOCUMENT(repo, listOf("id1", "id2", "id3"))`} lang="kotlin" theme="vitesse-dark"/>
 
+    <p><code>DOCUMENT(repo, id)</code> and <code>DOCUMENT(repo, ids)</code> take keys or ids of that repository. An id
+        of another collection, or with more than one slash, throws <code>IllegalArgumentException</code> when the query
+        is built; so does <code>REMOVE(entity) IN repo</code>, <code>INSERT(entity) INTO repo</code> and
+        <code>UPSERT_*(entity) INTO repo</code> for an entity whose <code>_id</code> names another collection.</p>
+
     <h2>Type checking and casting</h2>
 
     <Code code={`FOR(repo) { person ->

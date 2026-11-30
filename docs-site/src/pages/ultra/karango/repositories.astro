@@ -116,7 +116,10 @@ repo.removeAll()`} lang="kotlin" theme="vitesse-dark"/>
         (Arango error 1202). Any other Arango error is thrown as <code>KarangoQueryException</code>, including 1200
         when another transaction holds the document: the delete did not happen and may be retried. An empty key
         (e.g. from <code>"collection/"</code>) gives count 0, as on Monko; a key with illegal characters is not found
-        (1202).
+        (1202). <code>remove(idOrKey)</code> with an id of another collection gives count 0 too, one with more than
+        one slash throws <code>IllegalArgumentException</code>, and <code>findById</code> and <code>findByIds</code>
+        find nothing for either. <code>remove(entity)</code> refuses an entity whose <code>_id</code> is not exactly
+        <code>"&lt;repository name&gt;/&lt;_key&gt;"</code> with <code>IllegalArgumentException</code>.
         <code>remove(entities)</code> skips a document it cannot remove.</p>
 
     <h2>Batch insert</h2>

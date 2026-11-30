@@ -182,9 +182,9 @@ class B2bMembersApi(
     }
 
     /**
-     * The b2b user for [userId], or null when it is not a b2b-realm id. `findById` matches by bare
-     * key, so verify the FULL id round-trips — a cross-realm bare-key collision must not pass the
-     * b2b scope check (`b2b2c_users/x` must not resolve as `b2b_users/x`).
+     * The b2b user for [userId], or null when it is not a b2b-realm id. `findById` refuses an id of
+     * another collection (`b2b2c_users/x` finds nothing here, ULTRA-00111) but accepts a BARE key, so
+     * verify the FULL id round-trips: a bare `x` must not pass the b2b scope check as `b2b_users/x`.
      */
     private suspend fun b2bUserOf(userId: UserId) =
         services.b2bUsers.findById(userId.value)?.takeIf { it._id == userId.value }

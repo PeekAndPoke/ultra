@@ -32,9 +32,11 @@ import io.peekandpoke.ultra.vault.Repository.Hooks
 import io.peekandpoke.ultra.vault.Storable
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.VaultModels
-import io.peekandpoke.ultra.vault.ensureKey
 import io.peekandpoke.ultra.vault.firstOrNull
+import io.peekandpoke.ultra.vault.keyIn
+import io.peekandpoke.ultra.vault.keyInForRemove
 import io.peekandpoke.ultra.vault.map
+import io.peekandpoke.ultra.vault.requireValidIds
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
@@ -291,14 +293,11 @@ abstract class EntityRepository<T : Any>(
     suspend fun count(): Long = queryFirst { RETURN(COUNT(repo)) }!!.toLong()
 
     /**
-     * Inserts the given object with the given key into the database and returns the saved version
-     */
-    override suspend fun <X : T> insert(key: String?, new: X): Stored<X> = super.insert(key = key?.ensureKey, new = new)
-
-    /**
      * Inserts the given object into the database and returns the saved version
      */
     override suspend fun <X : T> insert(new: New<X>): Stored<X> {
+        new.requireValidIds(name)
+
         // Apply before save hooks
         val beforeHookApplied = hooks.applyOnBeforeSaveHooks(this, new)
 
@@ -316,6 +315,8 @@ abstract class EntityRepository<T : Any>(
      * Updates the given obj in the database and returns the saved version
      */
     override suspend fun <X : T> save(stored: Stored<X>): Stored<X> {
+        stored.requireArangoIds(name)
+
         // Apply before save hooks
         val beforeHookApplied = hooks.applyOnBeforeSaveHooks(this, stored)
 
@@ -332,9 +333,17 @@ abstract class EntityRepository<T : Any>(
     /**
      * Removes the given entity and fires the OnAfterDelete hooks, only when something was deleted.
      *
-     * Errors as for `remove(idOrKey)`: count 0 when the entity is already gone, else thrown.
+     * Errors as for `remove(idOrKey)`: count 0 when the entity is already gone, else thrown. Its `_id` must be exactly
+     * `"<name>/<_key>"`, else [IllegalArgumentException] (ULTRA-00111). A `_key` with a slash gives count 0: ArangoDB
+     * cannot hold such a key, so the document is already gone, as Monko answers for a missing row.
      */
     override suspend fun <X : T> remove(entity: Stored<X>): RemoveResult {
+        entity.requireValidIds(name)
+
+        if (entity._key.contains('/')) {
+            return RemoveResult(count = 0, query = null)
+        }
+
         val result = remove(entity._id)
 
         if (result.count > 0) {
@@ -369,10 +378,11 @@ abstract class EntityRepository<T : Any>(
      * Returns count 0 when the document is already gone (1202). Any other error is thrown as [KarangoQueryException],
      * including a lock conflict (1200) with another transaction: the delete did not happen and may be retried.
      * An empty key (e.g. from `"collection/"`) matches nothing and gives count 0 without a query, as on Monko; a key
-     * with illegal characters is not found (1202).
+     * with illegal characters is not found (1202). So does an id of another collection; one with more than one slash
+     * throws [IllegalArgumentException] (ULTRA-00111).
      */
     override suspend fun remove(idOrKey: String): RemoveResult {
-        val key = idOrKey.ensureKey
+        val key = idOrKey.keyInForRemove(name) ?: return RemoveResult(count = 0, query = null)
 
         if (key.isEmpty()) {
             return RemoveResult(count = 0, query = null)
@@ -444,15 +454,18 @@ abstract class EntityRepository<T : Any>(
         }
 
     /**
-     * Find one by id or key and return it as [Stored] entity
+     * Find one by id or key and return it as [Stored] entity.
+     *
+     * An id of another collection, or with more than one slash, finds nothing (ULTRA-00111).
      */
     override suspend fun findById(id: String?): Stored<T>? {
+        val key = id?.keyIn(name)
 
         return when {
-            id.isNullOrBlank() -> null
+            key.isNullOrBlank() -> null
 
             else -> queryFirst {
-                RETURN(DOCUMENT(repo, id)).wrapAsStored()
+                RETURN(DOCUMENT(repo, key)).wrapAsStored()
             }
         }
     }
@@ -463,10 +476,12 @@ abstract class EntityRepository<T : Any>(
     suspend fun findByIds(vararg ids: String): Cursor<Stored<T>> = findByIds(ids.toList())
 
     /**
-     * Find by multiple [ids] or keys and returns them as [Stored] entities
+     * Find by multiple [ids] or keys and returns them as [Stored] entities.
+     *
+     * Ids of another collection, or with more than one slash, find nothing (ULTRA-00111).
      */
     suspend fun findByIds(ids: Collection<String>): KarangoCursor<Stored<T>> = query {
-        FOR(DOCUMENT(repo, ids.toList())) { d ->
+        FOR(DOCUMENT(repo, ids.mapNotNull { it.keyIn(name) })) { d ->
             RETURN(d)
         }.wrapAsStored()
     }
@@ -532,6 +547,7 @@ abstract class EntityRepository<T : Any>(
      * see [BatchInsertRepository.batchInsert]
      */
     override suspend fun <X : T> batchInsert(values: List<New<X>>): List<Stored<X>> {
+        values.forEach { it.requireValidIds(name) }
 
         val mapped: List<Storable<X>> = values.map {
             hooks.applyOnBeforeSaveHooks(this, it)
