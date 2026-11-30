@@ -397,12 +397,19 @@ class MonkoDriver(
         return sanitisingErrors(collection, "insertOne") { coll.insertOne(document) }
     }
 
-    suspend fun <T : Any> insertOne(collection: String, value: T, key: String?): Stored<T> {
+    /** Inserts [value] under [key] (null: a new ObjectId); [beforeWrite] may add to the document. */
+    suspend fun <T : Any> insertOne(
+        collection: String,
+        value: T,
+        key: String?,
+        beforeWrite: (Document) -> Unit = {},
+    ): Stored<T> {
         @Suppress("UNCHECKED_CAST")
         val slumbered = codec.slumber(value) as Map<String, Any?>
 
         val document = Document(slumbered)
         key?.let { document["_id"] = it }
+        beforeWrite(document)
 
         val result: InsertOneResult = insertOne(collection, document)
 
@@ -421,7 +428,12 @@ class MonkoDriver(
         )
     }
 
-    suspend fun <T : Any> replaceOne(collection: String, stored: Stored<T>): Stored<T> {
+    /** Replaces (upserts) the document of [stored]; [beforeWrite] may add to the document. */
+    suspend fun <T : Any> replaceOne(
+        collection: String,
+        stored: Stored<T>,
+        beforeWrite: (Document) -> Unit = {},
+    ): Stored<T> {
         @Suppress("UNCHECKED_CAST")
         val slumbered = codec.slumber(stored.resolve()) as Map<String, Any?>
 
@@ -429,6 +441,7 @@ class MonkoDriver(
 
         val document = Document(slumbered)
         document["_id"] = bsonId
+        beforeWrite(document)
 
         val coll = database.getCollection<Document>(collection)
         val filter = Filters.eq("_id", bsonId)
