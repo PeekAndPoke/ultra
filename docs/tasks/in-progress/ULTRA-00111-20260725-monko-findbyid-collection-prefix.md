@@ -1,7 +1,6 @@
 # ULTRA-00111: Monko `findById` silently coerces a foreign-collection `_id` — Karango does not
 
-> **Status (2026-07-25): IDEA.** / not scheduled. Surfaced 2026-07-25 by the security review of
-> ULTRA-00113 (value class userid). **Pre-existing** — not introduced by that work, and
+> **Status (2026-11-30): IN PROGRESS.** / not scheduled. Surfaced 2026-07-25 by the security review of ULTRA-00113 (value class userid). **Pre-existing** — not introduced by that work, and
 > **not exploitable today** (see the guards below).
 >
 > **Part of:** ULTRA-00254 (Persistence epic)
@@ -68,3 +67,4 @@ differential test shows both backends agree. The auth adapters need no change.
 
 - 2026-10-21: numbered ULTRA-00111 (was `docs/tasks/future/20260725-monko-findbyid-collection-prefix.md`).
 - 2026-11-30: decided by the maintainer (align Monko + strict keys).
+- 2026-11-30: IN PROGRESS.
