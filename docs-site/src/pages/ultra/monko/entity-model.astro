@@ -74,6 +74,10 @@ stored.hasIdIn(listOf(other1, other2))`} lang="kotlin" theme="vitesse-dark"/>
             and <code>Stored._id</code> is <code>"collection/key"</code></li>
         <li>If no key is provided, MongoDB assigns an <code>ObjectId</code>; <code>_key</code> is its hex string</li>
         <li>The <code>_key</code> is always the portion after the slash in <code>Stored._id</code></li>
+        <li>A key never contains a slash: <code>insert</code> and <code>save</code> refuse one with
+            <code>IllegalArgumentException</code>, as Karango does; <code>insert(key, value)</code> given an id
+            drops its collection prefix</li>
+        <li><code>findById("other_collection/key")</code> finds nothing, though <code>key</code> may exist here</li>
     </ul>
 
     <div class="mt-12">

@@ -217,6 +217,11 @@ repo.remove(id)                    // remove by ID
 repo.removeAll()                   // remove all documents
 ```
 
+`findById`, `remove` and `insert(key, value)` take an id (`"persons/abc123"`) or a bare key (`"abc123"`). An id of
+another collection (`"orders/abc123"` given to the persons repository) finds nothing, and `remove` removes nothing
+(count 0), on Karango and Monko alike. A key never contains a slash: an id with more than one finds nothing, and a
+write given one (`insert`, `save`, `remove`) throws `IllegalArgumentException`.
+
 A remove returns a `RemoveResult` whose `count` is the number of documents actually removed. A count of 0 means the
 document was already gone. Every other database error is thrown, including a lock conflict with another transaction,
 so a delete that did not happen is never reported as done.
