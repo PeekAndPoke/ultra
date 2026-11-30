@@ -98,6 +98,10 @@ class SlumbererException(
     val input: Any?,            // The data that caused the error
 ) : SlumberException(message)`} lang="kotlin" theme="vitesse-dark" />
 
+<p>The message names the path, the root type and the input's type, never the input itself: read from a database, the
+  input may be a stored document holding a password hash. <code>input</code> keeps it for code that needs it; do not
+  log it.</p>
+
 <h2>Catching and handling errors</h2>
 
 <Code code={`try {
@@ -105,7 +109,7 @@ class SlumbererException(
 } catch (e: AwakerException) {
     println("Deserialization failed at: extracted from message")
     println("Root type: ${'$'}{e.rootType}")
-    println("Input: ${'$'}{e.input}")
+    println("Input type: ${'$'}{e.input?.let { it::class.simpleName }}")
     println("Diagnostics: ${'$'}{e.logs.joinToString("\\n")}")
 }`} lang="kotlin" theme="vitesse-dark" />
 

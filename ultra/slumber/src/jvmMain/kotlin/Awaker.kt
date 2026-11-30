@@ -55,6 +55,8 @@ interface Awaker {
          *
          * Path, root type and logs come from THIS context, so on a [Fast] context the message carries
          * `<unknown>`, a null root type and no logs — that pass is expected to be retried by [Codec].
+         * The message names the input's type but never its value, which may be a stored secret (ULTRA-00300);
+         * the value is on [AwakerException.input].
          */
         // TODO(scan): the `context` parameter is never read; the body uses the receiver throughout.
         @Throws(AwakerException::class)
@@ -62,7 +64,6 @@ interface Awaker {
             message = listOf("Value at path '$path' must not be null")
                 .plus("Root Type: $rootType")
                 .plus("Input type: ${input?.let { it::class.qualifiedName }}")
-                .plus("Input value: ${input?.toString()?.take(8192)}")
                 .plus(logs)
                 .joinToString("\n"),
             logs = logs,

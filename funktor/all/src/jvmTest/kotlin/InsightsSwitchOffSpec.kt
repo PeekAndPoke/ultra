@@ -1,7 +1,13 @@
 package io.peekandpoke.funktor
 
 import io.kotest.assertions.withClue
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldEndWith
+import io.kotest.matchers.string.shouldStartWith
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
 import io.peekandpoke.funktor.insights.InsightsRepository
 import io.peekandpoke.funktor.insights.api.InsightsApi
@@ -12,6 +18,12 @@ import io.peekandpoke.ultra.depot.domain.DepotSubjectId
 import java.io.File
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * With the app's one insights switch off, the insights API answers 404 on every host, and nothing records
@@ -28,9 +40,35 @@ class InsightsSwitchOffSpec : FunktorApiSpec(insightsOffTestApp) {
     private val introspectionApi by service(IntrospectionApiFeature::class)
     private val repository by service(InsightsRepository::class)
 
+    private val base = InsightsApi.base
+
     private val wholeDepot = InsightsApiFeature.PagingParam(page = 1, epp = InsightsApi.MAX_EPP)
 
     private fun depotFiles(): Int = File(insightsDepotDir).walkTopDown().count { it.isFile }
+
+    /**
+     * The switched-off answer: a 404 envelope, `data` null, one error message naming the request uri, which starts
+     * with [uri] (the client percent-encodes path parameters, and the router orders the query).
+     *
+     * Pinned field by field because the Vue pages say "insights are not active" on exactly this body
+     * (`funktor/codegen/vue-verify/tests/refusals.spec.ts` builds its 404 in this shape, ULTRA-00190).
+     */
+    private suspend fun HttpResponse.shouldBeSwitchedOff(uri: String) {
+        status shouldBe HttpStatusCode.NotFound
+
+        val body = Json.parseToJsonElement(bodyAsText()).jsonObject
+        val envelopeStatus = body["status"].shouldNotBeNull().jsonObject
+
+        envelopeStatus["value"] shouldBe JsonPrimitive(404)
+        envelopeStatus["description"] shouldBe JsonPrimitive("Not Found")
+        body["data"] shouldBe JsonNull
+
+        val message = body["messages"].shouldNotBeNull().jsonArray.shouldHaveSize(1).single().jsonObject
+
+        message["type"] shouldBe JsonPrimitive("error")
+        message["text"].shouldNotBeNull().jsonPrimitive.content shouldStartWith "The Resource '$uri" shouldEndWith "' was not found"
+        message["ts"] shouldBe JsonNull
+    }
 
     /** Every endpoint, on both hosts, answers a superuser 404. */
     private suspend fun assertAllNotFound(recordParam: InsightsApiFeature.RecordParam) {
@@ -38,19 +76,23 @@ class InsightsSwitchOffSpec : FunktorApiSpec(insightsOffTestApp) {
             testApp(host = host).apply {
                 authenticate(superUserToken) {
                     withClue("$host: list") {
-                        request(insightsApi.insights.listRecords, wholeDepot) { status shouldBe HttpStatusCode.NotFound }
+                        request(insightsApi.insights.listRecords, wholeDepot) {
+                            shouldBeSwitchedOff("$base/records?")
+                        }
                     }
                     withClue("$host: the planted record") {
-                        request(insightsApi.insights.getRecord, recordParam) { status shouldBe HttpStatusCode.NotFound }
+                        request(insightsApi.insights.getRecord, recordParam) {
+                            shouldBeSwitchedOff("$base/records/")
+                        }
                     }
                     withClue("$host: kontainer graph") {
-                        request(insightsApi.insights.getKontainerGraph) { status shouldBe HttpStatusCode.NotFound }
+                        request(insightsApi.insights.getKontainerGraph) { shouldBeSwitchedOff("$base/graphs/kontainer") }
                     }
                     withClue("$host: database graph") {
-                        request(insightsApi.insights.getDatabaseGraph) { status shouldBe HttpStatusCode.NotFound }
+                        request(insightsApi.insights.getDatabaseGraph) { shouldBeSwitchedOff("$base/graphs/database") }
                     }
                     withClue("$host: server info") {
-                        request(insightsApi.insights.getServerInfo) { status shouldBe HttpStatusCode.NotFound }
+                        request(insightsApi.insights.getServerInfo) { shouldBeSwitchedOff("$base/server") }
                     }
                 }
             }

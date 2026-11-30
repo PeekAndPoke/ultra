@@ -1,6 +1,7 @@
 package io.peekandpoke.monko
 
 import com.mongodb.MongoCommandException
+import com.mongodb.MongoException
 import com.mongodb.client.model.Filters.eq
 import io.peekandpoke.monko.lang.MongoExpression
 import io.peekandpoke.monko.lang.MongoIterableExpr
@@ -75,10 +76,12 @@ abstract class MonkoRepository<T : Any>(
                 is MonkoIndexBuilder.EnsureResult.ReCreated -> { /* recreated with new fields */
                 }
 
-                is MonkoIndexBuilder.EnsureResult.Error -> when (result.restoreError) {
-                    // Neither the old nor the new index is there
-                    null -> driver.log.warning("Failed to create index ${result.name} on $name: ${result.describe()}")
-                    else -> driver.log.error("Failed to create index ${result.name} on $name: ${result.describe()}")
+                is MonkoIndexBuilder.EnsureResult.Error -> {
+                    // The code, not the text: an E11000 quotes a stored value (ULTRA-00300).
+                    val code = (result.error as? MongoException)?.code
+                    driver.log.warning(
+                        "Failed to create index ${result.name} on $name: ${result.error::class.simpleName}, code $code"
+                    )
                 }
             }
         }

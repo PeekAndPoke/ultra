@@ -161,7 +161,7 @@ class MonkoAuthRecordsRepo(
             filters.add(Filters.ne("_id", idValue))
         }
 
-        val result = coll.deleteMany(Filters.and(filters))
+        val result = driver.sanitisingErrors(name, "deleteMany") { coll.deleteMany(Filters.and(filters)) }
         return RemoveResult(count = result.deletedCount, query = null)
     }
 
@@ -176,7 +176,7 @@ class MonkoAuthRecordsRepo(
             filters.add(Filters.ne(repoExpr._type.toFieldPath(), exceptType))
         }
 
-        val result = coll.deleteMany(Filters.and(filters))
+        val result = driver.sanitisingErrors(name, "deleteMany") { coll.deleteMany(Filters.and(filters)) }
         return RemoveResult(count = result.deletedCount, query = null)
     }
 
@@ -213,15 +213,22 @@ class MonkoAuthRecordsRepo(
         val bsonId = bsonIdOf(stored._key)
         document["_id"] = bsonId
 
-        val result = driver.database.getCollection<Document>(name)
-            .replaceOne(claimedBy(bsonId, expected, expectedResends), document, ReplaceOptions().upsert(false))
+        val coll = driver.database.getCollection<Document>(name)
+        val filter = claimedBy(bsonId, expected, expectedResends)
+        val options = ReplaceOptions().upsert(false)
+
+        val result = driver.sanitisingErrors(name, "replaceOne", fieldNameChecks = true) {
+            coll.replaceOne(filter, document, options)
+        }
 
         return stored.takeIf { result.matchedCount == 1L }
     }
 
     override suspend fun removeIfClaimedBy(id: String, expected: String?): RemoveResult {
-        val result = driver.database.getCollection<Document>(name)
-            .deleteOne(claimedBy(bsonIdOf(id.substringAfterLast("/")), expected))
+        val result = driver.sanitisingErrors(name, "deleteOne") {
+            driver.database.getCollection<Document>(name)
+                .deleteOne(claimedBy(bsonIdOf(id.substringAfterLast("/")), expected))
+        }
 
         return RemoveResult(count = result.deletedCount, query = null)
     }

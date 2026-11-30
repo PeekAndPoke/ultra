@@ -10,6 +10,7 @@ import io.peekandpoke.funktor.cluster.locks.domain.isLegacy
 import io.peekandpoke.funktor.cluster.locks.domain.lastHeartbeat
 import io.peekandpoke.funktor.cluster.locks.domain.token
 import io.peekandpoke.funktor.core.fixtures.FixtureLoader
+import io.peekandpoke.karango.KarangoQueryException
 import io.peekandpoke.karango.aql.EQ
 import io.peekandpoke.karango.aql.FOR
 import io.peekandpoke.karango.aql.REMOVE
@@ -63,7 +64,12 @@ class KarangoGlobalLocksRepo(driver: KarangoDriver, repoName: String) :
 
         // Straight to the async driver: KarangoDriver.query runs every query on Dispatchers.IO, which blocking handlers
         // may saturate. The driver does its I/O on its own event loop, so this blocks no thread.
-        val cursor = driver.arangoDb.query(query.query, Any::class.java, vars, AqlQueryOptions()).await()
+        val cursor = try {
+            driver.arangoDb.query(query.query, Any::class.java, vars, AqlQueryOptions()).await()
+        } catch (e: ArangoDBException) {
+            // As KarangoDriver.query does: the server's text quotes values (ULTRA-00300).
+            throw KarangoQueryException.of(query = query, error = e)
+        }
 
         return cursor.result.isNotEmpty()
     }
@@ -109,7 +115,7 @@ class KarangoGlobalLocksRepo(driver: KarangoDriver, repoName: String) :
     }
 
     private fun Throwable.isWriteWriteConflict(): Boolean = generateSequence(this) { it.cause }
-        .filterIsInstance<ArangoDBException>()
+        .filterIsInstance<KarangoQueryException>()
         .any { it.errorNum == WRITE_WRITE_CONFLICT }
 
     private companion object {

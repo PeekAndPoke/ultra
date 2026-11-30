@@ -1,6 +1,7 @@
 package io.peekandpoke.monko
 
 import com.mongodb.ExplainVerbosity
+import com.mongodb.MongoException
 import com.mongodb.client.model.DropIndexOptions
 import com.mongodb.client.model.Filters
 import com.mongodb.client.model.IndexOptions
@@ -25,6 +26,7 @@ import io.peekandpoke.ultra.vault.profiling.withholdingValues
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import org.bson.BSONException
 import org.bson.BsonArray
 import org.bson.BsonDocument
 import org.bson.BsonDocumentReader
@@ -325,6 +327,31 @@ class MonkoDriver(
 
     private val version: String by lazy { versionOf(client) }
 
+    /**
+     * Runs [block], throwing a driver error ([MongoException], or a [BSONException] from encoding) as a
+     * [MonkoQueryException]: its text quotes values (ULTRA-00300). Every write and find of this driver goes through
+     * it; so must code that uses [database] directly.
+     *
+     * [fieldNameChecks] also turns an [IllegalArgumentException] into one: the driver throws it for a field name it
+     * refuses in a replacement document, quoting the name. Set it only when [block] is the driver call alone, so that
+     * no argument check of ours is swallowed.
+     */
+    inline fun <R> sanitisingErrors(
+        collection: String,
+        operation: String,
+        fieldNameChecks: Boolean = false,
+        block: () -> R,
+    ): R = try {
+        block()
+    } catch (e: MongoException) {
+        throw MonkoQueryException.of(collection = collection, operation = operation, error = e)
+    } catch (e: BSONException) {
+        throw MonkoQueryException.of(collection = collection, operation = operation, error = e)
+    } catch (e: IllegalArgumentException) {
+        if (!fieldNameChecks) throw e
+        throw MonkoQueryException.of(collection = collection, operation = operation, error = e)
+    }
+
     fun getDatabaseVersion(): String {
         return version
     }
@@ -360,7 +387,7 @@ class MonkoDriver(
     suspend fun insertOne(collection: String, document: Document): InsertOneResult {
         val coll = database.getCollection<Document>(collection)
 
-        return coll.insertOne(document)
+        return sanitisingErrors(collection, "insertOne") { coll.insertOne(document) }
     }
 
     suspend fun <T : Any> insertOne(collection: String, value: T, key: String?): Stored<T> {
@@ -397,19 +424,21 @@ class MonkoDriver(
         document["_id"] = bsonId
 
         val coll = database.getCollection<Document>(collection)
+        val filter = Filters.eq("_id", bsonId)
+        val options = ReplaceOptions().upsert(true)
 
-        coll.replaceOne(
-            Filters.eq("_id", bsonId),
-            document,
-            ReplaceOptions().upsert(true),
-        )
+        sanitisingErrors(collection, "replaceOne", fieldNameChecks = true) {
+            coll.replaceOne(filter, document, options)
+        }
 
         return stored
     }
 
     suspend fun deleteOne(collection: String, idOrKey: String): RemoveResult {
         val coll = database.getCollection<Document>(collection)
-        val result = coll.deleteOne(Filters.eq("_id", toBsonId(idOrKey.ensureKey)))
+        val result = sanitisingErrors(collection, "deleteOne") {
+            coll.deleteOne(Filters.eq("_id", toBsonId(idOrKey.ensureKey)))
+        }
 
         return RemoveResult(
             count = result.deletedCount,
@@ -419,7 +448,7 @@ class MonkoDriver(
 
     suspend fun deleteMany(collection: String, filter: Bson): RemoveResult {
         val coll = database.getCollection<Document>(collection)
-        val result = coll.deleteMany(filter)
+        val result = sanitisingErrors(collection, "deleteMany") { coll.deleteMany(filter) }
 
         return RemoveResult(
             count = result.deletedCount,
@@ -429,7 +458,7 @@ class MonkoDriver(
 
     suspend fun updateMany(collection: String, filter: Bson, update: Bson): Long {
         val coll = database.getCollection<Document>(collection)
-        val result = coll.updateMany(filter, update)
+        val result = sanitisingErrors(collection, "updateMany") { coll.updateMany(filter, update) }
 
         return result.modifiedCount
     }
@@ -440,13 +469,14 @@ class MonkoDriver(
         query: FindQueryBuilder.() -> Unit = {},
     ): MonkoCursor<Stored<T>> {
         return profile(queryLanguage = FindQueryBuilder.Printed.LANGUAGE) {
-            findStored(collection, type, query)
+            // The query, the count and the explain: each may fail with the server quoting a value.
+            sanitisingErrors(collection, "find") { findStored(collection, type, query) }
         }
     }
 
     suspend fun removeAll(collection: String): RemoveResult {
         val coll = database.getCollection<Document>(collection)
-        val result = coll.deleteMany(Document())
+        val result = sanitisingErrors(collection, "removeAll") { coll.deleteMany(Document()) }
 
         return RemoveResult(
             count = result.deletedCount,

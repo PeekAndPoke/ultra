@@ -293,9 +293,19 @@ export interface InsightsGraphSource {
     database(): Promise<GraphResult<DatabaseGraphResult>>
 }
 
-function refusal(response: ApiResponse<unknown>): string {
-    const messages = response.messages?.map((message) => message.text).join('; ')
-    return `${response.status.value} ${response.status.description}${messages ? ` -- ${messages}` : ''}`
+/** The API's answer to every call while insights are off; for a record, also a missing one. */
+export const INSIGHTS_OFF = 'Insights are not active on this server: it answers 404 to every insights call.'
+
+/**
+ * Why [response] is not a success, for a notice; a 404 is prefixed with what it means here, [meaning].
+ *
+ * Worded like the Kraft GUI (`funktor/inspect`, `graphs.kt`). Text, never markup: it goes into `{{ }}`.
+ */
+export function insightsRefusal(response: ApiResponse<unknown>, meaning: string): string {
+    const texts = response.messages?.map((message) => message.text).filter((text) => text.trim() !== '').join('; ')
+    const refusal = `${response.status.value} ${response.status.description}${texts ? ` -- ${texts}` : ''}`
+
+    return response.status.value === 404 ? `${meaning} (${refusal})` : refusal
 }
 
 async function attempt<T>(load: () => Promise<Loaded<T>>): Promise<GraphResult<T>> {
@@ -353,19 +363,19 @@ export function createGraphSource(client: () => FunktorInsightsClient): Insights
     return {
         kontainer: byFingerprint(async () => {
             const response = await client().insights.getKontainerGraph()
-            if (!isSuccess(response)) return { ok: false, reason: refusal(response) }
+            if (!isSuccess(response)) return { ok: false, reason: insightsRefusal(response, INSIGHTS_OFF) }
 
             const graph = readKontainerGraph(response.data)
-            return graph === null ? { ok: false, reason: 'The server sent no kontainer graph.' } : { ok: true, value: graph }
+            return graph === null ? { ok: false, reason: 'The server sent no graph.' } : { ok: true, value: graph }
         }),
 
         database: once<DatabaseGraphResult>(async () => {
             const response = await client().insights.getDatabaseGraph()
-            if (!isSuccess(response)) return { ok: false, reason: refusal(response) }
+            if (!isSuccess(response)) return { ok: false, reason: insightsRefusal(response, INSIGHTS_OFF) }
 
             const graph = readDatabaseGraph(response.data)
             return graph === null
-                ? { ok: false, reason: 'The server sent no database graph.' }
+                ? { ok: false, reason: 'The server sent no graph.' }
                 : { ok: true, value: { graph, raw: response.data } }
         }),
     }

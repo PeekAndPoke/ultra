@@ -93,23 +93,25 @@ class MonkoRandomCacheRepository(
             repoExpr.dataId eq dataId,
         )
 
-        val result = coll.find(filter)
-            .projection(Projections.exclude("data"))
-            .limit(1)
-            .map { doc ->
-                val docKey = "" + doc["_id"]
+        val result = driver.sanitisingErrors(name, "find") {
+            coll.find(filter)
+                .projection(Projections.exclude("data"))
+                .limit(1)
+                .map { doc ->
+                    val docKey = "" + doc["_id"]
 
-                @Suppress("UNCHECKED_CAST")
-                val value = driver.codec.awake(storedType.type, doc) as RawCacheData
+                    @Suppress("UNCHECKED_CAST")
+                    val value = driver.codec.awake(storedType.type, doc) as RawCacheData
 
-                Stored(
-                    _id = "$name/$docKey",
-                    _key = docKey,
-                    _rev = "",
-                    value = value,
-                )
-            }
-            .toList()
+                    Stored(
+                        _id = "$name/$docKey",
+                        _key = docKey,
+                        _rev = "",
+                        value = value,
+                    )
+                }
+                .toList()
+        }
 
         return result.firstOrNull()
     }

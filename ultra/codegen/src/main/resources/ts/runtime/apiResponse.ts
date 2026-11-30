@@ -61,8 +61,8 @@ export type Insights = z.infer<typeof Insights>
 /**
  * The envelope.
  *
- * `data` is nullable on every response, including successful ones — `noContent()` and `okOrNotFound()`
- * both send `null`.
+ * `data` is nullable on every response, including successful ones: `noContent()` sends `null`.
+ * `okOrNotFound()` never does: it turns a `null` into a 404.
  */
 export interface ApiResponse<T> {
     status: HttpStatusCode

@@ -21,6 +21,7 @@ import { toDate } from '../runtime/datetime.ts'
 import FactList from '../ui/FactList.vue'
 import { toneAbove, toneForStatus } from '../ui/types.ts'
 import type { Fact, FkTone } from '../ui/types.ts'
+import { INSIGHTS_OFF, insightsRefusal } from './graphs.ts'
 import { buildFacts, serverBuildInfo } from './slices.ts'
 
 defineOptions({ name: 'InsightsListPage' })
@@ -61,18 +62,23 @@ async function load(): Promise<void> {
 
         // A non-2xx is a VALUE here, not a throw -- branch on it rather than wrapping in try/catch.
         if (!isSuccess(response)) {
-            problem.value =
-                response.messages?.map((message) => message.text).join('; ') ??
-                `${response.status.value} ${response.status.description}`
+            problem.value = insightsRefusal(response, INSIGHTS_OFF)
             items.value = []
             return
         }
 
-        items.value = response.data?.items ?? []
-        fullItemCount.value = response.data?.fullItemCount ?? null
+        // `data` is nullable on every envelope; this endpoint never sends a 2xx without a page
+        if (response.data === null) {
+            problem.value = 'The server sent no records.'
+            items.value = []
+            return
+        }
+
+        items.value = response.data.items
+        fullItemCount.value = response.data.fullItemCount
         // The server's COERCED page size, not the prop: `epp` is clamped to MAX_EPP (200), so an app
         // asking for more would otherwise divide by a number no page can ever reach.
-        serverEpp.value = response.data?.epp ?? props.epp
+        serverEpp.value = response.data.epp
     } catch (error) {
         // Reaching here means no envelope at all -- a network failure, or a 403 page from a proxy.
         problem.value = error instanceof Error ? error.message : String(error)
