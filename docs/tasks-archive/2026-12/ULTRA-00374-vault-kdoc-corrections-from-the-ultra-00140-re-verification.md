@@ -1,6 +1,6 @@
 # ULTRA-00374: Vault KDoc corrections from the ULTRA-00140 re-verification
 
-> **Status (2026-11-30): IN PROGRESS.**
+> **Status (2026-12-02): DONE.** Gate CLEAN in round 2 (round 1: 1 MAJOR, fixed); merged into master (78b6bc9a); full suite on the branch 20 454 tests, 0 failures.
 >
 > **Part of:** ULTRA-00254 (Epic: Persistence (vault, Karango, Monko))
 
@@ -149,3 +149,7 @@ Docs
 - 2026-12-02: gate round 2 CLEAN. MINOR 1 decided by the maintainer ("Keep both (Recommended)"), recorded above; e2e
   key assertion limited to SEVERAL_SLASHES; stale line references updated; master merged. Status stays IN PROGRESS
   until the coordinator merges.
+- 2026-12-02: merged into master (78b6bc9a) after a full suite on the branch (20 454 tests, 0 failures, 4 skipped);
+  CHANGELOG written. Docs changed in the same branch: no DOCS follow-up. The unbounded miss cache found by round 2 is
+  ULTRA-00377. DONE.
+- 2026-12-02: DONE.
