@@ -84,6 +84,12 @@ class KarangoAuthRecordsRepo(
             field { tokenHash }
         }
 
+        // A permission bump of a user in every realm (no realm to lead with)
+        persistentIndex {
+            field { ownerId }
+            field { _type }
+        }
+
         ttlIndex {
             field { expiresAt }
         }

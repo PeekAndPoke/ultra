@@ -212,6 +212,32 @@ abstract class SessionStoreVaultBaseSpec : FreeSpec() {
             f.kontainer.checkTtlCopy(created.session._id, next)
         }
 
+        "the newest cut-off of a user counts, and it is the user's and the realm's own" {
+            val f = fixture()
+            val t1 = kronos.instantNow()
+            val t2 = t1.plus(1.minutes)
+
+            f.store.cutoffOf(RealmId("r"), UserId("u1")).shouldBeNull()
+
+            f.store.cutOff(RealmId("r"), UserId("u1"), at = t2, keep = "a-kept-session-id-0000", lifetime = 30.days)
+            f.store.cutOff(RealmId("r"), UserId("u1"), at = t1, keep = null, lifetime = 30.days)
+            f.store.cutOff(RealmId("r2"), UserId("u1"), at = t2.plus(1.minutes), keep = null, lifetime = 30.days)
+
+            f.store.cutoffOf(RealmId("r"), UserId("u1")).shouldNotBeNull().apply {
+                at.toEpochMillis() shouldBe t2.toEpochMillis()
+                keep shouldBe TokenHash.of("a-kept-session-id-0000")
+            }
+            f.store.cutoffOf(RealmId("r"), UserId("u2")).shouldBeNull()
+        }
+
+        "an expired cut-off no longer counts" {
+            val f = fixture()
+
+            f.store.cutOff(RealmId("r"), UserId("u1"), at = kronos.instantNow(), keep = null, lifetime = (-1).seconds)
+
+            f.store.cutoffOf(RealmId("r"), UserId("u1")).shouldBeNull()
+        }
+
         "an old row that still carries deviceFingerprint loads" {
             val f = fixture()
             val sessionId = "an-old-session-id-of-sufficient-length"

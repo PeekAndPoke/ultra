@@ -50,6 +50,9 @@ import kotlin.time.Duration.Companion.hours
 object SessionGate {
     @Volatile
     var maxLifetime: Duration? = null
+
+    @Volatile
+    var maxSessions: Int? = 50
 }
 
 //  The realms  /////////////////////////////////////////////////////////////////////////////////////////////////
@@ -77,7 +80,11 @@ open class SessionE2eRealm(
     private val emailAndPassword: EmailAndPasswordAuth.Factory by emailAndPassword
 
     override val tokenConfig: RealmTokenConfig
-        get() = RealmTokenConfig(sessionCacheTtl = Duration.ZERO, sessionMaxLifetime = SessionGate.maxLifetime)
+        get() = RealmTokenConfig(
+            sessionCacheTtl = Duration.ZERO,
+            sessionMaxLifetime = SessionGate.maxLifetime,
+            maxSessionsPerUser = SessionGate.maxSessions,
+        )
 
     override val orgPolicy: OrgPolicy get() = if (id == ORGS) OrgPolicy.Required else OrgPolicy.None
 

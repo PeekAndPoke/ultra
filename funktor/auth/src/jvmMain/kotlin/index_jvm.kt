@@ -44,8 +44,8 @@ val FunktorAuth = module { builder: FunktorAuthBuilder.() -> Unit ->
     // Storage
     dynamic(AuthRecordStorage::class)
     dynamic(AuthRecordStorage.Adapter::class) { AuthRecordStorage.Adapter.Null }
-    // Sessions: off until a backend is selected (useKarango / useMonko switch them on)
-    dynamic(SessionStore::class) { SessionStore.Null }
+    // Sessions: unconfigured (the app does not start) until a backend is selected or withoutSessions() is called
+    dynamic(SessionStore::class) { SessionStore.Unconfigured }
     // Shared by all requests: no dependencies, see SessionCache
     singleton(SessionCache::class) { SessionCache() }
     // The per-request session check of jwtCaller

@@ -289,17 +289,32 @@ interface AuthRealm<USER : AuthUser> {
             ?: SessionStore.Null
 
     /**
-     * The verdict on a token of this realm carrying the session [claims]: the row must be live and the token's
-     * user's, and the token must carry the row's permission version. A live session is touched (debounced).
+     * The verdict on a token of this realm carrying the session [claims]: the row must be live, the token's user's, and
+     * not ended by the user's sessions-valid-after stamp; the token must carry the row's permission version. A live
+     * session is touched (debounced).
+     *
+     * A token NEWER than the cached row (refreshed on another instance after a bump) re-reads the row instead of being
+     * judged stale by an old copy; a token newer than the database's row names no version that was ever issued: Ended.
      */
     suspend fun checkSession(payload: JwtPayload, claims: SessionClaims): JwtSessionCheck.Verdict {
-        val session = sessions.getById(id, claims.sessionId) ?: return JwtSessionCheck.Verdict.Ended
+        var session = sessions.getById(id, claims.sessionId) ?: return JwtSessionCheck.Verdict.Ended
 
         if (session.value.ownerId != deps.jwtGenerator.extractUserData(payload).id) {
             return JwtSessionCheck.Verdict.Ended
         }
 
-        if (session.value.permissionVersion != claims.version) return JwtSessionCheck.Verdict.Stale
+        if (claims.version > session.value.permissionVersion) {
+            session = sessions.getFresh(id, claims.sessionId) ?: return JwtSessionCheck.Verdict.Ended
+        }
+
+        when {
+            session.value.permissionVersion > claims.version -> return JwtSessionCheck.Verdict.Stale
+            session.value.permissionVersion < claims.version -> return JwtSessionCheck.Verdict.Ended
+        }
+
+        if (sessions.cutoffOf(id, session.value.ownerId)?.ends(session.value) == true) {
+            return JwtSessionCheck.Verdict.Ended
+        }
 
         try {
             sessions.touch(session, deps.kronos.instantNow(), tokenConfig.sessionTouchInterval)
@@ -311,6 +326,17 @@ interface AuthRealm<USER : AuthUser> {
         }
 
         return JwtSessionCheck.Verdict.Live
+    }
+
+    /**
+     * Ends the sessions of [userId]: stamps the sessions-valid-after cut-off FIRST (so a sign-in racing this cannot
+     * create a row that survives), then revokes every session but the one with the raw id [keep].
+     */
+    suspend fun endSessionsOf(userId: UserId, keep: String?) {
+        if (!sessions.isEnabled) return
+
+        sessions.cutOff(id, userId, at = deps.kronos.instantNow(), keep = keep, lifetime = tokenConfig.sessionLifetime)
+        sessions.revokeAllForUser(id, userId, except = keep)
     }
 
     /** Ends the caller's own session [sessionId]. */
@@ -357,21 +383,33 @@ interface AuthRealm<USER : AuthUser> {
     /**
      * Creates the session row of a sign-in of [user]: null when sessions are off. BEFORE the memberships are read, so a
      * permission change that lands after this makes the token stale instead of being lost.
+     *
+     * [credentialCheckedAt]: when the credential was checked. A sessions-valid-after stamp newer than that (a password
+     * change or reset meanwhile) refuses the sign-in; read after the row exists, so a stamp written in between is seen.
      */
-    private suspend fun createSession(user: Stored<USER>): SessionClaims? {
+    private suspend fun createSession(user: Stored<USER>, credentialCheckedAt: MpInstant): SessionClaims? {
         if (!sessions.isEnabled) return null
 
+        val owner = UserId(user._id)
         val context = AuthCallContext.current()
         val lifetime = tokenConfig.sessionMaxLifetime?.let { minOf(it, tokenConfig.sessionLifetime) }
             ?: tokenConfig.sessionLifetime
 
         val created = sessions.create(
             realm = id,
-            ownerId = UserId(user._id),
+            ownerId = owner,
             userAgent = context?.userAgent,
             ipAddress = context?.ipAddress,
             ttl = lifetime,
         )
+
+        val cutoff = sessions.cutoffOfFresh(id, owner)
+
+        if (cutoff != null && credentialCheckedAt < cutoff.at) {
+            withContext(NonCancellable) { sessions.revoke(id, created.sessionId) }
+            deps.log.info("SECURITY: a sign-in of $owner in realm $id checked its credential before a password change")
+            throw AuthError.sessionEnded()
+        }
 
         return SessionClaims(
             sessionId = created.sessionId,
@@ -380,8 +418,27 @@ interface AuthRealm<USER : AuthUser> {
         )
     }
 
-    /** Runs [block] for a sign-in with the new [session]; the row goes again when [block] ends without a session. */
+    /**
+     * Ends the least recently used sessions (by `lastSeenAt`) of [owner] beyond [RealmTokenConfig.maxSessionsPerUser],
+     * never the new [session].
+     */
+    private suspend fun evictBeyondCap(owner: UserId, session: SessionClaims) {
+        val max = tokenConfig.maxSessionsPerUser ?: return
+        val keep = sessions.getFresh(id, session.sessionId)?._id ?: return
+
+        val others = sessions.listForUser(id, owner)
+            .filter { it._id != keep }
+            .sortedByDescending { it.value.lastSeenAt }
+
+        others.drop((max - 1).coerceAtLeast(0)).forEach { sessions.revokeOwned(id, owner, it._id) }
+    }
+
+    /**
+     * Runs [block] for a sign-in of [user] with the new [session]; the row goes again when [block] ends without a
+     * session, and a sign-in that issued one ends the user's sessions beyond the cap.
+     */
     private suspend fun withSession(
+        user: Stored<USER>,
         session: SessionClaims?,
         block: suspend () -> AuthSignInResponse,
     ): AuthSignInResponse {
@@ -392,7 +449,11 @@ interface AuthRealm<USER : AuthUser> {
             throw e
         }
 
-        if (response !is AuthSignInResponse.Success) session?.let { sessions.revoke(id, it.sessionId) }
+        when {
+            session == null -> Unit
+            response is AuthSignInResponse.Success -> evictBeyondCap(UserId(user._id), session)
+            else -> sessions.revoke(id, session.sessionId)
+        }
 
         return response
     }
@@ -410,9 +471,11 @@ interface AuthRealm<USER : AuthUser> {
             )
         }
 
+        // Before the credential check: a password change after this moment refuses the sign-in
+        val checkedAt = deps.kronos.instantNow()
         val user = provider.signIn<USER>(realm = this, request = request)
 
-        return issueSignIn(user)
+        return issueSignIn(user, credentialCheckedAt = checkedAt)
     }
 
     /**
@@ -421,6 +484,7 @@ interface AuthRealm<USER : AuthUser> {
     suspend fun signUp(request: AuthSignUpRequest): AuthSignUpResponse {
         val provider = getProvider(request.provider).supporting(Capability.SignUp)
 
+        val checkedAt = deps.kronos.instantNow()
         val result = provider.signUp(realm = this, request = request)
 
         // An account that has not proved it owns its address gets NO session. The provider has already
@@ -433,7 +497,7 @@ interface AuthRealm<USER : AuthUser> {
         // Best-effort auto sign-in. For org realms the new user may have no org yet (e.g. invite-only),
         // in which case issueSignIn throws noOrganisationAccess — the account exists but can't sign in yet.
         val signInResponse = try {
-            issueSignIn(result.user)
+            issueSignIn(result.user, credentialCheckedAt = checkedAt)
         } catch (e: AuthError) {
             deps.log.error("Failed to auto-sign-in after sign-up", e)
             null
@@ -472,6 +536,8 @@ interface AuthRealm<USER : AuthUser> {
         val params = AuthUserAdapter.ActivateUserParams.of(request.displayName)
             ?: return AuthActivateAccountResponse(success = false, failure = Failure.InvalidDisplayName)
 
+        // Before the token is checked: a reset after this moment refuses the session
+        val checkedAt = deps.kronos.instantNow()
         val activated = provider.activateAccount(realm = this, request = request)
             ?: return AuthActivateAccountResponse(success = false)
 
@@ -488,7 +554,7 @@ interface AuthRealm<USER : AuthUser> {
         if (!provider.supportsSignIn()) return AuthActivateAccountResponse(success = true, signIn = null)
 
         val signInResponse = try {
-            issueSignIn(user)
+            issueSignIn(user, credentialCheckedAt = checkedAt)
         } catch (e: AuthError) {
             deps.log.error("Failed to sign in after activation", e)
             null
@@ -569,8 +635,8 @@ interface AuthRealm<USER : AuthUser> {
 
         // From here the account is ours: credentials and tokens go, then the address.
         records.removeAllOfOwner(realm = id, owner = userId, except = AuthRecord.PendingActivation)
-        // The sessions are among them; this also drops them from this instance's cache
-        sessions.revokeAllForUser(id, userId)
+        // The sessions are among them; stamped AFTER the removal (which takes every record), so none can follow
+        endSessionsOf(userId, keep = null)
 
         // The round trip guards Monko's key-only findById, which could resolve another realm's row.
         val user = users.loadById(userId)?.takeIf { it._id == userId.value }
@@ -823,6 +889,8 @@ interface AuthRealm<USER : AuthUser> {
 
             if (cap != null && cap <= now) throw AuthError.sessionEnded()
 
+            if (sessions.cutoffOfFresh(id, userId)?.ends(row.value) == true) throw AuthError.sessionEnded()
+
             row
         } else {
             null
@@ -888,11 +956,14 @@ interface AuthRealm<USER : AuthUser> {
      * - [OrgPolicy.None] → immediate success (org-less session).
      * - [OrgPolicy.Required]: 0 accessible orgs → [AuthError.noOrganisationAccess]; 1 → auto-select;
      *   many → [AuthSignInResponse.OrgSelectionRequired] backed by a single-use selection token.
+     *
+     * [credentialCheckedAt]: when the caller checked the user's credential (default: now); a password change or reset
+     * after it refuses the session.
      */
-    suspend fun issueSignIn(user: Stored<USER>): AuthSignInResponse {
-        val session = createSession(user)
+    suspend fun issueSignIn(user: Stored<USER>, credentialCheckedAt: MpInstant? = null): AuthSignInResponse {
+        val session = createSession(user, credentialCheckedAt ?: deps.kronos.instantNow())
 
-        return withSession(session) { resolveSignIn(user, session) }
+        return withSession(user, session) { resolveSignIn(user, session) }
     }
 
     /** [issueSignIn] for the created [session]. */
@@ -956,9 +1027,10 @@ interface AuthRealm<USER : AuthUser> {
         val user = users.loadById(record.value().ownerId)
             ?: throw AuthError.noOrganisationAccess()
 
-        val session = createSession(user)
+        // The credential was checked when the selection token was issued
+        val session = createSession(user, credentialCheckedAt = record.value().createdAt)
 
-        return withSession(session) {
+        return withSession(user, session) {
             val memberships = getMemberships(user)
             val selected = resolveSelectedOrg(orgId, memberships)
                 ?: throw AuthError.noOrganisationAccess()

@@ -4,8 +4,8 @@ import io.ktor.server.application.Application
 import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks
 
 /**
- * Runs [AuthSystem.validateRealms] once while the app is starting — currently a duplicate-realm-id
- * check.
+ * Runs [AuthSystem.validateRealms] (duplicate realm ids) and [AuthSystem.requireSessionsConfigured] (a session store
+ * was chosen) once while the app is starting.
  *
  * At boot rather than lazily, because two realms sharing an id is not a per-request problem: every
  * lookup silently resolves to whichever one happens to be first, so the wrong realm authenticates and
@@ -19,5 +19,6 @@ class AuthSystemAppHooks(
 
     override suspend fun onAppStarting(application: Application) {
         authSystem.validateRealms()
+        authSystem.requireSessionsConfigured()
     }
 }

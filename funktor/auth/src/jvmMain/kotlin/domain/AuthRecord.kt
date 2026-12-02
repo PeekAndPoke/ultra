@@ -253,6 +253,38 @@ sealed interface AuthRecord : Timestamped {
         override fun withUpdatedAt(instant: MpInstant) = copy(updatedAt = instant)
     }
 
+    /**
+     * The sessions-valid-after stamp of a user: a session whose row was created before [at] is ended, except [keep]
+     * (the session that changed the password). Written by a password change or reset and by retirement; a sign-in
+     * whose credential check ran before [at] creates no session. The newest one counts.
+     */
+    data class SessionCutoff(
+        override val realm: RealmId,
+        override val ownerId: UserId,
+        /** Epoch seconds: once every session older than [at] has expired, the stamp has nothing left to end. */
+        override val expiresAt: Long,
+        override val createdAt: MpInstant = MpInstant.Epoch,
+        override val updatedAt: MpInstant = createdAt,
+        val at: MpInstant,
+        /** The hash of the session id that survives the stamp, or null. */
+        val keep: TokenHash? = null,
+    ) : AuthRecord {
+        companion object : Polymorphic.TypedChild<SessionCutoff> {
+            override val identifier = "session-cutoff"
+        }
+
+        /** Carries no secret. */
+        override val token: String? = null
+
+        override val tokenHash: TokenHash? = null
+
+        override fun withCreatedAt(instant: MpInstant) = copy(createdAt = instant)
+        override fun withUpdatedAt(instant: MpInstant) = copy(updatedAt = instant)
+
+        /** True when the session [row] is ended by this stamp. */
+        fun ends(row: Session): Boolean = row.createdAt < at && row.tokenHash != keep
+    }
+
     /** The realm that record belongs to */
     @Vault.Field
     val realm: RealmId

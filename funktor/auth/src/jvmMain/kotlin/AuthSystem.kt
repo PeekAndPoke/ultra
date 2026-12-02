@@ -46,11 +46,14 @@ class AuthSystem(
         val log: Log
         val random: AuthRandom
 
-        /** The session rows; [SessionStore.Null] (the default) when sessions are off. */
-        val sessions: SessionStore get() = SessionStore.Null
+        /**
+         * The session rows; [SessionStore.Null] when sessions are off. The default, [SessionStore.Unconfigured], stops
+         * the app at start: a custom [Deps] chooses a store or opts out explicitly.
+         */
+        val sessions: SessionStore get() = SessionStore.Unconfigured
 
-        /** The per-instance session cache, see [SessionStore.Cached]; [DefaultDeps] shares one per instance. */
-        val sessionCache: SessionCache get() = SessionCache()
+        /** The per-instance session cache, see [SessionStore.Cached]. Default: one per process. */
+        val sessionCache: SessionCache get() = SessionCache.fallback
     }
 
     class DefaultDeps(
@@ -84,6 +87,21 @@ class AuthSystem(
 
     val realms by realms
     val deps by deps
+
+    /**
+     * Refuses to run realms with no session store chosen ([SessionStore.Unconfigured]): revocation is on by default,
+     * and a silently disabled security control is what this check exists to prevent. An app without realms issues no
+     * sessions and is not asked.
+     */
+    fun requireSessionsConfigured() {
+        if (realms.isNotEmpty() && deps.sessions === SessionStore.Unconfigured) {
+            error(
+                "funktor auth has no session store, so sessions could not be revoked. Select a backend in " +
+                        "funktorAuth { useKarango() } or { useMonko() }, register a SessionStore, or switch revocable " +
+                        "sessions off explicitly with funktorAuth { withoutSessions() }."
+            )
+        }
+    }
 
     /** Validate that all realms
      *

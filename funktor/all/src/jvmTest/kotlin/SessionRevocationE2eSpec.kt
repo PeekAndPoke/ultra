@@ -242,6 +242,7 @@ abstract class SessionRevocationE2eSpec(app: App.Definition<FunktorAllTestConfig
     init {
         afterEach {
             SessionGate.maxLifetime = null
+            SessionGate.maxSessions = 50
         }
 
         "Sign-in issues a session: the token carries its id, version and realm; the row only the hash" {
@@ -608,6 +609,44 @@ abstract class SessionRevocationE2eSpec(app: App.Definition<FunktorAllTestConfig
 
             expectRefused(second.bearerToken, "session_stale")
             refresh(second.bearerToken, expectStatus = HttpStatusCode.Forbidden)
+        }
+
+        "A change of the org (its plan, its status) makes every member's tokens stale" {
+            val user = newUser("org-change", listOf(SessionE2eRealm.ORGS))
+            val other = newUser("org-change-other", listOf(SessionE2eRealm.ORGS))
+            val acme = newOrg("org-change")
+            members.add(acme, UserId(user._id))
+            members.add(acme, UserId(other._id))
+
+            val token = signIn(user, SessionE2eRealm.ORGS)
+            val otherToken = signIn(other, SessionE2eRealm.ORGS)
+            val outsider = signIn(newUser("outsider"))
+
+            orgs.save(acme.modify { it.copy(plan = it.plan.copy(featurePermissions = it.plan.featurePermissions + "reports")) })
+
+            expectRefused(token, "session_stale")
+            expectRefused(otherToken, "session_stale")
+            expectLive(outsider)
+            refresh(token).shouldNotBeNull().bearerToken.let { expectLive(it) }
+        }
+
+        "Beyond the cap a sign-in ends the user's least recently used session" {
+            SessionGate.maxSessions = 2
+
+            val user = newUser("cap-count")
+            val first = signIn(user)
+            val second = signIn(user)
+
+            // The first one is used later than the second: lastSeenAt is written past the touch interval
+            kronos.mutate { advanceBy(Duration.parse("2m")) }
+            expectLive(first)
+
+            val third = signIn(user)
+
+            expectLive(first)
+            expectRefused(second, "session_ended")
+            expectLive(third)
+            listSessions(third) shouldHaveSize 2
         }
 
         "permissionsChanged makes the user's tokens stale in that realm" {

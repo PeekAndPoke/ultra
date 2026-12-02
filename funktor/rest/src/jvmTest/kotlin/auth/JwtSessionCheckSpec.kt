@@ -40,7 +40,7 @@ class JwtSessionCheckSpec : StringSpec({
     }
 
     /** GETs [path] with [token]; the answer names the principal and the refused verdict. */
-    fun probe(path: String, token: String, withCheck: Boolean = true): String {
+    fun probe(path: String, token: String, withCheck: Boolean = true, withKontainer: Boolean = true): String {
         var answer = ""
 
         testApplication {
@@ -52,8 +52,10 @@ class JwtSessionCheckSpec : StringSpec({
             }
 
             routing {
-                installKontainer {
-                    kontainer { if (withCheck) instance(JwtSessionCheck::class, fakeCheck) }.create()
+                if (withKontainer) {
+                    installKontainer {
+                        kontainer { if (withCheck) instance(JwtSessionCheck::class, fakeCheck) }.create()
+                    }
                 }
 
                 authenticate("jwt", "anon") {
@@ -98,6 +100,10 @@ class JwtSessionCheckSpec : StringSpec({
 
     "an ended session is refused there too" {
         probe("/refresh", "ended") shouldBe "anonymous refused=session_ended"
+    }
+
+    "without a kontainer a token is refused, not trusted" {
+        probe("/plain", "live", withKontainer = false) shouldBe "anonymous refused=session_ended"
     }
 
     "without a check in the kontainer every verified token authenticates" {

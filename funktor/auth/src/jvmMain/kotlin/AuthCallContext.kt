@@ -24,7 +24,9 @@ class AuthCallContext(
         /** The context of [call]. */
         fun of(call: ApplicationCall): AuthCallContext = AuthCallContext(
             userAgent = call.request.headers[HttpHeaders.UserAgent],
-            ipAddress = call.request.origin.remoteHost,
+            // The peer's address as ktor resolved it: behind a proxy, the client's only when the app installs
+            // ktor's forwarded-headers plugin (XForwardedHeaders / ForwardedHeaders); otherwise the proxy's
+            ipAddress = call.request.origin.remoteAddress,
             sessionId = (call.principal<Caller>() as? Caller.JwtCaller)?.payload?.sessionIdClaim(),
         )
 

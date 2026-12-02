@@ -698,7 +698,7 @@ class EmailAndPasswordAuth(
         }
 
         // 4. Every other session of the user ends; the one that changed the password stays
-        realm.sessions.revokeAllForUser(realm.id, UserId(user._id), except = AuthCallContext.current()?.sessionId)
+        realm.endSessionsOf(UserId(user._id), keep = AuthCallContext.current()?.sessionId)
 
         val emailResult = realm.messaging.sendPasswordChangedEmail(user)
 
@@ -848,7 +848,7 @@ class EmailAndPasswordAuth(
         }
 
         // Whoever held a session of the account is out: a reset is what a user does after losing control of it
-        realm.sessions.revokeAllForUser(realm.id, owner)
+        realm.endSessionsOf(owner, keep = null)
 
         // Send email to the user to notify them that their password has been changed
         realm.users.loadById(tokenRecord.resolve().ownerId)?.let { user ->

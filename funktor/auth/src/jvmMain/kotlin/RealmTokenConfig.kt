@@ -21,6 +21,11 @@ data class RealmTokenConfig(
     val sessionLifetime: Duration = 30.days,
     /** The absolute cap on a session, counted from its sign-in, however often it is refreshed; null: no cap. */
     val sessionMaxLifetime: Duration? = null,
+    /**
+     * The most sessions one user keeps in this realm; a sign-in beyond it ends the user's least recently used one
+     * (by `lastSeenAt`). Null: no cap.
+     */
+    val maxSessionsPerUser: Int? = 50,
     /** Lifetime of email-verification tokens issued at sign-up; never beyond [pendingAccountLifetime]. */
     val emailVerificationTokenLifetime: Duration = 24.hours,
     /**
@@ -80,6 +85,7 @@ data class RealmTokenConfig(
         require(randomTokenByteLength >= 32) { "randomTokenByteLength must be at least 32" }
         require(sessionLifetime.isPositive()) { "sessionLifetime must be positive" }
         require(sessionMaxLifetime == null || sessionMaxLifetime.isPositive()) { "sessionMaxLifetime must be positive" }
+        require(maxSessionsPerUser == null || maxSessionsPerUser >= 1) { "maxSessionsPerUser must be at least 1" }
     }
 
     /** The wait before the re-sent mail that follows [resends] earlier ones. */

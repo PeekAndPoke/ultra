@@ -11,7 +11,7 @@ import io.peekandpoke.ultra.security.jwt.JwtPayload
 
 /**
  * The per-request session check of a verified JWT, run by [jwtCaller] after `validate`. Optional: a kontainer without
- * one checks nothing. Funktor auth fills it (revocable sessions, ULTRA-00136).
+ * one checks nothing; a call without a kontainer is refused. Funktor auth fills it (revocable sessions, ULTRA-00136).
  *
  * A token whose session is not [Verdict.Live] authenticates nobody: the request falls through to the next provider
  * (anonymous), and a 401 it then gets carries [Verdict.code], see [refusedSession]. The one exception: a [Verdict.Stale]
@@ -52,7 +52,14 @@ val ApplicationCall.refusedSession: JwtSessionCheck.Verdict?
 
 /** Runs the kontainer's [JwtSessionCheck] on [caller]: the caller when its session may act here, null otherwise. */
 internal suspend fun ApplicationCall.sessionChecked(caller: Caller.JwtCaller): Caller.JwtCaller? {
-    val check = kontainerOrNull?.getOrNull(JwtSessionCheck::class) ?: return caller
+    // No kontainer: whether a check exists cannot be known, so the token is refused rather than trusted
+    val kontainer = kontainerOrNull ?: run {
+        attributes.put(JwtSessionCheck.RefusedSessionKey, JwtSessionCheck.Verdict.Ended)
+        return null
+    }
+
+    // A kontainer without a check: sessions are not revocable in this app
+    val check = kontainer.getOrNull(JwtSessionCheck::class) ?: return caller
 
     val verdict = check.check(this, caller.payload)
 

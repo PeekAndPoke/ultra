@@ -10,6 +10,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.peekandpoke.funktor.auth.domain.AuthRecord
 import io.peekandpoke.funktor.auth.domain.TokenHash
+import io.peekandpoke.funktor.auth.model.AuthOrgRef
 import io.peekandpoke.funktor.auth.model.AuthSignInResponse
 import io.peekandpoke.funktor.auth.model.RealmId
 import io.peekandpoke.funktor.auth.provider.AuthProvider
@@ -24,6 +25,8 @@ import io.peekandpoke.ultra.security.jwt.JwtGenerator
 import io.peekandpoke.ultra.security.jwt.JwtUserData
 import io.peekandpoke.ultra.security.password.PasswordHasher
 import io.peekandpoke.ultra.security.user.EmailAddress
+import io.peekandpoke.ultra.security.user.OrgId
+import io.peekandpoke.ultra.security.user.OrgMembership
 import io.peekandpoke.ultra.security.user.SelectedOrg
 import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.security.user.UserPermissions
@@ -33,6 +36,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * The realm's share of revocable sessions (ULTRA-00136) without a database: issuing a session with a sign-in, the
@@ -206,24 +210,193 @@ class AuthRealmSessionSpec : StringSpec({
         f.realm.signOut(UserId(f.alice._id), a.sessionId)
         f.store.getById(f.realm.id, a.sessionId).shouldBeNull()
     }
+
+    "a token refreshed on another instance is live here, though this instance cached the row before the bump" {
+        val a = Fixture()
+        val b = Fixture(shared = a)
+        val token = a.signIn(a.alice)
+
+        // Instance A caches the row (version 0)
+        a.system.checkSession(a.payloadOf(token)) shouldBe JwtSessionCheck.Verdict.Live
+
+        // The bump and the refresh happen on instance B; A's cache still holds version 0
+        b.system.permissionsChanged(null, UserId(b.alice._id))
+        val refreshed = b.realm.refreshToken(UserId(b.alice._id), "unit", null, a.claimsOf(token).sessionId)
+            .shouldBeInstanceOf<AuthSignInResponse.Success>()
+        b.claimsOf(refreshed).version shouldBe 1L
+
+        a.system.checkSession(a.payloadOf(refreshed)) shouldBe JwtSessionCheck.Verdict.Live
+        withClue("The old token is stale, judged by the row A now holds") {
+            a.system.checkSession(a.payloadOf(token)) shouldBe JwtSessionCheck.Verdict.Stale
+        }
+    }
+
+    "a token newer than the row in the database is ended" {
+        val f = Fixture()
+        val token = f.signIn(f.alice)
+        val claims = f.claimsOf(token)
+
+        val forged = f.jwt.verify(
+            f.jwt.addClaims(
+                f.jwt.createJwt(JwtUserData(id = UserId(f.alice._id), desc = "a", type = "unit")),
+                claims.copy(version = 7).toClaims(),
+            )
+        )
+
+        f.system.checkSession(forged) shouldBe JwtSessionCheck.Verdict.Ended
+    }
+
+    "sign-in: a permission change while the memberships are read makes the minted token stale" {
+        val f = Fixture(withOrg = true)
+        f.onMemberships = { f.system.permissionsChanged(null, UserId(it._id)) }
+
+        val token = f.signIn(f.alice)
+
+        f.system.checkSession(f.payloadOf(token)) shouldBe JwtSessionCheck.Verdict.Stale
+    }
+
+    "refresh: a permission change while the memberships are re-derived makes the minted token stale" {
+        val f = Fixture(withOrg = true)
+        val token = f.signIn(f.alice)
+        f.onMemberships = { f.system.permissionsChanged(null, UserId(it._id)) }
+
+        val refreshed = f.realm.refreshToken(UserId(f.alice._id), "unit", OrgId("orgs/acme"), f.claimsOf(token).sessionId)
+            .shouldBeInstanceOf<AuthSignInResponse.Success>()
+
+        f.system.checkSession(f.payloadOf(refreshed)) shouldBe JwtSessionCheck.Verdict.Stale
+    }
+
+    "the cut-off ends sessions created before it, but the one it keeps" {
+        val f = Fixture()
+        val kept = f.signIn(f.alice)
+        val other = f.signIn(f.alice)
+        val bobs = f.signIn(f.bob)
+
+        f.kronos.mutate { advanceBy(1.seconds) }
+        f.realm.endSessionsOf(UserId(f.alice._id), keep = f.claimsOf(kept).sessionId)
+
+        f.system.checkSession(f.payloadOf(kept)) shouldBe JwtSessionCheck.Verdict.Live
+        f.system.checkSession(f.payloadOf(other)) shouldBe JwtSessionCheck.Verdict.Ended
+        f.system.checkSession(f.payloadOf(bobs)) shouldBe JwtSessionCheck.Verdict.Live
+    }
+
+    "a row older than the cut-off is ended even when the revocation missed it, and cannot refresh" {
+        val f = Fixture()
+        val token = f.signIn(f.alice)
+        val claims = f.claimsOf(token)
+
+        f.kronos.mutate { advanceBy(1.seconds) }
+        // The stamp only, as when the revocation missed the row
+        f.store.cutOff(f.realm.id, UserId(f.alice._id), f.kronos.instantNow(), keep = null, lifetime = 30.days)
+
+        // Judged by an instance that has not cached the user's stamp yet (this one has: the sign-in read it)
+        val other = Fixture(shared = f)
+        other.system.checkSession(other.payloadOf(token)) shouldBe JwtSessionCheck.Verdict.Ended
+        shouldThrow<AuthError> { f.realm.refreshToken(UserId(f.alice._id), "unit", null, claims.sessionId) }
+    }
+
+    "a sign-in whose credential was checked before the cut-off creates no session" {
+        val f = Fixture()
+        val checkedAt = f.kronos.instantNow()
+
+        f.kronos.mutate { advanceBy(1.seconds) }
+        f.realm.endSessionsOf(UserId(f.alice._id), keep = null)
+
+        shouldThrow<AuthError> { f.signIn(f.alice, checkedAt = checkedAt) }
+        f.store.rows.size shouldBe 0
+
+        withClue("A sign-in checked after the cut-off is fine") {
+            f.kronos.mutate { advanceBy(1.seconds) }
+            f.signIn(f.alice)
+            f.store.rows.size shouldBe 1
+        }
+    }
+
+    "the cap ends the least recently used sessions of the user, never the new one" {
+        val f = Fixture(maxSessions = 2)
+        val first = f.signIn(f.alice)
+        f.kronos.mutate { advanceBy(1.seconds) }
+        val second = f.signIn(f.alice)
+        f.kronos.mutate { advanceBy(1.seconds) }
+
+        // The first one was used more recently than the second
+        f.store.rows.replaceAll { _, row ->
+            if (row.value.tokenHash == TokenHash.of(f.claimsOf(first).sessionId)) {
+                row.modify { it.copy(lastSeenAt = f.kronos.instantNow()) }
+            } else {
+                row
+            }
+        }
+        f.kronos.mutate { advanceBy(1.seconds) }
+
+        val third = f.signIn(f.alice)
+        f.signIn(f.bob)
+
+        f.store.getById(f.realm.id, f.claimsOf(first).sessionId).shouldNotBeNull()
+        f.store.getById(f.realm.id, f.claimsOf(second).sessionId).shouldBeNull()
+        f.store.getById(f.realm.id, f.claimsOf(third).sessionId).shouldNotBeNull()
+        f.store.rows.values.count { it.value.ownerId == UserId(f.bob._id) } shouldBe 1
+    }
+
+    "an app with realms and no session store chosen does not start; an explicit opt-out does" {
+        val unconfigured = object : AuthSystem.Deps {
+            override val config: AppConfig get() = testAppConfig
+            override val kronos: Kronos get() = Kronos.systemUtc
+            override val messaging: MessagingServices get() = error("Not needed")
+            override val jwtGenerator: JwtGenerator get() = error("Not needed")
+            override val storage: AuthSystem.Storage get() = error("Not needed")
+            override val passwordHasher: PasswordHasher get() = error("Not needed")
+            override val log: Log = NullLog
+            override val random: AuthRandom = AuthRandom.default
+        }
+
+        val realm = Fixture().realm
+
+        shouldThrow<IllegalStateException> {
+            AuthSystem(realms = lazy { listOf(realm) }, deps = lazy { unconfigured }).requireSessionsConfigured()
+        }
+
+        val optedOut = object : AuthSystem.Deps by unconfigured {
+            override val sessions: SessionStore = SessionStore.Null
+        }
+        AuthSystem(realms = lazy { listOf(realm) }, deps = lazy { optedOut }).requireSessionsConfigured()
+
+        withClue("An app without realms issues no sessions and is not asked") {
+            AuthSystem(realms = lazy { emptyList() }, deps = lazy { unconfigured }).requireSessionsConfigured()
+        }
+    }
 })
 
 private fun AuthSignInResponse.Success.bearerTokenOf(): String = when (val s = session) {
     is AuthSignInResponse.Session.Bearer -> s.token
 }
 
-/** A realm on an in-memory session store, a mutable clock and a real JWT generator. */
-private class Fixture(sessions: Boolean = true, maxLifetime: Duration? = null) {
-    val kronos = Kronos.systemUtc.mutable()
-    val jwt = JwtGenerator(testAppConfig.funktor.auth.jwt!!)
-    val store = InMemorySessions(kronos)
+/**
+ * A realm on an in-memory session store, a mutable clock and a real JWT generator. [shared] makes this a second
+ * instance of the same app: same store, users and clock, its own session cache.
+ */
+private class Fixture(
+    sessions: Boolean = true,
+    maxLifetime: Duration? = null,
+    maxSessions: Int? = 50,
+    /** An org realm with one org; [onMemberships] runs whenever the realm reads the memberships. */
+    withOrg: Boolean = false,
+    shared: Fixture? = null,
+) {
+    val kronos: Kronos.Mutable = shared?.kronos ?: Kronos.systemUtc.mutable()
+    val jwt: JwtGenerator = shared?.jwt ?: JwtGenerator(testAppConfig.funktor.auth.jwt!!)
+    val store: InMemorySessions = shared?.store ?: InMemorySessions(kronos)
 
-    private val users = mutableMapOf<String, Stored<MinimalTestUser>>()
+    var onMemberships: suspend (Stored<MinimalTestUser>) -> Unit = {}
 
-    private fun user(key: String) = Stored(
-        _id = "users/$key", _key = key, _rev = "",
-        value = MinimalTestUser(email = EmailAddress("$key@example.com"), name = key),
-    ).also { users[it._id] = it }
+    private val users: MutableMap<String, Stored<MinimalTestUser>> = shared?.users ?: mutableMapOf()
+
+    private fun user(key: String) = users.getOrPut("users/$key") {
+        Stored(
+            _id = "users/$key", _key = key, _rev = "",
+            value = MinimalTestUser(email = EmailAddress("$key@example.com"), name = key),
+        )
+    }
 
     val alice = user("alice")
     val bob = user("bob")
@@ -245,12 +418,26 @@ private class Fixture(sessions: Boolean = true, maxLifetime: Duration? = null) {
         override val sessionCache: SessionCache = SessionCache()
     }
 
+    private val org = AuthOrgRef(id = OrgId("orgs/acme"), slug = "acme", name = "Acme")
+
     val realm = object : AuthRealm<MinimalTestUser> {
         override val id = RealmId("unit")
         override val deps: AuthSystem.Deps get() = this@Fixture.deps
         override val providers: List<AuthProvider> = emptyList()
         override val messaging: AuthRealm.Messaging<MinimalTestUser> = TestMessaging()
-        override val tokenConfig = RealmTokenConfig(sessionMaxLifetime = maxLifetime)
+        override val tokenConfig = RealmTokenConfig(sessionMaxLifetime = maxLifetime, maxSessionsPerUser = maxSessions)
+        override val orgPolicy: OrgPolicy = if (withOrg) OrgPolicy.Required else OrgPolicy.None
+
+        override suspend fun getMemberships(user: Stored<MinimalTestUser>): Set<OrgMembership> {
+            onMemberships(user)
+            return if (withOrg) setOf(OrgMembership(orgId = org.id)) else emptySet()
+        }
+
+        override suspend fun getAccessibleOrgs(memberships: Set<OrgMembership>): List<AuthOrgRef> =
+            if (memberships.isEmpty()) emptyList() else listOf(org)
+
+        override suspend fun resolveSelectedOrg(orgId: OrgId, memberships: Set<OrgMembership>): SelectedOrg? =
+            memberships.firstOrNull { it.orgId == orgId }?.let { SelectedOrg(orgId = orgId, membership = it) }
 
         override val users = object : AuthUserAdapter<MinimalTestUser> {
             override suspend fun loadById(id: UserId) = this@Fixture.users[id.value]
@@ -264,13 +451,22 @@ private class Fixture(sessions: Boolean = true, maxLifetime: Duration? = null) {
         }
 
         override suspend fun generateJwt(user: Stored<MinimalTestUser>, selectedOrg: SelectedOrg?): String =
-            jwt.createJwt(JwtUserData(id = UserId(user._id), desc = user.value.name, type = "unit"), UserPermissions())
+            jwt.createJwt(
+                JwtUserData(id = UserId(user._id), desc = user.value.name, type = "unit"),
+                UserPermissions(org = selectedOrg?.orgId),
+            )
     }
 
     val system = AuthSystem(realms = lazy { listOf(realm) }, deps = lazy { deps })
 
     fun claimsOf(success: AuthSignInResponse.Success): SessionClaims =
         SessionClaims.of(jwt.verify(success.bearerTokenOf())).shouldNotBeNull()
+
+    fun payloadOf(success: AuthSignInResponse.Success) = jwt.verify(success.bearerTokenOf())
+
+    /** Signs [user] in, its credential checked [checkedAt] (default: now). */
+    suspend fun signIn(user: Stored<MinimalTestUser>, checkedAt: MpInstant? = null): AuthSignInResponse.Success =
+        realm.issueSignIn(user, credentialCheckedAt = checkedAt).shouldBeInstanceOf()
 }
 
 /** The session store in memory, with the expiry the database applies. */
@@ -328,6 +524,18 @@ private class InMemorySessions(private val kronos: Kronos) : SessionStore {
     override suspend fun revokeAllForUser(realm: RealmId, ownerId: UserId, except: String?) {
         val keep = except?.let { getById(realm, it)?._id }
         rows.values.removeIf { it.value.realm == realm && it.value.ownerId == ownerId && it._id != keep }
+    }
+
+    val cutoffs = mutableListOf<AuthRecord.SessionCutoff>()
+
+    override suspend fun cutoffOf(realm: RealmId, ownerId: UserId): AuthRecord.SessionCutoff? =
+        cutoffs.filter { it.realm == realm && it.ownerId == ownerId }.maxByOrNull { it.at }
+
+    override suspend fun cutOff(realm: RealmId, ownerId: UserId, at: MpInstant, keep: String?, lifetime: Duration) {
+        cutoffs += AuthRecord.SessionCutoff(
+            realm = realm, ownerId = ownerId, expiresAt = at.plus(lifetime).toEpochSeconds(), at = at,
+            keep = keep?.let { TokenHash.of(it) },
+        )
     }
 
     override suspend fun bumpPermissionVersion(realm: RealmId?, ownerId: UserId) {

@@ -80,6 +80,12 @@ class MonkoAuthRecordsRepo(
             field { it.tokenHash }
         }
 
+        // A permission bump of a user in every realm (no realm to lead with)
+        persistentIndex {
+            field { it.ownerId }
+            field { it._type }
+        }
+
         // Culls expired records; `hasNotExpired()` in AuthRecordStorage still guards reads until the server does.
         ttlIndex {
             fromEpochSeconds { it.expiresAt }

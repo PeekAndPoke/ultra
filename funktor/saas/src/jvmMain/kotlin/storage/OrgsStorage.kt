@@ -1,10 +1,14 @@
 package io.peekandpoke.funktor.saas.storage
 
+import io.peekandpoke.funktor.core.security.PermissionsChangedListener
 import io.peekandpoke.funktor.saas.domain.Organisation
 import io.peekandpoke.funktor.saas.domain.normalizeSlug
 import io.peekandpoke.ultra.vault.Repository
 import io.peekandpoke.ultra.vault.Storable
 import io.peekandpoke.ultra.vault.Stored
+import io.peekandpoke.ultra.vault.value
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 /**
  * Storage for [Organisation]s.
@@ -28,8 +32,16 @@ interface OrgsStorage {
             error("OrgsStorage backend not configured — call useKarango() or useMonko() on funktorSaas { }")
     }
 
-    /** Vault-backed storage, delegating to a backend [Repo] (Karango or Monko). */
-    class Vault(private val repo: Repo) : OrgsStorage {
+    /**
+     * Vault-backed storage, delegating to a backend [Repo] (Karango or Monko). A save tells [permissionsChanged] about
+     * every live member of the org ([members]): the token carries what it knows of the org (plan, status), so their
+     * sessions' tokens become stale (funktor auth).
+     */
+    class Vault(
+        private val repo: Repo,
+        private val members: OrgMembersStorage.Vault.Repo? = null,
+        private val permissionsChanged: List<PermissionsChangedListener> = emptyList(),
+    ) : OrgsStorage {
         interface Repo : Repository<Organisation> {
             suspend fun findBySlug(slug: String): Stored<Organisation>?
         }
@@ -38,7 +50,18 @@ interface OrgsStorage {
         override suspend fun findById(id: String): Stored<Organisation>? = repo.findById(id)
         override suspend fun findBySlug(slug: String): Stored<Organisation>? = repo.findBySlug(slug)
         override suspend fun create(organisation: Organisation): Stored<Organisation> = repo.insert(organisation)
-        override suspend fun save(organisation: Storable<Organisation>): Stored<Organisation> = repo.save(organisation)
+        override suspend fun save(organisation: Storable<Organisation>): Stored<Organisation> {
+            return repo.save(organisation).also { changed(it) }
+        }
+
+        /** After the write landed, so not cancellable: a lost bump would leave the members' tokens current. */
+        private suspend fun changed(org: Stored<Organisation>) = withContext(NonCancellable) {
+            if (permissionsChanged.isEmpty()) return@withContext
+
+            members?.findByOrg(org.asRef)?.map { it.value.userId }?.distinct()?.forEach { userId ->
+                permissionsChanged.forEach { it.permissionsChanged(userId) }
+            }
+        }
         override suspend fun clear() { repo.removeAll() }
 
         override suspend fun ensureBySlug(slug: String, name: String): Stored<Organisation> {

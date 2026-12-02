@@ -11,6 +11,8 @@ import io.peekandpoke.ultra.vault.Storable
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.addons.SoftDelete
 import io.peekandpoke.ultra.vault.value
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 /**
  * Storage for [OrgMember]s — the org↔user membership collection, unique per (org, userId).
@@ -119,7 +121,8 @@ interface OrgMembersStorage {
             changed(member.value.userId)
         }
 
-        private suspend fun changed(userId: UserId) {
+        /** After the write landed, so not cancellable: a lost bump would leave the member's tokens current. */
+        private suspend fun changed(userId: UserId) = withContext(NonCancellable) {
             permissionsChanged.forEach { it.permissionsChanged(userId) }
         }
     }

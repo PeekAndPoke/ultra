@@ -70,8 +70,12 @@ class FunktorSaasBuilder internal constructor(private val kontainer: KontainerBu
                 )
             }
 
-            singleton(OrgsStorage::class) { repo: KarangoOrgsRepo ->
-                OrgsStorage.Vault(repo = repo)
+            singleton(OrgsStorage::class) {
+                    repo: KarangoOrgsRepo,
+                    members: KarangoOrgMembersRepo,
+                    permissionsChanged: List<PermissionsChangedListener>,
+                ->
+                OrgsStorage.Vault(repo = repo, members = members, permissionsChanged = permissionsChanged)
             }
 
             singleton(KarangoOrgsRepo.Fixtures::class)
@@ -108,8 +112,12 @@ class FunktorSaasBuilder internal constructor(private val kontainer: KontainerBu
                 )
             }
 
-            singleton(OrgsStorage::class) { repo: MonkoOrgsRepo ->
-                OrgsStorage.Vault(repo = repo)
+            singleton(OrgsStorage::class) {
+                    repo: MonkoOrgsRepo,
+                    members: MonkoOrgMembersRepo,
+                    permissionsChanged: List<PermissionsChangedListener>,
+                ->
+                OrgsStorage.Vault(repo = repo, members = members, permissionsChanged = permissionsChanged)
             }
 
             singleton(MonkoOrgsRepo.Fixtures::class)
