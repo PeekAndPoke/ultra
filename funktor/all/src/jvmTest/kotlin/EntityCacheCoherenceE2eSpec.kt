@@ -15,6 +15,7 @@ import io.peekandpoke.funktor.testing.matrixTest2d
 import io.peekandpoke.karango.aql.FOR
 import io.peekandpoke.karango.aql.IN
 import io.peekandpoke.karango.aql.REMOVE
+import io.peekandpoke.karango.KarangoCursor
 import io.peekandpoke.karango.config.ArangoDbConfig
 import io.peekandpoke.karango.karango
 import io.peekandpoke.karango.vault.EntityRepository
@@ -268,6 +269,12 @@ enum class EcOp(
      */
     OLDER_READ_COLLECTED_LATER("seeded", "outside", karangoOnly = true),
 
+    /**
+     * Karango: a cursor read before the document was deleted behind the cache's back, collected after a Ref found
+     * nothing: the Ref's "not found" is the newer read and stays.
+     */
+    OLDER_READ_AFTER_EXTERNAL_DELETE(EC_NOT_FOUND, EC_NOT_FOUND, karangoOnly = true),
+
     /** `cache()` of a cursor whose query was sent before a remove does not put the removed document back. */
     CACHE_AFTER_REMOVE("seeded", EC_NOT_FOUND),
 
@@ -457,8 +464,17 @@ private class EcSide(kontainer: Kontainer, val backend: EcBackend) {
         var secondId = id
         var suffix = ""
 
+        var older: KarangoCursor<Stored<EcKaThing>>? = null
+
         val first = when (op) {
             EcOp.REMOVE_DURING_REF -> readAcross(docKey, read = { resolve(id) }, write = { remove(writeId) })
+
+            EcOp.OLDER_READ_AFTER_EXTERNAL_DELETE -> {
+                older = ka.findByIds(listOf(key))
+                kaDriver.arangoDb.collection(ka.name).deleteDocument(key).await()
+                resolve(id)
+            }
+
             else -> resolve(id)
         }
 
@@ -492,6 +508,8 @@ private class EcSide(kontainer: Kontainer, val backend: EcBackend) {
             EcOp.REMOVE_DURING_FIND -> readAcross(docKey, read = { findById(key) }, write = { remove(writeId) })
 
             EcOp.REMOVE_DURING_REF -> Unit
+
+            EcOp.OLDER_READ_AFTER_EXTERNAL_DELETE -> older?.toList()
 
             EcOp.REMOVE_DURING_QUERY ->
                 readAcross(docKey, read = { findById(key) }, write = { remove(writeId) }, atQuery = true)

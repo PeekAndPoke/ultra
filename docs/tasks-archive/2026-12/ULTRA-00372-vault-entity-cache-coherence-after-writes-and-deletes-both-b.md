@@ -1,6 +1,6 @@
 # ULTRA-00372: Vault entity cache coherence after writes and deletes (both backends)
 
-> **Status (2026-11-30): IN PROGRESS.**
+> **Status (2026-12-02): DONE.** Gate CLEAN in rounds 1 and 2; the last batch and two follow-ups checked by delta reviews (clean); merged into master (93639c2a, follow-up 4f102054).
 >
 > **Part of:** ULTRA-00254 (Epic: Persistence (vault, Karango, Monko))
 
@@ -52,8 +52,16 @@ A write always wins over a read that is still running.
   `:563`).
 - `Cursor` gains `writeMark` (round 3; `ultra/vault/src/jvmMain/kotlin/Cursor.kt:65`): `KarangoCursor` and
   `MonkoCursor` carry the mark of their query (a required constructor parameter on `MonkoCursor`), the in-memory
-  cursors 0. `cache()` puts with `putIfUnwritten` (`Cursor.kt:267`), so `findAll(); remove(x); cursor.cache()` no
-  longer puts the removed x back. Its KDoc line (`Cursor.kt:265`) belongs to the KDoc track and was left as is.
+  cursors 0. `cache()` puts with `putIfUnwritten` (`Cursor.kt:272`), so `findAll(); remove(x); cursor.cache()` no
+  longer puts the removed x back. Its KDoc (`Cursor.kt:270`) was rewritten to say so by the KDoc track (83035c2c).
+- A lookup through the cache's own provider (`getOrPutAsync`, `getOrPut`: a Ref resolving) counts as a read too
+  (round 4): its claim takes a mark, and the result it caches, nothing found included, sets `readAt`
+  (`ultra/cache/src/commonMain/kotlin/NullableCache.kt`, `cacheRead`). Before, a Ref that found nothing after a delete
+  behind the cache's back was overwritten by an older Karango cursor collected later.
+- The provider's result wins over a read cached while it ran unless that read is newer than the claim, or a write
+  landed (round 5): an older read that landed during the provider's run no longer beats a provider that found
+  nothing (`NullableCache.kt`, `getOrPutAsync`, `newerLanded`). The sync `getOrPut` runs its provider under the
+  cache's lock, so nothing can land meanwhile there: not reachable, unchanged.
 - Write paths put unconditionally: Karango insert, save and batchInsert after the query
   (`karango/core/src/main/kotlin/vault/EntityRepository.kt:311`, `:333`, `:593`; the cursor's own put of the result is
   a read put and would lose to an older read's); Monko `remember(collection, stored)` (`MonkoDriver.kt:552`), called
@@ -173,6 +181,30 @@ A write always wins over a read that is still running.
     - N2 the mark taken at `create` (after the reply): KARANGO REMOVE_DURING_QUERY.
     - N3 `cache()` with a plain `put`: KARANGO and MONKO CACHE_AFTER_REMOVE; unit "cache does not put back an entity
       removed after the cursor's query was sent".
+- Round 4 (the delta review of 2d170ed9, 2026-12-02): e2e OLDER_READ_AFTER_EXTERNAL_DELETE (Karango; a cursor sent
+  before the document was deleted behind the cache's back, collected after a Ref found nothing); unit cases for
+  `getOrPutAsync` and `getOrPut` finding nothing, then an older `putIfUnwritten`. `NullEntityCache.writeMark` KDoc:
+  "Always 0: nothing is cached".
+  - RED against the merged round-3 code: e2e tests=40 failures=1 (KARANGO OLDER_READ_AFTER_EXTERNAL_DELETE: "not
+    found -> seeded", expected "not found -> not found"); unit tests=292 failures=2 (both new cases).
+  - Green: e2e tests=40 failures=0.
+  - Mutants (cp backup, restored, cmp clean): R1 `getOrPutAsync` caches without `readAt`: the e2e case and the
+    `getOrPutAsync` unit case RED; R2 `getOrPut` caches without `readAt`: the `getOrPut` unit case RED.
+  - Suites, all green (counts from the XML): `:ultra:cache:jvmTest` 292, `:ultra:vault:jvmTest` 360,
+    `:karango:core:test` 1707 (KSP test caches cleaned, `--no-build-cache`), `:monko:core:test` 332,
+    `:funktor:all:jvmTest` 471 (master's own additions included). Failures 0, errors 0, skipped 0 in each. Docs build
+    green.
+- Round 5 (the check of c123da31, 2026-12-02): KDoc of the clock and `readAt`; the provider-precedence rule above.
+  Unit cases with a gated provider (`NullableCacheWriteMarkSpec`): an older read lands while the provider runs and
+  finds nothing (the provider wins); a write lands (the write wins); a newer read lands (the read wins).
+  - RED against c123da31: `:ultra:cache:jvmTest` tests=295 failures=1 (the older-read case).
+  - Green: tests=295 failures=0.
+  - Mutants (cp backup, restored, cmp clean): P1 the old rule (`entries[key] ?:`): the older-read case RED. P2 the
+    provider always wins: the write and newer-read cases and `NullableCacheClearSpec` "a put while a provider runs
+    wins" RED.
+  - Suites, all green (counts from the XML): `:ultra:cache:jvmTest` 295, `:ultra:vault:jvmTest` 360,
+    `:karango:core:test` 1707 (KSP test caches cleaned, `--no-build-cache`), `:monko:core:test` 332,
+    `:funktor:all:jvmTest` 471. Failures 0, errors 0, skipped 0 in each.
 - Round 3 suites, all green (counts from the XML): `:ultra:cache:jvmTest` 290, `:ultra:vault:jvmTest` 351,
   `:karango:core:test` 1707 (KSP test caches cleaned, `--no-build-cache`), `:monko:core:test` 332,
   `:funktor:all:jvmTest` 464. Failures 0, errors 0, skipped 0 in each. Docs build green.
@@ -209,3 +241,13 @@ A write always wins over a read that is still running.
 - 2026-12-02: gate round 2 CLEAN; its last batch applied: older reads no longer overwrite newer ones (a ticking mark
   clock and `readAt`), `KarangoCursor.create` without a default mark, `Cursor.writeMark` for `cache()`, KDoc fix; 4 new
   e2e cases, 4 mutants killed; master merged.
+- 2026-12-02: merged to master (93639c2a). Delta review CLEAN with 3 MINORs, applied: a provider's result (a Ref,
+  nothing found included) counts as a newer read; ticket references; `NullEntityCache.writeMark` KDoc.
+- 2026-12-02: check of c123da31 CLEAN with 2 MINORs, applied: KDoc of the clock and `readAt`; a provider's result wins
+  over an older read that landed while it ran.
+- 2026-12-02: merged into master (93639c2a) after a full suite on the branch (20 310 tests, 0 failures; one Karma run
+  failed on a /tmp directory of another user, rerun green, see _incidents.md). The last batch was merged before
+  its delta review; the review followed on master (clean, 3 MINOR), the follow-ups c123da31 and cc4d297b were
+  checked (clean) and merged (4f102054) with the cache, vault, karango, monko and funktor-all suites green.
+  CHANGELOG written. Docs changed in the same branch: no DOCS follow-up. DONE.
+- 2026-12-02: DONE.

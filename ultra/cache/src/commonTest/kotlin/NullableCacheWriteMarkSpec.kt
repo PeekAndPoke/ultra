@@ -2,6 +2,10 @@ package io.peekandpoke.ultra.cache
 
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
 /** [NullableCache.putIfUnwritten]: a value read before a write never overwrites that write (ULTRA-00372). */
 class NullableCacheWriteMarkSpec : StringSpec({
@@ -69,6 +73,86 @@ class NullableCacheWriteMarkSpec : StringSpec({
         cache.putIfUnwritten("k", older, "older read") shouldBe false
 
         cache.get("k") shouldBe "newer read"
+    }
+
+    "a getOrPutAsync that found nothing counts as a newer read: an older read does not overwrite it" {
+        val cache = NullableCache<String, String>()
+        val older = cache.writeMark()
+
+        // e.g. a Ref resolved after the document was deleted elsewhere
+        cache.getOrPutAsync("k") { null } shouldBe null
+
+        cache.putIfUnwritten("k", older, "read before the delete") shouldBe false
+        cache.has("k") shouldBe true
+        cache.get("k") shouldBe null
+    }
+
+    "a provider that found nothing wins over an older read that landed while it ran" {
+        val cache = NullableCache<String, String>()
+        val older = cache.writeMark()
+        val gate = CompletableDeferred<Unit>()
+
+        coroutineScope {
+            // UNDISPATCHED: the provider has claimed the key (and taken its mark) before the older read lands
+            val resolving = async(start = CoroutineStart.UNDISPATCHED) {
+                cache.getOrPutAsync("k") { gate.await(); null }
+            }
+
+            cache.putIfUnwritten("k", older, "read before the delete") shouldBe true
+            gate.complete(Unit)
+
+            resolving.await() shouldBe null
+        }
+
+        cache.has("k") shouldBe true
+        cache.get("k") shouldBe null
+    }
+
+    "a write that landed while the provider ran still wins over the provider's result" {
+        val cache = NullableCache<String, String>()
+        val gate = CompletableDeferred<Unit>()
+
+        coroutineScope {
+            val resolving = async(start = CoroutineStart.UNDISPATCHED) {
+                cache.getOrPutAsync("k") { gate.await(); "loaded before the write" }
+            }
+
+            cache.put("k", "written")
+            gate.complete(Unit)
+
+            resolving.await() shouldBe "written"
+        }
+
+        cache.get("k") shouldBe "written"
+    }
+
+    "a newer read that landed while the provider ran wins over the provider's result" {
+        val cache = NullableCache<String, String>()
+        val gate = CompletableDeferred<Unit>()
+
+        coroutineScope {
+            val resolving = async(start = CoroutineStart.UNDISPATCHED) {
+                cache.getOrPutAsync("k") { gate.await(); null }
+            }
+
+            // a read started after the provider's claim
+            cache.putIfUnwritten("k", cache.writeMark(), "newer read") shouldBe true
+            gate.complete(Unit)
+
+            resolving.await() shouldBe "newer read"
+        }
+
+        cache.get("k") shouldBe "newer read"
+    }
+
+    "a getOrPut that found nothing counts as a newer read too" {
+        val cache = NullableCache<String, String>()
+        val older = cache.writeMark()
+
+        cache.getOrPut("k") { null } shouldBe null
+
+        cache.putIfUnwritten("k", older, "read before the delete") shouldBe false
+        cache.get("k") shouldBe null
     }
 
     "two reads with the same mark both get in: nothing was written between them" {

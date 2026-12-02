@@ -316,8 +316,8 @@ Reads and writes of a repository keep it current, on Karango and Monko alike:
 - An insert or save puts what it stored: on Karango the document the server returns, on Monko the object written, as
   it is (not read back).
 - A find puts every `Stored` it returns, unless, after its query was sent, that id was written, the cache cleared,
-  or a newer read put it: a read that raced a remove or a save does not undo it. On Karango this holds for a cursor
-  collected later, too, and for `cache()` on both backends.
+  or a newer read cached it (a `Ref` that found nothing included): a read that raced a remove or a save does not
+  undo it. On Karango this holds for a cursor collected later, too, and for `cache()` on both backends.
 - A remove marks the id as gone: a later `Ref` to it fails "not found". A bulk remove or `removeAll` clears the cache,
   also when it fails.
 - A write the repository does not see leaves the cache as it was: a raw AQL `UPDATE` or `REMOVE`, the Monko driver's
