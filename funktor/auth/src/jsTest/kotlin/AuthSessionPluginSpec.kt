@@ -43,10 +43,10 @@ class AuthSessionPluginSpec : StringSpec({
 
     val realmModel = AuthRealmModel(id = RealmId("test"), providers = emptyList(), passwordPolicy = PasswordPolicy.default)
 
-    fun success(token: String, user: String = "users/u1") = AuthSignInResponse.Success(
+    fun success(token: String, user: String? = "users/u1") = AuthSignInResponse.Success(
         session = AuthSignInResponse.Session.Bearer(token),
         permissions = UserPermissions(),
-        userId = UserId(user),
+        userId = user?.let { UserId(it) },
         realm = realmModel,
         user = JsonObject(emptyMap()),
     )
@@ -67,7 +67,10 @@ class AuthSessionPluginSpec : StringSpec({
         var refreshTo: String?,
         val refreshDelayMs: Long = 0,
     ) {
-        var signInUser: String = "users/u1"
+        var signInUser: String? = "users/u1"
+
+        /** Runs when the refresh request arrives, before it is answered. */
+        var onRefresh: suspend () -> Unit = {}
         /** Runs when a protected request arrives, before it is answered: lets a spec change the session meanwhile. */
         var onThing: suspend (token: String) -> Unit = {}
         val thingTokens = mutableListOf<String>()
@@ -87,6 +90,7 @@ class AuthSessionPluginSpec : StringSpec({
 
                 "/auth/test/refresh-token" -> {
                     server.refreshes++
+                    server.onRefresh()
                     delay(server.refreshDelayMs)
                     when (val to = server.refreshTo) {
                         null -> respond(
@@ -118,8 +122,12 @@ class AuthSessionPluginSpec : StringSpec({
 
     class Setup(val state: AuthState<JsonObject>, val client: HttpClient, var ended: Int = 0)
 
+    /** The custom expiry handler of [setupWith]: counts, and signs out only when [logoutOnEnd]. */
+    var logoutOnEnd = true
+
     suspend fun setup(server: Server): Setup {
         localStorage.removeItem("auth")
+        logoutOnEnd = true
 
         lateinit var setup: Setup
         lateinit var state: AuthState<JsonObject>
@@ -135,7 +143,7 @@ class AuthSessionPluginSpec : StringSpec({
             router = { error("this spec does not navigate") },
             sessionConfig = AuthSessionConfig(
                 enabled = false,
-                onSessionExpired = { setup.ended++; setup.state.logout() },
+                onSessionExpired = { setup.ended++; if (logoutOnEnd) setup.state.logout() },
             ),
         )
         setup = Setup(state, client)
@@ -240,6 +248,64 @@ class AuthSessionPluginSpec : StringSpec({
         s.getThing().status shouldBe HttpStatusCode.Unauthorized
         server.thingTokens shouldBe listOf("alice")
         server.refreshes shouldBe 0
+    }
+
+    "a custom expiry handler that keeps the session is called once per session, not once per answer" {
+        val server = Server(live = mutableSetOf(), stale = mutableSetOf(), signInToken = "gone", refreshTo = null)
+        val s = setup(server)
+        logoutOnEnd = false
+
+        coroutineScope { (1..3).map { async { s.getThing() } }.awaitAll() }
+
+        s.ended shouldBe 1
+    }
+
+    "two sessions without a user id are not the same user: no resend across them" {
+        val server = Server(live = mutableSetOf("two"), stale = mutableSetOf("one"), signInToken = "one", refreshTo = "x")
+        server.signInUser = null
+        val s = setup(server)
+
+        server.onThing = { token ->
+            if (token == "one") {
+                server.signInToken = "two"
+                s.state.login(AuthSignInRequest.EmailAndPassword(provider = "p", email = "b@b.c", password = "x"))
+            }
+        }
+
+        s.getThing().status shouldBe HttpStatusCode.Unauthorized
+        server.thingTokens shouldBe listOf("one")
+    }
+
+    "a stale answer whose refresh lost to another refresh is resent with the token that won" {
+        val server = Server(
+            live = mutableSetOf("winner"), stale = mutableSetOf("old"), signInToken = "old", refreshTo = "loser",
+        )
+        val s = setup(server)
+
+        // While the stale answer's refresh is on the wire, the session is refreshed another way
+        server.onRefresh = {
+            server.onRefresh = {}
+            server.signInToken = "winner"
+            s.state.login(AuthSignInRequest.EmailAndPassword(provider = "p", email = "a@b.c", password = "x"))
+        }
+
+        s.getThing().status shouldBe HttpStatusCode.OK
+        server.thingTokens shouldBe listOf("old", "winner")
+    }
+
+    "a scheduled refresh that comes back after the session changed is dropped" {
+        val server = Server(live = mutableSetOf(), stale = mutableSetOf(), signInToken = "old", refreshTo = "late")
+        val s = setup(server)
+
+        server.onRefresh = {
+            server.onRefresh = {}
+            server.signInToken = "fresh"
+            s.state.login(AuthSignInRequest.EmailAndPassword(provider = "p", email = "a@b.c", password = "x"))
+        }
+
+        s.state.refreshScheduled()
+
+        s.state().bearerToken shouldBe "fresh"
     }
 
     "a request with another token is left alone" {

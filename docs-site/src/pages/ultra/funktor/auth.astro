@@ -376,6 +376,10 @@ val blueprint = kontainer {
         database, so a revoked session can never be refreshed. A token refreshed on another instance is not judged
         stale by an older cached row here: a token newer than the cached row re-reads it.</p>
 
+    <p><strong>Clocks.</strong> The cut-off below compares instants written by different instances (when a credential
+        was checked, when a session was created, when the password changed), so it is only as tight as their clocks
+        agree. Keep the instances on NTP.</p>
+
     <h3>What changes a session</h3>
 
     <ul>
@@ -385,8 +389,9 @@ val blueprint = kontainer {
             (<code>realm = null</code>: every realm).</li>
         <li>A password change ends all the user's other sessions; a password reset ends all of them; retiring an
             account ends its sessions. Each writes a <strong>sessions-valid-after cut-off</strong>: a session created
-            before it is ended, and a sign-in (also SSO, activation, select-org) whose credential was checked before
-            it creates no session, so a sign-in racing the password change cannot survive it.</li>
+            at or before it is ended, and a sign-in (also SSO, activation, select-org) whose credential was checked at
+            or before it creates no session, so a sign-in racing the password change cannot survive it. Select-org
+            uses the time the sign-in checked the credential, carried on the selection token.</li>
         <li>A user keeps at most <code>maxSessionsPerUser</code> sessions per realm (default 50, <code>null</code>:
             no cap); a sign-in beyond it ends the least recently used one (by <code>lastSeenAt</code>).</li>
     </ul>

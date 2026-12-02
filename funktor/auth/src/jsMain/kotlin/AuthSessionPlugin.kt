@@ -63,15 +63,14 @@ val FunktorAuthSession = createClientPlugin("FunktorAuthSession", ::FunktorAuthS
                 if (request.attributes.contains(Resent)) return@on call
                 if (request.url.buildString().substringBefore("?").endsWith("/refresh-token")) return@on call
 
-                // The session moved on meanwhile (refreshed, signed in again): resend with its token, no refresh
-                val again = when {
-                    current != null && current != sent -> true
-                    else -> auth.refreshStaleSession()
-                }
+                // The session moved on meanwhile (refreshed): resend with its token, no refresh. Otherwise refresh;
+                // whatever that answers, a token that differs from the one sent by now (this refresh's, or one that
+                // won against it) is the one to resend with
+                if (current == null || current == sent) auth.refreshStaleSession()
 
                 val token = auth().bearerToken
 
-                if (!again || token == null) return@on call
+                if (token == null || token == sent || !auth.isOwnToken(sent)) return@on call
 
                 request.attributes.put(Resent, true)
                 request.headers[HttpHeaders.Authorization] = "Bearer $token"

@@ -398,7 +398,8 @@ export interface AuthTransportOptions<P = unknown> {
     /**
      * Refreshes the session, e.g. `() => client.login.refreshToken({ realm })`. On a 401 `session_stale` it is
      * called ONCE (concurrent stale answers share the call), the result is stored, and the request is sent again
-     * with the new token. Without it a stale answer is handed back as it is.
+     * with the new token. Without it a stale answer is handed back as it is. It must send its request before its
+     * first `await` (a generated client call does), so the transport knows that request is the refresh itself.
      */
     readonly refresh?: () => Promise<ApiResponse<SignInResult<P>>>
     /**
@@ -444,7 +445,9 @@ export function authTransport<P>(
     // One refresh at a time: the stale answers that arrive while it runs wait for it
     let refreshing: Promise<boolean> | null = null
 
-    // True only while `options.refresh()` starts: what it sends is the refresh itself, never refreshed again
+    // True only while `options.refresh()` starts: what it sends is the refresh itself, never refreshed again. This
+    // needs `refresh` to call `send` synchronously, before its first `await`, which the generated clients do
+    // (`request` sends before awaiting anything); a refresh that awaits first is treated as an ordinary request
     let startingRefresh = false
 
     // The session generation already ended here: the callback runs once per session
@@ -550,7 +553,8 @@ export function authTransport<P>(
                     // Refreshed meanwhile: resend with the current token, once, no refresh. Never with ANOTHER
                     // user's token: a request of the previous user is answered as it is
                     if (session.state().token !== sentToken) {
-                        if (session.state().userId !== sentUser) return response
+                        // Two sessions without a user id are not known to be the same user
+                        if (sentUser === null || session.state().userId !== sentUser) return response
                         const again = attach(request)
                         return again === null ? response : inner.send(again)
                     }

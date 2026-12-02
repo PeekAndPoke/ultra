@@ -417,27 +417,37 @@ class AuthState<USER>(
 
         launch {
             try {
-                val response = api.refreshToken()
-                    .map { it.data }
-                    .catch { emit(null) }
-                    .firstOrNull()
-
-                if (response is AuthSignInResponse.Success) {
-                    val user = response.getTypedUser(userSerializer)
-                    val newData = readSession(response = response, user = user)
-                    replaceSession(newData)
-                    sessionConfig.onTokenRefreshed?.invoke()
-                } else {
-                    // A refresh runs `refreshBeforeExpiryMs` BEFORE the token expires, so a failure
-                    // here is usually transient — a network blip or a 502. Expiring the session
-                    // immediately would log the user out while their token is still perfectly valid.
-                    // Leave the session alone; the next tick retries, and `checkAndRefreshToken`
-                    // expires it for real once `nowMs >= expiresMs`.
-                    console.warn("[AuthState] token refresh failed; will retry on the next check")
-                }
+                refreshScheduled()
             } finally {
                 isRefreshing = false
             }
+        }
+    }
+
+    /** The scheduled refresh, before the token expires. Internal: a spec drives it directly. */
+    internal suspend fun refreshScheduled() {
+        // The session this refresh belongs to: a different one by the time it answers drops the answer
+        val before = streamSource().bearerToken ?: return
+
+        val response = api.refreshToken()
+            .map { it.data }
+            .catch { emit(null) }
+            .firstOrNull()
+
+        if (streamSource().bearerToken != before) return
+
+        if (response is AuthSignInResponse.Success) {
+            val user = response.getTypedUser(userSerializer)
+            val newData = readSession(response = response, user = user)
+            replaceSession(newData)
+            sessionConfig.onTokenRefreshed?.invoke()
+        } else {
+            // A refresh runs `refreshBeforeExpiryMs` BEFORE the token expires, so a failure
+            // here is usually transient — a network blip or a 502. Expiring the session
+            // immediately would log the user out while their token is still perfectly valid.
+            // Leave the session alone; the next tick retries, and `checkAndRefreshToken`
+            // expires it for real once `nowMs >= expiresMs`.
+            console.warn("[AuthState] token refresh failed; will retry on the next check")
         }
     }
 
@@ -456,10 +466,13 @@ class AuthState<USER>(
     private fun replaceSession(next: Data<USER>) {
         val previous = streamSource()
 
-        if (previous.tokenUserId != next.tokenUserId) formerTokens.clear()
+        // Two sessions without a user id are not known to be the same user
+        val sameUser = previous.tokenUserId != null && previous.tokenUserId == next.tokenUserId
+
+        if (!sameUser) formerTokens.clear()
 
         previous.bearerToken
-            ?.takeIf { it != next.bearerToken && previous.tokenUserId == next.tokenUserId }
+            ?.takeIf { it != next.bearerToken && sameUser }
             ?.let { old ->
                 formerTokens.addLast(old)
                 while (formerTokens.size > 4) formerTokens.removeFirst()
@@ -525,10 +538,17 @@ class AuthState<USER>(
      * login page, or calls [AuthSessionConfig.onSessionExpired]. Nothing when already signed out.
      */
     fun sessionEnded() {
-        if (streamSource().isNotLoggedIn) return
+        val token = streamSource().bearerToken ?: return
+
+        // Once per session: a custom handler that keeps the session is not called again by every later answer
+        if (token == endedToken) return
+        endedToken = token
 
         handleSessionExpired()
     }
+
+    /** The token of the session [sessionEnded] already ended. */
+    private var endedToken: String? = null
 
     private fun handleSessionExpired() {
         stopSessionLifecycle()

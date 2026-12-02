@@ -1283,6 +1283,29 @@ async function checkSessionRefusal(report: Report): Promise<void> {
         report(res.status === 401 && equal(seen, ['alice']), 'session: another user\'s request is never resent', JSON.stringify(seen))
     }
 
+    // Two sessions without a user id are not the same user: no resend across them
+    {
+        const s = new AuthSession<{ roles?: string[] }>(inMemorySession())
+        s.signedIn({ ...bearer('one'), userId: null })
+        const seen: string[] = []
+        const late: HttpTransport = {
+            send: async (req) => {
+                const token = (req.headers['Authorization'] ?? '').replace('Bearer ', '')
+                seen.push(token)
+                if (token === 'one') {
+                    s.signedIn({ ...bearer('two'), userId: null })
+                    return refused('session_stale')
+                }
+                return ok(`"hello ${token}"`)
+            },
+        }
+        const wrapped = authTransport(late, s, { refresh: () => Promise.resolve(success('x')) })
+
+        const res = await wrapped.send({ method: 'GET', url: 'http://x/a', headers: {} })
+
+        report(res.status === 401 && equal(seen, ['one']), 'session: two sessions without a user id are not one user', JSON.stringify(seen))
+    }
+
     // Two requests ended at once: the callback runs once
     {
         const s = new AuthSession<{ roles?: string[] }>(inMemorySession())

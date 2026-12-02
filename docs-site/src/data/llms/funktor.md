@@ -372,8 +372,9 @@ The code is the first error message text in the `ApiResponse` envelope and the `
 - **Bumps:** saas membership add / remove / change, and saving the org (plan, status: every member);
   `authSystem.permissionsChanged(realm, userId)` for app permissions (`realm = null`: all realms).
 - **Revoked:** password change (all other sessions), password reset (all), account retirement (all). Each writes a
-  sessions-valid-after cut-off: sessions created before it end, and a sign-in (SSO, activation, select-org too) whose
-  credential was checked before it creates no session.
+  sessions-valid-after cut-off: sessions created at or before it end, and a sign-in (SSO, activation, select-org too) whose
+  credential was checked at or before it creates no session (select-org: the sign-in's check time, carried on the
+  selection token). The cut-off compares instants of different instances: only as tight as their clocks agree.
 - **Cap:** `maxSessionsPerUser` (default 50, null = off) per user and realm; a sign-in beyond it ends the least
   recently used session (`lastSeenAt`).
 - **Lifetimes:** `sessionLifetime` (30 days) from sign-in, slid to now + 30 days by each refresh;
