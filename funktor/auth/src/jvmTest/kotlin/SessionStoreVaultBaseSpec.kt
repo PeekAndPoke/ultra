@@ -239,6 +239,19 @@ abstract class SessionStoreVaultBaseSpec : FreeSpec() {
             f.store.cutoffOf(RealmId("r"), UserId("u1")).shouldBeNull()
         }
 
+        "a bump of more owners than one statement takes bumps all of them and counts them" {
+            val f = fixture()
+            val owners = (1..450).map { UserId("many-$it") }
+            owners.forEach { f.store.create(RealmId("r"), it, null, null, 30.days) }
+            f.store.new(owner = "not-in-it")
+
+            f.storage.bumpSessionVersions(owners) shouldBe 450L
+
+            f.store.listForUser(RealmId("r"), UserId("many-1")).single().value.permissionVersion shouldBe 1L
+            f.store.listForUser(RealmId("r"), UserId("many-450")).single().value.permissionVersion shouldBe 1L
+            f.store.listForUser(RealmId("r"), UserId("not-in-it")).single().value.permissionVersion shouldBe 0L
+        }
+
         "one bump for several owners bumps all of them" {
             val f = fixture()
             val a = f.store.new(owner = "u1")

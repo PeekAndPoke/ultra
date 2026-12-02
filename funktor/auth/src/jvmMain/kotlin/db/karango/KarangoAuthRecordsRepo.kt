@@ -38,6 +38,7 @@ import io.peekandpoke.ultra.vault.hooks.TimestampedHook
 import io.peekandpoke.ultra.vault.keyIn
 import io.peekandpoke.ultra.vault.keyInForRemove
 import io.peekandpoke.ultra.vault.requireValidIds
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.random.Random
 import kotlinx.coroutines.delay
 
@@ -63,6 +64,9 @@ class KarangoAuthRecordsRepo(
 
         /** Runs of one write before a conflict is thrown; each re-run sees the writes that beat the last. */
         const val CONFLICT_ATTEMPTS = 8
+
+        /** Owners per permission-bump statement. */
+        const val BUMP_CHUNK = 200
     }
 
     override fun KarangoIndexBuilder<AuthRecord>.buildIndexes() {
@@ -243,26 +247,43 @@ class KarangoAuthRecordsRepo(
     override suspend fun bumpSessionVersions(realm: RealmId?, owners: Collection<UserId>): Long {
         if (owners.isEmpty()) return 0
 
-        // Hand-written: one statement over all of the owner's session rows. A row without the field (written before it
-        // existed) reads as null, and null + 1 is 1 in AQL.
-        val bumped = retryOnConflict {
-            find {
-                Aql(repo) { p ->
-                    p.append("FOR r IN ").append(repo).appendLine()
-                    p.indent {
-                        append("FILTER r._type == ").value("type", AuthRecord.Session.identifier)
-                            .append(" && r.ownerId IN ").value("owners", owners.map { it.value }.distinct())
-                            .appendLine()
-                        if (realm != null) append("FILTER r.realm == ").value("realm", realm.value).appendLine()
-                        append("UPDATE r WITH { permissionVersion: r.permissionVersion + 1 } IN ").append(repo)
-                            .appendLine()
-                        append("RETURN NEW").appendLine()
-                    }
-                }
-            }.toList()
+        var bumped = 0L
+        var failure: Throwable? = null
+
+        // In chunks: each statement stays short, and a conflict that outlasts its retries costs one chunk only
+        owners.map { it.value }.distinct().chunked(BUMP_CHUNK).forEach { chunk ->
+            try {
+                bumped += retryOnConflict { bumpChunk(realm, chunk) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (failure == null) failure = e else failure?.addSuppressed(e)
+            }
         }
 
-        return bumped.size.toLong()
+        failure?.let { throw it }
+
+        return bumped
+    }
+
+    /** One statement for the session rows of [owners]; answers how many it bumped, decoding none of them. */
+    private suspend fun bumpChunk(realm: RealmId?, owners: List<String>): Long {
+        // Hand-written: a row without the field (written before it existed) reads as null, and null + 1 is 1 in AQL.
+        val counted = query {
+            Count { p ->
+                p.append("FOR r IN ").append(repo).appendLine()
+                p.indent {
+                    append("FILTER r._type == ").value("type", AuthRecord.Session.identifier)
+                        .append(" && r.ownerId IN ").value("owners", owners).appendLine()
+                    if (realm != null) append("FILTER r.realm == ").value("realm", realm.value).appendLine()
+                    append("UPDATE r WITH { permissionVersion: r.permissionVersion + 1 } IN ").append(repo).appendLine()
+                    append("COLLECT WITH COUNT INTO n").appendLine()
+                    append("RETURN n").appendLine()
+                }
+            }
+        }
+
+        return counted.toList().firstOrNull() ?: 0L
     }
 
     override suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?): Boolean {
@@ -312,6 +333,16 @@ class KarangoAuthRecordsRepo(
                 attempt++
             }
         }
+    }
+
+    /** A hand-written AQL statement that returns one number. */
+    private class Count(private val printer: (AqlPrinter) -> Unit) : AqlTerminalExpr<Long> {
+
+        override fun innerType(): TypeRef<Long> = kType<Long>()
+
+        override fun getType(): TypeRef<List<Long>> = kType<List<Long>>()
+
+        override fun print(p: AqlPrinter) = printer(p)
     }
 
     /** A hand-written AQL query over [repo], returning its documents. */

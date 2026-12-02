@@ -469,7 +469,7 @@ class AuthRealmSessionSpec : StringSpec({
         claims.toString().contains(created.sessionId) shouldBe false
     }
 
-    "an app with realms and no session store chosen does not start; an explicit opt-out does" {
+    "an app with no session store chosen does not start; an explicit opt-out does" {
         val unconfigured = object : AuthSystem.Deps {
             override val config: AppConfig get() = testAppConfig
             override val kronos: Kronos get() = Kronos.systemUtc
@@ -492,8 +492,10 @@ class AuthRealmSessionSpec : StringSpec({
         }
         AuthSystem(realms = lazy { listOf(realm) }, deps = lazy { optedOut }).requireSessionsConfigured()
 
-        withClue("An app without realms issues no sessions and is not asked") {
-            AuthSystem(realms = lazy { emptyList() }, deps = lazy { unconfigured }).requireSessionsConfigured()
+        withClue("Realms or not: an app without realms is refused as well") {
+            shouldThrow<IllegalStateException> {
+                AuthSystem(realms = lazy { emptyList() }, deps = lazy { unconfigured }).requireSessionsConfigured()
+            }
         }
     }
 })
@@ -550,6 +552,8 @@ private class Fixture(
         private suspend fun stamp(user: Stored<MinimalTestUser>): Stored<MinimalTestUser> {
             kronos.mutate { advanceBy(1.seconds) }
             realm.endSessionsOf(UserId(user._id), keep = null)
+            // Time goes on after the check: a realm that took the check time only now would miss the stamp
+            kronos.mutate { advanceBy(1.seconds) }
             return user
         }
 

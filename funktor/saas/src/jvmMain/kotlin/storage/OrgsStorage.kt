@@ -36,6 +36,11 @@ interface OrgsStorage {
      * Vault-backed storage, delegating to a backend [Repo] (Karango or Monko). A save that changes what a token carries
      * about the org (anything but its name and slug: plan, status, branches) tells [permissionsChanged] about every
      * live member ([members]) in one call: their sessions' tokens become stale (funktor auth).
+     *
+     * "Changed" compares the row read before the save with the row read back after it, so a concurrent save that
+     * landed is seen too. The residue is the lost update: a save that overwrites a concurrent one made between those two
+     * reads leaves tokens refreshed in that moment carrying the overwritten value, until the next bump. Listeners without [members] fail the construction; the storage is built per
+     * request once a listener is per request (funktor auth's is), so in custom wiring that check runs per request.
      */
     class Vault(
         private val repo: Repo,
@@ -59,10 +64,14 @@ interface OrgsStorage {
         override suspend fun create(organisation: Organisation): Stored<Organisation> = repo.insert(organisation)
 
         override suspend fun save(organisation: Storable<Organisation>): Stored<Organisation> {
-            val before = if (permissionsChanged.isEmpty()) null else repo.findById(organisation._id)
-            val saved = repo.save(organisation)
+            if (permissionsChanged.isEmpty()) return repo.save(organisation)
 
-            if (before == null || carriesChange(before.value, saved.value)) changed(saved)
+            val before = repo.findById(organisation._id)
+            val saved = repo.save(organisation)
+            // Read back: what is stored now, a concurrent save included
+            val after = repo.findById(saved._id) ?: saved
+
+            if (before == null || carriesChange(before.value, after.value)) changed(saved)
 
             return saved
         }

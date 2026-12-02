@@ -560,7 +560,14 @@ export function authTransport<P>(
                     }
 
                     if (options.refresh === undefined) return response
-                    if (!(await refreshOnce(options.refresh))) return response
+
+                    const refreshed = await refreshOnce(options.refresh)
+
+                    // Refreshed, or this refresh lost to another one: either way a token of the SAME user that
+                    // differs from the one sent is the one to resend with, once
+                    const { token: currentToken, userId: currentUser } = session.state()
+                    const sameUser = sentUser !== null && currentUser === sentUser
+                    if (!refreshed && !(sameUser && currentToken !== sentToken)) return response
 
                     // Once: a second stale answer is handed back as it is
                     const again = attach(request)

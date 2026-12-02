@@ -21,7 +21,7 @@ import kotlin.time.Duration
  * - [Cached]: another store with the per-instance cache ([SessionCache]) in front of the per-request lookup.
  * - [Null]: sessions off ([isEnabled] false): no rows, no session claims, no per-request check. For tests and an
  *   explicit opt-out only.
- * - [Unconfigured]: as [Null], but an app with it does not start.
+ * - [Unconfigured]: no store chosen: an app with it does not start, and on its own it fails closed.
  */
 interface SessionStore {
 

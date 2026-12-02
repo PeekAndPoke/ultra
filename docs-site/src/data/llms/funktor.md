@@ -379,16 +379,16 @@ The code is the first error message text in the `ApiResponse` envelope and the `
   recently used session (`lastSeenAt`).
 - **Lifetimes:** `sessionLifetime` (30 days) from sign-in, slid to now + 30 days by each refresh;
   `sessionMaxLifetime` (null = off) caps from sign-in. `lastSeenAt` is written once per `sessionTouchInterval`.
-- **On / off:** on with `useKarango()` / `useMonko()`; `withoutSessions()` turns them off; an app with realms and
-  neither does not start.
+- **On / off:** on with `useKarango()` / `useMonko()`; `withoutSessions()` turns them off; an app with funktor auth and
+  neither does not start, realms or not.
 
 Clients: Kraft `install(FunktorAuthSession) { authState = { State.auth } }` on the shared `HttpClient` (stale:
 refresh + resend; ended: sign out to the login page); `authState.signOut()` ends the server session too. TypeScript:
 `authTransport(inner, session, { refresh, onSessionEnded })` (default on ended: `session.signOut()`).
 
 Upgrade: every user signs in once (old tokens have no session id); tokens an app mints itself with `createJwt` are
-refused; install the client handling or users are signed out at the first permission change; an app with realms but no
-auth backend (or a custom `AuthSystem.Deps` without a store) must choose one or `withoutSessions()`; a new auth-records
+refused; install the client handling or users are signed out at the first permission change; an app with funktor auth but
+no auth backend (realms or not, or a custom `AuthSystem.Deps` without a store) must choose one or `withoutSessions()`; a new auth-records
 index (`ownerId`, `_type`) is created at start.
 
 ### API access matrix (ApiAcl)

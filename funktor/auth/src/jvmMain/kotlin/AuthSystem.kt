@@ -89,12 +89,11 @@ class AuthSystem(
     val deps by deps
 
     /**
-     * Refuses to run realms with no session store chosen ([SessionStore.Unconfigured]): revocation is on by default,
-     * and a silently disabled security control is what this check exists to prevent. An app without realms issues no
-     * sessions and is not asked.
+     * Refuses to run with no session store chosen ([SessionStore.Unconfigured]), realms or not: revocation is on by
+     * default, and a silently disabled security control is what this check exists to prevent.
      */
     fun requireSessionsConfigured() {
-        if (realms.isNotEmpty() && deps.sessions === SessionStore.Unconfigured) error(SessionStore.Unconfigured.MESSAGE)
+        if (deps.sessions === SessionStore.Unconfigured) error(SessionStore.Unconfigured.MESSAGE)
     }
 
     /** Validate that all realms

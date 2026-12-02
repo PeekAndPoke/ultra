@@ -421,7 +421,7 @@ val blueprint = kontainer {
 
     <p>Sessions are on with <code>useKarango()</code> or <code>useMonko()</code>. <code>withoutSessions()</code>
         in the auth builder turns them off (tests, or an app that accepts that a stolen token lives until it
-        expires). An app with realms and neither does not start.</p>
+        expires). An app with funktor auth and neither does not start, with or without realms.</p>
 
     <h2>Token refresh</h2>
 
@@ -562,9 +562,9 @@ sessionConfig = AuthSessionConfig.disabled`} lang="kotlin" theme="vitesse-dark"/
             sign-in, or from <code>withoutSessions()</code>.</li>
         <li>Clients: install <code>FunktorAuthSession</code> (Kraft), or pass <code>refresh</code> to
             <code>authTransport</code> (TypeScript), or the user is signed out at the first permission change.</li>
-        <li>An app with realms but no auth backend (and a custom <code>AuthSystem.Deps</code> without a session
-            store) no longer starts: choose <code>useKarango()</code> / <code>useMonko()</code>, a store, or
-            <code>withoutSessions()</code>.</li>
+        <li>An app with funktor auth but no auth backend (also one without realms, and one with a custom
+            <code>AuthSystem.Deps</code> without a session store) no longer starts: choose <code>useKarango()</code> /
+            <code>useMonko()</code>, a store, or <code>withoutSessions()</code>.</li>
         <li>Session rows on Monko expire through the <code>_ttl</code> TTL index; rows are one per sign-in, at most
             <code>maxSessionsPerUser</code> per user. A new index on the auth records (<code>ownerId</code>,
             <code>_type</code>) is created at start.</li>

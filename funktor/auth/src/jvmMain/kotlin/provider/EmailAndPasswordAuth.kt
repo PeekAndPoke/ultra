@@ -34,6 +34,8 @@ import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.value
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -692,12 +694,15 @@ class EmailAndPasswordAuth(
         validateCurrentPassword(realm, user, request.currentPassword)
             ?: throw AuthError.invalidCredentials()
 
-        // 3. Write new password entry into database, and 4. at once (not cancellable, inside endSessionsOf): every other
-        // session of the user ends; the one that changed the password stays
-        services.createAuthRecord {
-            createPasswordRecord(realmId = realm.id, ownerId = UserId(user._id), password = request.newPassword)
+        // 3. Write the new password and 4. end every other session of the user (the one that changed it stays), together
+        // and not cancellable: a cancelled request cannot leave the new password with the old sessions alive
+        val keep = AuthCallContext.current()?.sessionId
+        withContext(NonCancellable) {
+            services.createAuthRecord {
+                createPasswordRecord(realmId = realm.id, ownerId = UserId(user._id), password = request.newPassword)
+            }
+            realm.endSessionsOf(UserId(user._id), keep = keep)
         }
-        realm.endSessionsOf(UserId(user._id), keep = AuthCallContext.current()?.sessionId)
 
         val emailResult = realm.messaging.sendPasswordChangedEmail(user)
 
@@ -822,14 +827,13 @@ class EmailAndPasswordAuth(
             }
         }
 
-        // Write a new password entry into the auth records storage
-        val newPassword = services.createAuthRecord {
-            createPasswordRecord(realmId = realm.id, ownerId = owner, password = request.password)
+        // Write the new password and end every session of the account, together and not cancellable: a reset is what a
+        // user does after losing control of it, and a cancelled request cannot leave the old sessions alive
+        val newPassword = withContext(NonCancellable) {
+            services.createAuthRecord {
+                createPasswordRecord(realmId = realm.id, ownerId = owner, password = request.password)
+            }.also { realm.endSessionsOf(owner, keep = null) }
         }
-
-        // At once (not cancellable, inside endSessionsOf): whoever held a session of the account is out; a reset is what a
-        // user does after losing control of it
-        realm.endSessionsOf(owner, keep = null)
 
         // Following a link mailed to the address proves what the activation link proves, so a completed reset
         // also activates; the new password supersedes any sign-up password (accounts signed up before email

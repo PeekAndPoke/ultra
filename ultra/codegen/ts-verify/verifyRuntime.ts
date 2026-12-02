@@ -1306,6 +1306,23 @@ async function checkSessionRefusal(report: Report): Promise<void> {
         report(res.status === 401 && equal(seen, ['one']), 'session: two sessions without a user id are not one user', JSON.stringify(seen))
     }
 
+    // A refresh that lost to another one (the session moved on while it ran): resend with the token that won
+    {
+        const s = new AuthSession<{ roles?: string[] }>(inMemorySession())
+        s.signedIn(bearer('old'))
+        const { transport, seen } = server(new Set(['winner']), new Set(['old']))
+        const wrapped = authTransport(transport, s, {
+            refresh: () => {
+                s.signedIn(bearer('winner'))
+                return Promise.resolve(success('loser'))
+            },
+        })
+
+        const res = await wrapped.send({ method: 'GET', url: 'http://x/a', headers: {} })
+
+        report(res.status === 200 && equal(seen, ['old', 'winner']), 'session: a lost refresh resends with the winner', JSON.stringify(seen))
+    }
+
     // Two requests ended at once: the callback runs once
     {
         const s = new AuthSession<{ roles?: string[] }>(inMemorySession())
