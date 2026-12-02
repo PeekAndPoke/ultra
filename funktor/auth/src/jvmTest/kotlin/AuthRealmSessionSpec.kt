@@ -248,7 +248,9 @@ class AuthRealmSessionSpec : StringSpec({
 
     "sign-in: a permission change while the memberships are read makes the minted token stale" {
         val f = Fixture(withOrg = true)
-        f.onMemberships = { f.system.permissionsChanged(null, UserId(it._id)) }
+        // Once, at the first read of the memberships: the row must exist by then
+        var fired = false
+        f.onMemberships = { if (!fired) { fired = true; f.system.permissionsChanged(null, UserId(it._id)) } }
 
         val token = f.signIn(f.alice)
 

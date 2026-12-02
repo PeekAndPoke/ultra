@@ -1,7 +1,7 @@
 # ULTRA-00136: Session revocation — wire the JWT half
 
-> **Status (2026-12-02): IN PROGRESS.** Built on wt/sessions; all suites green against both databases, the
-> database-backed mutants done. Next: the strict gate.
+> **Status (2026-12-02): IN PROGRESS.** Gate round 1 findings fixed (3 MAJOR, 13 MINOR) and the three maintainer
+> decisions built; all suites green on both backends, every fix mutation-checked. Next: gate round 2.
 >
 > **Earlier status (2026-11-30): IN PROGRESS.** All open questions decided by the maintainer on 2026-11-30 (section below); built after wt/vault-small and ULTRA-00371. Decided 2026-11-06: session ids are stored hashed. The storage half exists; the JWT integration does not.
 >
@@ -125,6 +125,18 @@ The plan:
    second layer (no cache window).
 8. Sequence: wt/vault-small merges first (OrgMembersStorage, B2b); ULTRA-00371 before this; then this track, strict
    gate, red-team scenarios. A version bump reaches other instances within the 30 s cache (documented).
+
+## Decided by the maintainer after gate round 1 (2026-12-02), verbatim
+
+- "Bump members on org change (Recommended)": OrgsStorage changes to what the token carries about an org (plan,
+  status, anything in the org claims) bump every member's sessions through the same listener; tested on both
+  backends.
+- "Sessions-valid-after stamp (Recommended)": a per-user cut-off written by password change / reset (and retirement);
+  a session whose row was created before it is Ended; a sign-in (and every other session-creating path: SSO,
+  activation, select-org) whose credential check ran before the cut-off cannot create its row. Cached like the row;
+  one comparison in the check.
+- "Cap 50, evict LRU (Recommended)": RealmTokenConfig.maxSessionsPerUser (default 50, null = no cap) per user and
+  realm; a sign-in beyond it revokes that user's least recently used session (lastSeenAt); tested on both backends.
 
 ## Questions from the implementer (2026-11-30, before building), decided 2026-12-02
 
@@ -284,6 +296,40 @@ Tests and evidence:
 - Docs: `auth.astro` (Sessions and revocation, lifetimes, own sessions, upgrade), `rest.astro`, mirror
   `funktor.md`; `pnpm astro build`: 119 pages, no errors.
 
+## Gate round 1 fixes (2026-12-02)
+
+| # | Sev | Finding | Fix | Test (RED first, or the mutant that kills it) |
+|---|---|---|---|---|
+| 1 | MAJOR | `Cached.getById` never replaced a dead entry: after 30 s every request read the database | dead entry removed, the read caches anew (`SessionStore.kt`, `getById`) | Cached spec: positive and negative third lookup from memory (RED first) |
+| 2 | MAJOR | a token refreshed elsewhere judged Stale by an older cached row | token newer than the cached row: `getFresh` (which replaces the cached row); Stale only when row > token; token > fresh row: Ended (`AuthRealm.checkSession`) | unit: two instances sharing the store (mutants R5, R6, R7) |
+| 3 | MAJOR | the realm-less bump scanned the auth records | persistent index (`ownerId`, `_type`) on both backends; a NEW index, created by ensure at start (one statement per user kept) | existing bump tests on both backends (no behaviour to mutate) |
+| 4 | MINOR | a concurrent miss re-cached a revoked or pre-bump row | `SessionCache` forget epoch, per owner and per key, read before the database read, checked before the put | Cached: overtaken read by a bump / by a revoke (RED first; R2) |
+| 5 | MINOR | a member bump lost on cancellation | listener under `NonCancellable` (members and org saves) | not mutation-testable without a cancellation seam; noted |
+| 6 | MINOR | TS: a stale answer to the refresh itself deadlocked | the refresh's own request is never refreshed or ended | TS (RED first; T1) |
+| 7 | MINOR | TS: ended / stale not checked against the token sent | generation and token captured before the send; a late stale answer is resent with the current token of the same user, no refresh | TS (RED first; T2, T5, T6) |
+| 8 | MINOR | TS: `onSessionEnded` twice | once per session generation | TS (RED first; T3) |
+| 9 | MINOR | TS: any non-2xx refresh ended the session | only 401 / 403 | TS (RED first; T4) |
+| 10 | MINOR | Kraft: a late stale answer not resent | resent with the current token when the sent one was this session's (former tokens kept per user only, cleared on sign-out and user change) | Karma (RED first; K1, K2) |
+| 11 | MINOR | sessions silently off with a custom adapter or Deps | `SessionStore.Unconfigured` (module default, and the Deps default) stops an app WITH REALMS at start with a clear message; `withoutSessions()` opts out; `Deps.sessionCache` defaults to one process-wide cache. An app without realms is not asked (it issues no sessions; `funktor()` always installs auth) | unit (R15) |
+| 12 | MINOR | `sessionChecked` failed open without a kontainer | refused (Ended) | rest spec (R16) |
+| 13 | MINOR | ordering guards untested | org fixture realm bumping while memberships are read: the token minted at sign-in and at refresh is Stale | unit (R8: version re-read at mint; R9: row created after the memberships) |
+| 14 | MINOR | KDoc on oversized ids false | length checked in `Cached` too | Cached (RED first; R3) |
+| 15 | MINOR | touch debounce recorded before the write | recorded after `inner.touch` returns | Cached (RED first; R4) |
+| 16 | MINOR | `origin.remoteHost` | `origin.remoteAddress`; behind a proxy the client's only with ktor's forwarded-headers plugin (KDoc) | none (information only) |
+| D1 | decision | org changes | `OrgsStorage.Vault.save` bumps every live member through the listener | e2e both backends (R17) |
+| D2 | decision | sessions-valid-after stamp | `AuthRecord.SessionCutoff` (newest counts, lives `sessionLifetime`), cached like the row; written BEFORE revoking by password change / reset (`endSessionsOf`), after the record sweep by retirement; checked per request (row created before it and not the kept one: Ended), at refresh, and after a new row exists (credential checked before it: the row goes, the sign-in is refused); credential times: sign-in, sign-up, activation (before the provider), select-org (the selection token's creation) | unit (R10, R11, R12, R13); storage both backends (newest, scoped, expired) |
+| D3 | decision | cap | `RealmTokenConfig.maxSessionsPerUser = 50`; after a sign-in that issued a session, the user's least recently used (`lastSeenAt`) beyond the cap end, never the new one | unit (R14); e2e both backends (R18) |
+
+Counts after round 1 (XML, clean runs): funktor/auth jvm 367/0/0; funktor/auth js 46/0/0; funktor/rest jvm 133/0/0;
+funktor/saas jvm 58/0/0; funktor/cluster jvm 168/0/0; funktor/all jvm 469/0/0 (session e2e 22 + 22);
+funktor-demo/server 57/0/0; TS verify all passed (28 session checks). Docs: page and mirror (cut-off, cap, org changes,
+cache window, upgrade notes); `pnpm astro build` 119 pages, no errors.
+
+Red-team additions: the reset / password-change race (a sign-in whose credential check ran before the change) is now
+closed by the cut-off; scenarios to try: a sign-in, SSO or select-org racing a reset on two instances; a cut-off
+inside the 30 s window of another instance; evicting another user's session through the cap; a stale answer to the
+refresh request; a late answer after the user switched account on the same browser.
+
 ## Proposed red-team scenarios (for the auth red-team ticket)
 
 1. Forge with a stolen signing key: a token without `funktor:sid`, with a guessed sid, with a sid of another realm.
@@ -310,13 +356,20 @@ Breaking:
   reshaped (`create` returns `Created`, `touch(session, now, interval)`, `extend`, `revokeOwned`,
   `bumpPermissionVersion`, `getFresh`).
 - funktor auth: `AuthSystem.Deps` gains `sessions` and `sessionCache` (with defaults); `refreshToken` takes the
-  session id.
+  session id; `issueSignIn` takes the credential check time.
+- funktor auth: an app with realms and no session store (no `useKarango()` / `useMonko()`, a custom
+  `AuthSystem.Deps` without a store) does not start; `withoutSessions()` opts out.
+- funktor auth: a new index on the auth records (`ownerId`, `_type`), created at start.
 
 New:
 - `JwtGenerator.addClaims(token, claims)` in ultra security.
 - funktor rest: `JwtSessionCheck` runs in `jwtCaller` after `validate`; a 401 names `session_ended` or
   `session_stale` in the envelope and in `WWW-Authenticate`.
-- funktor auth: `AuthSystem.permissionsChanged(realm, userId)`; saas membership changes call it.
+- funktor auth: `AuthSystem.permissionsChanged(realm, userId)`; saas membership changes and org saves call it.
+- funktor auth: a sessions-valid-after cut-off on password change, reset and retirement: older sessions end, and a
+  sign-in whose credential was checked before it creates no session.
+- funktor auth: `RealmTokenConfig.maxSessionsPerUser` (default 50): a sign-in beyond it ends the least recently used
+  session.
 - funktor auth: endpoints to sign out, sign out everywhere else, list own sessions, end one own session.
 - funktor auth: `RealmTokenConfig.sessionMaxLifetime` (null = off); `withoutSessions()`.
 - Kraft: `FunktorAuthSession` ktor client plugin; `AuthState.signOut()` ends the server session.
@@ -369,3 +422,5 @@ mirrored as the row's `_key`. When sessions are issued, decide whether the id is
   Database-backed specs not run: databases down. Status IN PROGRESS; strict gate next.
 - 2026-12-02: databases back; all suites run, fixes and the database mutants recorded above. Still IN PROGRESS: strict
   gate next.
+- 2026-12-02: gate round 1 (implementation 2 MAJOR, security 1 MAJOR, 13 MINOR): maintainer decided org-change bumps,
+  the sessions-valid-after cut-off and the session cap; all fixed, mutation-checked, suites green. Round 2 next.
