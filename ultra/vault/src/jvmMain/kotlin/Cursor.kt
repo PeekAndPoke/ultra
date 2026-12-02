@@ -267,6 +267,6 @@ suspend fun <T> Cursor<T>.drop(n: Int): List<T> =
 
 // Vault-specific //////////////////////////////////////////////////////////////////////////////////////
 
-/** Converts the cursor into a list and puts all entries into the EntityCache. */
+/** Converts the cursor into a list and puts each entry into the EntityCache, unless that id was written after the query. */
 suspend fun <T> Cursor<Stored<T>>.cache(): List<Stored<T>> =
     map { it.also { stored -> entityCache.putIfUnwritten(stored._id, writeMark, stored) } }
