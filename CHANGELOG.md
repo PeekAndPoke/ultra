@@ -77,6 +77,11 @@
   removed this collection's record of the same key), `replaceIfClaimedBy` of such an entity throws, and Monko's
   `removeAllByOwner` excepts nothing for such an `exceptId`, as Karango; Karango's `removeAllByOwner` accepts a bare key
   as `exceptId`, as Monko (ULTRA-00111).
+- `ultra/vault`, `karango/core`, `monko/core`: `EntityCache` has two new abstract members, `writeMark()` and
+  `putIfUnwritten(id, mark, value)`; a custom entity cache must implement them (`DefaultEntityCache` and
+  `NullEntityCache` do). `Cursor` has a new abstract member `writeMark`; a custom cursor must provide it (0 when it has
+  no entity cache). `KarangoCursor.create` takes a required `writeMark`, and so does the `MonkoCursor` constructor
+  (ULTRA-00372).
 
 ### New
 
@@ -159,6 +164,13 @@
   ArangoDB (ULTRA-00371).
 - `ultra/vault`: `Ref.eager(null, ...)` of a nullable type, and a lazy `Ref` resolved to a null value, hold that null;
   `asStored` and `asRef` threw "Ref(...) not yet resolved" (ULTRA-00374).
+- `ultra/vault`, `karango/core`, `monko/core`: the request's entity cache follows the request's own writes on both
+  backends. A `Ref` resolved after a remove fails "not found" instead of returning the deleted entity; a bulk remove
+  and `removeAll` clear the cache, also when they fail. On Monko, insert, save and finds put what they return into the
+  cache, as Karango's cursor does: a later `Ref` sees a save, and an id that was missing before an insert is found
+  after it. A read that raced a remove or save (a Karango cursor collected later included) no longer puts its older
+  result over the write, nor over a newer read (a `Ref` that found nothing included); `Cursor.cache()` no longer puts
+  back an entity removed after the cursor's query was sent (ULTRA-00372).
 
 ### Docs
 

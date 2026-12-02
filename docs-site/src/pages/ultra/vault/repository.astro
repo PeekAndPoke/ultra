@@ -258,7 +258,8 @@ kontainer {
             written, as it is (not read back).
         </li>
         <li>A find puts every <code>Stored</code> it returns, unless, after its query was sent, that id was written,
-            the cache cleared, or a newer read put it: a read that raced a remove or a save does not undo it. On
+            the cache cleared, or a newer read cached it (a <code>Ref</code> that found nothing included): a read
+            that raced a remove or a save does not undo it. On
             Karango this holds for a cursor collected later, too, and for <code>cache()</code> on both backends.
         </li>
         <li>A remove marks the id as gone: a later <code>Ref</code> to it fails "not found". A bulk remove or

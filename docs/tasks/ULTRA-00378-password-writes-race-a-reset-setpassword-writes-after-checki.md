@@ -1,6 +1,6 @@
 # ULTRA-00378: Password writes race a reset: setPassword writes after checking without re-checking
 
-> **Status (2026-12-02): NOT STARTED.** 
+> **Status (2026-12-02): DESIGNED.**
 >
 > **Part of:** ULTRA-00248 (Epic: Auth and sessions)
 
@@ -27,6 +27,20 @@ The maintainer (2026-12-02): "Separate ticket (Recommended)".
   per-user password version or the record's key / revision) versus per-user serialisation of password writes (a lock).
   Prefer the conditional write if both backends support it cleanly (ULTRA-00300 / ULTRA-00111 rules apply).
 
+## Decided (maintainer, 2026-12-02)
+
+The maintainer asked whether locks or a lock-free design fits the auth timing races better ("I tend to lock-free").
+Decided: "Counter in ULTRA-00378 (Recommended)": lock-free, ordered by the database, not by wall clocks:
+- a per-user auth generation counter in the database, incremented atomically (Karango AQL UPDATE, Monko `$inc`) by
+  password change, reset and retirement;
+- a session row stores the generation read BEFORE the credential check; a session whose generation is below the
+  current one is Ended (this replaces ULTRA-00136's wall-clock `SessionCutoff` and removes its clock-sync caveat);
+- a password write is a conditional write on the generation it read (compare-and-swap); the loser of a race gets a
+  clean error;
+- no locks on the sign-in / refresh path; a lock stays acceptable only for multi-document invariants a single
+  conditional write cannot express (e.g. the B2B last-owner check's per-org lock).
+ULTRA-00136 lands first with the timestamp cut-off; this ticket replaces it.
+
 ## The work
 
 - setPassword and reset (and any other password-writing path) write only when the record they checked is still the
@@ -43,3 +57,5 @@ The maintainer (2026-12-02): "Separate ticket (Recommended)".
 
 - 2026-12-02: created.
 - 2026-12-02: filed at the maintainer's request (from the ULTRA-00136 security review).
+- 2026-12-02: approach decided by the maintainer (per-user auth generation, conditional writes, no locks).
+- 2026-12-02: DESIGNED.

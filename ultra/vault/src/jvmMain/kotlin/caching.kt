@@ -40,6 +40,7 @@ object NullEntityCache : EntityCache {
 
     override fun <T> put(id: String, value: T): T = value
 
+    /** Always 0: nothing is cached. */
     override fun writeMark(): Long = 0L
 
     override fun <T> putIfUnwritten(id: String, mark: Long, value: T): Boolean = false
