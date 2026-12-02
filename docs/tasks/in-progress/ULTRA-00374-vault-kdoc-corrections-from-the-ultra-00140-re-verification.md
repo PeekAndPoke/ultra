@@ -40,12 +40,12 @@ or missing.
 - `ultra/vault/src/jvmMain/kotlin/Cursor.kt:71-76`: `timeMs` comes from the query profiler and is 0.0 unless
   `VaultConfig.profile` is on; Monko's cursor (`MonkoDriver.kt:602`, no `_timeMs`) and the in-memory cursors always
   report 0.0 today. ULTRA-00375 changes Monko; the KDoc then needs its Monko sentence updated.
-- `ultra/vault/src/jvmMain/kotlin/domain.kt:217-218`: an empty `_id` equals only itself (`domain.kt:286-287`).
+- `ultra/vault/src/jvmMain/kotlin/domain.kt:217-218`: an empty `_id` equals only itself (`domain.kt:290-291`).
 - `ultra/vault/src/jvmMain/kotlin/VaultHookScope.kt:40-44`: ordering (one `runHook` per entity per write, its hooks in
   a `forEach`; Karango's `batchInsert` fires one per entity, `EntityRepository.kt:570`) and capture (C7).
 - RefCodec message (decided): checks at resolve time, inside the lazy resolver, before the entity cache, in this order:
   `RefCodec.kt:49` no collection prefix (no slash, or an empty prefix): "A ref id has no collection prefix"; `:53`
-  unknown collection: "A ref id names the collection '<coll>', which has no repository"; `:56` empty key: "A ref id of
+  unknown collection: "A ref id names the collection '<coll>', which has no repository"; `:57-58` empty key: "A ref id of
   the collection '<coll>' has an empty key". The key never appears. The repository check runs before the empty-key
   check, so the empty-key message only ever names a registered collection. No lookup runs for a malformed id.
   `Database.kt:159-166` gains `internal getRepositoryOrNull(name)`; `getRepository(name)` uses it, behaviour and
@@ -57,9 +57,10 @@ or missing.
     inside the decided item. A Ref to a legacy Monko slash-key document was "not found" before and is refused now;
     ULTRA-00111 already had findById return null for it. KDoc `RefCodec.kt:21-27` now says exactly what each message
     names, in check order.
-  - Kept, needs a decision: the not-found message for a WELL-FORMED id without a document still quotes the whole id
-    ("Referenced entity not found: <id>"), the leftover ULTRA-00300 recorded. Naming only the collection there would
-    lose the one clue to which ref broke; that trade-off is the maintainer's. The KDoc states it.
+  - Kept, decided: the not-found message for a WELL-FORMED id without a document still quotes the whole id
+    ("Referenced entity not found: <id>"), the leftover ULTRA-00300 recorded. The KDoc states it.
+    **Decided (maintainer, 2026-12-02), gate round 2 MINOR 1: "Keep both (Recommended)":** the not-found message keeps
+    quoting a well-formed id and the unknown-collection message keeps quoting the prefix, as ULTRA-00300 accepted.
   - m3: `domain.kt:259-266` `Ref.valueInternal` checks `_cached` itself, not its value, so `Ref.eager(null, ...)` of a
     nullable T holds its null (it threw "not yet resolved"), and so does a lazy Ref resolved to a null value. This makes
     the `StoredSlumberer.kt:14-16` and `Ref.eager` (`domain.kt:241`) KDoc true. `Ref._key` KDoc (`domain.kt:281-284`)
@@ -145,3 +146,6 @@ Docs
   PROGRESS for round 2.
 - 2026-12-02: databases up; e2e RED against the round-0 RefCodec (4 failures), then `:funktor:all:jvmTest`,
   `:karango:core:test`, `:monko:core:test` green. Status stays IN PROGRESS for round 2.
+- 2026-12-02: gate round 2 CLEAN. MINOR 1 decided by the maintainer ("Keep both (Recommended)"), recorded above; e2e
+  key assertion limited to SEVERAL_SLASHES; stale line references updated; master merged. Status stays IN PROGRESS
+  until the coordinator merges.
