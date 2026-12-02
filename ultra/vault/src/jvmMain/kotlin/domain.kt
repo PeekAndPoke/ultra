@@ -214,8 +214,8 @@ data class Stored<out T>(
  * [Ref] is typically created during deserialization by [io.peekandpoke.ultra.vault.slumber.RefCodec].
  * Use [Ref.eager] for already-loaded values, and [Ref.lazy] for deferred resolution.
  *
- * Equality is based on [_id] only — two Refs with the same ID are equal regardless of
- * their resolution state.
+ * Equality is based on [_id] only — two Refs with the same non-empty ID are equal regardless of
+ * their resolution state. A Ref with an empty `_id` equals only itself.
  */
 @SerialName(Ref.SERIAL_NAME)
 class Ref<out T> private constructor(
@@ -258,8 +258,12 @@ class Ref<out T> private constructor(
 
     @PublishedApi
     override val valueInternal: T
-        get() = _cached?.valueInternal
-            ?: throw IllegalStateException("Ref($_id) not yet resolved. Call resolve() first.")
+        get() {
+            // Checks the cache itself, not its value: a held value may be null for a nullable T
+            val cached = _cached ?: throw IllegalStateException("Ref($_id) not yet resolved. Call resolve() first.")
+
+            return cached.valueInternal
+        }
 
     override suspend fun resolve(): T {
         // Fast path: already resolved
@@ -277,7 +281,7 @@ class Ref<out T> private constructor(
 
     /**
      * The key of the resolved entity, falling back to the one embedded in [_id]; empty for an id with more than one
-     * slash, which [resolve] reports as not found (ULTRA-00111).
+     * slash, which a ref awoken by `RefCodec` refuses at resolve time (ULTRA-00111, ULTRA-00374).
      */
     override val _key: String get() = _cached?._key ?: _id.keyPartOrNull() ?: ""
 
