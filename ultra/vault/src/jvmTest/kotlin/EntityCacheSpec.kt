@@ -2,6 +2,8 @@ package io.peekandpoke.ultra.vault
 
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -102,6 +104,47 @@ class EntityCacheSpec : StringSpec({
         cache.put("id1", "now-here")
 
         cache.getOrPut<String>("id1") { "from-provider" } shouldBe "now-here"
+    }
+
+    "a null put while getOrPutAsync's provider still runs wins over the provider's result (ULTRA-00372)" {
+        val cache = DefaultEntityCache()
+        val gate = CompletableDeferred<Unit>()
+
+        coroutineScope {
+            // UNDISPATCHED: the lookup has claimed the id and waits in its provider before the removal is put
+            val loading = async(start = CoroutineStart.UNDISPATCHED) {
+                cache.getOrPutAsync<String>("id1") { gate.await(); "loaded before the removal" }
+            }
+
+            cache.put("id1", null)
+            gate.complete(Unit)
+
+            loading.await() shouldBe null
+        }
+
+        cache.getOrPutAsync<String>("id1") { "from-provider" } shouldBe null
+    }
+
+    "a read put after a removal, with a mark from before it, does not undo the removal (ULTRA-00372)" {
+        val cache = DefaultEntityCache()
+        val mark = cache.writeMark()
+
+        cache.put("id1", null)
+
+        cache.putIfUnwritten("id1", mark, "read before the removal") shouldBe false
+        cache.getOrPutAsync<String>("id1") { "from-provider" } shouldBe null
+    }
+
+    "a read put with no write since its mark is cached" {
+        val cache = DefaultEntityCache()
+        val mark = cache.writeMark()
+
+        cache.putIfUnwritten("id1", mark, "read") shouldBe true
+        cache.getOrPut<String>("id1") { "from-provider" } shouldBe "read"
+    }
+
+    "NullEntityCache.putIfUnwritten caches nothing" {
+        NullEntityCache.putIfUnwritten("id1", NullEntityCache.writeMark(), "read") shouldBe false
     }
 
     "DefaultEntityCache.getOrPut with different keys stores independently" {

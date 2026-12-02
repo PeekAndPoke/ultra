@@ -12,14 +12,16 @@ class CursorExtensionsSpec : StringSpec({
 
     // Helper: Cursor backed by a specific EntityCache ///////////////////////////////////////////
 
-    fun <T> cursorOf(items: List<T>, cache: EntityCache): Cursor<T> = object : Cursor<T> {
-        override val entityCache: EntityCache = cache
-        override val query: TypedQuery<T> get() = error("not needed in tests")
-        override val count: Long = items.size.toLong()
-        override val fullCount: Long? = null
-        override val timeMs: Double = 1.0
-        override fun asFlow(): Flow<T> = items.asFlow()
-    }
+    fun <T> cursorOf(items: List<T>, cache: EntityCache, mark: Long = cache.writeMark()): Cursor<T> =
+        object : Cursor<T> {
+            override val entityCache: EntityCache = cache
+            override val writeMark: Long = mark
+            override val query: TypedQuery<T> get() = error("not needed in tests")
+            override val count: Long = items.size.toLong()
+            override val fullCount: Long? = null
+            override val timeMs: Double = 1.0
+            override fun asFlow(): Flow<T> = items.asFlow()
+        }
 
     // map ///////////////////////////////////////////////////////////////////////////////////////
 
@@ -445,6 +447,19 @@ class CursorExtensionsSpec : StringSpec({
         cache.getOrPut<Stored<String>>("col/1") { null } shouldBe stored1
         cache.getOrPut<Stored<String>>("col/2") { null } shouldBe stored2
         cache.getOrPut<Stored<String>>("col/3") { null } shouldBe stored3
+    }
+
+    "cache does not put back an entity removed after the cursor's query was sent (ULTRA-00372)" {
+        val cache = DefaultEntityCache()
+        val stored = Stored(value = "alpha", _id = "col/1")
+
+        // the query was sent (mark taken), then the entity was removed, then the cursor is cached
+        val cursor = cursorOf(listOf(stored), cache)
+        cache.put("col/1", null)
+
+        cursor.cache() shouldContainExactly listOf(stored)
+
+        cache.getOrPut<Stored<String>>("col/1") { stored } shouldBe null
     }
 
     "cache on empty cursor returns empty list and caches nothing" {

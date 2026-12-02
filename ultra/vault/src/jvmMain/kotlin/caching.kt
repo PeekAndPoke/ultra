@@ -10,8 +10,17 @@ interface EntityCache {
     /** Clear all entries from the cache. */
     fun clear()
 
-    /** Puts the [value] with the given [id] into the cache. */
+    /** Puts the [value] with the given [id] into the cache: what a write stored, or null after a remove. */
     fun <T> put(id: String, value: T): T
+
+    /** A mark of this moment, newer on every call; take it before a read whose results go to [putIfUnwritten]. */
+    fun writeMark(): Long
+
+    /**
+     * Puts the [value], read after [mark] was taken, unless [id] was put, the cache cleared, or a read with a newer mark
+     * put since then: a remove, save or newer read wins over the older read (ULTRA-00372). True when it put [value].
+     */
+    fun <T> putIfUnwritten(id: String, mark: Long, value: T): Boolean
 
     /** Gets or puts the entry for the given [id] using the sync [provider]. */
     fun <T> getOrPut(id: String, provider: () -> T?): T?
@@ -30,6 +39,10 @@ object NullEntityCache : EntityCache {
     }
 
     override fun <T> put(id: String, value: T): T = value
+
+    override fun writeMark(): Long = 0L
+
+    override fun <T> putIfUnwritten(id: String, mark: Long, value: T): Boolean = false
 
     override fun <T> getOrPut(id: String, provider: () -> T?): T? = provider()
 
@@ -58,6 +71,10 @@ class DefaultEntityCache : EntityCache {
 
         return value
     }
+
+    override fun writeMark(): Long = entries.writeMark()
+
+    override fun <T> putIfUnwritten(id: String, mark: Long, value: T): Boolean = entries.putIfUnwritten(id, mark, value)
 
     @Suppress("UNCHECKED_CAST")
     override fun <T> getOrPut(id: String, provider: () -> T?): T? {
