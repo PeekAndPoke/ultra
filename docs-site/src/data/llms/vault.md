@@ -125,7 +125,12 @@ val lazy: Ref<Person> = Ref.lazy(id) { repo.findById(id)!! }
 ```
 
 When serialized to the database, `Ref<T>` is stored as just the ID string. When deserialized, a lazy ref is created
-and the entity is resolved on demand from the cache or database.
+and the entity is resolved on demand from the cache or database. That `resolve()` throws a `VaultException` when the
+ID has no collection prefix, names a collection without a repository, has an empty key or a key with a slash, or
+the document does not exist.
+
+Equality for `Ref` is based on `_id` only. Two Refs with the same non-empty ID are equal regardless of their
+resolution state; a Ref with an empty `_id` equals only itself.
 
 ---
 
@@ -178,7 +183,8 @@ them: select on metadata (`it._key`) or resolve first (`cursor.map { it() }.sort
 
 **Slice:** `take`, `drop`
 
-**Cache:** `cache()` (for `Cursor<Stored<T>>` -- caches entities in the EntityCache)
+**Cache:** `cache()` (for `Cursor<Stored<T>>` -- caches entities in the EntityCache, unless written since the query
+was sent)
 
 ```kotlin
 val cursor = repo.findAll()
@@ -249,7 +255,9 @@ Hooks run during entity lifecycle events. Three hook interfaces:
 OnAfterSave and OnAfterDelete run through the driver's `VaultHookScope`. A driver you construct yourself awaits them
 (`VaultHookScope.Inline`). A driver from the Kontainer module gets `DeferredVaultHookScope`, which runs them inline
 until something binds it to an application scope. Funktor binds it at app start, so in a Funktor app they run in the
-background, and a read right after a save may not yet see what a hook writes. Hook failures are logged, never thrown.
+background, and a read right after a save may not yet see what a hook writes. In the background the hooks of one
+write still run in order, but those of different writes, including the entities of one batch insert, may run in any
+order. Hook failures are logged, never thrown.
 
 Hooks that trigger hooks are bounded in depth, in both scopes. A hook fired from inside another hook (an after-save
 hook that saves into its own repository, or two repositories whose hooks save into each other) runs one level deeper.
@@ -301,8 +309,21 @@ kontainer {
 ## EntityCache
 
 The `EntityCache` deduplicates entity lookups within a request scope. `Ref<T>` resolution goes through it, so a
-referenced entity is loaded once per cache. Karango cursors put every `Stored` they read into it; `findById` does not
-read from it.
+referenced entity is loaded once per cache. `findById` does not read from it.
+
+Reads and writes of a repository keep it current, on Karango and Monko alike:
+
+- An insert or save puts what it stored: on Karango the document the server returns, on Monko the object written, as
+  it is (not read back).
+- A find puts every `Stored` it returns, unless, after its query was sent, that id was written, the cache cleared,
+  or a newer read put it: a read that raced a remove or a save does not undo it. On Karango this holds for a cursor
+  collected later, too, and for `cache()` on both backends.
+- A remove marks the id as gone: a later `Ref` to it fails "not found". A bulk remove or `removeAll` clears the cache,
+  also when it fails.
+- A write the repository does not see leaves the cache as it was: a raw AQL `UPDATE` or `REMOVE`, the Monko driver's
+  `deleteMany` or `updateMany`. A raw AQL `REMOVE` whose `OLD` documents come back as `Stored` (through `find`) even
+  puts the removed documents.
+- A legacy Monko document whose `_key` has a slash is never cached: a `Ref` does not find it (ULTRA-00111).
 
 ```kotlin
 // Synchronous

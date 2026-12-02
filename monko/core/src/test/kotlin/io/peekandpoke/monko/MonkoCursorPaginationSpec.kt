@@ -99,6 +99,7 @@ class MonkoCursorPaginationSpec : FreeSpec() {
             entries = entries,
             query = MongoTypedQuery.of(type = kType<Any>()) as TypedQuery<T>,
             entityCache = NullEntityCache,
+            writeMark = 0L,
             _fullCount = fullCount,
         )
     }

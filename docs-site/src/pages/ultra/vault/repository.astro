@@ -156,7 +156,9 @@ repo.removeAll()`} lang="kotlin" theme="vitesse-dark"/>
         (<code>VaultHookScope.Inline</code>). A driver from the Kontainer module gets
         <code>DeferredVaultHookScope</code>, which runs them inline until something binds it to an application
         scope. Funktor binds it at app start, so in a Funktor app they run in the background, and a read right
-        after a save may not yet see what a hook writes. Hook failures are logged, never thrown.</p>
+        after a save may not yet see what a hook writes. In the background the hooks of one write still run in
+        order, but those of different writes, including the entities of one batch insert, may run in any order.
+        Hook failures are logged, never thrown.</p>
 
     <p>Hooks that trigger hooks are bounded in depth, in both scopes. A hook fired from inside another hook (an
         after-save hook that saves into its own repository, or two repositories whose hooks save into each other)
@@ -230,6 +232,8 @@ kontainer {
     <Code code={`interface EntityCache {
     fun clear()
     fun <T> put(id: String, value: T): T
+    fun writeMark(): Long
+    fun <T> putIfUnwritten(id: String, mark: Long, value: T): Boolean
     fun <T> getOrPut(id: String, provider: () -> T?): T?
     suspend fun <T> getOrPutAsync(id: String, provider: suspend () -> T?): T?
 }`} lang="kotlin" theme="vitesse-dark"/>
@@ -245,6 +249,29 @@ kontainer {
 
     <p>In practice, you rarely interact with the EntityCache directly. It is managed by the cursor
         and used automatically during <code>Ref</code> resolution.</p>
+
+    <p>Reads and writes of a repository keep it current, on Karango and Monko alike:</p>
+
+    <ul>
+        <li>An insert or save puts what it stored: on Karango the document the server returns, on Monko the object
+            written, as it is (not read back).
+        </li>
+        <li>A find puts every <code>Stored</code> it returns, unless, after its query was sent, that id was written,
+            the cache cleared, or a newer read put it: a read that raced a remove or a save does not undo it. On
+            Karango this holds for a cursor collected later, too, and for <code>cache()</code> on both backends.
+        </li>
+        <li>A remove marks the id as gone: a later <code>Ref</code> to it fails "not found". A bulk remove or
+            <code>removeAll</code> clears the cache, also when it fails.
+        </li>
+        <li>A write the repository does not see leaves the cache as it was: a raw AQL <code>UPDATE</code> or
+            <code>REMOVE</code>, the Monko driver's <code>deleteMany</code> or <code>updateMany</code>. A raw AQL
+            <code>REMOVE</code> whose <code>OLD</code> documents come back as <code>Stored</code> (through
+            <code>find</code>) even puts the removed documents.
+        </li>
+        <li>A legacy Monko document whose <code>_key</code> has a slash is never cached: a <code>Ref</code> does not
+            find it (ULTRA-00111).
+        </li>
+    </ul>
 
     <h2>Repository setup</h2>
 

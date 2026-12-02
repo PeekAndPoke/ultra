@@ -111,6 +111,12 @@
 - `funktor-demo`: `B2bMembersApi` decides list, add, change roles and remove on the caller's STORED membership: a
   removed or demoted caller with a still-valid token gets 403 Forbidden where it used to succeed (list: a removed
   member can no longer read the members' names and emails until its token expires) (ULTRA-00141).
+- `ultra/vault`: resolving a `Ref` whose id is malformed fails with a `VaultException` that says which part is wrong:
+  "A ref id has no collection prefix", "A ref id names the collection '<name>', which has no repository", "A ref id of
+  the collection '<name>' has an empty key" or "A ref id of the collection '<name>' has a slash in its key". Before, a
+  missing prefix or an unknown collection gave "No repository with name ...", and an empty key or a key with a slash
+  was looked up and reported as "Referenced entity not found: <id>", quoting the key. These messages never contain the
+  key; a well-formed id without a document still gives "Referenced entity not found: <id>" (ULTRA-00374).
 
 ### Fixes
 
@@ -151,7 +157,16 @@
   `MonkoDriver.insertOne(collection, value, key)` and `replaceOne(collection, stored)` take an optional `beforeWrite`.
   Expired auth records, cache entries, archived jobs and log lines on MongoDB are deleted by the server again, as on
   ArangoDB (ULTRA-00371).
+- `ultra/vault`: `Ref.eager(null, ...)` of a nullable type, and a lazy `Ref` resolved to a null value, hold that null;
+  `asStored` and `asRef` threw "Ref(...) not yet resolved" (ULTRA-00374).
 
+### Docs
+
+- `ultra/vault`: KDoc corrected for `StoredSlumberer` (a `Ref.eager` holds its value from the start), `RefCodec` (a
+  null for a non-nullable `Ref` is an `AwakerException` with the path), `Cursor.timeMs` (0.0 unless profiling is on;
+  always 0.0 with Monko), `Ref` equality (an empty `_id` equals only itself) and `VaultHookScope` (ordering of
+  deferred hooks, and what a deferred hook captures). Docs pages and LLM mirror: `Ref` resolve errors, `Ref` equality,
+  deferred hook ordering (ULTRA-00374).
 
 ## 0.120.0
 

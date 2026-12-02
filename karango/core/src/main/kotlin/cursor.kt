@@ -21,7 +21,8 @@ import java.io.Closeable
  * Streams query results from ArangoDB via [Flow] with non-blocking batch pagination.
  *
  * Results are deserialized via [KarangoCodec] as they are emitted. [Stored] entities are
- * automatically added to the [EntityCache] on deserialization.
+ * automatically added to the [EntityCache] on deserialization, unless their id was written, or the cache cleared,
+ * after the query was sent (see [EntityCache.putIfUnwritten]).
  *
  * Chunk fetching is fully suspend-based — no runBlocking.
  *
@@ -34,6 +35,7 @@ class KarangoCursor<T>(
     private val streamSource: Flow<T>,
     override val query: AqlTypedQuery<T>,
     override val entityCache: EntityCache,
+    override val writeMark: Long,
     override val count: Long,
     override val fullCount: Long?,
     val stats: CursorStats?,
@@ -41,11 +43,13 @@ class KarangoCursor<T>(
 ) : Cursor<T>, Closeable {
 
     companion object {
+        /** [writeMark]: the entity cache's [EntityCache.writeMark] taken before the query was sent. */
         fun <T> create(
             arangoCursor: ArangoCursorAsync<*>,
             query: AqlTypedQuery<T>,
             codec: KarangoCodec,
             profiler: QueryProfiler.Entry,
+            writeMark: Long,
         ): KarangoCursor<T> {
             val type = query.root.innerType().type
             val count = arangoCursor.count?.toLong() ?: 0L
@@ -62,7 +66,7 @@ class KarangoCursor<T>(
                         }
 
                         if (deserialized is Stored<*>) {
-                            codec.entityCache.put(deserialized._id, deserialized)
+                            codec.entityCache.putIfUnwritten(deserialized._id, writeMark, deserialized)
                         }
 
                         emit(deserialized)
@@ -83,6 +87,7 @@ class KarangoCursor<T>(
                 streamSource = itemFlow,
                 query = query,
                 entityCache = codec.entityCache,
+                writeMark = writeMark,
                 count = count,
                 fullCount = fullCount,
                 stats = stats,

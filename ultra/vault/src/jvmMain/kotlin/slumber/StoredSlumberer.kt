@@ -12,8 +12,8 @@ import io.peekandpoke.ultra.vault.VaultException
  *
  * Supported inputs are `Stored` and `New` — the two types [VaultSlumberModule] registers this
  * slumberer for. It reads the value through the non-suspending `valueInternal`, so a `Ref` works
- * only after it has been resolved; an unresolved one — including a freshly built `Ref.eager`, which
- * caches nothing until the first `resolve()` — throws `IllegalStateException`. In practice a `Ref`
+ * once it holds its value: a `Ref.eager` from the start, a lazy one only after `resolve()`. An
+ * unresolved lazy `Ref` throws `IllegalStateException`. In practice a `Ref`
  * lands on [RefCodec] instead, both as a declared type and as a field value, and is written as its
  * plain `_id`.
  *

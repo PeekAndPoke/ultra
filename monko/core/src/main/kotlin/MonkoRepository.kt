@@ -264,6 +264,8 @@ abstract class MonkoRepository<T : Any>(
         val key = entity.requireValidIds(name)._key
         val result = driver.deleteMany(collection = name, filter = eq("_id", MonkoDriver.toBsonId(key)))
 
+        driver.forget(collection = name, key = key)
+
         if (result.count > 0) {
             fireOnAfterDeleteHooks(entity)
         }

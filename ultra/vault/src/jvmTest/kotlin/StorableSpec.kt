@@ -158,6 +158,27 @@ class StorableSpec : StringSpec({
         ref._id shouldBe "c/1"
     }
 
+    "Ref.eager of a null value holds it from the start (ULTRA-00374)" {
+        val ref = Ref.eager<String?>(value = null, _id = "c/1", _key = "1", _rev = "r")
+
+        ref.asStored.value shouldBe null
+        ref.asRef.asStored.value shouldBe null
+        Stored<String?>(value = null, _id = "c/1", _key = "1", _rev = "r").asRef.asStored.value shouldBe null
+    }
+
+    "a lazy Ref resolved to a null value holds it" {
+        val ref = Ref.lazy<String?>("c/1") { Stored(null, "c/1", "1", "r") }
+
+        ref.resolve() shouldBe null
+        ref.asStored.value shouldBe null
+    }
+
+    "an unresolved lazy Ref has no value yet" {
+        val ref = Ref.lazy<String?>("c/1") { Stored(null, "c/1", "1", "r") }
+
+        shouldThrow<IllegalStateException> { ref.asStored }
+    }
+
     "Ref.lazy creates a ref resolved on first access" {
         var callCount = 0
         val ref = Ref.lazy<String>("c/1") {

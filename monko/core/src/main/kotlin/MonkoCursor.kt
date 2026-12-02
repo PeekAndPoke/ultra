@@ -10,6 +10,7 @@ class MonkoCursor<T>(
     val entries: List<T>,
     override val query: TypedQuery<T>,
     override val entityCache: EntityCache,
+    override val writeMark: Long,
     private val _fullCount: Long? = null,
     private val _timeMs: Double = 0.0,
 ) : Cursor<T> {
