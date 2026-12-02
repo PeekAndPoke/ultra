@@ -90,13 +90,13 @@ abstract class SessionStoreVaultBaseSpec : FreeSpec() {
 
         "an expired row is not found" {
             val f = fixture()
-            val created = f.store.create(RealmId("r"), UserId("u1"), null, null, ttl = 10.seconds)
+            // Expired at birth: the storage's clock is the kontainer's, so the row is made old instead of the clock
+            val expired = f.store.create(RealmId("r"), UserId("u1"), null, null, ttl = (-1).seconds)
+            val live = f.store.create(RealmId("r"), UserId("u1"), null, null, ttl = 10.seconds)
 
-            f.store.getById(RealmId("r"), created.sessionId).shouldNotBeNull()
-
-            kronos.mutate { advanceBy(11.seconds) }
-
-            f.store.getById(RealmId("r"), created.sessionId).shouldBeNull()
+            f.store.getById(RealmId("r"), expired.sessionId).shouldBeNull()
+            f.store.getById(RealmId("r"), live.sessionId).shouldNotBeNull()
+            f.store.listForUser(RealmId("r"), UserId("u1")).map { it._id } shouldBe listOf(live.session._id)
         }
 
         "listForUser returns every session owned by the user" {

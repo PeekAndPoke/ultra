@@ -26,6 +26,7 @@ import io.peekandpoke.funktor.auth.domain.AuthRecord
 import io.peekandpoke.funktor.auth.domain.TokenHash
 import io.peekandpoke.funktor.auth.model.AuthEndSessionRequest
 import io.peekandpoke.funktor.auth.model.AuthRecoverAccountRequest
+import io.peekandpoke.funktor.auth.model.AuthSelectOrgRequest
 import io.peekandpoke.funktor.auth.model.AuthSessionModel
 import io.peekandpoke.funktor.auth.model.AuthSetPasswordRequest
 import io.peekandpoke.funktor.auth.model.AuthSignInRequest
@@ -107,8 +108,14 @@ abstract class SessionRevocationE2eSpec(app: App.Definition<FunktorAllTestConfig
     private suspend fun newOrg(tag: String): Stored<Organisation> =
         orgs.create(Organisation(slug = "$tag-${System.currentTimeMillis()}-${++counter}", name = tag))
 
-    private suspend fun signIn(user: Stored<TestUser>, realm: RealmId = SessionE2eRealm.PLAIN): String {
+    /** Signs [user] in to [realm]; with several orgs, picks [org] through select-org. */
+    private suspend fun signIn(
+        user: Stored<TestUser>,
+        realm: RealmId = SessionE2eRealm.PLAIN,
+        org: Stored<Organisation>? = null,
+    ): String {
         var token: String? = null
+        var selection: String? = null
 
         with(app()) {
             anonymous {
@@ -119,7 +126,22 @@ abstract class SessionRevocationE2eSpec(app: App.Definition<FunktorAllTestConfig
                     ),
                 ) {
                     status shouldBe HttpStatusCode.OK
-                    token = apiResponseData<AuthSignInResponse>().shouldBeInstanceOf<AuthSignInResponse.Success>().bearerToken
+                    when (val answer = apiResponseData<AuthSignInResponse>()) {
+                        is AuthSignInResponse.Success -> token = answer.bearerToken
+                        is AuthSignInResponse.OrgSelectionRequired -> selection = answer.selectionToken
+                        null -> error("no sign-in answer")
+                    }
+                }
+
+                selection?.let { selectionToken ->
+                    api.authLogin.selectOrg(
+                        RealmParam(realm),
+                        body = AuthSelectOrgRequest(selectionToken = selectionToken, orgId = OrgId(org.shouldNotBeNull()._id)),
+                    ) {
+                        status shouldBe HttpStatusCode.OK
+                        token = apiResponseData<AuthSignInResponse>().shouldBeInstanceOf<AuthSignInResponse.Success>()
+                            .bearerToken
+                    }
                 }
             }
         }
@@ -385,6 +407,33 @@ abstract class SessionRevocationE2eSpec(app: App.Definition<FunktorAllTestConfig
             expectLive(a)
         }
 
+        "The self-service endpoints act only in the token's own realm" {
+            val user = newUser("realms", listOf(SessionE2eRealm.PLAIN, SessionE2eRealm.ORGS))
+            val acme = newOrg("realms-acme")
+            members.add(acme, UserId(user._id))
+
+            val plain = signIn(user, SessionE2eRealm.PLAIN)
+            val orgs = signIn(user, SessionE2eRealm.ORGS)
+            val orgsRowId = listSessions(orgs).single().id
+
+            with(app()) {
+                authenticate(plain) {
+                    api.authUser.listSessions(RealmParam(SessionE2eRealm.ORGS)) {
+                        status shouldBe HttpStatusCode.Forbidden
+                    }
+                    api.authUser.endSession(RealmParam(SessionE2eRealm.ORGS), body = AuthEndSessionRequest(id = orgsRowId)) {
+                        status shouldBe HttpStatusCode.Forbidden
+                    }
+                    api.authUser.signOutOthers(RealmParam(SessionE2eRealm.ORGS)) {
+                        status shouldBe HttpStatusCode.Forbidden
+                    }
+                }
+            }
+
+            expectLive(orgs)
+            expectLive(plain)
+        }
+
         "A password change ends the user's other sessions and keeps the one that changed it" {
             val user = newUser("pw-change")
             val changer = signIn(user)
@@ -522,10 +571,8 @@ abstract class SessionRevocationE2eSpec(app: App.Definition<FunktorAllTestConfig
             members.add(acme, UserId(user._id), roles = setOf("viewer"))
             members.add(globex, UserId(user._id))
 
-            val token = signIn(user, SessionE2eRealm.ORGS).let { first ->
-                // Two orgs: the sign-in asks for one; picked through select-org in the realm
-                first
-            }
+            // Two orgs: the sign-in asks which, and select-org issues the session
+            val token = signIn(user, SessionE2eRealm.ORGS, org = acme)
 
             expectLive(token)
             jwt.extractPermissions(jwt.verify(token)).accessibleOrgs shouldBe setOf(OrgId(acme._id), OrgId(globex._id))

@@ -50,6 +50,9 @@ interface OrgMembersStorage {
     /**
      * Vault-backed storage, delegating to a backend [Repo] (Karango or Monko). Every write tells [permissionsChanged]
      * about the member, after it landed: their sessions' tokens become stale (funktor auth).
+     *
+     * Holds no state of its own. funktor auth's listener is per request, so the kontainer builds this per request too
+     * (a singleton that injects a dynamic is promoted): one small object, the repo stays a singleton.
      */
     class Vault(
         private val repo: Repo,

@@ -1,5 +1,7 @@
 package io.peekandpoke.funktor
 
+import io.peekandpoke.funktor.auth.model.AuthSignInResponse
+import io.peekandpoke.funktor.auth.model.bearerToken
 import io.peekandpoke.funktor.core.App
 import io.peekandpoke.funktor.messaging.senders.CapturedEmails
 import io.peekandpoke.funktor.messaging.storage.SentMessagesStorage
@@ -44,7 +46,8 @@ abstract class FunktorApiSpec(
     protected val superUserId: UserId by lazy { UserId(superUser._id) }
 
     protected val superUserToken: String by lazy {
-        runBlocking { realm.generateJwt(superUser, selectedOrg = null) }
+        // Through a sign-in, so the token has a session behind it (ULTRA-00136)
+        runBlocking { (realm.issueSignIn(superUser) as AuthSignInResponse.Success).bearerToken }
     }
 
     private val regularUser by lazy {
@@ -63,6 +66,7 @@ abstract class FunktorApiSpec(
     protected val regularUserId: UserId by lazy { UserId(regularUser._id) }
 
     protected val regularUserToken: String by lazy {
-        runBlocking { realm.generateJwt(regularUser, selectedOrg = null) }
+        // Through a sign-in, so the token has a session behind it (ULTRA-00136)
+        runBlocking { (realm.issueSignIn(regularUser) as AuthSignInResponse.Success).bearerToken }
     }
 }
