@@ -1,6 +1,6 @@
 # ULTRA-00372: Vault entity cache coherence after writes and deletes (both backends)
 
-> **Status (2026-11-30): IN PROGRESS.**
+> **Status (2026-12-02): DONE.** Gate CLEAN in rounds 1 and 2; the last batch and two follow-ups checked by delta reviews (clean); merged into master (93639c2a, follow-up 4f102054).
 >
 > **Part of:** ULTRA-00254 (Epic: Persistence (vault, Karango, Monko))
 
@@ -245,3 +245,9 @@ A write always wins over a read that is still running.
   nothing found included) counts as a newer read; ticket references; `NullEntityCache.writeMark` KDoc.
 - 2026-12-02: check of c123da31 CLEAN with 2 MINORs, applied: KDoc of the clock and `readAt`; a provider's result wins
   over an older read that landed while it ran.
+- 2026-12-02: merged into master (93639c2a) after a full suite on the branch (20 310 tests, 0 failures; one Karma run
+  failed on a /tmp directory of another user, rerun green, see _incidents.md). The last batch was merged before
+  its delta review; the review followed on master (clean, 3 MINOR), the follow-ups c123da31 and cc4d297b were
+  checked (clean) and merged (4f102054) with the cache, vault, karango, monko and funktor-all suites green.
+  CHANGELOG written. Docs changed in the same branch: no DOCS follow-up. DONE.
+- 2026-12-02: DONE.
