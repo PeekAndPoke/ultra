@@ -44,7 +44,15 @@ export const session = new AuthSession<UserPermissions>()
  * builds one from this, which `main.ts` provides to the app. See `runtime`-adjacent
  * `funktorsdk/ui/sdkContext.ts`.
  */
-export const config = sdkConfig(API_BASE_URL, authTransport(fetchTransport(), session))
+export const config = sdkConfig(
+    API_BASE_URL,
+    authTransport(fetchTransport(), session, {
+        // A 401 `session_stale` (permissions changed): refresh once and send the request again
+        refresh: () => auth.login.refreshToken({ realm: REALM }),
+        // A 401 `session_ended` (revoked, expired, signed out elsewhere): the server already ended it
+        onSessionEnded: () => endLocally(),
+    }),
+)
 
 export const auth = new AuthClient(config)
 export const insights = new FunktorInsightsClient(config)
@@ -69,6 +77,15 @@ export const acl = new AclLoader(session, () => auth.login.getMyApiAccess(), {
  * `AuthSession` on its own.
  */
 export function signOut(): void {
+    // Ends the server's session too. The token is attached when the request is built, before the local
+    // sign-out below; a failure changes nothing here, the session is dropped locally either way.
+    if (session.state().isLoggedIn) void auth.login.signOut({ realm: REALM }).catch(() => undefined)
+
+    endLocally()
+}
+
+/** Drops the session on this device only: the server's is already gone. */
+function endLocally(): void {
     session.signOut()
     acl.clear()
 }

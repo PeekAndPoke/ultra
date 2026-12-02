@@ -17,7 +17,9 @@
  * `funktor:codegen` would mean shipping TypeScript that nothing type-checks or executes.
  * `AuthTsContributor` still decides WHEN it ships.
  */
+import type { ApiResponse } from './apiResponse.ts'
 import type { HttpRequest, HttpResponse, HttpTransport } from './http.ts'
+import type { SignInResult } from './login.ts'
 
 //  What the server said  //////////////////////////////////////////////////////////////////////////
 
@@ -271,9 +273,8 @@ export class AuthSession<P = unknown> {
     /**
      * Drops the session LOCALLY.
      *
-     * The token itself stays valid server-side until it expires — there is no revocation endpoint
-     * today. So this ends the session on this device and nowhere else, and a copy taken beforehand
-     * still works. Shortening the TTL is the mitigation until server-side revocation exists.
+     * The server's session lives on until it is ended there: call the auth API's `signOut` endpoint
+     * (`DELETE /auth/{realm}/session`) first, then this. A copy of the token taken beforehand works until then.
      */
     readonly signOut = (): void => {
         this.gen++
@@ -368,6 +369,46 @@ function restore<P>(serialized: string | null, now: number = Date.now()): AuthSe
 
 //  Transport  /////////////////////////////////////////////////////////////////////////////////////
 
+/** The two reasons a server refuses a valid token's session (ULTRA-00136). */
+export type SessionRefusal = 'session_stale' | 'session_ended'
+
+/**
+ * Why [response] refused the session, or `null`: a 401 whose envelope carries the error message `session_stale`
+ * (permissions changed: refresh) or `session_ended` (revoked, expired, signed out elsewhere: sign in again).
+ */
+export function sessionRefusal(response: HttpResponse): SessionRefusal | null {
+    if (response.status !== 401) return null
+
+    try {
+        const parsed = JSON.parse(response.body) as { messages?: Array<{ type?: unknown; text?: unknown }> | null }
+
+        for (const message of parsed.messages ?? []) {
+            if (message.type !== 'error') continue
+            if (message.text === 'session_stale' || message.text === 'session_ended') return message.text
+        }
+    } catch {
+        // Not an envelope: not a session refusal
+    }
+
+    return null
+}
+
+/** What [authTransport] does when the server refuses the session. */
+export interface AuthTransportOptions<P = unknown> {
+    /**
+     * Refreshes the session, e.g. `() => client.login.refreshToken({ realm })`. On a 401 `session_stale` it is
+     * called ONCE (concurrent stale answers share the call), the result is stored, and the request is sent again
+     * with the new token. Without it a stale answer is handed back as it is.
+     */
+    readonly refresh?: () => Promise<ApiResponse<SignInResult<P>>>
+    /**
+     * Called when the session has ended: a 401 `session_ended`, or a refresh the server refused. Default:
+     * `session.signOut()`, because the server already ended it. Pass one to sign out AND navigate, or to decide
+     * otherwise; the runtime then leaves the session to it.
+     */
+    readonly onSessionEnded?: () => void
+}
+
 /**
  * Wraps [inner] so every request carries the session.
  *
@@ -376,8 +417,16 @@ function restore<P>(serialized: string | null, now: number = Date.now()): AuthSe
  *
  * ```ts
  * const session = new AuthSession<UserPermissions>()
- * const config = sdkConfig('https://api.example.com', authTransport(fetchTransport(), session))
+ * const config = sdkConfig('https://api.example.com', authTransport(fetchTransport(), session, {
+ *     refresh: () => client.login.refreshToken({ realm }),
+ *     onSessionEnded: () => { session.signOut(); router.push('/login') },
+ * }))
  * ```
+ *
+ * A refused session ([sessionRefusal]): on `session_stale` the transport refreshes once and sends the request
+ * again; on `session_ended` it calls `onSessionEnded` (default: `session.signOut()`). The server ended that
+ * session, so ending it here is not a guess about app policy, unlike a failed scheduled refresh, which
+ * `startAutoRefresh` leaves to the app.
  *
  * Attaches `Authorization: Bearer <token>`. **An explicit header on the request always wins**, so a
  * caller can still do something special for one call.
@@ -385,17 +434,65 @@ function restore<P>(serialized: string | null, now: number = Date.now()): AuthSe
  * Attaching on PUBLIC routes too is safe and deliberate: funktor degrades an unverifiable token to an
  * anonymous caller rather than rejecting it — `tryJwtCaller` returns null on a failed verify and Ktor
  * falls through to the terminal `anonymous` provider — so a stale token on `signIn` behaves exactly
- * as if none were sent.
+ * as if none were sent. A refused session falls through the same way; only a 401 says why.
  */
-export function authTransport<P>(inner: HttpTransport, session: AuthSession<P>): HttpTransport {
+export function authTransport<P>(
+    inner: HttpTransport,
+    session: AuthSession<P>,
+    options: AuthTransportOptions<P> = {},
+): HttpTransport {
+    // One refresh at a time: the stale answers that arrive while it runs wait for it
+    let refreshing: Promise<boolean> | null = null
+
+    const sessionEnded = (): void => {
+        if (options.onSessionEnded !== undefined) options.onSessionEnded()
+        else session.signOut()
+    }
+
+    /** True when the session was refreshed and the request may go out again. */
+    const refreshOnce = (refresh: () => Promise<ApiResponse<SignInResult<P>>>): Promise<boolean> => {
+        if (refreshing !== null) return refreshing
+
+        const generation = session.generation()
+
+        refreshing = refresh()
+            .then((response) => {
+                // Signed out (or in as someone else) meanwhile: this refresh belongs to nobody
+                if (session.generation() !== generation) return false
+
+                const status = response.status.value
+                const result = response.data
+
+                if (status >= 200 && status <= 299 && result !== null && result._type === 'success') {
+                    session.signedIn(result)
+                    return true
+                }
+
+                // Refused: the session cannot recover (the org access it held is gone, or it ended meanwhile)
+                sessionEnded()
+                return false
+            })
+            // In transit: not a session decision, the next request tries again
+            .catch(() => false)
+            .finally(() => {
+                refreshing = null
+            })
+
+        return refreshing
+    }
+
+    const attach = (request: HttpRequest): HttpRequest | null => {
+        // Read PER REQUEST, not at wrap time: a transport built before login must still
+        // authenticate afterwards, and a sign-out must take effect immediately.
+        const { carrier, token } = session.state()
+
+        if (carrier === null || token === null) return null
+
+        return { ...request, headers: { ...request.headers, Authorization: `Bearer ${token}` } }
+    }
+
     return {
-        send: (request: HttpRequest): Promise<HttpResponse> => {
-            // Read PER REQUEST, not at wrap time: a transport built before login must still
-            // authenticate afterwards, and a sign-out must take effect immediately.
-            const { carrier, token } = session.state()
-
-            if (carrier === null) return inner.send(request)
-
+        send: async (request: HttpRequest): Promise<HttpResponse> => {
             // Case-INSENSITIVE: HTTP header names are, and `fetch` merges a differently-cased
             // duplicate into one comma-joined value rather than letting the caller's win. A
             // decorator that set `authorization` used to get `Bearer explicit, Bearer <session>`,
@@ -404,12 +501,33 @@ export function authTransport<P>(inner: HttpTransport, session: AuthSession<P>):
             const hasAuthHeader = Object.keys(request.headers)
                 .some((name) => name.toLowerCase() === 'authorization')
 
-            if (token === null || hasAuthHeader) return inner.send(request)
+            // A caller's own credential is the caller's business: no refresh, no sign-out
+            if (hasAuthHeader) return inner.send(request)
 
-            return inner.send({
-                ...request,
-                headers: { ...request.headers, Authorization: `Bearer ${token}` },
-            })
+            const authed = attach(request)
+
+            if (authed === null) return inner.send(request)
+
+            const response = await inner.send(authed)
+
+            switch (sessionRefusal(response)) {
+                case 'session_ended':
+                    sessionEnded()
+                    return response
+
+                case 'session_stale': {
+                    if (options.refresh === undefined) return response
+                    if (!(await refreshOnce(options.refresh))) return response
+
+                    // Once: a second stale answer is handed back as it is
+                    const again = attach(request)
+
+                    return again === null ? response : inner.send(again)
+                }
+
+                default:
+                    return response
+            }
         },
     }
 }

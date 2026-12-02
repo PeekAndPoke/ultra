@@ -25,6 +25,7 @@ import io.peekandpoke.kraft.utils.clearInterval
 import io.peekandpoke.kraft.utils.launch
 import io.peekandpoke.kraft.utils.setInterval
 import io.peekandpoke.ultra.datetime.MpInstant
+import io.peekandpoke.ultra.remote.ApiResponse
 import io.peekandpoke.ultra.security.user.OrgId
 import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.security.user.UserPermissions
@@ -33,6 +34,7 @@ import io.peekandpoke.ultra.streams.StreamSource
 import io.peekandpoke.ultra.streams.Unsubscribe
 import io.peekandpoke.ultra.streams.ops.persistInLocalStorage
 import kotlinx.browser.window
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
@@ -341,6 +343,19 @@ class AuthState<USER>(
         return response
     }
 
+    /**
+     * Signs out here AND ends the session on the server ([AuthApiClient.signOut]), so the token is dead
+     * everywhere, not only forgotten by this browser. A server that cannot be reached changes nothing here.
+     */
+    suspend fun signOut() {
+        if (streamSource().isLoggedIn) {
+            api.signOut().map { it.data }.catch { emit(null) }.firstOrNull()
+        }
+
+        logout()
+    }
+
+    /** Forgets the session in this browser only; the server's session lives on until it expires. See [signOut]. */
     fun logout() {
         // A picker left open must not outlive the sign-out, for whoever uses this browser next.
         pendingOrgSelection = null
@@ -423,6 +438,70 @@ class AuthState<USER>(
                 isRefreshing = false
             }
         }
+    }
+
+    // Sessions the server refused (ULTRA-00136) /////////////////////////////////////////////////////
+
+    /** The refresh a stale answer started; concurrent stale answers wait for it instead of starting their own. */
+    private var staleRefresh: CompletableDeferred<Boolean>? = null
+
+    /**
+     * The server answered 401 `session_stale` (the user's permissions changed): refreshes ONCE, however many
+     * requests saw it, and true when a new token is in place. A refresh the server refuses (the session ended, or
+     * the org access it held is gone) ends the session ([sessionEnded]); one that fails in transit changes nothing.
+     * Called by [FunktorAuthSession].
+     */
+    suspend fun refreshStaleSession(): Boolean {
+        staleRefresh?.let { return it.await() }
+
+        val pending = CompletableDeferred<Boolean>()
+        staleRefresh = pending
+
+        try {
+            val before = streamSource().bearerToken
+
+            val response = api.refreshToken()
+                .map<ApiResponse<AuthSignInResponse>, ApiResponse<AuthSignInResponse>?> { it }
+                .catch { emit(null) }
+                .firstOrNull()
+
+            val data = response?.data
+
+            val refreshed = when {
+                // In transit: not a session decision
+                response == null -> false
+                // Signed out, or in as someone else, meanwhile: this refresh belongs to nobody
+                streamSource().bearerToken != before -> false
+                response.status.isSuccess() && data is AuthSignInResponse.Success -> {
+                    streamSource(readSession(response = data, user = data.getTypedUser(userSerializer)))
+                    sessionConfig.onTokenRefreshed?.invoke()
+                    true
+                }
+                // Refused: the session cannot recover
+                response.status.value == 401 || response.status.value == 403 -> {
+                    sessionEnded()
+                    false
+                }
+                else -> false
+            }
+
+            pending.complete(refreshed)
+
+            return refreshed
+        } finally {
+            staleRefresh = null
+            pending.complete(false)
+        }
+    }
+
+    /**
+     * The server answered 401 `session_ended` (revoked, expired, signed out elsewhere): signs out and goes to the
+     * login page, or calls [AuthSessionConfig.onSessionExpired]. Nothing when already signed out.
+     */
+    fun sessionEnded() {
+        if (streamSource().isNotLoggedIn) return
+
+        handleSessionExpired()
     }
 
     private fun handleSessionExpired() {
