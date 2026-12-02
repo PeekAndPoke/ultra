@@ -15,6 +15,8 @@ class DefaultQueryProfiler(
 ) : QueryProfiler {
     private val lock = Any()
 
+    /** Replaced, never mutated, under [lock]; volatile, as insights reads it on another thread. */
+    @Volatile
     override var entries: List<QueryProfiler.Entry> = emptyList()
         private set
 

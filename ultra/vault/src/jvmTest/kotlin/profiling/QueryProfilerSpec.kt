@@ -5,6 +5,10 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.kotest.matchers.types.shouldBeSameInstanceAs
+import java.lang.reflect.Modifier
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 
 class QueryProfilerSpec : StringSpec({
 
@@ -74,6 +78,53 @@ class QueryProfilerSpec : StringSpec({
         result shouldBe "async-result"
         sw.count shouldBe 1
         (sw.totalNs >= 0) shouldBe true
+    }
+
+    "StopWatch.Impl entriesNs is a snapshot that later timings do not change" {
+        val sw = QueryProfiler.StopWatch.Impl()
+        sw { 1 }
+
+        val snapshot = sw.entriesNs
+        sw { 2 }
+
+        snapshot.size shouldBe 1
+        sw.entriesNs.size shouldBe 2
+    }
+
+    "StopWatch.Impl can be read while another thread records, e.g. a deferred hook while insights collects" {
+        val sw = QueryProfiler.StopWatch.Impl()
+        val writes = 200_000
+        val done = AtomicBoolean(false)
+        val failure = AtomicReference<Throwable?>(null)
+
+        val writer = thread(name = "stopwatch-writer") {
+            try {
+                repeat(writes) { sw { } }
+            } finally {
+                done.set(true)
+            }
+        }
+
+        val reader = thread(name = "stopwatch-reader") {
+            try {
+                var sink = 0L
+                while (!done.get()) {
+                    sink += sw.totalNs + sw.count + sw.entriesNs.sum()
+                }
+                println("stopwatch-reader done, $sink")
+            } catch (e: Throwable) {
+                failure.set(e)
+            }
+        }
+
+        // Bounded: a hang fails the test instead of the build (incident 2026-11-14)
+        writer.join(60_000)
+        reader.join(60_000)
+
+        writer.isAlive shouldBe false
+        reader.isAlive shouldBe false
+        failure.get() shouldBe null
+        sw.count shouldBe writes
     }
 
     // Entry.Null //////////////////////////////////////////////////////////////////////////////////
@@ -170,6 +221,12 @@ class QueryProfilerSpec : StringSpec({
     }
 
     // DefaultQueryProfiler ////////////////////////////////////////////////////////////////////////
+
+    "DefaultQueryProfiler publishes its entries through a volatile field, for readers on other threads" {
+        val field = DefaultQueryProfiler::class.java.getDeclaredField("entries")
+
+        Modifier.isVolatile(field.modifiers) shouldBe true
+    }
 
     "DefaultQueryProfiler starts with empty entries" {
         val profiler = DefaultQueryProfiler(explainQueries = false)

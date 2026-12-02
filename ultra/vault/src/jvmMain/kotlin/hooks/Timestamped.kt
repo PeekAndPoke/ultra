@@ -8,7 +8,7 @@ import io.peekandpoke.ultra.datetime.MpInstant
  * The stamping is done by [TimestampedHook], which a repository runs before every save.
  *
  * Implementations of the `with...` methods must return the receiver's own type: the hook casts the
- * result back to the entity type, and that cast is unchecked.
+ * result back to the entity type, so it refuses any other with an [IllegalStateException].
  *
  * See [TimestampedMillis] for the epoch-millis variant.
  */

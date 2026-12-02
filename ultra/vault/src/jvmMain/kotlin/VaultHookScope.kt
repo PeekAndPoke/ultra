@@ -3,6 +3,8 @@ package io.peekandpoke.ultra.vault
 import io.peekandpoke.ultra.log.Log
 import io.peekandpoke.ultra.log.LogLevel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -128,6 +130,7 @@ class DeferredVaultHookScope(
         this.scope = scope
     }
 
+    @OptIn(DelicateCoroutinesApi::class) // CoroutineStart.ATOMIC
     override suspend fun runHook(description: String, block: suspend () -> Unit) {
         val next = nextHookDepth(description = description, log = log, maxHookDepth = maxHookDepth) ?: return
 
@@ -145,7 +148,9 @@ class DeferredVaultHookScope(
         // No Job is passed here on purpose: an explicit Job in the context would replace the
         // parent and detach the hook from the application's job tree, forfeiting cancellation on
         // shutdown. Failures are contained by runHookContained instead of by a SupervisorJob.
-        bound.launch(Dispatchers.IO + next) {
+        // ATOMIC: a scope cancelled after the isActive check above would otherwise drop the hook before it starts,
+        // without a log. Started, it enters runHookContained, which logs the cancellation and rethrows it.
+        bound.launch(Dispatchers.IO + next, start = CoroutineStart.ATOMIC) {
             runHookContained(description = description, log = log, block = block)
         }
     }
