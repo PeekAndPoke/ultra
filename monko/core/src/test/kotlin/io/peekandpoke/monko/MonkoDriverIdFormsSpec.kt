@@ -7,7 +7,7 @@ import org.bson.BsonObjectId
 import org.bson.BsonString
 import org.bson.types.ObjectId
 
-/** ULTRA-00376: the forms a key's `_id` may have, and the filters built from them. */
+/** ULTRA-00376: the form a key is written in, the forms its `_id` may have, and the filters built from them. */
 class MonkoDriverIdFormsSpec : FreeSpec() {
 
     init {
@@ -46,6 +46,20 @@ class MonkoDriverIdFormsSpec : FreeSpec() {
                 MonkoDriver.canonicalKey("deadbeef0123456789abcdef") shouldBe "deadbeef0123456789abcdef"
                 MonkoDriver.canonicalKey("My-Key") shouldBe "My-Key"
                 MonkoDriver.canonicalKey("GGGGGGGGGGGGGGGGGGGGGGGG") shouldBe "GGGGGGGGGGGGGGGGGGGGGGGG"
+            }
+        }
+
+        "storedId" - {
+
+            "a key of 24 hex characters, in either case: its ObjectId" {
+                MonkoDriver.storedId("deadbeef0123456789abcdef") shouldBe ObjectId("deadbeef0123456789abcdef")
+                MonkoDriver.storedId("DEADBEEF0123456789ABCDEF") shouldBe ObjectId("deadbeef0123456789abcdef")
+            }
+
+            "any other key: the String" {
+                for (key in listOf("my-key", "", "gggggggggggggggggggggggg", "deadbeef0123456789abcdef0")) {
+                    MonkoDriver.storedId(key) shouldBe key
+                }
             }
         }
 

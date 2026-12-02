@@ -918,7 +918,7 @@ abstract class AuthRecordStorageBaseSpec : FreeSpec() {
         }
 
         "records under a caller-given key of 24 hex characters are reached by the conditional writes (ULTRA-00376)" {
-            // Monko stores such a key as a String _id, which the writes once looked for as an ObjectId only
+            // Monko stores such a key as its ObjectId, and still matches a legacy String _id (MonkoHexIdSpec)
             val kontainer = createKontainer()
             val authRecords = kontainer.funktorAuth.deps.storage.authRecords
             authRecords.adapter.removeAll()

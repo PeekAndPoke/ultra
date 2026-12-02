@@ -1,9 +1,11 @@
 package io.peekandpoke.monko
 
 import com.mongodb.ExplainVerbosity
+import com.mongodb.ErrorCategory
 import com.mongodb.MongoException
 import com.mongodb.client.model.Accumulators
 import com.mongodb.client.model.Aggregates
+import com.mongodb.client.model.CountOptions
 import com.mongodb.client.model.DropIndexOptions
 import com.mongodb.client.model.Filters
 import com.mongodb.client.model.IndexOptions
@@ -80,10 +82,16 @@ class MonkoDriver(
         }
 
         /**
-         * The spelling a document of [key] is written and cached under (ULTRA-00376): a key of 24 hex characters in
-         * lower case, as the hex of an ObjectId reads; any other key as it is.
+         * The spelling of [key] the entity cache keys its document by (ULTRA-00376): a key of 24 hex characters in
+         * lower case, as the hex of its ObjectId reads; any other key as it is.
          */
         fun canonicalKey(key: String): String = if (ObjectId.isValid(key)) key.lowercase() else key
+
+        /**
+         * The `_id` a document of [key] is written with (ULTRA-00376): a key of 24 hex characters, in either case, as
+         * its ObjectId; any other key as the String.
+         */
+        fun storedId(key: String): Any = if (ObjectId.isValid(key)) ObjectId(key) else key
 
         /**
          * The values the `_id` of the document of [key] may have (ULTRA-00376). A key of 24 hex characters: the String
@@ -101,6 +109,19 @@ class MonkoDriver(
 
             // Plain equality where there is one form: the query reads as before
             return forms.singleOrNull()?.let { Filters.eq("_id", it) } ?: Filters.`in`("_id", forms)
+        }
+
+        /** The server's code for a duplicate key (E11000). */
+        const val DUPLICATE_KEY: Int = 11000
+
+        /**
+         * The `_key` of a document whose `_id` is [id]: an ObjectId as its hex; a legacy String of 24 hex characters in
+         * lower case when it is all lower or all upper case, which [idForms] then matches; anything else as it is.
+         */
+        fun keyOf(id: Any?): String = when {
+            id is ObjectId -> id.toHexString()
+            id is String && ObjectId.isValid(id) && (id == id.lowercase() || id == id.uppercase()) -> id.lowercase()
+            else -> "" + id
         }
 
         /** Matches every document except those of [keys], in every form of [idForms]. */
@@ -419,8 +440,11 @@ class MonkoDriver(
     }
 
     /**
-     * Inserts [value] under [key] as a String `_id` (a 24-hex key in lower case, see [canonicalKey]), or under a new
-     * ObjectId when [key] is null. [beforeWrite] may add to the document.
+     * Inserts [value] under [key], written as [storedId] (a 24-hex key as its ObjectId), or under a new ObjectId when
+     * [key] is null. [beforeWrite] may add to the document.
+     *
+     * A 24-hex key that exists already fails as a duplicate ([MonkoQueryException], code 11000): as the ObjectId by
+     * the unique `_id`, as a legacy String by a lookup first (ULTRA-00376).
      */
     suspend fun <T : Any> insertOne(
         collection: String,
@@ -432,8 +456,10 @@ class MonkoDriver(
         val slumbered = codec.slumber(value) as Map<String, Any?>
 
         val document = Document(slumbered)
-        key?.let { document["_id"] = canonicalKey(it) }
+        key?.let { document["_id"] = storedId(it) }
         beforeWrite(document)
+
+        key?.let { requireNoLegacyStringId(collection, it) }
 
         val result: InsertOneResult = insertOne(collection, document)
 
@@ -479,8 +505,31 @@ class MonkoDriver(
             .also { replaced -> if (replaced) remember(collection = collection, stored = stored) }
 
     /**
+     * Fails as a duplicate key, like the server's E11000, when the 24-hex [key] is stored as a legacy String `_id` in
+     * any form of [idForms]: the ObjectId the insert writes would be its twin (ULTRA-00376). One indexed lookup.
+     */
+    private suspend fun requireNoLegacyStringId(collection: String, key: String) {
+        val strings = idForms(key).filterIsInstance<String>().takeIf { ObjectId.isValid(key) } ?: return
+
+        val coll = database.getCollection<Document>(collection)
+        val found = sanitisingErrors(collection, "insertOne") {
+            coll.countDocuments(Filters.`in`("_id", strings), CountOptions().limit(1))
+        }
+
+        if (found > 0) {
+            throw MonkoQueryException(
+                collection = collection,
+                operation = "insertOne",
+                code = DUPLICATE_KEY,
+                message = "MongoDB failed insertOne on '$collection' " +
+                        "(legacy String _id, code $DUPLICATE_KEY, ${ErrorCategory.fromErrorCode(DUPLICATE_KEY)})",
+            )
+        }
+    }
+
+    /**
      * Replaces the document of the `_key` of [stored] in whichever form of [idForms] its `_id` has, keeping that `_id`.
-     * With [upsert], a key found in no form is inserted as a String, as [insertOne] writes a key (ULTRA-00376).
+     * With [upsert], a key found in no form is inserted as [storedId], as [insertOne] writes it (ULTRA-00376).
      */
     private suspend fun <T : Any> replace(
         collection: String,
@@ -504,11 +553,11 @@ class MonkoDriver(
         if (!upsert || replaced.matchedCount > 0) return replaced
 
         // In no form: inserted. The upsert matches this one form only, so two racing saves cannot write two documents.
-        val key = canonicalKey(stored._key)
-        val inserted = Document("_id", key).apply { putAll(document) }
+        val id = storedId(stored._key)
+        val inserted = Document("_id", id).apply { putAll(document) }
 
         return sanitisingErrors(collection, "replaceOne", fieldNameChecks = true) {
-            coll.replaceOne(Filters.eq("_id", key), inserted, ReplaceOptions().upsert(true))
+            coll.replaceOne(Filters.eq("_id", id), inserted, ReplaceOptions().upsert(true))
         }
     }
 
@@ -673,7 +722,7 @@ class MonkoDriver(
 
         val mapped = flow.map {
             profile.measureDeserializer {
-                val key = "" + it["_id"]
+                val key = keyOf(it["_id"])
 
                 @Suppress("UNCHECKED_CAST")
                 val value = codec.awake(type, it) as T

@@ -4,6 +4,7 @@ import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.Slumberer
 import io.peekandpoke.ultra.vault.NullEntityCache
 import io.peekandpoke.ultra.vault.Ref
+import io.peekandpoke.ultra.vault.Repository
 import io.peekandpoke.ultra.vault.Storable
 import io.peekandpoke.ultra.vault.VaultException
 
@@ -24,7 +25,8 @@ import io.peekandpoke.ultra.vault.VaultException
  * key. A well-formed id without a document gives "Referenced entity not found: <id>", which quotes the whole id.
  * [VaultException] extends `Throwable`, not `Exception`, so a surrounding `catch (e: Exception)` does NOT catch it.
  *
- * The repository is the one the id's prefix names, so a ref never resolves in another collection (ULTRA-00111).
+ * The repository is the one the id's prefix names, so a ref never resolves in another collection (ULTRA-00111). The
+ * entity cache is asked under the repository's [Repository.canonicalId] of the id.
  *
  * **Slumbering:** serializes a [Ref] back to its `_id` string; any other input slumbers to `null`.
  */
@@ -63,7 +65,8 @@ object RefCodec : Awaker, Slumberer {
                 throw VaultException("A ref id of the collection '$coll' has a slash in its key")
             }
 
-            val found = cache.getOrPutAsync(data) {
+            // Keyed as the repository spells the id, so two spellings of one document share the entry (ULTRA-00376)
+            val found = cache.getOrPutAsync(repo.canonicalId(data)) {
                 repo.findById(data)
             }
             found as? Storable<Any> ?: throw VaultException("Referenced entity not found: $data")

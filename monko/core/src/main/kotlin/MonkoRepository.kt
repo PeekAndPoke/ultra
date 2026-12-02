@@ -233,7 +233,7 @@ abstract class MonkoRepository<T : Any>(
      * Saves [stored], whose `_id` must be exactly `"<name>/<_key>"` (else [IllegalArgumentException]).
      *
      * The document is replaced in whichever form its `_id` is stored ([MonkoDriver.idForms]); a key found in no form is
-     * inserted as a String, a 24-hex key in lower case (ULTRA-00376).
+     * inserted as [MonkoDriver.storedId], a 24-hex key as its ObjectId (ULTRA-00376).
      *
      * A `_key` with a slash is a legacy document, written before keys were checked (ULTRA-00111): it is updated in
      * place and never created, so a missing one throws [IllegalArgumentException].
@@ -317,6 +317,16 @@ abstract class MonkoRepository<T : Any>(
 
     override suspend fun removeAll(): RemoveResult {
         return driver.removeAll(collection = name)
+    }
+
+    /** [id] with its key in [MonkoDriver.canonicalKey] spelling: a 24-hex key in lower case (ULTRA-00376). */
+    override fun canonicalId(id: String): String {
+        val slash = id.indexOf('/')
+
+        return when {
+            slash < 0 -> MonkoDriver.canonicalKey(id)
+            else -> id.substring(0, slash + 1) + MonkoDriver.canonicalKey(id.substring(slash + 1))
+        }
     }
 
     /** See [MonkoDriver.findIdFormDuplicates]. */

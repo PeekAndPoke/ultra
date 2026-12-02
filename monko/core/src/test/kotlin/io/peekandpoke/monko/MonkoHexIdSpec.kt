@@ -3,6 +3,7 @@ package io.peekandpoke.monko
 import com.mongodb.client.model.Filters
 import com.mongodb.kotlin.client.coroutine.MongoClient
 import com.mongodb.kotlin.client.coroutine.MongoCollection
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FreeSpec
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -20,8 +21,9 @@ import org.bson.Document
 import org.bson.types.ObjectId
 
 /**
- * ULTRA-00376: a key of 24 hex characters names one document whether its `_id` is the String or the ObjectId, and in
- * either letter case. Lookups, saves and removes match every form; nothing writes a second document. Needs MongoDB.
+ * ULTRA-00376: a key of 24 hex characters is written as an ObjectId, and names one document whether its `_id` is that
+ * ObjectId or a legacy String, in either letter case. Lookups, saves and removes match every form; nothing writes a
+ * second document. Needs MongoDB.
  */
 class MonkoHexIdSpec : FreeSpec() {
 
@@ -56,21 +58,26 @@ class MonkoHexIdSpec : FreeSpec() {
 
     /** How the document of a 24-hex key was written. */
     private enum class Form(val label: String) {
-        /** `insert(New(_key = hex))`: a caller-given key, stored as a String. */
-        STRING("a String _id of 24 hex characters"),
+        /** `insert(New(_key = hex))`: a caller-given key, stored as an ObjectId. */
+        GIVEN("a caller-given key of 24 hex characters"),
 
         /** `insert(value)`: Mongo generated the ObjectId. */
-        OBJECT_ID("a generated ObjectId _id"),
+        GENERATED("a generated ObjectId _id"),
 
-        /** Written before this fix with an upper-case caller-given key: a String _id in upper case. */
+        /** Written by the old code for a caller-given key: a String _id. */
+        LEGACY_STRING("a legacy String _id of 24 hex characters"),
+
+        /** Written by the old code with an upper-case caller-given key: a String _id in upper case. */
         LEGACY_UPPER_STRING("a legacy upper-case String _id"),
     }
 
-    /** Writes "seeded" in [form]; the key a caller holds for it (lower case for the generated and the String one). */
+    /** Writes "seeded" in [form]; the key a caller holds for it (lower case, except for the legacy upper-case one). */
     private suspend fun ItemsRepo.seed(form: Form): String = when (form) {
-        Form.STRING -> insert(New(_key = hex(), value = Item("seeded")))._key
+        Form.GIVEN -> insert(New(_key = hex(), value = Item("seeded")))._key
 
-        Form.OBJECT_ID -> insert(Item("seeded"))._key
+        Form.GENERATED -> insert(Item("seeded"))._key
+
+        Form.LEGACY_STRING -> hex().also { key -> raw.insertOne(Document("_id", key).append("name", "seeded")) }
 
         Form.LEGACY_UPPER_STRING -> hex().uppercase().also { key ->
             raw.insertOne(Document("_id", key).append("name", "seeded"))
@@ -99,13 +106,14 @@ class MonkoHexIdSpec : FreeSpec() {
                     }
                 }
 
-                "a query returns it under its key, and saving what it returned updates it in place" {
+                "a query returns it under its lower-case key, and saving what it returned updates it in place" {
                     val repo = createRepo().apply { removeAll() }
                     val key = repo.seed(form)
                     val idBefore = repo.single("seeded")
 
                     val loaded = repo.find { filter(Filters.eq("name", "seeded")) }.toList().single()
-                    loaded._key shouldBe key
+                    loaded._key shouldBe key.lowercase()
+                    loaded._id shouldBe "${repo.name}/${key.lowercase()}"
 
                     repo.save(loaded.modify { it.copy(name = "saved") })
 
@@ -187,6 +195,21 @@ class MonkoHexIdSpec : FreeSpec() {
                     repo.findById(lower)?.resolve()?.name shouldBe "saved"
                 }
 
+                "an insert under the key, in either case, fails as a duplicate and writes nothing" {
+                    for (upper in listOf(false, true)) {
+                        val repo = createRepo().apply { removeAll() }
+                        val key = repo.seed(form)
+                        val idBefore = repo.single("seeded")
+                        val given = if (upper) key.uppercase() else key.lowercase()
+
+                        shouldThrow<MonkoQueryException> {
+                            repo.insert(New(_key = given, value = Item("second")))
+                        }.code shouldBe 11000
+
+                        repo.single("seeded") shouldBe idBefore
+                    }
+                }
+
                 "a remove through the upper-case key marks the lower-case id gone in the entity cache" {
                     val cache = DefaultEntityCache()
                     val repo = createRepo(cache).apply { removeAll() }
@@ -203,37 +226,51 @@ class MonkoHexIdSpec : FreeSpec() {
             }
         }
 
-        "A save of a 24-hex key that never existed inserts one document with a String _id" {
+        "A save of a 24-hex key that never existed inserts one document with an ObjectId _id" {
             val repo = createRepo().apply { removeAll() }
             val key = hex()
 
             repo.save(Stored(_id = "${repo.name}/$key", _key = key, _rev = "", value = Item("new")))
             repo.save(Stored(_id = "${repo.name}/$key", _key = key, _rev = "", value = Item("again")))
 
-            repo.single("again") shouldBe key
+            repo.single("again") shouldBe ObjectId(key)
         }
 
-        "A save of an upper-case 24-hex key that never existed inserts it in lower case" {
+        "A save of an upper-case 24-hex key that never existed inserts its ObjectId" {
             val repo = createRepo().apply { removeAll() }
             val key = hex()
 
             repo.save(Stored(_id = "${repo.name}/${key.uppercase()}", _key = key.uppercase(), _rev = "", value = Item("new")))
 
-            repo.single("new") shouldBe key
+            repo.single("new") shouldBe ObjectId(key)
             repo.findById(key)?.resolve()?.name shouldBe "new"
         }
 
-        "An insert with an upper-case 24-hex key stores and returns it in lower case" {
-            val cache = DefaultEntityCache()
-            val repo = createRepo(cache).apply { removeAll() }
+        "An insert with a 24-hex key, in either case, stores its ObjectId and returns the lower-case key" {
+            for (upper in listOf(false, true)) {
+                val cache = DefaultEntityCache()
+                val repo = createRepo(cache).apply { removeAll() }
+                val key = hex()
+
+                val inserted = repo.insert(New(_key = if (upper) key.uppercase() else key, value = Item("new")))
+
+                inserted._key shouldBe key
+                inserted._id shouldBe "${repo.name}/$key"
+                repo.single("new") shouldBe ObjectId(key)
+                cache.getOrPut<Stored<Item>>("${repo.name}/$key") { null }?.resolve()?.name shouldBe "new"
+            }
+        }
+
+        "An insert of a 24-hex key stored as a legacy String in another letter case fails as a duplicate" {
+            val repo = createRepo().apply { removeAll() }
             val key = hex()
+            repo.raw.insertOne(Document("_id", key.uppercase()).append("name", "legacy"))
 
-            val inserted = repo.insert(New(_key = key.uppercase(), value = Item("new")))
+            shouldThrow<MonkoQueryException> {
+                repo.insert(New(_key = key, value = Item("second")))
+            }.code shouldBe 11000
 
-            inserted._key shouldBe key
-            inserted._id shouldBe "${repo.name}/$key"
-            repo.single("new") shouldBe key
-            cache.getOrPut<Stored<Item>>("${repo.name}/$key") { null }?.resolve()?.name shouldBe "new"
+            repo.single("legacy") shouldBe key.uppercase()
         }
 
         "A generated ObjectId _id stays an ObjectId through save" {
@@ -253,6 +290,26 @@ class MonkoHexIdSpec : FreeSpec() {
             repo.findById("plain-key").shouldBeNull()
             repo.remove("plain-key").count shouldBe 0
             repo.raw.countDocuments(Filters.eq("_id", "Plain-Key")) shouldBe 1
+
+            // Not 24 hex characters: a String, also through a save that finds nothing
+            repo.save(Stored(_id = "${repo.name}/abc123", _key = "abc123", _rev = "", value = Item("saved")))
+            repo.raw.countDocuments(Filters.eq("_id", "abc123")) shouldBe 1
+        }
+
+        "A legacy mixed-case String _id is found by its own spelling, read back as it is, and cached in lower case" {
+            val cache = DefaultEntityCache()
+            val repo = createRepo(cache).apply { removeAll() }
+            val key = hex()
+            val mixed = key.mapIndexed { i, c -> if (i % 2 == 0) c.uppercaseChar() else c }.joinToString("")
+            repo.raw.insertOne(Document("_id", mixed).append("name", "seeded"))
+
+            val loaded = repo.findById(mixed).shouldNotBeNull()
+            loaded._key shouldBe mixed
+
+            cache.getOrPut<Stored<Item>>("${repo.name}/$key") { error("not cached") }?.resolve()?.name shouldBe "seeded"
+
+            repo.save(loaded.modify { it.copy(name = "saved") })
+            repo.single("saved") shouldBe mixed
         }
 
         "findIdFormDuplicates lists the keys stored in more than one form, and nothing else" {
