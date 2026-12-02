@@ -1,6 +1,6 @@
 # ULTRA-00376: Monko: a String _id that looks like an ObjectId does not round-trip
 
-> **Status (2026-11-30): NOT STARTED.** 
+> **Status (2026-12-02): DESIGNED.**
 >
 > **Part of:** ULTRA-00254 (Epic: Persistence (vault, Karango, Monko))
 
@@ -23,6 +23,14 @@ The maintainer (2026-11-30): "File a ticket (Recommended)".
   store auto-generated ids as hex Strings from now on (then old ObjectId documents need the conversion). Pick the
   one that keeps both kinds of existing documents working.
 
+## Decided (maintainer, 2026-12-02)
+
+**"Two-form match + duplicate check (Recommended)":** lookups, saves and removes match `_id` in both forms (the String
+and, when the key is 24 hex characters, the ObjectId: `{_id: {$in: [key, ObjectId(key)]}}`); `toBsonId` becomes that
+two-form filter in one place. A save that finds nothing inserts with the form a new document would get (a String for a
+caller-given key, an ObjectId for a generated one). A documented query or validate report finds existing duplicates
+(the same hex as String and ObjectId in one collection) for manual clean-up. The lock repo's workaround is removed.
+
 ## The work
 
 - The chosen round-trip for findById, save, remove(entity), deleteOne, the ULTRA-00111 legacy path
@@ -39,3 +47,5 @@ The maintainer (2026-11-30): "File a ticket (Recommended)".
 
 - 2026-11-30: created.
 - 2026-11-30: filed at the maintainer's request (from the ULTRA-00111 review).
+- 2026-12-02: decided by the maintainer (two-form match + duplicate check).
+- 2026-12-02: DESIGNED.
