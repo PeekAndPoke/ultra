@@ -253,8 +253,13 @@ class RefCodecSpec : StringSpec({
         val written = Stored(value = "written", _id = "test_things/abc123", _key = "abc123", _rev = "")
         cache.put("test_things/abc123", written)
 
-        codec.awake<Ref<String>>("test_things/ABC123")!!.resolve() shouldBe "written"
+        val ref = codec.awake<Ref<String>>("test_things/ABC123")!!
+        ref.resolve() shouldBe "written"
         lookups shouldBe 0
+
+        // The Ref keeps its own spelling, so a save through it goes where the Ref points
+        ref._id shouldBe "test_things/ABC123"
+        ref._key shouldBe "ABC123"
     }
 
     "with the default canonical id, the entity cache is asked under the id as given" {

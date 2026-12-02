@@ -1,6 +1,8 @@
 package io.peekandpoke.funktor
 
 import com.mongodb.client.model.Filters
+import com.mongodb.client.model.FindOneAndReplaceOptions
+import io.kotest.matchers.collections.shouldBeIn
 import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.shouldBe
 import io.ktor.http.HttpMethod
@@ -54,6 +56,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.withTimeout
 import org.bson.Document
@@ -336,7 +339,12 @@ data class EcRefsParams(val backend: String, val op: String, val key: String, va
  * ULTRA-00376: how the Monko document of a 24-hex key is stored, and how the request spells the key in its writes
  * ([upperWrites]) and its Refs ([upperRefs]); otherwise in lower case, as the database returns it.
  */
-enum class EcHexForm(val legacyString: Boolean, val upperWrites: Boolean = false, val upperRefs: Boolean = false) {
+enum class EcHexForm(
+    val legacyString: Boolean,
+    val upperWrites: Boolean = false,
+    val upperRefs: Boolean = false,
+    val stalePair: Boolean = false,
+) {
     /** An ObjectId `_id`, written by `insert(New(_key = hex))`. */
     OBJECT_ID(legacyString = false),
 
@@ -349,10 +357,17 @@ enum class EcHexForm(val legacyString: Boolean, val upperWrites: Boolean = false
 
     OBJECT_ID_UPPER_CASE_REFS(legacyString = false, upperRefs = true),
 
-    LEGACY_STRING_UPPER_CASE_REFS(legacyString = true, upperRefs = true);
+    LEGACY_STRING_UPPER_CASE_REFS(legacyString = true, upperRefs = true),
+
+    /**
+     * The ObjectId `_id` and, beside it, a stale legacy String copy of the same key (the old code's duplicate): the
+     * ObjectId copy is what everything reads and writes. Only with a seeded thing.
+     */
+    OBJECT_ID_WITH_STALE_STRING(legacyString = false, stalePair = true);
 
     /** Not [EcOp.LEGACY_SLASH_KEY], whose key has a slash. */
-    fun runs(op: EcOp): Boolean = op.runsOn(EcBackend.MONKO) && op != EcOp.LEGACY_SLASH_KEY
+    fun runs(op: EcOp): Boolean = op.runsOn(EcBackend.MONKO) && op != EcOp.LEGACY_SLASH_KEY &&
+            (!stalePair || (op.seeded && op != EcOp.FAILED_SAVE))
 }
 
 /** One backend inside one request: the repositories, drivers and codec of the request's kontainer. */
@@ -421,9 +436,11 @@ private class EcSide(kontainer: Kontainer, val backend: EcBackend) {
         if (karango) {
             kaDriver.arangoDb.collection(ka.name).replaceDocument(key, kaDriver.codec.slumber(EcKaThing(name))).await()
         } else {
-            moDriver.database.getCollection<Document>(mo.name).replaceOne(
+            // As the driver writes: the ObjectId copy of a key stored in several forms
+            moDriver.database.getCollection<Document>(mo.name).findOneAndReplace(
                 MonkoDriver.idFilter(key),
                 Document(moDriver.codec.slumber(EcMoThing(name)) as Map<String, Any?>),
+                FindOneAndReplaceOptions().sort(MonkoDriver.idSort),
             )
         }
     }
@@ -741,6 +758,12 @@ class EntityCacheCoherenceE2eSpec : AppSpec<FunktorAllTestConfig>(ecTestApp) {
 
             else -> seed(EcBackend.MONKO, op, key)
         }
+
+        if (form.stalePair) {
+            @Suppress("UNCHECKED_CAST")
+            val raw = moDriver.codec.slumber(EcMoThing("stale")) as Map<String, Any?>
+            moDriver.insertOne(moThings.name, Document(raw + ("_id" to key)))
+        }
     }
 
     init {
@@ -765,8 +788,15 @@ class EntityCacheCoherenceE2eSpec : AppSpec<FunktorAllTestConfig>(ecTestApp) {
                             }
                         }
 
-                        // Nothing wrote a second document
-                        moThings.findIdFormDuplicates() shouldNotContain hex
+                        if (form.stalePair) {
+                            // Nothing wrote the stale copy: it is gone (a remove) or as it was
+                            val stale = moDriver.database.getCollection<Document>(moThings.name)
+                                .find(Filters.eq("_id", hex)).firstOrNull()
+                            stale?.get("name") shouldBeIn listOf(null, "stale")
+                        } else {
+                            // Nothing wrote a second document
+                            moThings.findIdFormDuplicates() shouldNotContain hex
+                        }
                     }
                 }
             }

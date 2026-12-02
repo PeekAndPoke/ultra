@@ -200,12 +200,14 @@ abstract class MonkoRepository<T : Any>(
     /**
      * Finds by id or key; an id of another collection, or with more than one slash, finds nothing (ULTRA-00111). A key
      * of 24 hex characters finds its document stored as the String or the ObjectId, in either letter case
-     * ([MonkoDriver.idForms], ULTRA-00376).
+     * ([MonkoDriver.idForms], ULTRA-00376); of a duplicate, the ObjectId copy.
      */
     override suspend fun findById(id: String?): Stored<T>? {
         val key = id?.keyIn(name) ?: return null
         val result = driver.findStored(collection = name, type = storedType) {
             filter(MonkoDriver.idFilter(key))
+            // Of a key stored in several forms, the ObjectId copy
+            if (MonkoDriver.idForms(key).size > 1) sort(MonkoDriver.idSort)
             limit(1)
         }
 

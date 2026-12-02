@@ -102,7 +102,7 @@ class MonkoBackgroundJobsQueueRepo(
         val result = driver.sanitisingErrors(name, "findOneAndUpdate") { coll.findOneAndUpdate(filter, update, options) }
 
         return result?.let { doc ->
-            val key = "" + doc["_id"]
+            val key = MonkoDriver.keyOf(doc["_id"])
 
             @Suppress("UNCHECKED_CAST")
             val value = driver.codec.awake(storedType.type, doc) as BackgroundJobQueued

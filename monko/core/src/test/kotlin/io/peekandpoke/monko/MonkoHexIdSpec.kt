@@ -10,11 +10,14 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.peekandpoke.ultra.reflection.kType
+import io.peekandpoke.ultra.slumber.awake
 import io.peekandpoke.ultra.vault.Database
 import io.peekandpoke.ultra.vault.DefaultEntityCache
 import io.peekandpoke.ultra.vault.EntityCache
 import io.peekandpoke.ultra.vault.New
+import io.peekandpoke.ultra.vault.Ref
 import io.peekandpoke.ultra.vault.Stored
+import io.peekandpoke.ultra.vault.VaultException
 import io.peekandpoke.ultra.vault.VaultHookScope
 import kotlinx.coroutines.flow.toList
 import org.bson.Document
@@ -32,23 +35,48 @@ class MonkoHexIdSpec : FreeSpec() {
     class ItemsRepo(driver: MonkoDriver) :
         MonkoRepository<Item>(name = "monko_hex_id_spec", storedType = kType(), driver = driver) {
         val raw: MongoCollection<Document> get() = driver.database.getCollection<Document>(name)
+
+        val codec: MonkoCodec get() = driver.codec
     }
 
     private val config = MongoDbConfig.forUnitTests
 
     private val client: MongoClient by lazy { config.toMongoClient() }
 
+    /** A repository whose codec resolves Refs to it, through [cache]. */
     private fun createRepo(cache: EntityCache = DefaultEntityCache()): ItemsRepo {
+        lateinit var repo: ItemsRepo
+
         val driver = MonkoDriver(
             lazyCodec = lazy {
-                MonkoCodec(config = getMonkoDefaultSlumberConfig(), database = Database.withNoRepos, entityCache = cache)
+                MonkoCodec(
+                    config = getMonkoDefaultSlumberConfig(),
+                    database = Database.of { listOf(repo) },
+                    entityCache = cache,
+                )
             },
             lazyClient = lazy { client },
             lazyDatabase = lazy { client.getDatabase(config.database) },
             hookScope = VaultHookScope.Inline(),
         )
 
-        return ItemsRepo(driver)
+        repo = ItemsRepo(driver)
+
+        return repo
+    }
+
+    /** The name a fresh Ref to [id] resolves to, or "not found". */
+    private suspend fun ItemsRepo.resolveRef(id: String): String = try {
+        codec.awake<Ref<Item>>(id)!!.resolve().name
+    } catch (e: VaultException) {
+        "not found"
+    }
+
+    /** A 24-hex key in lower case and its mixed-case spelling. */
+    private fun mixedHex(): Pair<String, String> {
+        val key = "ab" + hex().substring(2)
+
+        return key to "Ab" + key.substring(2)
     }
 
     private suspend fun ItemsRepo.rawDocs(): List<Document> = raw.find().toList()
@@ -106,14 +134,14 @@ class MonkoHexIdSpec : FreeSpec() {
                     }
                 }
 
-                "a query returns it under its lower-case key, and saving what it returned updates it in place" {
+                "a query returns it under its key as stored, and saving what it returned updates it in place" {
                     val repo = createRepo().apply { removeAll() }
                     val key = repo.seed(form)
                     val idBefore = repo.single("seeded")
 
                     val loaded = repo.find { filter(Filters.eq("name", "seeded")) }.toList().single()
-                    loaded._key shouldBe key.lowercase()
-                    loaded._id shouldBe "${repo.name}/${key.lowercase()}"
+                    loaded._key shouldBe key
+                    loaded._id shouldBe "${repo.name}/$key"
 
                     repo.save(loaded.modify { it.copy(name = "saved") })
 
@@ -174,10 +202,29 @@ class MonkoHexIdSpec : FreeSpec() {
                     val repo = createRepo(cache).apply { removeAll() }
                     val key = repo.seed(form)
 
-                    repo.findById(key.uppercase()).shouldNotBeNull()
+                    repo.findById(key.uppercase()).shouldNotBeNull()._key shouldBe key
 
-                    cache.getOrPut<Stored<Item>>("${repo.name}/${key.lowercase()}") { error("not cached") }
-                        ?.resolve()?.name shouldBe "seeded"
+                    // Keyed canonically, the value as read
+                    val cached = cache.getOrPut<Stored<Item>>("${repo.name}/${key.lowercase()}") { error("not cached") }
+                    cached?.resolve()?.name shouldBe "seeded"
+                    cached?._key shouldBe key
+                }
+
+                "an upper-case Ref after a read resolves it, and a save through the Ref updates it in place" {
+                    val repo = createRepo().apply { removeAll() }
+                    val key = repo.seed(form)
+                    val idBefore = repo.single("seeded")
+                    repo.findById(key).shouldNotBeNull()
+
+                    val ref = repo.codec.awake<Ref<Item>>("${repo.name}/${key.uppercase()}")!!
+                    ref.resolve().name shouldBe "seeded"
+                    // The Ref keeps its own identity: what it is saved through reaches the document
+                    ref._key shouldBe key.uppercase()
+
+                    repo.save(ref.modify { it.copy(name = "saved") })
+
+                    repo.single("saved") shouldBe idBefore
+                    repo.resolveRef("${repo.name}/${key.lowercase()}") shouldBe "saved"
                 }
 
                 "a save through the upper-case key is what a later lookup and the entity cache see" {
@@ -187,7 +234,9 @@ class MonkoHexIdSpec : FreeSpec() {
                     val lower = key.lowercase()
 
                     repo.save(
-                        Stored(_id = "${repo.name}/${key.uppercase()}", _key = key.uppercase(), _rev = "", value = Item("saved"))
+                        Stored(
+                            _id = "${repo.name}/${key.uppercase()}", _key = key.uppercase(), _rev = "", value = Item("saved"),
+                        )
                     )
 
                     // The cache is keyed by the lower-case id: a Ref by the id the database returns sees the save
@@ -240,7 +289,8 @@ class MonkoHexIdSpec : FreeSpec() {
             val repo = createRepo().apply { removeAll() }
             val key = hex()
 
-            repo.save(Stored(_id = "${repo.name}/${key.uppercase()}", _key = key.uppercase(), _rev = "", value = Item("new")))
+            val upper = key.uppercase()
+            repo.save(Stored(_id = "${repo.name}/$upper", _key = upper, _rev = "", value = Item("new")))
 
             repo.single("new") shouldBe ObjectId(key)
             repo.findById(key)?.resolve()?.name shouldBe "new"
@@ -296,20 +346,104 @@ class MonkoHexIdSpec : FreeSpec() {
             repo.raw.countDocuments(Filters.eq("_id", "abc123")) shouldBe 1
         }
 
-        "A legacy mixed-case String _id is found by its own spelling, read back as it is, and cached in lower case" {
+        "A legacy mixed-case String _id is found by its own spelling only, read back as it is, cached apart" {
             val cache = DefaultEntityCache()
             val repo = createRepo(cache).apply { removeAll() }
-            val key = hex()
-            val mixed = key.mapIndexed { i, c -> if (i % 2 == 0) c.uppercaseChar() else c }.joinToString("")
+            val (key, mixed) = mixedHex()
             repo.raw.insertOne(Document("_id", mixed).append("name", "seeded"))
 
             val loaded = repo.findById(mixed).shouldNotBeNull()
             loaded._key shouldBe mixed
+            repo.findById(key).shouldBeNull()
 
-            cache.getOrPut<Stored<Item>>("${repo.name}/$key") { error("not cached") }?.resolve()?.name shouldBe "seeded"
+            // Its own entry: the lower-case spelling does not reach it, so it must not be served under that one
+            cache.getOrPut<Stored<Item>>("${repo.name}/$mixed") { error("not cached") }?._key shouldBe mixed
+            cache.getOrPut<Stored<Item>>("${repo.name}/$key") { null }.shouldBeNull()
 
             repo.save(loaded.modify { it.copy(name = "saved") })
             repo.single("saved") shouldBe mixed
+        }
+
+        "A Ref to a legacy mixed-case String _id: by its spelling it saves in place, in lower case it finds nothing" {
+            val repo = createRepo().apply { removeAll() }
+            val (key, mixed) = mixedHex()
+            repo.raw.insertOne(Document("_id", mixed).append("name", "seeded"))
+            repo.findById(mixed).shouldNotBeNull()
+
+            repo.resolveRef("${repo.name}/$key") shouldBe "not found"
+
+            val ref = repo.codec.awake<Ref<Item>>("${repo.name}/$mixed")!!
+            ref.resolve().name shouldBe "seeded"
+            repo.save(ref.modify { it.copy(name = "saved") })
+
+            // No twin
+            repo.single("saved") shouldBe mixed
+        }
+
+        "A save and a remove through a mixed-case spelling of an ObjectId key are what a lower-case Ref sees" {
+            val repo = createRepo().apply { removeAll() }
+            val (key, mixed) = mixedHex()
+            repo.insert(New(_key = key, value = Item("seeded")))
+            repo.resolveRef("${repo.name}/$key") shouldBe "seeded"
+
+            // The ObjectId copy is written, so the entry of its lower-case key follows
+            repo.save(Stored(_id = "${repo.name}/$mixed", _key = mixed, _rev = "", value = Item("saved")))
+            repo.single("saved") shouldBe ObjectId(key)
+            repo.resolveRef("${repo.name}/$key") shouldBe "saved"
+
+            repo.remove(mixed).count shouldBe 1
+            repo.resolveRef("${repo.name}/$key") shouldBe "not found"
+        }
+
+        "Refs to two keys that are not 24 hex characters and differ in case name two documents" {
+            val repo = createRepo().apply { removeAll() }
+            repo.insert(New(_key = "Plain-Key", value = Item("upper")))
+            repo.insert(New(_key = "plain-key", value = Item("lower")))
+
+            repo.resolveRef("${repo.name}/Plain-Key") shouldBe "upper"
+            repo.resolveRef("${repo.name}/plain-key") shouldBe "lower"
+            repo.resolveRef("${repo.name}/PLAIN-KEY") shouldBe "not found"
+        }
+
+        "canonicalId keeps the collection part and lower-cases only an all-lower or all-upper 24-hex key" {
+            val repo = createRepo()
+            val (key, mixed) = mixedHex()
+
+            repo.canonicalId("${repo.name}/${key.uppercase()}") shouldBe "${repo.name}/$key"
+            repo.canonicalId("${repo.name}/$key") shouldBe "${repo.name}/$key"
+            repo.canonicalId("other/${key.uppercase()}") shouldBe "other/$key"
+            repo.canonicalId(key.uppercase()) shouldBe key
+            repo.canonicalId("${repo.name}/$mixed") shouldBe "${repo.name}/$mixed"
+            repo.canonicalId("${repo.name}/Plain-Key") shouldBe "${repo.name}/Plain-Key"
+            repo.canonicalId("${repo.name}/ABCDEF") shouldBe "${repo.name}/ABCDEF"
+        }
+
+        "A key stored both as a legacy String and as the ObjectId: the ObjectId copy wins, a remove removes both" {
+            suspend fun seedPair(repo: ItemsRepo): String = hex().also { key ->
+                repo.raw.insertOne(Document("_id", key).append("name", "old"))
+                repo.raw.insertOne(Document("_id", ObjectId(key)).append("name", "new"))
+            }
+
+            suspend fun ItemsRepo.names(key: String): Pair<Any?, Any?> =
+                raw.find(Filters.eq("_id", key)).toList().single()["name"] to
+                        raw.find(Filters.eq("_id", ObjectId(key))).toList().single()["name"]
+
+            val repo = createRepo().apply { removeAll() }
+
+            val key = seedPair(repo)
+            repo.findById(key)?.resolve()?.name shouldBe "new"
+            repo.findById(key.uppercase())?.resolve()?.name shouldBe "new"
+            repo.resolveRef("${repo.name}/$key") shouldBe "new"
+            repo.resolveRef("${repo.name}/${key.uppercase()}") shouldBe "new"
+
+            repo.modifyById(key) { it.copy(name = "modified") }.shouldNotBeNull()
+            repo.names(key) shouldBe ("old" to "modified")
+
+            repo.save(Stored(_id = "${repo.name}/$key", _key = key, _rev = "", value = Item("saved")))
+            repo.names(key) shouldBe ("old" to "saved")
+
+            repo.remove(key).count shouldBe 2
+            repo.rawDocs() shouldBe emptyList()
         }
 
         "findIdFormDuplicates lists the keys stored in more than one form, and nothing else" {

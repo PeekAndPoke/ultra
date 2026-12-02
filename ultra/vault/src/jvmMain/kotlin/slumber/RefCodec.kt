@@ -6,6 +6,7 @@ import io.peekandpoke.ultra.vault.NullEntityCache
 import io.peekandpoke.ultra.vault.Ref
 import io.peekandpoke.ultra.vault.Repository
 import io.peekandpoke.ultra.vault.Storable
+import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.VaultException
 
 /**
@@ -26,7 +27,8 @@ import io.peekandpoke.ultra.vault.VaultException
  * [VaultException] extends `Throwable`, not `Exception`, so a surrounding `catch (e: Exception)` does NOT catch it.
  *
  * The repository is the one the id's prefix names, so a ref never resolves in another collection (ULTRA-00111). The
- * entity cache is asked under the repository's [Repository.canonicalId] of the id.
+ * entity cache is asked under the repository's [Repository.canonicalId] of the id; an entity found under another
+ * spelling of the id resolves with the Ref's own `_id` and key.
  *
  * **Slumbering:** serializes a [Ref] back to its `_id` string; any other input slumbers to `null`.
  */
@@ -69,7 +71,13 @@ object RefCodec : Awaker, Slumberer {
             val found = cache.getOrPutAsync(repo.canonicalId(data)) {
                 repo.findById(data)
             }
-            found as? Storable<Any> ?: throw VaultException("Referenced entity not found: $data")
+            val storable = found as? Storable<Any> ?: throw VaultException("Referenced entity not found: $data")
+
+            // Another spelling of the same document: the Ref keeps its own identity, which reaches it on a save
+            when (storable._id) {
+                data -> storable
+                else -> Stored(value = storable.resolve(), _id = data, _key = key, _rev = storable._rev)
+            }
         }
     }
 

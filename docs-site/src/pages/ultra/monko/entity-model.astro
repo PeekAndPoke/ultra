@@ -96,9 +96,11 @@ stored.hasIdIn(listOf(other1, other2))`} lang="kotlin" theme="vitesse-dark"/>
     <ul>
         <li><code>_key</code> reads back as the lower-case hex; <code>5F2B...</code> and <code>5f2b...</code> name one
             document, for <code>findById</code>, <code>save</code>, <code>remove</code> and a <code>Ref</code>, and
-            for the request's entity cache</li>
-        <li>Documents written before (Monko up to this change stored a given key as a String) are still matched:
-            lookups, saves and removes try the String forms as well, and a save keeps the form a document has</li>
+            for the request's entity cache. A <code>Ref</code> keeps the spelling it was given</li>
+        <li>Documents written by Monko 0.120.0 and earlier, which stored a given key as a String, are still matched:
+            lookups, saves and removes try the String as given, in lower and in upper case, and a save keeps the form
+            a document has. Such a document reads back with its <code>_key</code> exactly as stored; one stored in
+            mixed case is found only by that spelling</li>
         <li>Inserting a key that exists in either form fails as a duplicate (<code>MonkoQueryException</code>,
             code 11000)</li>
         <li>A raw query by the String form (<code>{'{'}_id: "5f2b..."{'}'}</code>) finds only those older documents;
@@ -107,8 +109,9 @@ stored.hasIdIn(listOf(other1, other2))`} lang="kotlin" theme="vitesse-dark"/>
     </ul>
 
     <p>Two documents under the same hex (a String and an <code>ObjectId</code>, or two letter cases) are duplicates:
-        a lookup reaches either of them, a remove by the key removes all. <code>repo.findIdFormDuplicates()</code>
-        lists their keys; this query does the same in <code>mongosh</code>, for a clean-up by hand:</p>
+        lookups and saves reach the <code>ObjectId</code> copy, a remove by the key removes all.
+        <code>repo.findIdFormDuplicates()</code> lists their keys; this query does the same in <code>mongosh</code>,
+        for a clean-up by hand:</p>
 
     <Code code={`db.<collection>.aggregate([
   {$match: {$or: [{_id: {$type: "objectId"}}, {_id: /^[0-9a-fA-F]{24}$/}]}},

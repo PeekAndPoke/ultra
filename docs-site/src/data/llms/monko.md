@@ -258,16 +258,17 @@ A key that looks like an `ObjectId` is stored as one: `insert(key, value)`, and 
 String.
 
 - `_key` reads back as the lower-case hex; `5F2B...` and `5f2b...` name one document, for `findById`, `save`,
-  `remove` and a `Ref`, and for the request's entity cache
-- Documents written before (Monko up to this change stored a given key as a String) are still matched: lookups, saves
-  and removes try the String forms as well, and a save keeps the form a document has
+  `remove` and a `Ref`, and for the request's entity cache. A `Ref` keeps the spelling it was given
+- Documents written by Monko 0.120.0 and earlier, which stored a given key as a String, are still matched: lookups,
+  saves and removes try the String as given, in lower and in upper case, and a save keeps the form a document has. Such
+  a document reads back with its `_key` exactly as stored; one stored in mixed case is found only by that spelling
 - Inserting a key that exists in either form fails as a duplicate (`MonkoQueryException`, code 11000)
 - A raw query by the String form (`{_id: "5f2b..."}`) finds only those older documents; query new ones by
   `ObjectId("5f2b...")`, or use `MonkoDriver.idFilter(key)`, which matches every form
 
-Two documents under the same hex (a String and an `ObjectId`, or two letter cases) are duplicates: a lookup reaches
-either of them, a remove by the key removes all. `repo.findIdFormDuplicates()` lists their keys; this query does the
-same in `mongosh`, for a clean-up by hand:
+Two documents under the same hex (a String and an `ObjectId`, or two letter cases) are duplicates: lookups and saves
+reach the `ObjectId` copy, a remove by the key removes all. `repo.findIdFormDuplicates()` lists their keys; this query
+does the same in `mongosh`, for a clean-up by hand:
 
 ```js
 db.<collection>.aggregate([
