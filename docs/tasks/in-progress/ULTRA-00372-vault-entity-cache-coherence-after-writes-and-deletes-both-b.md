@@ -52,8 +52,12 @@ A write always wins over a read that is still running.
   `:563`).
 - `Cursor` gains `writeMark` (round 3; `ultra/vault/src/jvmMain/kotlin/Cursor.kt:65`): `KarangoCursor` and
   `MonkoCursor` carry the mark of their query (a required constructor parameter on `MonkoCursor`), the in-memory
-  cursors 0. `cache()` puts with `putIfUnwritten` (`Cursor.kt:267`), so `findAll(); remove(x); cursor.cache()` no
-  longer puts the removed x back. Its KDoc line (`Cursor.kt:265`) belongs to the KDoc track and was left as is.
+  cursors 0. `cache()` puts with `putIfUnwritten` (`Cursor.kt:272`), so `findAll(); remove(x); cursor.cache()` no
+  longer puts the removed x back. Its KDoc (`Cursor.kt:270`) was rewritten to say so by the KDoc track (83035c2c).
+- A lookup through the cache's own provider (`getOrPutAsync`, `getOrPut`: a Ref resolving) counts as a read too
+  (round 4): its claim takes a mark, and the result it caches, nothing found included, sets `readAt`
+  (`ultra/cache/src/commonMain/kotlin/NullableCache.kt`, `cacheRead`). Before, a Ref that found nothing after a delete
+  behind the cache's back was overwritten by an older Karango cursor collected later.
 - Write paths put unconditionally: Karango insert, save and batchInsert after the query
   (`karango/core/src/main/kotlin/vault/EntityRepository.kt:311`, `:333`, `:593`; the cursor's own put of the result is
   a read put and would lose to an older read's); Monko `remember(collection, stored)` (`MonkoDriver.kt:552`), called
@@ -173,6 +177,19 @@ A write always wins over a read that is still running.
     - N2 the mark taken at `create` (after the reply): KARANGO REMOVE_DURING_QUERY.
     - N3 `cache()` with a plain `put`: KARANGO and MONKO CACHE_AFTER_REMOVE; unit "cache does not put back an entity
       removed after the cursor's query was sent".
+- Round 4 (the delta review of 2d170ed9, 2026-12-02): e2e OLDER_READ_AFTER_EXTERNAL_DELETE (Karango; a cursor sent
+  before the document was deleted behind the cache's back, collected after a Ref found nothing); unit cases for
+  `getOrPutAsync` and `getOrPut` finding nothing, then an older `putIfUnwritten`. `NullEntityCache.writeMark` KDoc:
+  "Always 0: nothing is cached".
+  - RED against the merged round-3 code: e2e tests=40 failures=1 (KARANGO OLDER_READ_AFTER_EXTERNAL_DELETE: "not
+    found -> seeded", expected "not found -> not found"); unit tests=292 failures=2 (both new cases).
+  - Green: e2e tests=40 failures=0.
+  - Mutants (cp backup, restored, cmp clean): R1 `getOrPutAsync` caches without `readAt`: the e2e case and the
+    `getOrPutAsync` unit case RED; R2 `getOrPut` caches without `readAt`: the `getOrPut` unit case RED.
+  - Suites, all green (counts from the XML): `:ultra:cache:jvmTest` 292, `:ultra:vault:jvmTest` 360,
+    `:karango:core:test` 1707 (KSP test caches cleaned, `--no-build-cache`), `:monko:core:test` 332,
+    `:funktor:all:jvmTest` 471 (master's own additions included). Failures 0, errors 0, skipped 0 in each. Docs build
+    green.
 - Round 3 suites, all green (counts from the XML): `:ultra:cache:jvmTest` 290, `:ultra:vault:jvmTest` 351,
   `:karango:core:test` 1707 (KSP test caches cleaned, `--no-build-cache`), `:monko:core:test` 332,
   `:funktor:all:jvmTest` 464. Failures 0, errors 0, skipped 0 in each. Docs build green.
@@ -209,3 +226,5 @@ A write always wins over a read that is still running.
 - 2026-12-02: gate round 2 CLEAN; its last batch applied: older reads no longer overwrite newer ones (a ticking mark
   clock and `readAt`), `KarangoCursor.create` without a default mark, `Cursor.writeMark` for `cache()`, KDoc fix; 4 new
   e2e cases, 4 mutants killed; master merged.
+- 2026-12-02: merged to master (93639c2a). Delta review CLEAN with 3 MINORs, applied: a provider's result (a Ref,
+  nothing found included) counts as a newer read; ticket references; `NullEntityCache.writeMark` KDoc.

@@ -60,7 +60,7 @@ class NullableCache<K : Any, V : Any> {
         class Join(val deferred: CompletableDeferred<Any>) : Claim
 
         /** Nobody is computing it; this caller must, and must complete [deferred] either way. */
-        class Own(val deferred: CompletableDeferred<Any>) : Claim
+        class Own(val deferred: CompletableDeferred<Any>, val mark: Long) : Claim
     }
 
     /** Number of cached keys, counting those cached as null. */
@@ -131,7 +131,9 @@ class NullableCache<K : Any, V : Any> {
             entries[key]?.let { return@RunSync it.decode() }
 
             // TODO(scan): provider runs under the lock - on native that is the process-wide RunSync spin lock.
-            provider().also { entries[key] = it.encode() }
+            val mark = ++clock
+
+            provider().also { cacheRead(key, mark, it.encode()) }
         }
     }
 
@@ -179,7 +181,7 @@ class NullableCache<K : Any, V : Any> {
                         // result computed before the clear. A put while the provider ran wins: the
                         // provider's result is older, and every caller gets the cached value.
                         if (releaseIfCurrent(key, claim)) {
-                            entries.getOrPut(key) { encoded }
+                            entries[key] ?: encoded.also { cacheRead(key, claim.mark, it) }
                         } else {
                             encoded
                         }
@@ -206,7 +208,8 @@ class NullableCache<K : Any, V : Any> {
 
         inFlight[key]?.let { return@RunSync Claim.Join(it) }
 
-        Claim.Own(CompletableDeferred<Any>().also { inFlight[key] = it })
+        // A mark, as a read through putIfUnwritten takes one: the provider's result is a read started now
+        Claim.Own(CompletableDeferred<Any>().also { inFlight[key] = it }, mark = ++clock)
     }
 
     /**
@@ -224,6 +227,15 @@ class NullableCache<K : Any, V : Any> {
     }
 
     private fun read(key: K): Any? = RunSync(lock) { entries[key] }
+
+    /**
+     * Caches a provider's [encoded] result, a read that started at [mark], nothing found included: it is a newer read
+     * than any [putIfUnwritten] with an older mark. Caller must hold the lock.
+     */
+    private fun cacheRead(key: K, mark: Long, encoded: Any) {
+        entries[key] = encoded
+        readAt[key] = maxOf(readAt[key] ?: 0L, mark)
+    }
 
     private fun V?.encode(): Any = this ?: MISSING
 

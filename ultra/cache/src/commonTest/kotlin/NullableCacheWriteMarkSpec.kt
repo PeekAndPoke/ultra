@@ -71,6 +71,28 @@ class NullableCacheWriteMarkSpec : StringSpec({
         cache.get("k") shouldBe "newer read"
     }
 
+    "a getOrPutAsync that found nothing counts as a newer read: an older read does not overwrite it" {
+        val cache = NullableCache<String, String>()
+        val older = cache.writeMark()
+
+        // e.g. a Ref resolved after the document was deleted elsewhere
+        cache.getOrPutAsync("k") { null } shouldBe null
+
+        cache.putIfUnwritten("k", older, "read before the delete") shouldBe false
+        cache.has("k") shouldBe true
+        cache.get("k") shouldBe null
+    }
+
+    "a getOrPut that found nothing counts as a newer read too" {
+        val cache = NullableCache<String, String>()
+        val older = cache.writeMark()
+
+        cache.getOrPut("k") { null } shouldBe null
+
+        cache.putIfUnwritten("k", older, "read before the delete") shouldBe false
+        cache.get("k") shouldBe null
+    }
+
     "two reads with the same mark both get in: nothing was written between them" {
         val cache = NullableCache<String, String>()
         val mark = cache.writeMark()
