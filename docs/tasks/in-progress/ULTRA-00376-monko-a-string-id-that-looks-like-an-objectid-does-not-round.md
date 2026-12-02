@@ -63,6 +63,12 @@ On the RefCodec question, the maintainer chose "Fix in this track (Recommended)"
 This supersedes the first implementation's "a save that finds nothing writes a String" and its lower-case String
 writes.
 
+## Decided (maintainer, 2026-12-02, after gate round 1)
+
+Verbatim: "Keep stored spelling (Recommended)": legacy String `_id`s read back EXACTLY as stored (`_key` and `_id`,
+any case); only the entity cache keys them canonically and keeps the value's `_id` / `_key` as read; new writes stay
+ObjectId and read back lower case.
+
 ## The work
 
 - The chosen round-trip for findById, save, remove(entity), deleteOne, the ULTRA-00111 legacy path
@@ -114,9 +120,9 @@ writes.
 
 - The first round's "a save that finds nothing writes a String" and the lower-case String writes are superseded by the
   second decision: both write paths now write the ObjectId.
-- A legacy String `_id` read back: all lower or all upper case is returned in lower case (so Refs and `Cursor.cache()`
-  use the canonical id; a save still matches it, `idForms` holds both cases). A mixed-case legacy String is returned
-  as it is, because only its own spelling matches it; the driver still caches it under the lower-case id.
+- (Superseded by the maintainer's "keep stored spelling", see Gate round 1: a legacy String `_id` reads back exactly
+  as stored.) A legacy String `_id` read back: all lower or all upper case was returned in lower case; a mixed-case
+  one as it is.
 - The legacy duplicate check covers the String forms `idForms` matches (as given, lower, upper), one indexed `$in`
   lookup. A mixed-case legacy String is caught only when the insert uses that same spelling.
 - Remove by key removes every form, so a duplicate does not reappear after a remove.
@@ -199,29 +205,90 @@ in lower case; legacy String documents are still matched; inserting an existing 
 by the String form find only legacy documents (use `ObjectId(...)` or `MonkoDriver.idFilter`); the duplicate report and
 its `mongosh` query. `pnpm astro build`: 119 pages, no errors.
 
+## Gate round 1 (2026-12-02): fixes
+
+Implementation charter CLEAN (7 MINOR, handed to the maintainer); domain and security NOT clean (1 MAJOR, 5 MINOR).
+Fixed in `c33e024d`:
+
+- MAJOR, the stale String copy won: of a key the old code duplicated (String S from an insert, ObjectId O from every
+  later save), `$in` + `limit(1)` and `replaceOne` reached S first (BSON orders String before ObjectId). Now
+  `MonkoDriver.idSort` (`_id` descending, index-served) puts O first: `MonkoRepository.findById` sorts by it when a key
+  has several forms; `replace` uses `findOneAndReplace(idFilter, sort = idSort, projection = _id)`, which also tells
+  which `_id` it wrote. A remove still removes every form. KDoc of `findIdFormDuplicates` and the docs say the
+  ObjectId copy wins. Tests: `MonkoHexIdSpec` "the ObjectId copy wins" (findById in both cases, Refs, modifyById, save
+  reach O; S keeps "old"; remove counts 2) and the e2e form `OBJECT_ID_WITH_STALE_STRING` (14 cases: the stale String
+  is never written).
+- Decision "keep stored spelling": `keyOf` returns a legacy String `_id` exactly as stored. `canonicalKey` lower-cases
+  a 24-hex key only when it is all lower or all upper case; a mixed-case key keeps its own cache entry, because it may
+  name a legacy String that the lower-case key does not reach (serving it under the lower-case entry let a save
+  through a lower-case Ref insert a twin). `remember` keys a write by the `_id` it hit (`keyOf` of the written id),
+  the value keeping its own `_key` and `_id`; `forget` clears the canonical entry and, for a 24-hex key, the
+  lower-case one.
+- MINOR 1: RefCodec resolves an entity found under another spelling with the Ref's own `_id` and key, so a save or
+  remove through the Ref uses the Ref's key, which reaches the document. Tests: an upper-case Ref after a read, saved
+  in place (all four forms); a mixed-case legacy document by its own spelling saved in place, by lower case not found,
+  no twin; `RefCodecSpec` checks the Ref's `_id` and `_key`.
+- MINOR 2: `findIdFormDuplicates` KDoc fixed. MINOR 5: `allowDiskUse(true)`.
+- MINOR 3: `MonkoGlobalLockProviderSpec` seeds a lock under a raw String `_id` of 24 hex characters (found, heartbeat,
+  removeIfHeld, removeIfUnchanged); `AuthRecordStorageMonkoSpec` seeds a raw legacy String record
+  (`removeAllByOwner(exceptId)`, `replaceIfClaimedBy`, `removeIfClaimedBy`). Correction: since keys are written as
+  ObjectIds, the shared `AuthRecordStorageBaseSpec` test with a caller-given 24-hex key exercises the ObjectId form
+  only; the legacy String form of the auth repo is covered by the Monko-only test.
+- MINOR 4: `MonkoHexIdSpec` "canonicalId keeps the collection part and lower-cases only an all-lower or all-upper
+  24-hex key", and "Refs to two keys that are not 24 hex characters and differ in case name two documents".
+- MINOR 6: `MonkoRandomCacheRepository` and `MonkoBackgroundJobsQueueRepo` read keys with `MonkoDriver.keyOf`.
+- MINOR 7: the docs name "Monko 0.120.0 and earlier". MINOR 8: changelog text below.
+- MINOR 9 (insertMany): waits for ULTRA-00373 on master.
+
+RED: the new `MonkoHexIdSpec` tests against `dcb8ea12`: 10 failures (upper-case Refs lost their spelling, legacy
+upper-case keys read back lower case, the mixed-case cases, `canonicalId`, the duplicate pair).
+
+Mutants (cp backup, cmp after each; all KILLED):
+
+| Mutant | Suite | Killed by |
+|---|---|---|
+| findById without `idSort` | monko:core; coherence e2e | duplicate-pair test; 13 `OBJECT_ID_WITH_STALE_STRING` cases |
+| `findOneAndReplace` without `idSort` | monko:core | duplicate-pair test |
+| `canonicalKey` lower-cases mixed case | monko:core | 3 mixed-case / canonicalId tests |
+| `forget` clears only the canonical entry | monko:core | mixed-case spelling of an ObjectId key, remove |
+| write cached under the Stored's key, not the hit `_id` | monko:core | mixed-case spelling of an ObjectId key, save |
+| legacy keys read back lower case (old `keyOf`) | monko:core | 2 legacy upper-case tests |
+| insert writes the String | monko:core | 2 |
+| legacy String lookup before insert removed | monko:core | 3 |
+| RefCodec without re-identification | vault + monko:core | `RefCodecSpec` 1, upper-case Ref tests 4 |
+| lock `byKey` ObjectId only | funktor:cluster | the legacy String lock test |
+| auth `claimedBy` ObjectId only | funktor:auth | the legacy String auth test |
+| auth `removeAllByOwner` except ObjectId only | funktor:auth | the legacy String auth test |
+
+Not changed (MINORs of the implementation charter are with the maintainer).
+
 ## Changelog text
 
 ```
 ### Fixes
 - Monko: a key of 24 hex characters names one document. findById, save, remove, modifyById and Refs match its _id
-  as the ObjectId or as a legacy String (either letter case); saving a Stored that a query returned no longer writes a
-  second document. (ULTRA-00376)
+  as the ObjectId or as a legacy String (as given, lower or upper case); saving a Stored that a query returned no
+  longer writes a second document. Where both copies exist, lookups and saves reach the ObjectId one. (ULTRA-00376)
 - Monko: MonkoRepository.findIdFormDuplicates() lists keys stored in more than one form, for a clean-up by hand; the
   Monko docs show the same query for mongosh. (ULTRA-00376)
 - Vault: a Ref spelled differently from the id its repository caches under (Monko: an upper-case hex key) sees a
-  write of the same request; RefCodec keys the entity cache by Repository.canonicalId. (ULTRA-00376)
+  write of the same request, and keeps its own spelling. RefCodec keys the entity cache by Repository.canonicalId.
+  (ULTRA-00376)
 - funktor cluster: the Monko worker history kept none of the newest successful runs in
   removeAllButLastSuccessful (it compared ObjectId _ids with hex Strings); it keeps them now. (ULTRA-00376)
 
 ### Breaking
 - Monko: a given key of 24 hex characters (either case) is stored as its ObjectId, by insert and by a save that finds
-  no document; _key reads back as the lower-case hex. Raw queries by the String form find only documents written
-  before. Other keys stay Strings.
+  no document; it reads back as the lower-case hex. Documents written before keep their String _id and read back
+  exactly as stored. Raw queries by the String form ({_id: "5f2b..."}) find only those older documents; use
+  ObjectId("5f2b...") or MonkoDriver.idFilter(key).
+- Monko: upgrade all instances together. During a rolling deploy an old instance still writes String hex ids next to
+  the new ObjectIds (for example two holders of one hex-keyed lock); findIdFormDuplicates() finds what that left.
 - Monko: inserting a 24-hex key that exists as an ObjectId or as a legacy String fails as a duplicate
   (MonkoQueryException, code 11000).
 - Monko: remove by key removes the document in every _id form, so the count can be 2 for a duplicate.
 - Vault: Repository.canonicalId(id) is new (identity by default); a repository whose ids have several spellings
-  overrides it. Monko's MonkoDriver.toBsonId (internal) is replaced by the public storedId, idForms, idFilter,
+  overrides it. Monko's MonkoDriver.toBsonId (internal) is replaced by the public storedId, idForms, idFilter, idSort,
   idNotIn, keyOf and canonicalKey.
 ```
 
@@ -237,3 +304,5 @@ its `mongosh` query. `pnpm astro build`: 119 pages, no errors.
   removed, worker history fix); RED, mutants and counts recorded; two open questions above. Review gate next.
 - 2026-12-02: second maintainer decision (24-hex keys written as ObjectIds, insert duplicate check,
   Repository.canonicalId) recorded and implemented; master merged; RED, mutants and counts recorded. Review gate next.
+- 2026-12-02: gate round 1 fixed (MAJOR: the ObjectId copy wins; maintainer: keep stored spelling; MINORs 1-8);
+  insertMany (MINOR 9) waits for ULTRA-00373 on master.
