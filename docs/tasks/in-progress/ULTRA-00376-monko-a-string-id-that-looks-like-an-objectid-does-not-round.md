@@ -1,6 +1,6 @@
 # ULTRA-00376: Monko: a String _id that looks like an ObjectId does not round-trip
 
-> **Status (2026-12-02): DESIGNED.**
+> **Status (2026-12-02): IN PROGRESS.**
 >
 > **Part of:** ULTRA-00254 (Epic: Persistence (vault, Karango, Monko))
 
@@ -55,3 +55,4 @@ caller-given key, an ObjectId for a generated one). A documented query or valida
 - 2026-11-30: filed at the maintainer's request (from the ULTRA-00111 review).
 - 2026-12-02: decided by the maintainer (two-form match + duplicate check).
 - 2026-12-02: DESIGNED.
+- 2026-12-02: IN PROGRESS.
