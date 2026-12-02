@@ -227,6 +227,26 @@ abstract class MonkoRepository<T : Any>(
     }
 
     /**
+     * Inserts [values] with one round trip ([MonkoDriver.insertMany]), as [insert] does each: ids checked first,
+     * before-save hooks, the TTL date copy, after-save hooks. For a `BatchInsertRepository.batchInsert`.
+     */
+    protected suspend fun <X : T> insertMany(values: List<New<X>>): List<Stored<X>> {
+        values.forEach { it.requireValidIds(name) }
+
+        val beforeHookApplied = values.map { hooks.applyOnBeforeSaveHooks(this, it) }
+
+        val storedInDb = driver.insertMany(
+            collection = name,
+            values = values.zip(beforeHookApplied) { new, applied ->
+                new._key.takeIf { it.isNotBlank() } to applied.resolve()
+            },
+            beforeWrite = { withTtlDate(it) },
+        )
+
+        return storedInDb.map { fireOnAfterSaveHooks(it) }
+    }
+
+    /**
      * Saves [stored], whose `_id` must be exactly `"<name>/<_key>"` (else [IllegalArgumentException]).
      *
      * A `_key` with a slash is a legacy document, written before keys were checked (ULTRA-00111): it is updated in

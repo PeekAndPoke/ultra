@@ -433,6 +433,51 @@ class MonkoDriver(
         )
     }
 
+    /**
+     * Inserts [values], each under its key (null: a new ObjectId), with one round trip, and returns them in the same
+     * order. Ordered: a failure stops the batch, the documents before it stay written. [beforeWrite] may add to each
+     * document. An empty list sends nothing.
+     */
+    suspend fun <T : Any> insertMany(
+        collection: String,
+        values: List<Pair<String?, T>>,
+        beforeWrite: (Document) -> Unit = {},
+    ): List<Stored<T>> {
+        if (values.isEmpty()) return emptyList()
+
+        val documents = values.map { (key, value) ->
+            @Suppress("UNCHECKED_CAST")
+            val slumbered = codec.slumber(value) as Map<String, Any?>
+
+            Document(slumbered).also { document ->
+                key?.let { document["_id"] = it }
+                beforeWrite(document)
+            }
+        }
+
+        val coll = database.getCollection<Document>(collection)
+        val result = sanitisingErrors(collection, "insertMany") { coll.insertMany(documents) }
+
+        return values.mapIndexed { idx, (_, value) ->
+            val insertedId = result.insertedIds[idx] ?: throw IllegalStateException("Insert failed")
+            val stringId: String = when {
+                insertedId.isString -> insertedId.asString().value
+                insertedId.isObjectId -> insertedId.asObjectId().value.toHexString()
+                else -> insertedId.toString()
+            }
+
+            remember(
+                collection = collection,
+                stored = Stored(
+                    _id = "$collection/$stringId",
+                    _key = stringId,
+                    _rev = "",
+                    value = value,
+                ),
+            )
+        }
+    }
+
     /** Replaces (upserts) the document of [stored]; [beforeWrite] may add to the document. */
     suspend fun <T : Any> replaceOne(
         collection: String,
