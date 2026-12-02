@@ -91,15 +91,20 @@ or missing.
   killed.
 - e2e (m4): `funktor/all/src/jvmTest/kotlin/ForeignIdLookupE2eSpec.kt:442-466`, matrixTest2d over KARANGO/MONKO x
   `FidRefId` (`things/`, `things/<k>/x` with k stored, `things//`): awakes a `FidRefHolder` document, asserts the exact
-  message and that the key is absent. Compiles. NOT RUN: ArangoDB (8529) and MongoDB (27017) were down on 2026-12-02
-  and this user cannot reach the docker socket; the RED attempt failed in `beforeSpec` with "Cannot contact any host".
-  The same blocker holds for the round-1 reruns of `:karango:core:test` and `:monko:core:test`, so the counts below
-  are from round 0. Pending: those two suites and `:funktor:all:jvmTest`.
+  message and that the key is absent. The databases were down at first (2026-12-02); the maintainer started them.
+  RED against the round-0 `RefCodec.kt` (content of d2fc4caa written over it, cp backup, restored, `cmp` identical):
+  `ForeignIdLookupE2eSpec` 127 tests, 4 failures, the SEVERAL_SLASHES and DOUBLE_SLASH cases on both backends:
+  "expected A ref id of the collection 'foreign_ids_ka_things' has a slash in its key but was Referenced entity not
+  found: foreign_ids_ka_things/k-...", i.e. the key quoted. EMPTY_KEY passed there, as round 0 already checked it.
+  Green after: 127 tests, 0 failures; the six new cases are in the XML.
 - Counts from the test-results XML:
   - `:ultra:vault:jvmTest` (round 1, after the mutants were restored): 27 files, 355 tests, 0 failures, 0 errors,
     0 skipped. Round 0: 349.
   - Round 1 compile of `:funktor:all:compileTestKotlinJvm`, `:karango:core:compileTestKotlin`,
     `:monko:core:compileTestKotlin`: no `e:`.
+  - Round 1 `:funktor:all:jvmTest`: 35 files, 431 tests, 0 failures, 0 errors, 0 skipped.
+  - Round 1 `:karango:core:test`: 150 files, 1707 tests, 0 failures, 0 errors, 0 skipped (no KSP cache trouble).
+  - Round 1 `:monko:core:test`: 32 files, 332 tests, 0 failures, 0 errors, 0 skipped.
   - Round 0 `:karango:core:test`: 150 files, 1707 tests, 0 failures, 0 errors, 0 skipped (no KSP cache trouble; no karango
     file touched).
   - Round 0 `:monko:core:test`: 32 files, 332 tests, 0 failures, 0 errors, 0 skipped.
@@ -138,3 +143,5 @@ Docs
 - 2026-12-02: gate round 1 fixes: slash-in-key check (MAJOR), cache-placement and order tests, Ref.eager(null) fix,
   MatrixTest2d e2e for malformed ref ids (compiles; not run, databases down). 4 mutants killed. Status stays IN
   PROGRESS for round 2.
+- 2026-12-02: databases up; e2e RED against the round-0 RefCodec (4 failures), then `:funktor:all:jvmTest`,
+  `:karango:core:test`, `:monko:core:test` green. Status stays IN PROGRESS for round 2.
