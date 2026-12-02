@@ -39,6 +39,15 @@ class NullableCache<K : Any, V : Any> {
     /** Providers currently running, by key, so concurrent callers join instead of duplicating work. */
     private val inFlight = mutableMapOf<K, CompletableDeferred<Any>>()
 
+    /** Counts [put] and [clear] calls: the marks of [writeMark]. */
+    private var writes = 0L
+
+    /** The [writes] count of the last [put] per key since the last [clear]. */
+    private val writtenAt = mutableMapOf<K, Long>()
+
+    /** The [writes] count of the last [clear]. */
+    private var clearedAt = 0L
+
     /** Outcome of trying to take responsibility for computing one key. */
     private sealed interface Claim {
         /** Already cached — nothing to compute. */
@@ -65,6 +74,8 @@ class NullableCache<K : Any, V : Any> {
         RunSync(lock) {
             entries.clear()
             inFlight.clear()
+            writtenAt.clear()
+            clearedAt = ++writes
         }
     }
 
@@ -76,9 +87,29 @@ class NullableCache<K : Any, V : Any> {
 
     /** Caches [value] for [key], nulls included, and returns it. Wins over a [getOrPutAsync] still running for [key]. */
     fun put(key: K, value: V?): V? {
-        RunSync(lock) { entries[key] = value.encode() }
+        RunSync(lock) {
+            entries[key] = value.encode()
+            writtenAt[key] = ++writes
+        }
 
         return value
+    }
+
+    /** A mark of the [put] and [clear] calls so far, taken before a read whose result goes to [putIfUnwritten]. */
+    fun writeMark(): Long = RunSync(lock) { writes }
+
+    /**
+     * Caches [value], READ before [mark] was taken, for [key] unless [key] was [put] or the cache cleared since: then
+     * the value may be older than what the cache holds. Counts as no write itself. True when it cached [value].
+     */
+    fun putIfUnwritten(key: K, mark: Long, value: V?): Boolean = RunSync(lock) {
+        if (clearedAt > mark || (writtenAt[key] ?: 0L) > mark) {
+            return@RunSync false
+        }
+
+        entries[key] = value.encode()
+
+        true
     }
 
     /** Returns the cached result for [key], or computes it with [provider] and caches it. */

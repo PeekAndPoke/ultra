@@ -115,6 +115,9 @@ class KarangoDriver(
             query = query.query
         ) { profilerEntry ->
 
+            // Before the query is sent: a write to the cache from now on is newer than what it reads (ULTRA-00372)
+            val writeMark = codec.entityCache.writeMark()
+
             // IMPORTANT: We specifically define the values in the vars as nullable, since they can in fact be null.
             @Suppress("UNCHECKED_CAST")
             val vars = codec.slumber(kMapType<String, Any?>().type, query.vars) as Map<String, Any?>
@@ -169,6 +172,7 @@ class KarangoDriver(
                 query = query,
                 codec = codec,
                 profiler = profilerEntry,
+                writeMark = writeMark,
             )
         }
     }

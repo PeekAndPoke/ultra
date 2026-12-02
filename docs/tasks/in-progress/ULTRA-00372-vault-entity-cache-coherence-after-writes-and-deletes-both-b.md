@@ -34,33 +34,49 @@ From the ULTRA-00140 re-verification against master d76f8dd0 (2026-11-30, read-o
 
 The rule, alike on both backends: every `Stored` a read or write of the repository returns is put into the request's
 entity cache; a remove puts null under its id (a later Ref fails "not found"); a bulk remove and `removeAll` clear it.
+A write always wins over a read that is still running.
 
-- Karango `remove(idOrKey)` (and so `remove(entity)`): null under `"<name>/<key>"` after the query, also on 1202
-  (already gone); not when it throws. `karango/core/src/main/kotlin/vault/EntityRepository.kt:405`
-- Karango bulk `remove(entities)`: `clear()`, not null per id. It runs with `ignoreErrors`, so which documents went is
-  not known; a null for one that stayed would make an existing document "not found", while a clear only costs a
-  reload. `EntityRepository.kt:372`
-- Karango `removeAll()`: `clear()`. `EntityRepository.kt:418`
-- Karango insert / save / batchInsert / finds: unchanged, the cursor puts (`karango/core/src/main/kotlin/cursor.kt:64`).
-- Monko: two helpers, `remember(stored)` and `forget(collection, key)` (`monko/core/src/main/kotlin/MonkoDriver.kt:548`,
-  `:557`). `insertOne<T>` `:424`, `replaceOne` `:442`, `replaceExisting` when it matched `:455`, `deleteOne` `:495`,
-  `removeAll` clears `:536`, `findStored` puts each row as Karango's cursor does `:606`; `MonkoRepository.remove(entity)`
-  forgets `monko/core/src/main/kotlin/MonkoRepository.kt:267`. Every put comes after the driver call returned, so a
-  failed write (exception) puts nothing.
-- Monko reads fill the cache: decided by the test. Without it, a read after a write the request did not make (another
-  request, a raw driver write) refreshed the cache on Karango and not on Monko (`READ_AFTER_OUTSIDE_WRITE` was RED on
-  Monko only).
-- `remember` skips a legacy Monko key with a slash: its id has two slashes, which a Ref never finds (ULTRA-00111); put
-  under that id, a read or save of the legacy document would have let a Ref find it (`LEGACY_SLASH_KEY`).
-- Concurrency: `NullableCache.put` wins over a `getOrPutAsync` still loading (ULTRA-00140 C3), so a resolve that
-  loaded the row before a remove cannot overwrite the null; `clear()` drops in-flight claims, so a load from before a
-  clear is not cached. Pinned for the null put in `ultra/vault/src/jvmTest/kotlin/EntityCacheSpec.kt`.
+- Write mark (round 2, against the race found by the gate's round 1): `NullableCache.writeMark()` and
+  `putIfUnwritten(key, mark, value)` (`ultra/cache/src/commonMain/kotlin/NullableCache.kt:99`, `:105`). `put` and
+  `clear` advance a counter; `putIfUnwritten` caches a READ only if its key was not put, and the cache not cleared,
+  since the mark; it counts as no write itself. `EntityCache` gains both, abstract
+  (`ultra/vault/src/jvmMain/kotlin/caching.kt:17`, `:23`): a custom cache must implement them or it would silently keep
+  the race (coordinator, 2026-12-02). `NullEntityCache`: 0 / false.
+- Read paths take the mark BEFORE the query is sent and put with `putIfUnwritten`: Karango in `KarangoDriver.query`
+  (`karango/core/src/main/kotlin/vault/KarangoDriver.kt:119`), handed to `KarangoCursor.create` (new parameter
+  `writeMark`, defaulted; `karango/core/src/main/kotlin/cursor.kt:51`, put `:68`), so a cursor collected after a remove
+  does not put the removed document back; Monko in `findStored` (`monko/core/src/main/kotlin/MonkoDriver.kt:605`,
+  `rememberRead` `:563`).
+- Write paths put unconditionally: Karango insert, save and batchInsert after the query
+  (`karango/core/src/main/kotlin/vault/EntityRepository.kt:311`, `:333`, `:593`; the cursor's own put of the result is
+  a read put and would lose to an older read's); Monko `remember(collection, stored)` (`MonkoDriver.kt:552`), called
+  by `insertOne<T>` `:425`, `replaceOne` `:444`, `replaceExisting` when it matched `:457`.
+- Monko write puts are keyed by `"<collection>/<_key>"`, whatever `_id` the caller gave (a copy with that `_id` is
+  cached): the driver is public, and `replaceOne(things, Stored(_id = "others/k"))` wrote things/k but cached others/k.
+- Monko caches the object written, as it is; Karango the document the server returns (`NEW`). Not read back on Monko:
+  documented instead.
+- Removes: Karango `remove(idOrKey)` (and so `remove(entity)`) puts null under `"<name>/<key>"` after the query, also
+  on 1202; not when it throws (`EntityRepository.kt:414`). Monko `deleteOne` (`MonkoDriver.kt:497`) and
+  `MonkoRepository.remove(entity)` (`monko/core/src/main/kotlin/MonkoRepository.kt:267`), through `forget` (`:572`).
+- Bulk remove and `removeAll` clear the cache in a `finally`, so also when they fail (some documents may be gone):
+  Karango bulk `EntityRepository.kt:383`, `removeAll` `:432`; Monko `removeAll` `MonkoDriver.kt:544`. Bulk clears
+  rather than null per id: with `ignoreErrors`, which documents went is not known.
+- Every write put comes after the driver call returned, so a failed write (exception) puts nothing.
+- Monko reads fill the cache: decided by the test (`READ_AFTER_OUTSIDE_WRITE` was RED on Monko only).
+- `remember` and `rememberRead` skip a legacy Monko key with a slash: its id has two slashes, which a Ref never finds
+  (ULTRA-00111).
+- Concurrency: `NullableCache.put` also wins over a `getOrPutAsync` still loading (ULTRA-00140 C3), and `clear()`
+  drops in-flight claims. The write mark closes the remaining gap: the real provider (`findById`) puts from inside
+  itself (Karango cursor, Monko `findStored`), and that put used to overwrite a remove's null.
 - Where the cache lives, unchanged: dynamic per kontainer (`ultra/vault/src/jvmMain/kotlin/vault_module.kt:45`), so
   one per request; `BackgroundJobs` clears it per job; `WorkersFacade` clones a kontainer per worker.
-- Not covered, by design: writes the repository does not see (a raw AQL `REMOVE` / `UPDATE` without RETURN, the Monko
-  driver's `deleteMany(filter)` / `updateMany`) leave the cache as it was. Documented.
-- Docs: `docs-site/src/pages/ultra/vault/repository.astro` (EntityCache) and its mirror
-  `docs-site/src/data/llms/vault.md`; `pnpm astro build` green (119 pages).
+- Not covered, by design and documented: writes the repository does not see (raw AQL `UPDATE` / `REMOVE`, the Monko
+  driver's `deleteMany(filter)` / `updateMany`). A raw AQL `REMOVE` whose `OLD` documents come back as `Stored`
+  (through `find`) even puts the removed documents (pinned: `RAW_REMOVE_THROUGH_FIND`).
+- Upper-case hex / 24-hex String keys: a note for ULTRA-00376 ("Decide before implementing"): the cache key must
+  follow the id form chosen there. `RefCodec` untouched (another track).
+- Docs: `docs-site/src/pages/ultra/vault/repository.astro` (EntityCache: interface, a list of what reads and writes
+  do) and its mirror `docs-site/src/data/llms/vault.md`; `pnpm astro build` green.
 
 ## Test evidence
 
@@ -90,19 +106,60 @@ entity cache; a remove puts null under its id (a later Ref fails "not found"); a
   - M8 no slash-key guard in `remember`: MONKO LEGACY_SLASH_KEY (1).
   - M10 Monko insert puts the attempted value BEFORE the write: MONKO FAILED_INSERT (1).
   - N1 `NullableCache.getOrPutAsync` lets the loaded value overwrite a put: `EntityCacheSpec` null-put case (1).
-- Suites, all green (counts from the XML): `:ultra:vault:jvmTest` 347, `:ultra:cache:jvmTest` 283, `:monko:core:test`
+- Round 1 suites, all green (counts from the XML): `:ultra:vault:jvmTest` 347, `:ultra:cache:jvmTest` 283, `:monko:core:test`
   332, `:karango:core:test` 1707 (KSP test caches cleaned, `--no-build-cache`), `:funktor:all:jvmTest` 444,
   `:funktor-demo:server:test` 57, `:funktor:saas:jvmTest` 58, `:funktor:auth:jvmTest` 326, `:funktor:cluster:jvmTest`
   168. Failures 0, errors 0, skipped 0 in each.
 
+- Round 2 (the gate's MINOR batch, 2026-12-02). New e2e cases: SAVE_WITH_HOOK, INSERT_AUTO_KEY, REMOVE_DURING_FIND,
+  REMOVE_DURING_REF, REMOVE_BETWEEN_FIND_AND_COLLECT (Karango), RAW_REMOVE_THROUGH_FIND (Karango, pinned limitation),
+  REMOVE_ALL_FAILS, REMOVE_BULK_FAILS (Karango), FAILED_SAVE (unique index), DRIVER_REPLACE_FOREIGN_ID (Monko). 35
+  cases. The REMOVE_DURING cases are deterministic: a profiler (on a clone of the request's kontainer) holds the
+  reading thread right after it decoded the document and before the cache put, while a remove runs; the real
+  `findById` / Ref path on both backends.
+  - RED against the round-1 production code (HEAD versions swapped in after a cp backup, restored, cmp clean): XML
+    tests=35 failures=9. KARANGO and MONKO REMOVE_DURING_FIND ("seeded -> seeded", expected "-> not found"),
+    REMOVE_DURING_REF ("seeded -> seeded", expected "not found -> not found"), REMOVE_ALL_FAILS ("seeded -> seeded",
+    expected "-> outside"); KARANGO REMOVE_BETWEEN_FIND_AND_COLLECT, REMOVE_BULK_FAILS; MONKO
+    DRIVER_REPLACE_FOREIGN_ID ("seeded -> seeded | others: replaced"). Green before and after: SAVE_WITH_HOOK,
+    INSERT_AUTO_KEY, FAILED_SAVE (pins), RAW_REMOVE_THROUGH_FIND.
+  - A first RED run was RED for the wrong reason: the test's gate compared keys with
+    `AtomicReference.compareAndSet`, which compares by identity, so it never held and the four REMOVE_DURING cases
+    timed out (204). Fixed in the test; the RED run above is the rerun.
+  - Green: tests=35 failures=0.
+  - Mutants (cp backup, restored, cmp clean), each RED in exactly these cases:
+    - E1 `NullableCache.putIfUnwritten` without its check: `NullableCacheWriteMarkSpec` (2), `EntityCacheSpec` (1).
+    - D1 Karango cursor `put` instead of `putIfUnwritten`: KARANGO REMOVE_DURING_FIND, REMOVE_DURING_REF,
+      REMOVE_BETWEEN_FIND_AND_COLLECT (3).
+    - D3 Monko `rememberRead` as a plain `put`: MONKO REMOVE_DURING_FIND, REMOVE_DURING_REF (2).
+    - D4 Monko write keyed by `stored._id`: MONKO DRIVER_REPLACE_FOREIGN_ID (1).
+    - D5a / D5b / D5c the clear on success only (not in `finally`): KARANGO REMOVE_BULK_FAILS / KARANGO
+      REMOVE_ALL_FAILS / MONKO REMOVE_ALL_FAILS (1 each).
+    - D6 Monko insert cached under an upper-cased key: MONKO INSERT_AUTO_KEY, INSERT_AFTER_MISS (2).
+    - D7m Monko `replaceOne` puts before the write: MONKO FAILED_SAVE (1). D7k Karango save puts before the query:
+      KARANGO FAILED_SAVE (1).
+  - Not killable here: the mark taken in `KarangoCursor.create` instead of before the query. The gate sits after
+    `create`, so the window between the server's reply and `create` cannot be expressed; that the mark is taken before
+    the query rests on reading the code. SAVE_WITH_HOOK has no natural mutant: a pin.
+- Round 2 suites, all green (counts from the XML): `:karango:core:test` 1707 (KSP test caches cleaned,
+  `--no-build-cache`), `:monko:core:test` 332, `:funktor:all:jvmTest` 460, `:ultra:vault:jvmTest` 350,
+  `:ultra:cache:jvmTest` 289. Failures 0, errors 0, skipped 0 in each. Compile of funktor-demo:server, cluster, auth,
+  saas and logging (main and test) clean; docs build green.
+
 ## Changelog text
 
 ```
+### Breaking
+- vault: `EntityCache` has two new abstract members, `writeMark()` and `putIfUnwritten(id, mark, value)`
+  (ULTRA-00372). A custom entity cache must implement them; `DefaultEntityCache` and `NullEntityCache` do.
+
 ### Fixes
 - vault / Karango / Monko: the request's entity cache follows the request's own writes on both backends
   (ULTRA-00372). A Ref resolved after a remove fails "not found" instead of returning the deleted entity; a bulk
-  remove and removeAll clear the cache. On Monko, insert, save and finds now put what they return into the cache, as
-  Karango's cursor does: a later Ref sees a save, and an id that was missing before an insert is found after it.
+  remove and removeAll clear the cache, also when they fail. On Monko, insert, save and finds now put what they
+  return into the cache, as Karango's cursor does: a later Ref sees a save, and an id that was missing before an
+  insert is found after it. A read that raced a remove or save (a Karango cursor collected later included) no longer
+  puts its older result over the write.
 ```
 
 ## History
@@ -111,3 +168,6 @@ entity cache; a remove puts null under its id (a later Ref fails "not found"); a
 - 2026-11-30: filed from the ULTRA-00140 re-verification (maintainer: "Close both, 4 tickets").
 - 2026-11-30: IN PROGRESS.
 - 2026-11-30: implemented on wt/entity-cache (e2e RED first, 12 mutants killed, docs). Review gate next.
+- 2026-12-02: gate round 1 CLEAN (0 CRITICAL, 0 MAJOR); its MINOR batch applied: write mark against the read/remove
+  race, Monko write keyed by collection and `_key`, clears in `finally`, docs, ULTRA-00376 note, 10 new e2e cases,
+  11 mutants killed.

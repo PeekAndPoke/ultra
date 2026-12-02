@@ -17,6 +17,7 @@ import io.peekandpoke.ultra.log.NullLog
 import io.peekandpoke.ultra.reflection.TypeRef
 import io.peekandpoke.ultra.slumber.awake
 import io.peekandpoke.ultra.slumber.slumber
+import io.peekandpoke.ultra.vault.EntityCache
 import io.peekandpoke.ultra.vault.RemoveResult
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.VaultHookScope
@@ -422,12 +423,13 @@ class MonkoDriver(
         }
 
         return remember(
-            Stored(
+            collection = collection,
+            stored = Stored(
                 _id = "$collection/$stringId",
                 _key = stringId,
                 _rev = "",
                 value = value,
-            )
+            ),
         )
     }
 
@@ -439,7 +441,7 @@ class MonkoDriver(
     ): Stored<T> {
         replace(collection = collection, stored = stored, upsert = true, beforeWrite = beforeWrite)
 
-        return remember(stored)
+        return remember(collection = collection, stored = stored)
     }
 
     /**
@@ -452,7 +454,7 @@ class MonkoDriver(
         beforeWrite: (Document) -> Unit = {},
     ): Boolean =
         (replace(collection = collection, stored = stored, upsert = false, beforeWrite = beforeWrite).matchedCount > 0)
-            .also { replaced -> if (replaced) remember(stored) }
+            .also { replaced -> if (replaced) remember(collection = collection, stored = stored) }
 
     private suspend fun <T : Any> replace(
         collection: String,
@@ -529,25 +531,38 @@ class MonkoDriver(
     }
 
     /** Removes every document of [collection] and clears the request's entity cache (ULTRA-00372). */
-    suspend fun removeAll(collection: String): RemoveResult {
+    suspend fun removeAll(collection: String): RemoveResult = try {
         val coll = database.getCollection<Document>(collection)
         val result = sanitisingErrors(collection, "removeAll") { coll.deleteMany(Document()) }
 
-        codec.entityCache.clear()
-
-        return RemoveResult(
+        RemoveResult(
             count = result.deletedCount,
             query = null,
         )
+    } finally {
+        // Also when it failed: some documents may be gone
+        codec.entityCache.clear()
     }
 
     /**
-     * Puts [stored], just read or written, into the request's entity cache, as Karango's cursor does (ULTRA-00372): a
-     * later Ref sees it. A legacy key with a slash stays out: a Ref never finds an id with two slashes (ULTRA-00111).
+     * Puts [stored], just written to [collection], into the request's entity cache (ULTRA-00372): a later Ref sees it.
+     * The object written is cached as it is, not read back. Keyed by [collection] and the `_key`, whatever `_id` the
+     * caller gave. A legacy key with a slash stays out: a Ref never finds an id with two slashes (ULTRA-00111).
      */
-    internal fun <T> remember(stored: Stored<T>): Stored<T> {
+    internal fun <T> remember(collection: String, stored: Stored<T>): Stored<T> {
         if (!stored._key.contains('/')) {
-            codec.entityCache.put(stored._id, stored)
+            val id = "$collection/${stored._key}"
+
+            codec.entityCache.put(id, if (stored._id == id) stored else stored.copy(_id = id))
+        }
+
+        return stored
+    }
+
+    /** Puts [stored], read by a query sent after [writeMark], unless written since ([EntityCache.putIfUnwritten]). */
+    private fun <T> rememberRead(stored: Stored<T>, writeMark: Long): Stored<T> {
+        if (!stored._key.contains('/')) {
+            codec.entityCache.putIfUnwritten(stored._id, writeMark, stored)
         }
 
         return stored
@@ -586,6 +601,9 @@ class MonkoDriver(
     ): MonkoCursor<Stored<T>> {
         val profile = this
 
+        // Before the query is sent: a write to the cache from now on is newer than what it reads
+        val writeMark = codec.entityCache.writeMark()
+
         val found = find(collection, query)
         val builder = found.first
         val flow = found.second
@@ -603,7 +621,7 @@ class MonkoDriver(
                     _rev = "",
                     value = value,
                 )
-            }.let { stored -> remember(stored) }
+            }.let { stored -> rememberRead(stored, writeMark) }
         }
 
         val storedType = type.wrapWith<Stored<T>>()

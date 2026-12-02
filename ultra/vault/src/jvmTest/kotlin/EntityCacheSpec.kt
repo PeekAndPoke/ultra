@@ -106,7 +106,7 @@ class EntityCacheSpec : StringSpec({
         cache.getOrPut<String>("id1") { "from-provider" } shouldBe "now-here"
     }
 
-    "a removal put as null while a lookup is still loading wins over the loaded entity (ULTRA-00372)" {
+    "a null put while getOrPutAsync's provider still runs wins over the provider's result (ULTRA-00372)" {
         val cache = DefaultEntityCache()
         val gate = CompletableDeferred<Unit>()
 
@@ -123,6 +123,28 @@ class EntityCacheSpec : StringSpec({
         }
 
         cache.getOrPutAsync<String>("id1") { "from-provider" } shouldBe null
+    }
+
+    "a read put after a removal, with a mark from before it, does not undo the removal (ULTRA-00372)" {
+        val cache = DefaultEntityCache()
+        val mark = cache.writeMark()
+
+        cache.put("id1", null)
+
+        cache.putIfUnwritten("id1", mark, "read before the removal") shouldBe false
+        cache.getOrPutAsync<String>("id1") { "from-provider" } shouldBe null
+    }
+
+    "a read put with no write since its mark is cached" {
+        val cache = DefaultEntityCache()
+        val mark = cache.writeMark()
+
+        cache.putIfUnwritten("id1", mark, "read") shouldBe true
+        cache.getOrPut<String>("id1") { "from-provider" } shouldBe "read"
+    }
+
+    "NullEntityCache.putIfUnwritten caches nothing" {
+        NullEntityCache.putIfUnwritten("id1", NullEntityCache.writeMark(), "read") shouldBe false
     }
 
     "DefaultEntityCache.getOrPut with different keys stores independently" {

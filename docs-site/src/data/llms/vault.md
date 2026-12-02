@@ -303,10 +303,18 @@ kontainer {
 The `EntityCache` deduplicates entity lookups within a request scope. `Ref<T>` resolution goes through it, so a
 referenced entity is loaded once per cache. `findById` does not read from it.
 
-Reads and writes keep it current, on Karango and Monko alike: every `Stored` a find, insert or save returns is put
-into it, a remove marks the id as gone (a later `Ref` to it fails "not found"), and a bulk remove or `removeAll` clears
-it. A write the repository does not see (a raw AQL `REMOVE`, the Monko driver's `deleteMany` or `updateMany`) leaves
-it as it was.
+Reads and writes of a repository keep it current, on Karango and Monko alike:
+
+- An insert or save puts what it stored: on Karango the document the server returns, on Monko the object written, as
+  it is (not read back).
+- A find puts every `Stored` it returns, unless that id was written, or the cache cleared, after the query was sent:
+  a read that raced a remove or a save does not undo it. On Karango this holds for a cursor collected later, too.
+- A remove marks the id as gone: a later `Ref` to it fails "not found". A bulk remove or `removeAll` clears the cache,
+  also when it fails.
+- A write the repository does not see leaves the cache as it was: a raw AQL `UPDATE` or `REMOVE`, the Monko driver's
+  `deleteMany` or `updateMany`. A raw AQL `REMOVE` whose `OLD` documents come back as `Stored` (through `find`) even
+  puts the removed documents.
+- A legacy Monko document whose `_key` has a slash is never cached: a `Ref` does not find it (ULTRA-00111).
 
 ```kotlin
 // Synchronous

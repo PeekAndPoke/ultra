@@ -22,6 +22,11 @@ The maintainer (2026-11-30): "File a ticket (Recommended)".
   or try both forms on lookup / write (two-form filter `{_id: {$in: [String, ObjectId]}}`), or never convert and
   store auto-generated ids as hex Strings from now on (then old ObjectId documents need the conversion). Pick the
   one that keeps both kinds of existing documents working.
+- The entity cache key must follow the chosen id form (from ULTRA-00372, whose Monko driver now caches every read and
+  write under `"<collection>/<_key>"`). With the two-form match, an upper-case hex id names the same document as its
+  lower-case form: it is an alias, so normalise it to lower case where the Ref id is built or the cache is keyed, or a
+  Ref by one form misses what was cached by the other. Note for the track that owns `RefCodec` (keys the cache by the
+  Ref id verbatim): ULTRA-00372 did not touch it.
 
 ## The work
 
@@ -38,4 +43,5 @@ The maintainer (2026-11-30): "File a ticket (Recommended)".
 ## History
 
 - 2026-11-30: created.
+- 2026-12-02: note from ULTRA-00372 (cache key follows the id form) added to "Decide before implementing".
 - 2026-11-30: filed at the maintainer's request (from the ULTRA-00111 review).
