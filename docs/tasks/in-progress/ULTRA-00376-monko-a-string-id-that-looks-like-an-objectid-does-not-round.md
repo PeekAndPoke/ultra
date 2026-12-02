@@ -262,6 +262,11 @@ Mutants (cp backup, cmp after each; all KILLED):
 
 Not changed (MINORs of the implementation charter are with the maintainer).
 
+Suite after the fixes, before insertMany (`console/wt-gradle.sh --continue`, XML counts, 0 failures and 0 errors
+each): `:monko:core:test` 383, `:ultra:vault:jvmTest` 362, `:funktor:all:jvmTest` 588 (coherence e2e 157),
+`:funktor:cluster:jvmTest` 171, `:funktor:auth:jvmTest` 329, `:funktor:logging:jvmTest` 14,
+`:funktor-demo:server:test` 57. Docs build: 119 pages, no errors.
+
 ## Changelog text
 
 ```
