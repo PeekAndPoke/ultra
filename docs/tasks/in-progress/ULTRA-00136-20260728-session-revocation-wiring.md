@@ -123,9 +123,23 @@ The plan:
 8. Sequence: wt/vault-small merges first (OrgMembersStorage, B2b); ULTRA-00371 before this; then this track, strict
    gate, red-team scenarios. A version bump reaches other instances within the 30 s cache (documented).
 
-## Questions from the implementer (2026-11-30, before building)
+## Questions from the implementer (2026-11-30, before building), decided 2026-12-02
 
-Found while reading the code; the decisions above do not settle them. Nothing is built yet.
+Found while reading the code; the decisions above did not settle them.
+
+**Decided by the maintainer (2026-12-02), verbatim:**
+- Q1: "A: addClaims in ultra/security (Recommended)". `JwtGenerator.addClaims(token, claims)` verifies the realm's
+  token, adds the claims, refuses to overwrite a claim already there, re-signs; the auth library applies it after
+  every `generateJwt`. `ultra/security` is in this track's areas for this one method, with its tests (verify fails:
+  refuse; overwrite refused; the original claims unchanged in meaning; key rotation: signs with the current signing
+  key, as `createJwt` does).
+- Q2: "Refuse (Recommended)". A token without `funktor:sid` gets 401 `session_ended`; the seven `funktor/all` specs
+  get a test helper that issues a session-backed token; the upgrade note says every user signs in once after the
+  upgrade.
+- The listed choices below are accepted. One condition on "a refused session falls through to anonymous": the client
+  must still receive the code. A protected route answering 401 after the fall-through carries `session_ended` /
+  `session_stale` (not a generic 401), and a public route reached with a refused token does not act as the user;
+  both pinned by e2e cases.
 
 **Q1. How the session claims get into the token.** Every app writes its own `AuthRealm.generateJwt(user, selectedOrg)`
 (`funktor/auth/src/jvmMain/kotlin/AuthRealm.kt:261`; the four demo realms, the test realms), so the library never
@@ -150,7 +164,7 @@ mints outside its realms, and every token live at the upgrade (users sign in onc
   claims), and the upgrade note says every user signs in once more.
 - Accept until it expires, refuse only on refresh: no forced sign-in, but no containment of a key compromise.
 
-**Choices the implementer will make unless told otherwise** (recorded here so they can be vetoed early):
+**Choices of the implementer** (accepted by the maintainer 2026-12-02):
 - The JWT also carries the realm (`funktor:realm`), so the per-request check looks the row up per realm, as
   `SessionStore` already does. The row's owner must equal the token's user.
 - The per-request check sits inside `jwtCaller` (`funktor/rest`, `auth/jwtCaller.kt`), after `validate`, through an
