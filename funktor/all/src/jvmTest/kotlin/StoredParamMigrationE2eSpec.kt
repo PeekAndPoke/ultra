@@ -23,7 +23,6 @@ import io.peekandpoke.ultra.kontainer.kontainer
 import io.peekandpoke.ultra.kontainer.module
 import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.remote.ApiResponse
-import io.peekandpoke.ultra.security.jwt.JwtGenerator
 import io.peekandpoke.ultra.security.jwt.JwtUserData
 import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.UserId
@@ -157,9 +156,8 @@ class StoredParamMigrationE2eSpec : AppSpec<FunktorAllTestConfig>(storedParamTes
 
     private val kaRepo by service(KaThingsRepo::class)
     private val moRepo by service(MoThingsRepo::class)
-    private val jwt by service(JwtGenerator::class)
 
-    private fun superUserToken(): String = jwt.createJwt(
+    private fun superUserToken(): String = kontainer.sessionBackedToken(
         user = JwtUserData(id = UserId("e2e-su"), desc = "e2e", type = TestUser.USER_TYPE, email = EmailAddress("e2e-su@test.com")),
         permissions = UserPermissions(isSuperUser = true),
     )

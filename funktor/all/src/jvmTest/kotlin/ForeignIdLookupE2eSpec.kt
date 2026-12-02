@@ -34,7 +34,6 @@ import io.peekandpoke.monko.monko
 import io.peekandpoke.ultra.kontainer.kontainer
 import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.remote.ApiResponse
-import io.peekandpoke.ultra.security.jwt.JwtGenerator
 import io.peekandpoke.ultra.security.jwt.JwtUserData
 import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.UserId
@@ -242,10 +241,9 @@ class ForeignIdLookupE2eSpec : AppSpec<FunktorAllTestConfig>(fidTestApp) {
     private val moOthers by service(FidMoOthersRepo::class)
     private val kaDriver by service(KarangoDriver::class)
     private val moDriver by service(MonkoDriver::class)
-    private val jwt by service(JwtGenerator::class)
 
     private val superUser: String by lazy {
-        jwt.createJwt(
+        kontainer.sessionBackedToken(
             user = JwtUserData(
                 id = UserId("fid-e2e"),
                 desc = "fid e2e",

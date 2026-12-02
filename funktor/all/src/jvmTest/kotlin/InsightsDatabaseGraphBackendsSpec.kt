@@ -22,7 +22,6 @@ import io.peekandpoke.monko.MonkoRepository
 import io.peekandpoke.monko.monko
 import io.peekandpoke.ultra.kontainer.kontainer
 import io.peekandpoke.ultra.reflection.kType
-import io.peekandpoke.ultra.security.jwt.JwtGenerator
 import io.peekandpoke.ultra.security.jwt.JwtUserData
 import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.UserId
@@ -86,9 +85,8 @@ private val databaseGraphTestApp = funktorApp<FunktorAllTestConfig>(
 class InsightsDatabaseGraphBackendsSpec : AppSpec<FunktorAllTestConfig>(databaseGraphTestApp) {
 
     private val api by service(InsightsApiFeature::class)
-    private val jwt by service(JwtGenerator::class)
 
-    private fun token(permissions: UserPermissions): String = jwt.createJwt(
+    private fun token(permissions: UserPermissions): String = kontainer.sessionBackedToken(
         user = JwtUserData(
             id = UserId("graph-e2e"),
             desc = "graph e2e",
