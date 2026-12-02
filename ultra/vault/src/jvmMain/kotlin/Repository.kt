@@ -129,7 +129,11 @@ interface Repository<T : Any> : Expression<List<T>>, Aliased {
                 try {
                     block(hook)
                 } catch (e: Throwable) {
-                    if (e is CancellationException && !currentCoroutineContext().isActive) throw e
+                    if (e is CancellationException && !currentCoroutineContext().isActive) {
+                        // Carried along, so a hook that failed before the cancellation still reaches the log
+                        failure?.let { e.addSuppressed(it) }
+                        throw e
+                    }
 
                     val wrapped = VaultException(
                         "The $kind hook ${hook::class.java.name} of repository '${repo.name}' failed", e

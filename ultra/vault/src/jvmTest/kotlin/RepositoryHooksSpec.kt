@@ -11,11 +11,13 @@ import io.peekandpoke.ultra.log.LogLevel
 import io.peekandpoke.ultra.reflection.TypeRef
 import io.peekandpoke.ultra.reflection.kType
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withTimeout
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -216,6 +218,35 @@ class RepositoryHooksSpec : StringSpec({
         }
 
         later.received.shouldBeEmpty()
+    }
+
+    "a hook failure before the caller is cancelled still reaches the log, with the cancellation warning" {
+        val log = CapturingHookLog()
+        lateinit var caller: Job
+        // Cancels the caller of runHook, not only the hook's own coroutine
+        val cancelling = object : Repository.Hooks.OnAfterSave<String> {
+            override suspend fun <X : String> onAfterSave(repo: Repository<String>, stored: Stored<X>) {
+                caller.cancel()
+                awaitCancellation()
+            }
+        }
+        val hooks = Repository.Hooks.of(ThrowingAfterSave(), cancelling)
+        val stored = Stored(value = "hello", _id = "test_hooks/1", _key = "1")
+
+        shouldThrow<CancellationException> {
+            coroutineScope {
+                async {
+                    caller = currentCoroutineContext().job
+                    VaultHookScope.Inline(log).runHook("test_hooks.onAfterSave") {
+                        hooks.applyOnAfterSaveHooks(TestHooksRepo(), stored)
+                    }
+                }.await()
+            }
+        }
+
+        val line = log.lines.single()
+        line shouldContain "WARNING: Vault hook 'test_hooks.onAfterSave' was cancelled before it completed"
+        line shouldContain ThrowingAfterSave::class.java.name
     }
 })
 

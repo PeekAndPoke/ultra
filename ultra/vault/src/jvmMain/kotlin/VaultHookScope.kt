@@ -3,9 +3,9 @@ package io.peekandpoke.ultra.vault
 import io.peekandpoke.ultra.log.Log
 import io.peekandpoke.ultra.log.LogLevel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.DelicateCoroutinesApi
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
@@ -57,7 +57,8 @@ interface VaultHookScope {
      *
      * Implementations may await [block] or launch it, so callers must not rely on [block] having
      * completed when this function returns. Failures never reach the caller — see the note on
-     * [VaultHookScope].
+     * [VaultHookScope]. A failing [block] throws a [VaultException] (from the hooks it runs), which is
+     * not an `Exception`: an implementation must catch [Throwable] to contain it.
      */
     suspend fun runHook(description: String, block: suspend () -> Unit)
 
@@ -199,7 +200,22 @@ internal suspend fun runHookInline(description: String, log: Log, depth: HookDep
     // withContext inside the containment, so a caller cancelled before the hook started is logged like one
     // cancelled while it ran
     runHookContained(description = description, log = log) {
-        withContext(depth) { block() }
+        var fromBlock: CancellationException? = null
+
+        try {
+            withContext(depth) {
+                try {
+                    block()
+                } catch (e: CancellationException) {
+                    fromBlock = e
+                    throw e
+                }
+            }
+        } catch (e: CancellationException) {
+            // withContext rethrows its own job's cancellation, not the block's: only the block's carries the hook
+            // failures suppressed into it, so that one goes on to be logged
+            throw fromBlock ?: e
+        }
     }
 }
 
@@ -217,8 +233,9 @@ internal suspend fun runHookContained(description: String, log: Log, block: susp
             log.error("Vault hook '$description' failed", e)
         } else {
             // Typically an application shutdown. Logged so the dropped work is observable instead
-            // of vanishing silently, then rethrown to keep cancellation cooperative.
-            log.warning("Vault hook '$description' was cancelled before it completed")
+            // of vanishing silently, then rethrown to keep cancellation cooperative. With the error: a hook that
+            // failed before the cancellation is suppressed in it.
+            log.log(LogLevel.WARNING, "Vault hook '$description' was cancelled before it completed", e)
             throw e
         }
     } catch (e: Throwable) {

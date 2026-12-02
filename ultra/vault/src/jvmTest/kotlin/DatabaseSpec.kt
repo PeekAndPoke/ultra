@@ -247,6 +247,22 @@ class DatabaseSpec : StringSpec() {
             error.suppressed.map { it.message } shouldBe listOf("b:recreate failed")
         }
 
+        "each failure is reported as it happens, before the next repository is tried" {
+            val log = mutableListOf<String>()
+            val db = Database.of { listOf(RecordingRepoA(log, failing = true), RecordingRepoB(log, failing = true)) }
+            val report: (Repository<*>, Throwable) -> Unit = { repo, e -> log.add("reported ${repo.name}: ${e.message}") }
+
+            shouldThrow<VaultException> { db.ensureRepositories(onFailure = report) }
+            shouldThrow<VaultException> { db.ensureIndexes(onFailure = report) }
+            shouldThrow<VaultException> { db.recreateIndexes(onFailure = report) }
+
+            log shouldBe listOf(
+                "a:create", "reported a: a:create failed", "b:create", "reported b: b:create failed",
+                "a:ensure", "reported a: a:ensure failed", "b:ensure", "reported b: b:ensure failed",
+                "a:recreate", "reported a: a:recreate failed", "b:recreate", "reported b: b:recreate failed",
+            )
+        }
+
         "a cancelled caller stops recreateIndexes at once, unwrapped" {
             val log = mutableListOf<String>()
             val db = Database.of { listOf(RecordingRepoA(log, cancelling = true), RecordingRepoB(log)) }

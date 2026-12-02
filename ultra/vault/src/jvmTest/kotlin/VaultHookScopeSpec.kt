@@ -5,6 +5,7 @@ import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import io.kotest.matchers.string.shouldStartWith
 import io.peekandpoke.ultra.log.Log
 import io.peekandpoke.ultra.log.LogLevel
 import io.peekandpoke.ultra.log.NullLog
@@ -228,7 +229,7 @@ class VaultHookScopeSpec : StringSpec({
             }
         }
 
-        log.snapshot().single() shouldBe "WARNING: Vault hook 'raced-hook' was cancelled before it completed"
+        log.snapshot().single() shouldStartWith "WARNING: Vault hook 'raced-hook' was cancelled before it completed"
 
         live.cancel()
     }

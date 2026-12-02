@@ -26,6 +26,9 @@ class Database(
     private val hookMarkers: Lazy<List<HookMarkers>>,
 ) {
     companion object {
+        /** The default of `onFailure`: failures are only collected into the final [VaultException]. */
+        private val NO_REPORT: (Repository<*>, Throwable) -> Unit = { _, _ -> }
+
         /** A database without any repositories, e.g. as a placeholder in tests. */
         val withNoRepos = Database(
             repositories = SimpleLookup { emptyList() },
@@ -57,10 +60,11 @@ class Database(
     /**
      * Creates every repository in the database and sets up its indexes.
      *
-     * One failing repository does not stop the others: afterwards a [VaultException] names every one that failed.
+     * One failing repository does not stop the others: [onFailure] hears of each failure as it happens, and afterwards
+     * a [VaultException] names every one that failed.
      */
-    suspend fun ensureRepositories() {
-        forEachRepository("ensureRepositories") { repo ->
+    suspend fun ensureRepositories(onFailure: (Repository<*>, Throwable) -> Unit = NO_REPORT) {
+        forEachRepository("ensureRepositories", onFailure) { repo ->
             repo.ensure()
         }
     }
@@ -95,10 +99,11 @@ class Database(
      * all are left untouched, so `excessIndexes` in the result is informational here; only
      * [recreateIndexes] clears those.
      *
-     * One failing repository does not stop the others: afterwards a [VaultException] names every one that failed.
+     * One failing repository does not stop the others: [onFailure] hears of each failure as it happens, and afterwards
+     * a [VaultException] names every one that failed.
      */
-    suspend fun ensureIndexes(): List<VaultModels.IndexesInfo> {
-        forEachRepository("ensureIndexes") { repo ->
+    suspend fun ensureIndexes(onFailure: (Repository<*>, Throwable) -> Unit = NO_REPORT): List<VaultModels.IndexesInfo> {
+        forEachRepository("ensureIndexes", onFailure) { repo ->
             repo.ensureIndexes()
         }
 
@@ -108,10 +113,11 @@ class Database(
     /**
      * Drops and re-creates all indexes and reports the resulting state, as [validateIndexes] would.
      *
-     * One failing repository does not stop the others: afterwards a [VaultException] names every one that failed.
+     * One failing repository does not stop the others: [onFailure] hears of each failure as it happens, and afterwards
+     * a [VaultException] names every one that failed.
      */
-    suspend fun recreateIndexes(): List<VaultModels.IndexesInfo> {
-        forEachRepository("recreateIndexes") { repo ->
+    suspend fun recreateIndexes(onFailure: (Repository<*>, Throwable) -> Unit = NO_REPORT): List<VaultModels.IndexesInfo> {
+        forEachRepository("recreateIndexes", onFailure) { repo ->
             repo.recreateIndexes()
         }
 
@@ -119,10 +125,15 @@ class Database(
     }
 
     /**
-     * Runs [block] for every repository, then throws a [VaultException] naming those that failed: the first error is
-     * its cause, the others are suppressed in it. Cancellation of the caller is rethrown at once.
+     * Runs [block] for every repository, telling [onFailure] of each failure as it happens, then throws a
+     * [VaultException] naming those that failed: the first error is its cause, the others are suppressed in it.
+     * Cancellation of the caller is rethrown at once.
      */
-    private suspend fun forEachRepository(operation: String, block: suspend (Repository<*>) -> Unit) {
+    private suspend fun forEachRepository(
+        operation: String,
+        onFailure: (Repository<*>, Throwable) -> Unit,
+        block: suspend (Repository<*>) -> Unit,
+    ) {
         val all = repositories.all()
         val failures = mutableListOf<Pair<Repository<*>, Throwable>>()
 
@@ -133,6 +144,7 @@ class Database(
                 if (e is CancellationException && !currentCoroutineContext().isActive) throw e
 
                 failures.add(repo to e)
+                onFailure(repo, e)
             }
         }
 
