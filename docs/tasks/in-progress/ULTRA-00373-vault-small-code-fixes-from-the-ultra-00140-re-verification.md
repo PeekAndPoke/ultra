@@ -64,9 +64,9 @@ untouched); `RepoFixtureLoader.kt:186-190` and `MonkoWorkerHistoryRepo.kt:95-99`
   `forEachRepository`: every repository is tried, then one `VaultException` names the failed ones ("recreateIndexes
   failed for 1 of 2 repositories: 'a'. The others completed."), the first error as cause, the rest suppressed.
   Caller cancellation rethrown at once. Index rules of ULTRA-00141/00142 live in the repositories, untouched.
-  **App start:** `EnsureRepositoriesOnAppStarting` failures were already logged and the start continued
-  (`AppLifeCycleBuilder.runHooks` rethrows only `AppStartException`); that stays. `AppSpec` calls
-  `ensureRepositories()` / `recreateIndexes()` directly, so a failure still fails a test spec.
+  **App start:** `EnsureRepositoriesOnAppStarting` failures were only logged and the start continued
+  (`AppLifeCycleBuilder.runHooks` rethrows only `AppStartException`). Changed by the maintainer decision below.
+  `AppSpec` calls `ensureRepositories()` / `recreateIndexes()` directly, so a failure fails a test spec.
 - C15 `hooks/TimestampedHook.kt:37`, and the same in `hooks/TimestampedMillisHook.kt:38` (same unchecked cast, same
   risk): `check(value::class.java.isInstance(stamped))`, else `IllegalStateException` naming both classes, before the
   write. Instance-of rather than class equality: the cast to `X` only needs that. KDoc of `Timestamped` /
@@ -83,6 +83,44 @@ untouched); `RepoFixtureLoader.kt:186-190` and `MonkoWorkerHistoryRepo.kt:95-99`
   `withTtlDate` (ULTRA-00371), after-save hooks, as `insert` does each.
   `funktor/cluster/.../MonkoWorkerHistoryRepo.kt:97` `batchInsert` uses it (no TTL index on that collection; the copy
   step is a no-op there).
+
+## Maintainer decision (2026-12-02)
+
+"Fail the start (Recommended)": `EnsureRepositoriesOnAppStarting` throws `AppStartException` when ensuring the
+repositories fails (connection, collection creation), after trying all of them and logging each failure as it happens.
+Index refusals inside a repository stay log-only, as decided in ULTRA-00141 / ULTRA-00142.
+
+## Gate round 1: CLEAN on both charters; the MINOR batch (2026-12-02, after `git merge master`)
+
+- M1 partial Monko `insertMany`: `MonkoDriver.insertMany` catches the `MongoBulkWriteException` inside
+  `sanitisingErrors`, takes the written prefix (`0 until` the first write error's index, ids from
+  `writeResult.inserts`), remembers it in the entity cache, hands it to the new `onPartialWrite`, then rethrows for
+  sanitising. `MonkoRepository.insertMany` fires the after-save hooks of the prefix there.
+- M2 a hook failure followed by caller cancellation (`Repository.kt` `runEachContained`): the failure is suppressed
+  into the cancellation before the rethrow, and `runHookContained` passes the cancellation to its WARNING. Found on
+  the way: `withContext` in `runHookInline` rethrows its own job's cancellation, not the block's, which dropped the
+  suppressed failure on the Inline path; `runHookInline` now rethrows the block's `CancellationException`.
+- M3 `Database.ensureRepositories` / `ensureIndexes` / `recreateIndexes(onFailure)`: an optional callback, told of
+  each failure as it happens; every repository is still tried. `EnsureRepositoriesOnAppStarting.ensureOrThrow` logs
+  each one (`Repository '<name>' could not be set up`) and then throws `AppStartException` (maintainer decision). The
+  three CLI commands print each failure to stderr (`cli/failures.kt` `echoFailure`).
+- M4 CLI KDocs: throws a `VaultException` after trying all repositories, the CLI exits non-zero, index refusals
+  inside a repository are logged.
+- M5 `exceptions.kt`: `writeErrors.firstOrNull()?.code ?: writeConcernError?.code ?: error.code`.
+- M6 `VaultHookScope.runHook` KDoc: a failing block throws a `VaultException`, not an `Exception`; catch `Throwable`.
+- M7 import order in `VaultHookScope.kt`.
+- Docs: monko partial batch (page + mirror), app start (karango and monko pages + mirrors, funktor `core.astro` and
+  a new "App start" section in `funktor.md`, which had no lifecycle section).
+
+## Merge gate: wt/hex-ids (ULTRA-00376)
+
+ULTRA-00376 changes how Monko writes `_id`: a 24-hex key (any case) is stored as ObjectId (lower-case hex) via
+`MonkoDriver.storedId(key)`, an insert of a hex key first runs `requireNoLegacyStringId` and fails with 11000 when a
+legacy String twin exists, the entity cache keys by the canonical key, and `toBsonId` / `bsonIdOf` are gone.
+`MonkoDriver.insertMany` here sets `document["_id"] = key` like the old `insertOne`: it merges cleanly but would write
+hex keys as Strings and skip the duplicate check. Before this ticket closes, after hex-ids is on master: `storedId` for
+each key, one `$in` lookup over the String forms of all hex keys for the legacy check, `remember` keyed canonically,
+and tests with hex keys (ObjectId stored, a legacy twin refused). Not on master at this batch (checked 2026-12-02).
 
 ## Test evidence
 
@@ -136,6 +174,33 @@ reason:
 
 The worker history RED run is the "loop" mutant of that fix.
 
+MINOR batch, RED first (unchanged code, the new `onFailure` parameter added but not yet called): vault 387 tests, 5
+failed (`DatabaseSpec` callback order; `RepositoryHooksSpec` warning without the hook class; `VaultSetupCommandsSpec`
+3, nothing printed). Monko 342, 2 failed (write concern code -3, expected 64; partial batch: no hook for k0).
+`EnsureRepositoriesOnAppStartingSpec`: compile error (`ensureOrThrow` new). The e2e
+`EnsureRepositoriesOnAppStartE2eSpec` is RED against mutant R5. Two test-design defects found on the way and fixed: the
+CLI helper `run()` was shadowed by `CliktCommand.run()`, and a hook calling `currentCoroutineContext().cancel()` under
+`runHook` cancels only the `withContext` scope, not the caller (the test now cancels the caller's job). The e2e needs
+one spec per start: a failed start leaves the spec's test application unusable.
+
+| ID | Mutation | Killed by |
+|---|---|---|
+| R1 | failure not suppressed into the cancellation | "a hook failure before the caller is cancelled still reaches the log" |
+| R2 | WARNING without the throwable | same |
+| R3 | `runHookInline` rethrows withContext's cancellation | same |
+| R4 | `onFailure` not called | `DatabaseSpec` callback test, `VaultSetupCommandsSpec` 3 |
+| R10 | CLI prints nothing | `VaultSetupCommandsSpec` 3 |
+| R6 | write concern fallback dropped | "takes the code of the write concern error" |
+| R7 | `onPartialWrite` not called | partial batch test (hooks) |
+| R8 / R8b | prefix empty / prefix the whole batch | partial batch test (R8b: `writeResult.inserts` lists the unwritten ids too, so the bound matters) |
+| R9 | repository ignores the prefix | partial batch test (hooks) |
+| R5 | `ensureOrThrow` swallows | `EnsureRepositoriesOnAppStartingSpec` and the e2e "an app whose repository cannot be ensured does not start" |
+
+MINOR batch suites, on the branch with master merged again (c400cf45), counts from the XML, 0 failures / 0 errors:
+vault 387, cache 295, karango 1708 (KSP test output deleted first, `--no-build-cache`), monko 342, funktor core 777
+(2 skipped), funktor cluster 171, funktor all 473 (the two new e2e specs), funktor-demo server 57. Docs build green,
+119 pages. The concurrency code (profiler, ATOMIC launch) is unchanged in this batch.
+
 Suites on the final code, counts from the XML, all 0 failures / 0 errors: `:ultra:vault:jvmTest` 382,
 `:ultra:cache:jvmTest` 290, `:karango:core:test` 1708 (KSP test output deleted first, `--no-build-cache`),
 `:monko:core:test` 339, `:funktor:core:jvmTest` 777 (2 skipped, as before), `:funktor:cluster:jvmTest` 169,
@@ -146,6 +211,11 @@ Docs: `pnpm install --frozen-lockfile` and `pnpm astro build` green, 119 pages.
 ## Changelog text
 
 ```
+Breaking
+- funktor: an app no longer starts when its repositories cannot be ensured (unreachable database, a collection that
+  cannot be created): EnsureRepositoriesOnAppStarting logs each failing repository as it fails, tries all, then throws
+  AppStartException. A refused index is still only logged (ULTRA-00373)
+
 Fixes
 - vault: a throwing after-save / after-delete hook no longer stops the later hooks of the same write; the log names
   the failing hook's class (ULTRA-00373)
@@ -156,18 +226,22 @@ Fixes
 - vault: the query profiler can be read while a deferred hook still records into it (no
   ConcurrentModificationException in insights) (ULTRA-00373)
 - vault: Database.ensureRepositories(), ensureIndexes() and recreateIndexes() go through every repository when one
-  fails, then throw a VaultException naming those that failed (ULTRA-00373)
+  fails, then throw a VaultException naming those that failed; an optional onFailure callback hears of each failure
+  as it happens, and the vault:repositories:ensure / vault:indexes:* commands print them (ULTRA-00373)
+- vault: a hook failure followed by cancellation of the caller is no longer lost: the cancellation WARNING carries it
+  (ULTRA-00373)
 - funktor: fixtures fail when a batch insert answers with another number of results instead of inserting the rest a
   second time (ULTRA-00373)
 - funktor: the Monko worker history writes a batch with one round trip (ULTRA-00373)
-- monko: a MonkoQueryException from a bulk write carries the code of the failed write (11000 for a duplicate key)
-  (ULTRA-00373)
+- monko: a MonkoQueryException from a bulk write carries the code of the failed write (11000 for a duplicate key),
+  or of the write concern error (ULTRA-00373)
 
 Changed
 - vault: TimestampedHook and TimestampedMillisHook refuse a withTimestamps() that returns another class with an
   IllegalStateException (ULTRA-00373)
 - vault: QueryProfiler.StopWatch.Impl.entriesNs is a List copy, no longer a MutableList (ULTRA-00373)
-- monko: new MonkoDriver.insertMany() and protected MonkoRepository.insertMany() for one-round-trip batch inserts
+- monko: new MonkoDriver.insertMany() and protected MonkoRepository.insertMany() for one-round-trip batch inserts;
+  ordered, and on a failure part-way the entities written before it are cached and get their after-save hooks
   (ULTRA-00373)
 ```
 
@@ -178,3 +252,6 @@ Changed
 - 2026-12-02: IN PROGRESS.
 - 2026-12-02: implemented on wt/vault-small-fixes, tests RED first, mutants killed, docs updated (hooks containment,
   saveIfModified, Database ensure behaviour, Monko batch insert); review gate next.
+- 2026-12-02: gate round 1 CLEAN on both charters; the MINOR batch applied (M1 to M7, see above), plus the maintainer
+  decision "Fail the start (Recommended)" for EnsureRepositoriesOnAppStarting, with an e2e. Merge gate recorded:
+  insertMany follows wt/hex-ids once that is on master.
