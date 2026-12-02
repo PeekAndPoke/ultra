@@ -5,13 +5,17 @@ import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.peekandpoke.funktor.auth.domain.AuthRecord
+import io.peekandpoke.funktor.auth.domain.TokenHash
 import io.peekandpoke.funktor.auth.model.RealmId
 import io.peekandpoke.ultra.datetime.MpInstant
 import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.vault.Stored
+import io.peekandpoke.ultra.vault.value
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 class SessionStoreCachedSpec : StringSpec({
 
@@ -20,7 +24,7 @@ class SessionStoreCachedSpec : StringSpec({
         val clock = AtomicLong(1000L)
         val ttlMs = 30_000L
 
-        val cached = SessionStore.Cached(inner = inner, ttlMs = ttlMs, nowMs = { clock.get() })
+        val cached = SessionStore.Cached(inner = inner, ttlMs = ttlMs, cache = SessionCache(nowMs = { clock.get() }))
 
         inner.setSessionFor(realm = RealmId("r"), sessionId = "sid-1", ownerId = UserId("u1"))
 
@@ -72,7 +76,7 @@ class SessionStoreCachedSpec : StringSpec({
         inner.getByIdCalls.get() shouldBe 2
     }
 
-    "revokeAllForUser clears the full local cache since we don't index by ownerId" {
+    "revokeAllForUser drops the user's cached rows and keeps the others" {
         val inner = CountingInnerStore()
         val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000)
 
@@ -89,8 +93,50 @@ class SessionStoreCachedSpec : StringSpec({
         inner.clearSession(RealmId("r"), "b")
         cached.revokeAllForUser(RealmId("r"), UserId("u1"))
 
-        cached.cacheSize() shouldBe 0
+        cached.cacheSize() shouldBe 1
         inner.revokeAllCalls.get() shouldBe 1
+        cached.getById(RealmId("r"), "a").shouldBeNull()
+    }
+
+    "bumpPermissionVersion drops the user's cached rows, so the next lookup reads the new version" {
+        val inner = CountingInnerStore()
+        val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000)
+
+        inner.setSessionFor(realm = RealmId("r"), sessionId = "a", ownerId = UserId("u1"))
+        cached.getById(RealmId("r"), "a")?.resolve()?.permissionVersion shouldBe 0L
+
+        cached.bumpPermissionVersion(null, UserId("u1"))
+
+        cached.getById(RealmId("r"), "a")?.resolve()?.permissionVersion shouldBe 1L
+        inner.getByIdCalls.get() shouldBe 2
+    }
+
+    "a cache shared by two Cached views (two requests) serves both" {
+        val inner = CountingInnerStore()
+        val shared = SessionCache()
+
+        inner.setSessionFor(realm = RealmId("r"), sessionId = "a", ownerId = UserId("u1"))
+
+        SessionStore.Cached(inner = inner, ttlMs = 30_000, cache = shared).getById(RealmId("r"), "a").shouldNotBeNull()
+        SessionStore.Cached(inner = inner, ttlMs = 30_000, cache = shared).getById(RealmId("r"), "a").shouldNotBeNull()
+
+        inner.getByIdCalls.get() shouldBe 1
+    }
+
+    "touch writes at most once per interval per instance, though the cached row's lastSeenAt is old" {
+        val inner = CountingInnerStore()
+        val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000)
+
+        inner.setSessionFor(realm = RealmId("r"), sessionId = "a", ownerId = UserId("u1"))
+        val row = cached.getById(RealmId("r"), "a").shouldNotBeNull()
+        val t0 = MpInstant.fromEpochSeconds(1_000_000)
+
+        cached.touch(row, t0, 1.minutes)
+        cached.touch(row, t0.plus(30.seconds), 1.minutes)
+        inner.touchCalls.get() shouldBe 1
+
+        cached.touch(row, t0.plus(61.seconds), 1.minutes)
+        inner.touchCalls.get() shouldBe 2
     }
 
     "realm is part of the cache key so two realms with the same sessionId don't collide" {
@@ -107,7 +153,7 @@ class SessionStoreCachedSpec : StringSpec({
     "a session that expires while cached is dropped on the next lookup instead of being served" {
         val inner = CountingInnerStore()
         val clock = AtomicLong(1000L)
-        val cached = SessionStore.Cached(inner = inner, ttlMs = 60_000, nowMs = { clock.get() })
+        val cached = SessionStore.Cached(inner = inner, ttlMs = 60_000, cache = SessionCache(nowMs = { clock.get() }))
 
         // Session expires at clock=2 sec, so it's valid while we prime the cache.
         inner.setSessionFor(realm = RealmId("r"), sessionId = "sid", ownerId = UserId("u1"), expiresAtSec = 2)
@@ -127,7 +173,7 @@ class SessionStoreCachedSpec : StringSpec({
         val negTtl = 3_000L
 
         val cached = SessionStore.Cached(
-            inner = inner, ttlMs = ttl, negativeTtlMs = negTtl, nowMs = { clock.get() },
+            inner = inner, ttlMs = ttl, negativeTtlMs = negTtl, cache = SessionCache(nowMs = { clock.get() }),
         )
 
         // Negative lookup caches briefly.
@@ -150,6 +196,7 @@ private class CountingInnerStore : SessionStore {
     val getByIdCalls = AtomicInteger(0)
     val revokeCalls = AtomicInteger(0)
     val revokeAllCalls = AtomicInteger(0)
+    val touchCalls = AtomicInteger(0)
 
     private data class Key(val realm: RealmId, val sessionId: String)
 
@@ -166,8 +213,7 @@ private class CountingInnerStore : SessionStore {
                 realm = realm,
                 ownerId = ownerId,
                 expiresAt = expiresAtSec,
-                token = sessionId,
-                deviceFingerprint = "fp",
+                tokenHash = TokenHash.of(sessionId),
                 userAgent = null,
                 ipAddress = null,
                 lastSeenAt = MpInstant.Epoch,
@@ -180,16 +226,19 @@ private class CountingInnerStore : SessionStore {
     }
 
     override suspend fun create(
-        realm: RealmId, ownerId: UserId, deviceFingerprint: String,
-        userAgent: String?, ipAddress: String?, ttl: Duration,
-    ): Stored<AuthRecord.Session> = error("not used in these tests")
+        realm: RealmId, ownerId: UserId, userAgent: String?, ipAddress: String?, ttl: Duration,
+    ): SessionStore.Created = error("not used in these tests")
 
     override suspend fun getById(realm: RealmId, sessionId: String): Stored<AuthRecord.Session>? {
         getByIdCalls.incrementAndGet()
         return sessions[Key(realm, sessionId)]
     }
 
-    override suspend fun touch(realm: RealmId, sessionId: String, now: MpInstant) = Unit
+    override suspend fun touch(session: Stored<AuthRecord.Session>, now: MpInstant, interval: Duration) {
+        touchCalls.incrementAndGet()
+    }
+
+    override suspend fun extend(session: Stored<AuthRecord.Session>, expiresAt: Long) = true
 
     override suspend fun listForUser(realm: RealmId, ownerId: UserId) = emptyList<Stored<AuthRecord.Session>>()
 
@@ -197,8 +246,15 @@ private class CountingInnerStore : SessionStore {
         revokeCalls.incrementAndGet()
     }
 
+    override suspend fun revokeOwned(realm: RealmId, ownerId: UserId, id: String) = false
+
     override suspend fun revokeAllForUser(realm: RealmId, ownerId: UserId, except: String?) {
         revokeAllCalls.incrementAndGet()
     }
-}
 
+    override suspend fun bumpPermissionVersion(realm: RealmId?, ownerId: UserId) {
+        sessions.replaceAll { _, row ->
+            if (row.value.ownerId == ownerId) row.modify { it.copy(permissionVersion = it.permissionVersion + 1) } else row
+        }
+    }
+}

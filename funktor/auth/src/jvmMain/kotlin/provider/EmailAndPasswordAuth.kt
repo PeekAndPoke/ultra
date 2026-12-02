@@ -1,6 +1,7 @@
 package io.peekandpoke.funktor.auth.provider
 
 import io.peekandpoke.funktor.auth.AccountRetirement
+import io.peekandpoke.funktor.auth.AuthCallContext
 import io.peekandpoke.funktor.auth.AuthError
 import io.peekandpoke.funktor.auth.AuthFrontendRoutes
 import io.peekandpoke.funktor.auth.AuthRandom
@@ -696,6 +697,9 @@ class EmailAndPasswordAuth(
             createPasswordRecord(realmId = realm.id, ownerId = UserId(user._id), password = request.newPassword)
         }
 
+        // 4. Every other session of the user ends; the one that changed the password stays
+        realm.sessions.revokeAllForUser(realm.id, UserId(user._id), except = AuthCallContext.current()?.sessionId)
+
         val emailResult = realm.messaging.sendPasswordChangedEmail(user)
 
         if (emailResult.success.not()) {
@@ -842,6 +846,9 @@ class EmailAndPasswordAuth(
             services.removeEmailVerificationTokens(realm = realm.id, owner = owner)
             services.removeSignUpCancelTokens(realm = realm.id, owner = owner)
         }
+
+        // Whoever held a session of the account is out: a reset is what a user does after losing control of it
+        realm.sessions.revokeAllForUser(realm.id, owner)
 
         // Send email to the user to notify them that their password has been changed
         realm.users.loadById(tokenRecord.resolve().ownerId)?.let { user ->

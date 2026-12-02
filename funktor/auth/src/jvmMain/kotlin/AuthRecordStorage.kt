@@ -70,6 +70,14 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
             ): List<Stored<AuthRecord>> {
                 return emptyList()
             }
+
+            override suspend fun bumpSessionVersions(realm: RealmId?, owner: UserId): Long {
+                return 0
+            }
+
+            override suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?): Boolean {
+                return false
+            }
         }
 
         class Vault(val inner: Repo) : Adapter {
@@ -98,6 +106,10 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
                 ): Stored<T>?
 
                 suspend fun removeIfClaimedBy(id: String, expected: String?): RemoveResult
+
+                suspend fun bumpSessionVersions(realm: RealmId?, owner: UserId): Long
+
+                suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?): Boolean
             }
 
             override suspend fun removeById(id: String): RemoveResult {
@@ -153,6 +165,14 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
             ): List<Stored<AuthRecord>> {
                 return inner.findCreatedBefore(realm, type, before, orClaimedBy, after, limit)
             }
+
+            override suspend fun bumpSessionVersions(realm: RealmId?, owner: UserId): Long {
+                return inner.bumpSessionVersions(realm, owner)
+            }
+
+            override suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?): Boolean {
+                return inner.updateSession(id, lastSeenAt, expiresAt)
+            }
         }
 
         suspend fun <T : AuthRecord> createRecord(new: T): Stored<T>
@@ -163,10 +183,10 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
 
         suspend fun findLatest(realm: RealmId, type: String, owner: UserId): Stored<AuthRecord>?
 
-        /** The record whose [AuthRecord.token] equals [token]: a password hash or a session id. */
+        /** The record whose [AuthRecord.token] equals [token]: a password hash. */
         suspend fun findByToken(realm: RealmId, type: String, token: String): Stored<AuthRecord>?
 
-        /** The record whose [AuthRecord.tokenHash] equals [hash]: a one-shot secret. */
+        /** The record whose [AuthRecord.tokenHash] equals [hash]: a one-shot secret or a session. */
         suspend fun findByTokenHash(realm: RealmId, type: String, hash: TokenHash): Stored<AuthRecord>?
 
         /** Returns all records of [type] in [realm] owned by [owner], unsorted. */
@@ -199,6 +219,18 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
         suspend fun findCreatedBefore(
             realm: RealmId, type: String, before: MpInstant, orClaimedBy: String?, after: MpInstant?, limit: Int,
         ): List<Stored<AuthRecord>>
+
+        /**
+         * Adds one to the `permissionVersion` of every [AuthRecord.Session] of [owner] (in [realm], or in every realm
+         * when null), in one statement; returns how many rows it changed.
+         */
+        suspend fun bumpSessionVersions(realm: RealmId?, owner: UserId): Long
+
+        /**
+         * Sets `lastSeenAt` and / or `expiresAt` of the [AuthRecord.Session] [id] and nothing else, so a concurrent
+         * version bump is never written back; false when no session row has that id.
+         */
+        suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?): Boolean
     }
 
     val adapter by adapter
@@ -241,7 +273,7 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
             ?.castTyped()
     }
 
-    /** The live record of [type] in [realm] whose [AuthRecord.token] is [token]; for sessions (ULTRA-00136). */
+    /** The live record of [type] in [realm] whose [AuthRecord.token] is [token]. */
     suspend inline fun <reified T : AuthRecord> findByToken(
         type: Polymorphic.TypedChild<T>, realm: RealmId, token: String,
     ): Stored<T>? {
@@ -337,6 +369,21 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
                 limit = limit,
             )
             .mapNotNull { it.castTyped() }
+    }
+
+    /** Adds one to the permission version of every session row of [owner], in [realm] or in all realms when null. */
+    suspend fun bumpSessionVersions(owner: UserId, realm: RealmId? = null): Long {
+        return adapter.bumpSessionVersions(realm = realm, owner = owner)
+    }
+
+    /** Writes the session row's `lastSeenAt` only. */
+    suspend fun touchSession(id: String, lastSeenAt: MpInstant): Boolean {
+        return adapter.updateSession(id = id, lastSeenAt = lastSeenAt, expiresAt = null)
+    }
+
+    /** Writes the session row's `expiresAt` (epoch seconds) only. */
+    suspend fun extendSession(id: String, expiresAt: Long): Boolean {
+        return adapter.updateSession(id = id, lastSeenAt = null, expiresAt = expiresAt)
     }
 
     /** Checks if the given record has not yet expired */

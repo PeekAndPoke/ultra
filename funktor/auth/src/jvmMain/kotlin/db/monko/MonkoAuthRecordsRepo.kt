@@ -3,6 +3,7 @@ package io.peekandpoke.funktor.auth.db.monko
 import com.mongodb.client.model.Filters
 import com.mongodb.client.model.ReplaceOptions
 import com.mongodb.client.model.Sorts
+import com.mongodb.client.model.Updates
 import io.peekandpoke.funktor.auth.AuthRecordStorage
 import io.peekandpoke.funktor.auth.domain.AuthRecord
 import io.peekandpoke.funktor.auth.domain.createdAt
@@ -36,6 +37,7 @@ import io.peekandpoke.ultra.vault.keyInForRemove
 import io.peekandpoke.ultra.vault.requireValidIds
 import org.bson.Document
 import org.bson.types.ObjectId
+import java.util.Date
 
 class MonkoAuthRecordsRepo(
     name: String = "system_auth_records",
@@ -52,6 +54,12 @@ class MonkoAuthRecordsRepo(
         .plus(timestamped.onBeforeSave())
 ) {
     class Fixtures(repo: MonkoAuthRecordsRepo) : RepoFixtureLoader<AuthRecord>(repo)
+
+    private companion object {
+        /** Fields of [AuthRecord.Session] only, so the typed DSL has no path to them. */
+        const val PERMISSION_VERSION = "permissionVersion"
+        const val LAST_SEEN_AT = "lastSeenAt"
+    }
 
     override fun MonkoIndexBuilder<AuthRecord>.buildIndexes() {
         persistentIndex {
@@ -233,6 +241,50 @@ class MonkoAuthRecordsRepo(
         }
 
         return RemoveResult(count = result.deletedCount, query = null)
+    }
+
+    override suspend fun bumpSessionVersions(realm: RealmId?, owner: UserId): Long {
+        val filter = Filters.and(
+            listOfNotNull(
+                Filters.eq(repoExpr._type.toFieldPath(), AuthRecord.Session.identifier),
+                Filters.eq(repoExpr.ownerId.toFieldPath(), owner.value),
+                realm?.let { Filters.eq(repoExpr.realm.toFieldPath(), it.value) },
+            )
+        )
+
+        // `$inc` on a missing field (a row written before it existed) sets it to 1
+        val result = driver.sanitisingErrors(name, "updateMany") {
+            driver.database.getCollection<Document>(name).updateMany(filter, Updates.inc(PERMISSION_VERSION, 1L))
+        }
+
+        return result.modifiedCount
+    }
+
+    override suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?): Boolean {
+        val key = id.keyInForRemove(name) ?: return false
+
+        val updates = listOfNotNull(
+            lastSeenAt?.let {
+                @Suppress("UNCHECKED_CAST")
+                Updates.set(LAST_SEEN_AT, Document(driver.codec.slumber(kType<MpInstant>().type, it) as Map<String, Any?>))
+            },
+            expiresAt?.let { Updates.set(repoExpr.expiresAt.toFieldPath(), it) },
+            // The Date copy the TTL index covers moves with `expiresAt`, see MonkoRepository.withTtlDate
+            expiresAt?.let { Updates.set(MonkoIndexBuilder.TtlIndexBuilder.DATE_FIELD, Date(it * 1000)) },
+        )
+
+        if (updates.isEmpty()) return false
+
+        val filter = Filters.and(
+            Filters.eq("_id", bsonIdOf(key)),
+            Filters.eq(repoExpr._type.toFieldPath(), AuthRecord.Session.identifier),
+        )
+
+        val result = driver.sanitisingErrors(name, "updateOne") {
+            driver.database.getCollection<Document>(name).updateOne(filter, Updates.combine(updates))
+        }
+
+        return result.matchedCount == 1L
     }
 
     /**

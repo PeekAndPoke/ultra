@@ -234,6 +234,54 @@ class KarangoAuthRecordsRepo(
         return RemoveResult(count = removed.size.toLong(), query = null)
     }
 
+    override suspend fun bumpSessionVersions(realm: RealmId?, owner: UserId): Long {
+        // Hand-written: one statement over all of the owner's session rows. A row without the field (written before it
+        // existed) reads as null, and null + 1 is 1 in AQL.
+        val bumped = retryOnConflict {
+            find {
+                Aql(repo) { p ->
+                    p.append("FOR r IN ").append(repo).appendLine()
+                    p.indent {
+                        append("FILTER r._type == ").value("type", AuthRecord.Session.identifier)
+                            .append(" && r.ownerId == ").value("owner", owner.value).appendLine()
+                        if (realm != null) append("FILTER r.realm == ").value("realm", realm.value).appendLine()
+                        append("UPDATE r WITH { permissionVersion: r.permissionVersion + 1 } IN ").append(repo)
+                            .appendLine()
+                        append("RETURN NEW").appendLine()
+                    }
+                }
+            }.toList()
+        }
+
+        return bumped.size.toLong()
+    }
+
+    override suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?): Boolean {
+        val key = id.keyInForRemove(name) ?: return false
+
+        if (lastSeenAt == null && expiresAt == null) return false
+
+        val updated = retryOnConflict {
+            find {
+                Aql(repo) { p ->
+                    p.append("FOR r IN ").append(repo)
+                        .append(" FILTER r._key == ").value("key", key)
+                        .append(" && r._type == ").value("type", AuthRecord.Session.identifier).appendLine()
+                    p.indent {
+                        append("UPDATE r WITH { ")
+                        if (lastSeenAt != null) append("lastSeenAt: ").value("lastSeenAt", lastSeenAt)
+                        if (lastSeenAt != null && expiresAt != null) append(", ")
+                        if (expiresAt != null) append("expiresAt: ").value("expiresAt", expiresAt)
+                        append(" } IN ").append(repo).appendLine()
+                        append("RETURN NEW").appendLine()
+                    }
+                }
+            }.toList()
+        }
+
+        return updated.isNotEmpty()
+    }
+
     /**
      * Runs a write [block] again when Arango aborted it with a write-write conflict (1200): another write of the same
      * document committed meanwhile. The aborted statement wrote nothing, and its FILTER never saw the other's result,

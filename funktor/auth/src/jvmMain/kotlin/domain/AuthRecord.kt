@@ -218,38 +218,36 @@ sealed interface AuthRecord : Timestamped {
     }
 
     /**
-     * An active login session.
+     * A sign-in session: one row per sign-in, created by `AuthRealm.issueSignIn` / `selectOrg`.
      *
-     * **The row is modelled but not yet issued.** The design is that each successful sign-in creates
-     * one, the JWT carries its id as a `sessionId` claim, and the middleware validates the session on
-     * each request (cached) so revoking the row logs the user out. Today nothing creates these rows in
-     * production and no JWT carries the claim — see `SESSION_ID_CLAIM` and
-     * ULTRA-00136 (session revocation wiring).
+     * The JWT carries the raw session id (`funktor:sid`); the row keeps only its [tokenHash]. Every request resolves
+     * the row through `SessionStore.Cached`: gone or expired ends the session, a [permissionVersion] newer than the
+     * token's (`funktor:sv`) makes it stale. Revoking is deleting the row.
      */
     data class Session(
         override val realm: RealmId,
         override val ownerId: UserId,
+        /** Epoch seconds; moved forward by each refresh (sliding), never past `RealmTokenConfig.sessionMaxLifetime`. */
         override val expiresAt: Long,
         override val createdAt: MpInstant = MpInstant.Epoch,
         override val updatedAt: MpInstant = createdAt,
-        /**
-         * Random secret token (also the session id). Mirrored as the row's `_key` so the
-         * primary index is the lookup path.
-         */
-        override val token: String,
-        /** Hash of (userAgent + ipAddress). Used to detect new-device logins. */
-        val deviceFingerprint: String,
+        /** The hash of the session id; the raw id is only in the JWT, see [TokenHash]. */
+        override val tokenHash: TokenHash,
+        /** Bumped on every permission change of the owner; a token minted with an older version is stale. */
+        val permissionVersion: Long = 0,
+        /** Information only, for the user's session list. */
         val userAgent: String?,
+        /** Information only, for the user's session list. */
         val ipAddress: String?,
-        /** Last time this session was observed making a request. Debounced write. */
+        /** Last time this session was seen making a request; written at most once per `sessionTouchInterval`. */
         val lastSeenAt: MpInstant = MpInstant.Epoch,
     ) : AuthRecord {
         companion object : Polymorphic.TypedChild<Session> {
             override val identifier = "session"
         }
 
-        /** Still the raw session id in [token]: ULTRA-00136 decides how sessions are stored. */
-        override val tokenHash: TokenHash? = null
+        /** Sessions are stored as [tokenHash] only. */
+        override val token: String? = null
 
         override fun withCreatedAt(instant: MpInstant) = copy(createdAt = instant)
         override fun withUpdatedAt(instant: MpInstant) = copy(updatedAt = instant)
@@ -272,11 +270,11 @@ sealed interface AuthRecord : Timestamped {
     @Vault.Field
     val expiresAt: Long?
 
-    /** The password hash ([Password]) or the session id ([Session]); null for the one-shot secrets. */
+    /** The password hash ([Password]); null for every other record. */
     @Vault.Field
     val token: String?
 
-    /** The hash of a one-shot secret (a mailed link, an org-selection token); null for every other record. */
+    /** The hash of a one-shot secret (a mailed link, an org-selection token) or of a [Session] id; else null. */
     @Vault.Field
     val tokenHash: TokenHash?
 

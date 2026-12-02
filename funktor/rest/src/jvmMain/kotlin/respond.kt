@@ -1,6 +1,7 @@
 package io.peekandpoke.funktor.rest
 
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.withCharset
@@ -13,6 +14,7 @@ import io.peekandpoke.funktor.core.appConfig
 import io.peekandpoke.funktor.core.kontainerOrNull
 import io.peekandpoke.funktor.core.metrics.RequestMetricsProvider
 import io.peekandpoke.funktor.rest.auth.AuthRule
+import io.peekandpoke.funktor.rest.auth.refusedSession
 import io.peekandpoke.ultra.common.network.NetworkUtils
 import io.peekandpoke.ultra.remote.ApiResponse
 import java.time.Instant
@@ -46,7 +48,8 @@ suspend fun <T : Any?> ApplicationCall.apiRespond(response: T) {
 }
 
 /**
- * Private helper for creating a not found ApiResponse
+ * Responds 401. When the caller's session was refused ([refusedSession]), the envelope's first error message is its
+ * code (`session_ended` / `session_stale`) and `WWW-Authenticate` names it too.
  */
 suspend fun <T : Any?> ApplicationCall.apiRespondUnauthorized(
     method: HttpMethod,
@@ -54,7 +57,18 @@ suspend fun <T : Any?> ApplicationCall.apiRespondUnauthorized(
     failedRules: List<AuthRule<*, *>>,
 ) {
 
+    // The token was valid but its session was refused: the client learns why (refresh, or sign in again)
+    val refused = refusedSession?.code
+
+    if (refused != null) {
+        response.headers.append(
+            HttpHeaders.WWWAuthenticate,
+            "Bearer error=\"invalid_token\", error_description=\"$refused\"",
+        )
+    }
+
     val response = ApiResponse.unauthorized<T>()
+        .let { if (refused != null) it.withError(refused) else it }
         .withError("Access to the resource '${method.value} $uri' is not authorized.")
         .let {
             when (appConfig.ktor.isNotProduction) {

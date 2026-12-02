@@ -1,28 +1,43 @@
 package io.peekandpoke.funktor.auth
 
-import io.peekandpoke.ultra.security.jwt.JwtBuilder
+import io.peekandpoke.funktor.auth.model.RealmId
 import io.peekandpoke.ultra.security.jwt.JwtPayload
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
 
-/**
- * Claim key for a DB-backed session id in a JWT issued by funktor/auth.
- *
- * **NOT WIRED YET.** Nothing issues this claim and nothing reads it: [withSessionId] and
- * [sessionIdClaim] have no callers, and no production code registers a [SessionStore]. The intended
- * end state is that the auth middleware resolves the claim against the store on every request
- * (cached), so revoking the row logs the holder out regardless of the JWT's own expiry.
- *
- * What DOES exist: [SessionStore] with `revoke` / `revokeAllForUser` / `listForUser`, its `Null`,
- * `Vault` and `Cached` implementations, device fields on `AuthRecord.Session`, and TTL-index pruning
- * of expired rows in both DB backends. The missing half is purely the JWT integration —
- * ULTRA-00136 (session revocation wiring).
- *
- * Prefixed with the library name to avoid collisions with other claims a caller might add.
- */
+/** The raw session id: names the [io.peekandpoke.funktor.auth.domain.AuthRecord.Session] row, stored hashed. */
 const val SESSION_ID_CLAIM: String = "funktor:sid"
 
-/** Attach a funktor session id to the JWT being built. */
-fun JwtBuilder.withSessionId(sessionId: String): JwtBuilder =
-    withClaim(SESSION_ID_CLAIM, sessionId)
+/** The session's permission version the token was minted with; a newer one on the row makes the token stale. */
+const val SESSION_VERSION_CLAIM: String = "funktor:sv"
 
-/** Reads the funktor session id from a verified JWT payload, or null if the claim is absent. */
+/** The realm of the session. */
+const val SESSION_REALM_CLAIM: String = "funktor:realm"
+
+/** The session claims as one value, read from a verified token. */
+data class SessionClaims(val sessionId: String, val version: Long, val realm: RealmId) {
+    companion object {
+        /** The session claims of [payload], or null when any is absent or malformed. */
+        fun of(payload: JwtPayload): SessionClaims? {
+            val sessionId = payload.getClaim(SESSION_ID_CLAIM).asString() ?: return null
+            val version = (payload.claims[SESSION_VERSION_CLAIM] as? JsonPrimitive)
+                ?.takeIf { !it.isString }?.longOrNull ?: return null
+            val realm = payload.getClaim(SESSION_REALM_CLAIM).asString()
+                ?.let { runCatching { RealmId(it) }.getOrNull() }
+                ?: return null
+
+            return SessionClaims(sessionId = sessionId, version = version, realm = realm)
+        }
+    }
+
+    /** The claims as `JwtGenerator.addClaims` takes them. */
+    fun toClaims(): Map<String, JsonElement> = mapOf(
+        SESSION_ID_CLAIM to JsonPrimitive(sessionId),
+        SESSION_VERSION_CLAIM to JsonPrimitive(version),
+        SESSION_REALM_CLAIM to JsonPrimitive(realm.value),
+    )
+}
+
+/** The funktor session id of a verified token, or null when the claim is absent. */
 fun JwtPayload.sessionIdClaim(): String? = getClaim(SESSION_ID_CLAIM).asString()

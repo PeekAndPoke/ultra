@@ -25,6 +25,10 @@ open class AuthError(message: String, cause: Throwable? = null) : Throwable(mess
         fun invalidRequest(cause: Throwable? = null) =
             AuthError("Invalid request", cause)
 
+        /** The session is gone, revoked or expired, or the token names none: sign in again. */
+        fun sessionEnded(cause: Throwable? = null) =
+            AuthError("Session ended", cause)
+
         fun weakPassword(cause: Throwable? = null) =
             AuthError("Weak password", cause)
     }

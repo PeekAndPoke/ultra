@@ -18,6 +18,7 @@ import io.peekandpoke.funktor.auth.model.AuthProviderModel.Capability
 import io.peekandpoke.funktor.auth.model.AuthRealmModel
 import io.peekandpoke.funktor.auth.model.AuthRecoverAccountRequest
 import io.peekandpoke.funktor.auth.model.AuthRecoverAccountResponse
+import io.peekandpoke.funktor.auth.model.AuthSessionModel
 import io.peekandpoke.funktor.auth.model.AuthSetPasswordRequest
 import io.peekandpoke.funktor.auth.model.AuthSetPasswordResponse
 import io.peekandpoke.funktor.auth.model.AuthSignInRequest
@@ -35,6 +36,7 @@ import io.peekandpoke.funktor.messaging.Email
 import io.peekandpoke.funktor.messaging.api.EmailResult
 import io.peekandpoke.funktor.messaging.storage.EmailStoring
 import io.peekandpoke.funktor.messaging.storage.EmailStoring.Companion.store
+import io.peekandpoke.funktor.rest.auth.JwtSessionCheck
 import io.peekandpoke.ultra.datetime.MpInstant
 import io.peekandpoke.ultra.i18n.Locale
 import io.peekandpoke.ultra.security.jwt.JwtPayload
@@ -48,6 +50,8 @@ import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.security.user.UserRecord
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.value
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -270,6 +274,130 @@ interface AuthRealm<USER : AuthUser> {
     fun getKnownRoles(): List<KnownRole> = emptyList()
 
     /**
+     * This realm's session rows, through the per-instance cache ([SessionStore.Cached] with
+     * [RealmTokenConfig.sessionCacheTtl]); [SessionStore.Null] when sessions are off.
+     */
+    val sessions: SessionStore
+        get() = deps.sessions.takeIf { it.isEnabled }
+            ?.let {
+                SessionStore.Cached(
+                    inner = it,
+                    ttlMs = tokenConfig.sessionCacheTtl.inWholeMilliseconds,
+                    cache = deps.sessionCache,
+                )
+            }
+            ?: SessionStore.Null
+
+    /**
+     * The verdict on a token of this realm carrying the session [claims]: the row must be live and the token's
+     * user's, and the token must carry the row's permission version. A live session is touched (debounced).
+     */
+    suspend fun checkSession(payload: JwtPayload, claims: SessionClaims): JwtSessionCheck.Verdict {
+        val session = sessions.getById(id, claims.sessionId) ?: return JwtSessionCheck.Verdict.Ended
+
+        if (session.value.ownerId != deps.jwtGenerator.extractUserData(payload).id) {
+            return JwtSessionCheck.Verdict.Ended
+        }
+
+        if (session.value.permissionVersion != claims.version) return JwtSessionCheck.Verdict.Stale
+
+        try {
+            sessions.touch(session, deps.kronos.instantNow(), tokenConfig.sessionTouchInterval)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            // lastSeenAt is information; failing to write it must not fail the request
+            deps.log.warning("Writing lastSeenAt of a session in realm $id failed: ${e::class.simpleName}")
+        }
+
+        return JwtSessionCheck.Verdict.Live
+    }
+
+    /** Ends the caller's own session [sessionId]. */
+    suspend fun signOut(userId: UserId, sessionId: String) {
+        val session = sessions.getFresh(id, sessionId)?.takeIf { it.value.ownerId == userId } ?: return
+
+        sessions.revokeOwned(id, userId, session._id)
+    }
+
+    /** Ends every session of [userId] except [sessionId], which must be the user's own live one. */
+    suspend fun signOutOthers(userId: UserId, sessionId: String) {
+        sessions.getFresh(id, sessionId)?.takeIf { it.value.ownerId == userId } ?: throw AuthError.sessionEnded()
+
+        sessions.revokeAllForUser(id, userId, except = sessionId)
+    }
+
+    /** The live sessions of [userId], the one of [currentSessionId] marked. */
+    suspend fun listSessions(userId: UserId, currentSessionId: String?): List<AuthSessionModel> {
+        val currentRowId = currentSessionId
+            ?.let { sessions.getFresh(id, it) }
+            ?.takeIf { it.value.ownerId == userId }
+            ?._id
+
+        return sessions.listForUser(id, userId).map { row ->
+            val value = row.value
+
+            AuthSessionModel(
+                id = row._key,
+                userAgent = value.userAgent,
+                ipAddress = value.ipAddress,
+                createdAt = value.createdAt,
+                lastSeenAt = value.lastSeenAt,
+                expiresAt = MpInstant.fromEpochSeconds(value.expiresAt),
+                current = row._id == currentRowId,
+            )
+        }
+    }
+
+    /** Ends the session with the public [sessionRowId] when [userId] owns it; false otherwise. */
+    suspend fun endSession(userId: UserId, sessionRowId: String): Boolean {
+        return sessions.revokeOwned(id, userId, sessionRowId)
+    }
+
+    /**
+     * Creates the session row of a sign-in of [user]: null when sessions are off. BEFORE the memberships are read, so a
+     * permission change that lands after this makes the token stale instead of being lost.
+     */
+    private suspend fun createSession(user: Stored<USER>): SessionClaims? {
+        if (!sessions.isEnabled) return null
+
+        val context = AuthCallContext.current()
+        val lifetime = tokenConfig.sessionMaxLifetime?.let { minOf(it, tokenConfig.sessionLifetime) }
+            ?: tokenConfig.sessionLifetime
+
+        val created = sessions.create(
+            realm = id,
+            ownerId = UserId(user._id),
+            userAgent = context?.userAgent,
+            ipAddress = context?.ipAddress,
+            ttl = lifetime,
+        )
+
+        return SessionClaims(
+            sessionId = created.sessionId,
+            version = created.session.value.permissionVersion,
+            realm = id,
+        )
+    }
+
+    /** Runs [block] for a sign-in with the new [session]; the row goes again when [block] ends without a session. */
+    private suspend fun withSession(
+        session: SessionClaims?,
+        block: suspend () -> AuthSignInResponse,
+    ): AuthSignInResponse {
+        val response = try {
+            block()
+        } catch (e: Throwable) {
+            session?.let { withContext(NonCancellable) { sessions.revoke(id, it.sessionId) } }
+            throw e
+        }
+
+        if (response !is AuthSignInResponse.Success) session?.let { sessions.revoke(id, it.sessionId) }
+
+        return response
+    }
+
+    /**
      * Signs in a user. Providers should check their SignIn capability internally.
      */
     suspend fun signIn(request: AuthSignInRequest): AuthSignInResponse {
@@ -441,6 +569,8 @@ interface AuthRealm<USER : AuthUser> {
 
         // From here the account is ours: credentials and tokens go, then the address.
         records.removeAllOfOwner(realm = id, owner = userId, except = AuthRecord.PendingActivation)
+        // The sessions are among them; this also drops them from this instance's cache
+        sessions.revokeAllForUser(id, userId)
 
         // The round trip guards Monko's key-only findById, which could resolve another realm's row.
         val user = users.loadById(userId)?.takeIf { it._id == userId.value }
@@ -666,10 +796,38 @@ interface AuthRealm<USER : AuthUser> {
      * Refreshes the token for the user with the given [userId].
      * Loads the user, generates a new JWT, and returns a full sign-in response.
      *
+     * With sessions on, [sessionId] must name a live session of [userId] in this realm, read from the database (never
+     * the cache): a revoked or expired session cannot refresh, which is what keeps a refresh from laundering a token
+     * after a key compromise. The new token carries the row's CURRENT permission version (read before the
+     * memberships are re-derived), and the row is extended to now plus [RealmTokenConfig.sessionLifetime], never past
+     * its sign-in plus [RealmTokenConfig.sessionMaxLifetime].
+     *
      * [expectedUserType] is validated against the newly generated token to prevent
      * cross-realm token refresh attacks (a user from realm A requesting a token from realm B).
      */
-    suspend fun refreshToken(userId: UserId, expectedUserType: String?, currentOrgId: OrgId?): AuthSignInResponse {
+    suspend fun refreshToken(
+        userId: UserId,
+        expectedUserType: String?,
+        currentOrgId: OrgId?,
+        sessionId: String? = null,
+    ): AuthSignInResponse {
+        val now = deps.kronos.instantNow()
+
+        val session = if (sessions.isEnabled) {
+            val row = sessionId
+                ?.let { sessions.getFresh(id, it) }
+                ?.takeIf { it.value.ownerId == userId }
+                ?: throw AuthError.sessionEnded()
+
+            val cap = tokenConfig.sessionMaxLifetime?.let { row.value.createdAt.plus(it) }
+
+            if (cap != null && cap <= now) throw AuthError.sessionEnded()
+
+            row
+        } else {
+            null
+        }
+
         val user = users.loadById(userId)
             // A retired account (renamed, credentials gone) is gone for every purpose, including a session —
             // and so is one a retire has claimed but not finished.
@@ -695,7 +853,13 @@ interface AuthRealm<USER : AuthUser> {
         }
         val org = currentOrgId?.let { oid -> getAccessibleOrgs(memberships).firstOrNull { it.id == oid } }
 
-        val (response, payload) = successWithPayload(user, selected, org)
+        val claims = if (session != null && sessionId != null) {
+            SessionClaims(sessionId = sessionId, version = session.value.permissionVersion, realm = id)
+        } else {
+            null
+        }
+
+        val (response, payload) = successWithPayload(user, selected, org, claims)
 
         // Validate that the refreshed token's user type matches the original JWT's user type.
         // This prevents cross-realm escalation when realms share a user store with overlapping IDs.
@@ -705,6 +869,14 @@ interface AuthRealm<USER : AuthUser> {
             if (newToken.type != expectedUserType) {
                 throw AuthError("Token refresh denied")
             }
+        }
+
+        // Sliding: the session lives on for sessionLifetime from now, never past its cap
+        if (session != null) {
+            val cap = tokenConfig.sessionMaxLifetime?.let { session.value.createdAt.plus(it) }
+            val next = now.plus(tokenConfig.sessionLifetime).let { if (cap != null && cap < it) cap else it }
+
+            sessions.extend(session, next.toEpochSeconds())
         }
 
         return response
@@ -718,8 +890,15 @@ interface AuthRealm<USER : AuthUser> {
      *   many → [AuthSignInResponse.OrgSelectionRequired] backed by a single-use selection token.
      */
     suspend fun issueSignIn(user: Stored<USER>): AuthSignInResponse {
+        val session = createSession(user)
+
+        return withSession(session) { resolveSignIn(user, session) }
+    }
+
+    /** [issueSignIn] for the created [session]. */
+    private suspend fun resolveSignIn(user: Stored<USER>, session: SessionClaims?): AuthSignInResponse {
         return when (orgPolicy) {
-            is OrgPolicy.None -> successFor(user, selectedOrg = null, org = null)
+            is OrgPolicy.None -> successFor(user, selectedOrg = null, org = null, session = session)
 
             is OrgPolicy.Required -> {
                 val memberships = getMemberships(user)
@@ -732,7 +911,7 @@ interface AuthRealm<USER : AuthUser> {
                         val ref = orgs.single()
                         val selected = resolveSelectedOrg(ref.id, memberships)
                             ?: throw AuthError.noOrganisationAccess()
-                        successFor(user, selected, ref)
+                        successFor(user, selected, ref, session)
                     }
 
                     else -> {
@@ -777,13 +956,17 @@ interface AuthRealm<USER : AuthUser> {
         val user = users.loadById(record.value().ownerId)
             ?: throw AuthError.noOrganisationAccess()
 
-        val memberships = getMemberships(user)
-        val selected = resolveSelectedOrg(orgId, memberships)
-            ?: throw AuthError.noOrganisationAccess()
-        val ref = getAccessibleOrgs(memberships).firstOrNull { it.id == orgId }
-            ?: throw AuthError.noOrganisationAccess()
+        val session = createSession(user)
 
-        return successFor(user, selected, ref)
+        return withSession(session) {
+            val memberships = getMemberships(user)
+            val selected = resolveSelectedOrg(orgId, memberships)
+                ?: throw AuthError.noOrganisationAccess()
+            val ref = getAccessibleOrgs(memberships).firstOrNull { it.id == orgId }
+                ?: throw AuthError.noOrganisationAccess()
+
+            successFor(user, selected, ref, session)
+        }
     }
 
     /**
@@ -793,7 +976,8 @@ interface AuthRealm<USER : AuthUser> {
         user: Stored<USER>,
         selectedOrg: SelectedOrg?,
         org: AuthOrgRef?,
-    ): AuthSignInResponse.Success = successWithPayload(user, selectedOrg, org).first
+        session: SessionClaims?,
+    ): AuthSignInResponse.Success = successWithPayload(user, selectedOrg, org, session).first
 
     /**
      * As [successFor], but also returns the minted token's verified payload.
@@ -804,9 +988,23 @@ interface AuthRealm<USER : AuthUser> {
         user: Stored<USER>,
         selectedOrg: SelectedOrg?,
         org: AuthOrgRef?,
+        session: SessionClaims?,
     ): Pair<AuthSignInResponse.Success, JwtPayload> {
 
-        val token = generateJwt(user, selectedOrg)
+        // The realm builds the token; the session claims are added to it here, for every realm alike.
+        val token = generateJwt(user, selectedOrg).let { token ->
+            if (session == null) return@let token
+
+            try {
+                deps.jwtGenerator.addClaims(token, session.toClaims())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // A realm whose generateJwt already sets a funktor session claim, or whose token does not verify
+                deps.log.error("Could not add the session claims to the token of realm $id", e)
+                throw AuthError("Could not establish a session")
+            }
+        }
 
         // Verify our own freshly minted token, and read the response's permissions, expiry and user id
         // back out of it. That is the point: the client is told exactly what the token carries, so the

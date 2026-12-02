@@ -5,6 +5,7 @@ import io.ktor.server.application.ApplicationCall
 import io.ktor.server.routing.RoutingContext
 import io.peekandpoke.funktor.core.kontainer
 import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks
+import io.peekandpoke.funktor.core.security.PermissionsChangedListener
 import io.peekandpoke.funktor.saas.api.OrgsApiFeature
 import io.peekandpoke.funktor.saas.domain.normalizeSlug
 import io.peekandpoke.funktor.saas.isolation.OrgIsolationBootCheck
@@ -83,8 +84,11 @@ class FunktorSaasBuilder internal constructor(private val kontainer: KontainerBu
                 )
             }
 
-            singleton(OrgMembersStorage::class) { repo: KarangoOrgMembersRepo ->
-                OrgMembersStorage.Vault(repo = repo)
+            singleton(OrgMembersStorage::class) {
+                    repo: KarangoOrgMembersRepo,
+                    permissionsChanged: List<PermissionsChangedListener>,
+                ->
+                OrgMembersStorage.Vault(repo = repo, permissionsChanged = permissionsChanged)
             }
 
             singleton(KarangoOrgMembersRepo.Fixtures::class)
@@ -118,8 +122,11 @@ class FunktorSaasBuilder internal constructor(private val kontainer: KontainerBu
                 )
             }
 
-            singleton(OrgMembersStorage::class) { repo: MonkoOrgMembersRepo ->
-                OrgMembersStorage.Vault(repo = repo)
+            singleton(OrgMembersStorage::class) {
+                    repo: MonkoOrgMembersRepo,
+                    permissionsChanged: List<PermissionsChangedListener>,
+                ->
+                OrgMembersStorage.Vault(repo = repo, permissionsChanged = permissionsChanged)
             }
 
             singleton(MonkoOrgMembersRepo.Fixtures::class)
