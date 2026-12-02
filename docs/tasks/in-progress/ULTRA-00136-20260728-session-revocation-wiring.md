@@ -1,6 +1,10 @@
 # ULTRA-00136: Session revocation — wire the JWT half
 
-> **Status (2026-11-30): IN PROGRESS.** All open questions decided by the maintainer on 2026-11-30 (section below); built after wt/vault-small and ULTRA-00371. Decided 2026-11-06: session ids are stored hashed. The storage half exists; the JWT integration does not.
+> **Status (2026-12-02): IN PROGRESS.** Built on wt/sessions; the database-backed specs (storage on both backends,
+> the funktor/all e2e, saas, demo server) are written but NOT RUN: the test databases were down and this agent cannot
+> reach docker. Run them, then the strict gate.
+>
+> **Earlier status (2026-11-30): IN PROGRESS.** All open questions decided by the maintainer on 2026-11-30 (section below); built after wt/vault-small and ULTRA-00371. Decided 2026-11-06: session ids are stored hashed. The storage half exists; the JWT integration does not.
 >
 > **Part of:** ULTRA-00248 (Auth and sessions epic)
 
@@ -186,6 +190,116 @@ mints outside its realms, and every token live at the upgrade (users sign in onc
 - The cache and the touch debounce live in a zero-dependency singleton (kontainer: a singleton with a dynamic
   dependency is rebuilt per request).
 
+## Implementation notes (2026-12-02)
+
+Server:
+- `ultra/security/src/jvmMain/kotlin/jwt/JwtGenerator.kt:276` `addClaims(token, claims)`: verifies, refuses an
+  overwrite, signs with the current key (Q1).
+- `funktor/auth/src/jvmMain/kotlin/SessionJwtClaims.kt`: `funktor:sid`, `funktor:sv` (JSON number), `funktor:realm`;
+  `SessionClaims.of(payload)` null when any is absent or malformed.
+- `funktor/auth/src/jvmMain/kotlin/domain/AuthRecord.kt` `Session`: `tokenHash` (non-null), `token` null,
+  `permissionVersion: Long = 0`, `deviceFingerprint` removed (an old row carrying it loads: Slumber ignores the field).
+- `funktor/auth/src/jvmMain/kotlin/SessionStore.kt`: `create` returns the raw id plus the row; `getById` hashes
+  (`findByRawToken`); `getFresh` bypasses the cache; `touch(session, now, interval)`; `extend`; `revokeOwned`
+  (looked up among the owner's rows only); `bumpPermissionVersion`; `Null.isEnabled = false` means sessions off.
+  `SessionCache` is the dependency-free singleton (cache entries, touch debounce, pruning past 10 000 entries).
+- Bump write (recorded choice): one statement per user over all their session rows, realm optional:
+  `KarangoAuthRecordsRepo.kt:237` AQL `UPDATE r WITH { permissionVersion: r.permissionVersion + 1 }`;
+  `MonkoAuthRecordsRepo.kt:246` `updateMany` + `$inc` through `driver.sanitisingErrors`. Touch and extend are partial
+  updates (`:259` / `:263`), never a whole-row save, so a cached row written back cannot undo a bump; Monko's extend
+  moves the `_ttl` Date copy with `expiresAt`.
+- `funktor/rest/src/jvmMain/kotlin/auth/JwtSessionCheck.kt:21` the optional hook; `jwtCaller.kt:56` runs it after any
+  `validate`; refused -> falls through, verdict in `call.refusedSession`; stale accepted only on routes with
+  `AcceptsStaleSessionKey` (refresh, sign-out). `respond.kt:61`: the 401 names the code first in the envelope and in
+  `WWW-Authenticate: Bearer error="invalid_token", error_description="<code>"`.
+- `AuthSystem.kt:173` `checkSession` (sessions off: Live; no claims or unknown realm: Ended); `AuthRealm.kt:295`
+  (row missing or another user's: Ended; version differs: Stale; Live: debounced touch, failures only logged).
+- `AuthRealm.kt:361` `createSession` before memberships are read; `:384` `withSession` revokes the row when no
+  session results (OrgSelectionRequired, an error); `:999` claims added after `generateJwt`.
+- `AuthRealm.kt:808` refresh: row read fresh, owner checked, cap checked, version read before re-deriving
+  memberships, row extended to min(now + sessionLifetime, createdAt + sessionMaxLifetime). `RealmTokenConfig`
+  gains `sessionMaxLifetime: Duration? = null`.
+- `AuthSystem.kt:187` `permissionsChanged(realm?, userId)`; `funktor/core/.../security/PermissionsChangedListener.kt`
+  filled by `AuthPermissionsChangedListener`; `OrgMembersStorage.kt:74,107,116` call it after save / add / remove.
+- `EmailAndPasswordAuth.kt:701` set password ends the other sessions (the caller's from `AuthCallContext`), `:851`
+  reset ends all; `AuthRealm.kt:573` retirement ends all (and drops them from the cache).
+- `AuthCallContext.kt`: user agent, IP and the caller's session id via the coroutine context, set in the auth API.
+- `AuthUserApi.kt`: `DELETE /auth/{realm}/session` (stale accepted), `DELETE /auth/{realm}/sessions/others`,
+  `GET /auth/{realm}/sessions`, `POST /auth/{realm}/sessions/end`; the token's realm must equal the URL's.
+- `index_jvm.kt:76` `withoutSessions()`; `useKarango()` / `useMonko()` switch Vault sessions on (`:81`).
+
+Clients:
+- Kraft `funktor/auth/src/jsMain/kotlin/AuthSessionPlugin.kt` `FunktorAuthSession` (ktor client plugin; only for the
+  session's own token; resend once; never for the refresh request) and `AuthState.refreshStaleSession` (one shared
+  refresh; 401/403 ends the session, transport errors change nothing), `sessionEnded`, `signOut()` (server too).
+  Demo apps install it.
+- TS `ultra/codegen/src/main/resources/ts/runtime/auth.ts` `sessionRefusal`, `authTransport(inner, session,
+  { refresh, onSessionEnded })`. Recorded choice: on `session_ended` the default is `session.signOut()` (the server
+  ended the session; this is not a guess about app policy, unlike a failed scheduled refresh, which `refresh.ts`
+  still leaves to the app); an `onSessionEnded` callback replaces it. Demo `sdkgen-app/src/sdk.ts` wired.
+
+Tests and evidence:
+- RED first: `JwtAddClaimsSpec` (compile RED: no `addClaims`), TS verify (compile RED: no `sessionRefusal`, no third
+  `authTransport` argument). The other new specs were written against the new API (no old code to be RED against);
+  each guard was proven by a mutant instead.
+- Mutants (each RED for the named test, restored with cp + cmp, `git status` clean of them):
+  addClaims overwrite check removed / verify skipped; jwtCaller check removed; stale-route acceptance removed;
+  realm version comparison removed; realm owner check removed; refresh not checking the row; refresh owner check
+  removed; cap ignored; `permissionsChanged` not dropping the cache; TS dedupe / generation check / ended handling
+  removed; Kraft stale branch / ended branch / dedupe / own-token check removed.
+- NOT YET RUN (databases down): `SessionStoreVault{Karango,Monko}Spec` (hash only, bump scope, touch and extend never
+  undo a bump, revokeOwned, old row loads, Monko `_ttl` moves), `SessionRevocation{Karango,Monko}E2eSpec`, the seven
+  funktor/all specs on session-backed tokens, saas and demo server suites. Pending mutants: bump not written,
+  `revokeOwned` ownership in Vault, the end-session API realm check, the e2e middleware mutant.
+- XML counts (clean runs): ultra/security jvm 223/0/0; funktor/rest jvm 132/0/0 (JwtSessionCheckSpec 6);
+  funktor/auth js 44/0/0 (AuthSessionPluginSpec 7); funktor/auth jvm DB-free specs AuthRealmSessionSpec 10/0/0,
+  SessionStoreCachedSpec 10/0/0; TS verify all passed (21 new session checks). Compile sweep (JVM + JS) clean.
+- Docs: `auth.astro` (Sessions and revocation, lifetimes, own sessions, upgrade), `rest.astro`, mirror
+  `funktor.md`; `pnpm astro build`: 119 pages, no errors.
+
+## Proposed red-team scenarios (for the auth red-team ticket)
+
+1. Forge with a stolen signing key: a token without `funktor:sid`, with a guessed sid, with a sid of another realm.
+2. Take Alice's sid claims into a token for Bob (owner check), or into a token for another realm.
+3. Launder: refresh a token whose session was revoked, expired, capped, or belongs to another user; refresh via
+   another realm's URL.
+4. Race a bump: change membership between sign-in's row creation and minting, and between refresh's row read and
+   minting; the token must end stale.
+5. Cache window: revoke on instance A, use the token on instance B inside and after `sessionCacheTtl`.
+6. Stale abuse: use a stale token on every route type (SSE, plain ktor routes using `call.user`, public routes).
+7. End-session IDOR: end another user's session by `_key`, by `_id`, by a foreign collection id.
+8. Touch and extend writes racing a bump or a revoke (lost update, resurrected row).
+9. Session list disclosure: does the list ever leak the id or hash, or other users' rows.
+10. Client loops: a server answering stale to refresh; concurrent stale storms; a refresh landing after sign-out.
+
+## Changelog text
+
+Breaking:
+- funktor auth: sessions are revocable. Every sign-in creates a session row; the JWT carries `funktor:sid`,
+  `funktor:sv` and `funktor:realm`. A token without a session id is refused (401 `session_ended`): every user signs in
+  once after the upgrade, and tokens an app mints itself with `createJwt` are refused (use a sign-in, or
+  `withoutSessions()`).
+- funktor auth: `AuthRecord.Session` stores `tokenHash` only and has no `deviceFingerprint`; `SessionStore` API
+  reshaped (`create` returns `Created`, `touch(session, now, interval)`, `extend`, `revokeOwned`,
+  `bumpPermissionVersion`, `getFresh`).
+- funktor auth: `AuthSystem.Deps` gains `sessions` and `sessionCache` (with defaults); `refreshToken` takes the
+  session id.
+
+New:
+- `JwtGenerator.addClaims(token, claims)` in ultra security.
+- funktor rest: `JwtSessionCheck` runs in `jwtCaller` after `validate`; a 401 names `session_ended` or
+  `session_stale` in the envelope and in `WWW-Authenticate`.
+- funktor auth: `AuthSystem.permissionsChanged(realm, userId)`; saas membership changes call it.
+- funktor auth: endpoints to sign out, sign out everywhere else, list own sessions, end one own session.
+- funktor auth: `RealmTokenConfig.sessionMaxLifetime` (null = off); `withoutSessions()`.
+- Kraft: `FunktorAuthSession` ktor client plugin; `AuthState.signOut()` ends the server session.
+- TypeScript SDK: `authTransport(inner, session, { refresh, onSessionEnded })`, `sessionRefusal`.
+
+Changed:
+- funktor auth: refresh needs a live session, slides it by `sessionLifetime`, and mints the session's current
+  permission version. A password change ends the user's other sessions, a reset all of them.
+
+
 ## Recommendations on the open questions (2026-11-06, for the maintainer)
 
 1. **Default: `Vault`**, revocation on. A security control that is silently off is what this repo rejects, and no
@@ -224,3 +338,5 @@ mirrored as the row's `_key`. When sessions are issued, decide whether the id is
 - 2026-11-30: IN PROGRESS.
 - 2026-11-30: implementer stopped before building: Q1 (how the claims reach an app-minted token) and Q2 (tokens
   without `funktor:sid`, which breaks seven `funktor/all` fixtures if refused) need a decision.
+- 2026-12-02: maintainer decided Q1 (addClaims) and Q2 (refuse); built on wt/sessions (server, clients, docs).
+  Database-backed specs not run: databases down. Status IN PROGRESS; strict gate next.
