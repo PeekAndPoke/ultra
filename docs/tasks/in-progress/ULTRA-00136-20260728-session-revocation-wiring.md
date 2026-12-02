@@ -1,8 +1,7 @@
 # ULTRA-00136: Session revocation — wire the JWT half
 
-> **Status (2026-12-02): IN PROGRESS.** Built on wt/sessions; the database-backed specs (storage on both backends,
-> the funktor/all e2e, saas, demo server) are written but NOT RUN: the test databases were down and this agent cannot
-> reach docker. Run them, then the strict gate.
+> **Status (2026-12-02): IN PROGRESS.** Built on wt/sessions; all suites green against both databases, the
+> database-backed mutants done. Next: the strict gate.
 >
 > **Earlier status (2026-11-30): IN PROGRESS.** All open questions decided by the maintainer on 2026-11-30 (section below); built after wt/vault-small and ULTRA-00371. Decided 2026-11-06: session ids are stored hashed. The storage half exists; the JWT integration does not.
 >
@@ -247,11 +246,39 @@ Tests and evidence:
   realm version comparison removed; realm owner check removed; refresh not checking the row; refresh owner check
   removed; cap ignored; `permissionsChanged` not dropping the cache; TS dedupe / generation check / ended handling
   removed; Kraft stale branch / ended branch / dedupe / own-token check removed.
-- NOT YET RUN (databases down): `SessionStoreVault{Karango,Monko}Spec` (hash only, bump scope, touch and extend never
-  undo a bump, revokeOwned, old row loads, Monko `_ttl` moves), `SessionRevocation{Karango,Monko}E2eSpec`, the seven
-  funktor/all specs on session-backed tokens, saas and demo server suites. Pending mutants: bump not written,
-  `revokeOwned` ownership in Vault, the end-session API realm check, the e2e middleware mutant.
-- XML counts (clean runs): ultra/security jvm 223/0/0; funktor/rest jvm 132/0/0 (JwtSessionCheckSpec 6);
+- Database run (2026-12-02, after the databases came back). Fixes, each from a test that failed for its reason:
+  - `FunktorApiSpec` (shared by twenty specs) minted tokens with `realm.generateJwt`: no session, 401. Now through
+    `realm.issueSignIn` (a sign-in, as production).
+  - `B2bMembersApiTest`: the stale-token cases got 401 `session_stale` instead of reaching B2bMembersApi's own
+    database checks. They now model a change on ANOTHER instance (database bump, this instance's cached row still
+    warm: `otherInstance` + `prime`), so the second layer is still what refuses them inside the cache window; after
+    the window the token is 401 `session_stale` (new assertion). A self-removal on this instance is `session_stale`.
+  - Session e2e: a user of two orgs gets `OrgSelectionRequired` (helper now selects the org); lifetime assertions
+    were exact to the second against a running clock (one flaky failure on Monko): now a before..after range, the
+    cap against the row's own `createdAt` (also in `AuthRealmSessionSpec`).
+  - Storage spec: expiry tested with a row expired at birth (the storage reads the kontainer's clock, not the spec's).
+  - New e2e: the self-service endpoints act only in the token's realm (list, end one, sign out others: 403).
+- Database mutants (each RED for the named tests, restored by cp + cmp, `git status` clean):
+  - bump not written (Karango `+ 0`, Monko `$inc 0`): storage bump / touch / extend tests on both backends, e2e
+    membership and `permissionsChanged` tests on both;
+  - Vault `revokeOwned` ignoring the owner: storage revokeOwned test, e2e "another user's session id ends nothing";
+  - end-session API realm check removed: e2e "act only in the token's realm" on both;
+  - touch / extend overwriting the version (both backends): the two "never undoes a bump" tests;
+  - Monko `_ttl` not moved with `expiresAt`: the Monko extend test;
+  - `revokeAllForUser` ignoring `except`: the storage except test on both;
+  - the `jwtCaller` check removed: 14 of 20 e2e cases per backend.
+- XML counts against the databases (clean runs after all fixes): funktor/auth jvm 347/0/0 (28 specs, incl.
+  SessionStoreVault Karango 11 + Monko 11); funktor/all jvm 465/0/0 (37 specs, incl. SessionRevocation Karango 20 +
+  Monko 20); funktor/saas jvm 58/0/0; funktor/cluster jvm 168/0/0; funktor-demo/server 57/0/0; funktor/rest jvm
+  132/0/0; funktor/auth js 44/0/0. Karango and Monko module suites not run: their code is untouched.
+- Open point 1, `OrgMembersStorage.Vault` per request: checked against ultra/kontainer/CLAUDE.md. It holds no state of
+  its own (the repo singleton and the listener list), so the promotion to semi-dynamic is correct and costs one small
+  object per request that uses it; noted in its KDoc. Kept as is.
+- Open point 2, the Kraft plugin against a real server: not possible in the Karma setup (no module starts a JVM
+  server for browser tests; the demo apps have no browser tests). The body reading is a property of the ktor client
+  pipeline (the default SaveBody plugin saves the body for every engine), which the MockEngine spec runs in a real
+  browser; `the body stays readable for the caller after the plugin read it` pins it.
+- XML counts (clean runs, 2026-12-02, see History for the database run): ultra/security jvm 223/0/0; funktor/rest jvm 132/0/0 (JwtSessionCheckSpec 6);
   funktor/auth js 44/0/0 (AuthSessionPluginSpec 7); funktor/auth jvm DB-free specs AuthRealmSessionSpec 10/0/0,
   SessionStoreCachedSpec 10/0/0; TS verify all passed (21 new session checks). Compile sweep (JVM + JS) clean.
 - Docs: `auth.astro` (Sessions and revocation, lifetimes, own sessions, upgrade), `rest.astro`, mirror
@@ -340,3 +367,5 @@ mirrored as the row's `_key`. When sessions are issued, decide whether the id is
   without `funktor:sid`, which breaks seven `funktor/all` fixtures if refused) need a decision.
 - 2026-12-02: maintainer decided Q1 (addClaims) and Q2 (refuse); built on wt/sessions (server, clients, docs).
   Database-backed specs not run: databases down. Status IN PROGRESS; strict gate next.
+- 2026-12-02: databases back; all suites run, fixes and the database mutants recorded above. Still IN PROGRESS: strict
+  gate next.

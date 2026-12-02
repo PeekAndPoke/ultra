@@ -5,6 +5,7 @@ import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.ranges.shouldBeIn
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
@@ -525,10 +526,12 @@ abstract class SessionRevocationE2eSpec(app: App.Definition<FunktorAllTestConfig
             repeat(3) {
                 kronos.mutate { advanceBy(20.days) }
 
+                // The clock keeps running: the extension lies between before and after the refresh
+                val before = kronos.instantNow().plus(30.days).toEpochSeconds()
                 token = refresh(token).shouldNotBeNull().bearerToken
+                val after = kronos.instantNow().plus(30.days).toEpochSeconds()
 
-                rowOf(token).shouldNotBeNull().expiresAt shouldBe
-                        kronos.instantNow().plus(30.days).toEpochSeconds()
+                rowOf(token).shouldNotBeNull().expiresAt shouldBeIn before..after
             }
 
             expectLive(token)
@@ -544,10 +547,12 @@ abstract class SessionRevocationE2eSpec(app: App.Definition<FunktorAllTestConfig
             SessionGate.maxLifetime = 40.days
 
             val user = newUser("cap")
+            val before = kronos.instantNow().plus(30.days).toEpochSeconds()
             var token = signIn(user)
-            val signedInAt = kronos.instantNow()
+            val after = kronos.instantNow().plus(30.days).toEpochSeconds()
+            val signedInAt = rowOf(token).shouldNotBeNull().createdAt
 
-            rowOf(token).shouldNotBeNull().expiresAt shouldBe signedInAt.plus(30.days).toEpochSeconds()
+            rowOf(token).shouldNotBeNull().expiresAt shouldBeIn before..after
 
             kronos.mutate { advanceBy(20.days) }
             token = refresh(token).shouldNotBeNull().bearerToken

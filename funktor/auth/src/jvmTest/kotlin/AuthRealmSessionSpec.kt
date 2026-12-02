@@ -5,6 +5,7 @@ import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.ranges.shouldBeIn
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.peekandpoke.funktor.auth.domain.AuthRecord
@@ -140,15 +141,18 @@ class AuthRealmSessionSpec : StringSpec({
         val claims = f.claimsOf(f.realm.issueSignIn(f.alice).shouldBeInstanceOf())
 
         f.kronos.mutate { advanceBy(20.days) }
+        // The clock keeps running: the extension lies between before and after the refresh
+        val before = f.kronos.instantNow().plus(30.days).toEpochSeconds()
         f.realm.refreshToken(UserId(f.alice._id), "unit", null, claims.sessionId)
+        val after = f.kronos.instantNow().plus(30.days).toEpochSeconds()
 
-        f.store.rows.values.single().value.expiresAt shouldBe f.kronos.instantNow().plus(30.days).toEpochSeconds()
+        f.store.rows.values.single().value.expiresAt shouldBeIn before..after
     }
 
     "the cap: the first row ends at the cap at most, refresh never extends past it, and past it refresh is refused" {
         val f = Fixture(maxLifetime = 40.days)
-        val signedInAt = f.kronos.instantNow()
         val claims = f.claimsOf(f.realm.issueSignIn(f.alice).shouldBeInstanceOf())
+        val signedInAt = f.store.rows.values.single().value.createdAt
 
         f.store.rows.values.single().value.expiresAt shouldBe signedInAt.plus(30.days).toEpochSeconds()
 
@@ -166,11 +170,11 @@ class AuthRealmSessionSpec : StringSpec({
 
     "a cap shorter than the lifetime bounds the first row too" {
         val f = Fixture(maxLifetime = 10.days)
-        val signedInAt = f.kronos.instantNow()
 
         f.realm.issueSignIn(f.alice)
 
-        f.store.rows.values.single().value.expiresAt shouldBe signedInAt.plus(10.days).toEpochSeconds()
+        val row = f.store.rows.values.single().value
+        row.expiresAt shouldBe row.createdAt.plus(10.days).toEpochSeconds()
     }
 
     "sign out, sign out others, end one: only the caller's own sessions" {
