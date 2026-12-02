@@ -123,7 +123,7 @@ interface OrgMembersStorage {
 
         /** After the write landed, so not cancellable: a lost bump would leave the member's tokens current. */
         private suspend fun changed(userId: UserId) = withContext(NonCancellable) {
-            permissionsChanged.forEach { it.permissionsChanged(userId) }
+            permissionsChanged.notifyAll(setOf(userId))
         }
     }
 

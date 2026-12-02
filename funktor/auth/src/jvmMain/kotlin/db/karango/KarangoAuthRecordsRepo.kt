@@ -2,11 +2,11 @@ package io.peekandpoke.funktor.auth.db.karango
 
 import io.peekandpoke.funktor.auth.AuthRecordStorage
 import io.peekandpoke.funktor.auth.domain.AuthRecord
+import io.peekandpoke.funktor.auth.domain.TokenHash
 import io.peekandpoke.funktor.auth.domain.createdAt
 import io.peekandpoke.funktor.auth.domain.expiresAt
 import io.peekandpoke.funktor.auth.domain.ownerId
 import io.peekandpoke.funktor.auth.domain.realm
-import io.peekandpoke.funktor.auth.domain.TokenHash
 import io.peekandpoke.funktor.auth.domain.token
 import io.peekandpoke.funktor.auth.domain.tokenHash
 import io.peekandpoke.funktor.auth.model.RealmId
@@ -38,8 +38,8 @@ import io.peekandpoke.ultra.vault.hooks.TimestampedHook
 import io.peekandpoke.ultra.vault.keyIn
 import io.peekandpoke.ultra.vault.keyInForRemove
 import io.peekandpoke.ultra.vault.requireValidIds
-import kotlinx.coroutines.delay
 import kotlin.random.Random
+import kotlinx.coroutines.delay
 
 class KarangoAuthRecordsRepo(
     name: String = "system_auth_records",
@@ -240,7 +240,9 @@ class KarangoAuthRecordsRepo(
         return RemoveResult(count = removed.size.toLong(), query = null)
     }
 
-    override suspend fun bumpSessionVersions(realm: RealmId?, owner: UserId): Long {
+    override suspend fun bumpSessionVersions(realm: RealmId?, owners: Collection<UserId>): Long {
+        if (owners.isEmpty()) return 0
+
         // Hand-written: one statement over all of the owner's session rows. A row without the field (written before it
         // existed) reads as null, and null + 1 is 1 in AQL.
         val bumped = retryOnConflict {
@@ -249,7 +251,8 @@ class KarangoAuthRecordsRepo(
                     p.append("FOR r IN ").append(repo).appendLine()
                     p.indent {
                         append("FILTER r._type == ").value("type", AuthRecord.Session.identifier)
-                            .append(" && r.ownerId == ").value("owner", owner.value).appendLine()
+                            .append(" && r.ownerId IN ").value("owners", owners.map { it.value }.distinct())
+                            .appendLine()
                         if (realm != null) append("FILTER r.realm == ").value("realm", realm.value).appendLine()
                         append("UPDATE r WITH { permissionVersion: r.permissionVersion + 1 } IN ").append(repo)
                             .appendLine()

@@ -31,6 +31,9 @@ data class SessionClaims(val sessionId: String, val version: Long, val realm: Re
         }
     }
 
+    /** Never renders the session id. */
+    override fun toString(): String = "SessionClaims(version=$version, realm=$realm)"
+
     /** The claims as `JwtGenerator.addClaims` takes them. */
     fun toClaims(): Map<String, JsonElement> = mapOf(
         SESSION_ID_CLAIM to JsonPrimitive(sessionId),

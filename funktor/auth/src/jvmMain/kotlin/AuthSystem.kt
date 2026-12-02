@@ -6,12 +6,12 @@ import io.peekandpoke.funktor.auth.model.AuthCancelSignUpRequest
 import io.peekandpoke.funktor.auth.model.AuthCancelSignUpResponse
 import io.peekandpoke.funktor.auth.model.AuthRecoverAccountRequest
 import io.peekandpoke.funktor.auth.model.AuthRecoverAccountResponse
+import io.peekandpoke.funktor.auth.model.AuthSessionModel
 import io.peekandpoke.funktor.auth.model.AuthSetPasswordRequest
 import io.peekandpoke.funktor.auth.model.AuthSetPasswordResponse
 import io.peekandpoke.funktor.auth.model.AuthSignInRequest
 import io.peekandpoke.funktor.auth.model.AuthSignInResponse
 import io.peekandpoke.funktor.auth.model.AuthSignUpRequest
-import io.peekandpoke.funktor.auth.model.AuthSessionModel
 import io.peekandpoke.funktor.auth.model.AuthSignUpResponse
 import io.peekandpoke.funktor.auth.model.RealmId
 import io.peekandpoke.funktor.core.config.AppConfig
@@ -94,13 +94,7 @@ class AuthSystem(
      * sessions and is not asked.
      */
     fun requireSessionsConfigured() {
-        if (realms.isNotEmpty() && deps.sessions === SessionStore.Unconfigured) {
-            error(
-                "funktor auth has no session store, so sessions could not be revoked. Select a backend in " +
-                        "funktorAuth { useKarango() } or { useMonko() }, register a SessionStore, or switch revocable " +
-                        "sessions off explicitly with funktorAuth { withoutSessions() }."
-            )
-        }
+        if (realms.isNotEmpty() && deps.sessions === SessionStore.Unconfigured) error(SessionStore.Unconfigured.MESSAGE)
     }
 
     /** Validate that all realms
@@ -203,8 +197,15 @@ class AuthSystem(
      * user's sessions in every realm. Reaches other instances within `RealmTokenConfig.sessionCacheTtl`.
      */
     suspend fun permissionsChanged(realm: RealmId?, userId: UserId) {
-        deps.sessions.bumpPermissionVersion(realm, userId)
-        deps.sessionCache.forget(userId)
+        permissionsChanged(realm, setOf(userId))
+    }
+
+    /** As [permissionsChanged] for one user, for many in one statement (e.g. every member of an org). */
+    suspend fun permissionsChanged(realm: RealmId?, userIds: Set<UserId>) {
+        if (userIds.isEmpty()) return
+
+        deps.sessions.bumpPermissionVersion(realm, userIds)
+        deps.sessionCache.forget(userIds)
     }
 
     /** Ends the caller's own session [sessionId] in [realm] ("sign out"). */

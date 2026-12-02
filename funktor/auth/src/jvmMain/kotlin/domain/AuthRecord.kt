@@ -205,6 +205,11 @@ sealed interface AuthRecord : Timestamped {
         override val updatedAt: MpInstant = createdAt,
         /** The hash of the random secret; the raw token is never stored, see [TokenHash]. */
         override val tokenHash: TokenHash,
+        /**
+         * When the sign-in checked the credential this token stands for; a password change or reset after it refuses
+         * `selectOrg`. Null on a token written before the field existed: its [createdAt] counts instead.
+         */
+        val credentialCheckedAt: MpInstant? = null,
     ) : AuthRecord {
         companion object : Polymorphic.TypedChild<OrgSelectionToken> {
             override val identifier = "org-selection-token"
@@ -281,8 +286,11 @@ sealed interface AuthRecord : Timestamped {
         override fun withCreatedAt(instant: MpInstant) = copy(createdAt = instant)
         override fun withUpdatedAt(instant: MpInstant) = copy(updatedAt = instant)
 
-        /** True when the session [row] is ended by this stamp. */
-        fun ends(row: Session): Boolean = row.createdAt < at && row.tokenHash != keep
+        /**
+         * True when the session [row] is ended by this stamp: created at or before [at], and not [keep]. Compares
+         * instants of different instances, so it is only as tight as their clocks agree.
+         */
+        fun ends(row: Session): Boolean = row.createdAt <= at && row.tokenHash != keep
     }
 
     /** The realm that record belongs to */

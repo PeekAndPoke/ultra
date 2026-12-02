@@ -53,6 +53,10 @@ object SessionGate {
 
     @Volatile
     var maxSessions: Int? = 50
+
+    /** Runs whenever the org realm reads a user's memberships. */
+    @Volatile
+    var onMemberships: suspend (UserId) -> Unit = {}
 }
 
 //  The realms  /////////////////////////////////////////////////////////////////////////////////////////////////
@@ -88,8 +92,11 @@ open class SessionE2eRealm(
 
     override val orgPolicy: OrgPolicy get() = if (id == ORGS) OrgPolicy.Required else OrgPolicy.None
 
-    override suspend fun getMemberships(user: Stored<TestUser>): Set<OrgMembership> =
-        if (id == ORGS) members.value.sessionMembershipsOf(UserId(user._id)) else emptySet()
+    override suspend fun getMemberships(user: Stored<TestUser>): Set<OrgMembership> {
+        SessionGate.onMemberships(UserId(user._id))
+
+        return if (id == ORGS) members.value.sessionMembershipsOf(UserId(user._id)) else emptySet()
+    }
 
     override suspend fun getAccessibleOrgs(memberships: Set<OrgMembership>): List<AuthOrgRef> =
         memberships.mapNotNull { m ->

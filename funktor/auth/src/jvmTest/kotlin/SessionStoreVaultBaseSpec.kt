@@ -14,6 +14,7 @@ import io.peekandpoke.ultra.datetime.MpInstant
 import io.peekandpoke.ultra.kontainer.Kontainer
 import io.peekandpoke.ultra.kontainer.KontainerBuilder
 import io.peekandpoke.ultra.security.user.UserId
+import io.peekandpoke.ultra.vault.EntityCache
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.value
 import kotlin.time.Duration.Companion.days
@@ -156,13 +157,13 @@ abstract class SessionStoreVaultBaseSpec : FreeSpec() {
             val b = f.store.new(realm = "r2", owner = "u1")
             val other = f.store.new(realm = "r1", owner = "u2")
 
-            f.store.bumpPermissionVersion(realm = null, ownerId = UserId("u1"))
+            f.store.bumpPermissionVersion(realm = null, ownerIds = setOf(UserId("u1")))
 
             f.raw(a.session).permissionVersion shouldBe 1L
             f.raw(b.session).permissionVersion shouldBe 1L
             f.raw(other.session).permissionVersion shouldBe 0L
 
-            f.store.bumpPermissionVersion(realm = RealmId("r1"), ownerId = UserId("u1"))
+            f.store.bumpPermissionVersion(realm = RealmId("r1"), ownerIds = setOf(UserId("u1")))
 
             f.raw(a.session).permissionVersion shouldBe 2L
             withClue("A realm-scoped bump leaves the other realm alone") {
@@ -176,7 +177,7 @@ abstract class SessionStoreVaultBaseSpec : FreeSpec() {
             val read = f.store.getById(RealmId("r"), created.sessionId).shouldNotBeNull()
 
             // A bump lands after the row was read (as a cached row is)
-            f.store.bumpPermissionVersion(null, UserId("u1"))
+            f.store.bumpPermissionVersion(null, setOf(UserId("u1")))
 
             val early = read.value.lastSeenAt.plus(30.seconds)
             f.store.touch(read, early, interval = 1.minutes)
@@ -199,7 +200,7 @@ abstract class SessionStoreVaultBaseSpec : FreeSpec() {
             val f = fixture()
             val created = f.store.new()
 
-            f.store.bumpPermissionVersion(null, UserId("u1"))
+            f.store.bumpPermissionVersion(null, setOf(UserId("u1")))
 
             val next = kronos.instantNow().plus(60.days).toEpochSeconds()
             f.store.extend(created.session, next) shouldBe true
@@ -236,6 +237,43 @@ abstract class SessionStoreVaultBaseSpec : FreeSpec() {
             f.store.cutOff(RealmId("r"), UserId("u1"), at = kronos.instantNow(), keep = null, lifetime = (-1).seconds)
 
             f.store.cutoffOf(RealmId("r"), UserId("u1")).shouldBeNull()
+        }
+
+        "one bump for several owners bumps all of them" {
+            val f = fixture()
+            val a = f.store.new(owner = "u1")
+            val b = f.store.new(owner = "u2")
+            val c = f.store.new(owner = "u3")
+
+            f.store.bumpPermissionVersion(null, setOf(UserId("u1"), UserId("u2")))
+
+            f.raw(a.session).permissionVersion shouldBe 1L
+            f.raw(b.session).permissionVersion shouldBe 1L
+            f.raw(c.session).permissionVersion shouldBe 0L
+        }
+
+        "after the hand-written writes, every session read in the same kontainer sees them, entity cache or not" {
+            val f = fixture()
+            val created = f.store.new()
+            val cache = f.kontainer.get(EntityCache::class)
+
+            // A find puts the row into this kontainer's entity cache
+            val read = f.store.getById(RealmId("r"), created.sessionId).shouldNotBeNull()
+            cache.getOrPut<Stored<AuthRecord>>(read._id) { null }.shouldNotBeNull()
+
+            // Statements past the repository's save: the cache is not told
+            f.store.bumpPermissionVersion(null, setOf(UserId("u1")))
+            f.store.touch(read, read.value.lastSeenAt.plus(5.minutes), interval = 1.minutes)
+            f.store.extend(read, kronos.instantNow().plus(60.days).toEpochSeconds())
+            f.store.cutOff(RealmId("r"), UserId("u1"), kronos.instantNow(), keep = null, lifetime = 30.days)
+
+            withClue("Every session read goes to the database") {
+                f.store.getFresh(RealmId("r"), created.sessionId).shouldNotBeNull().value.permissionVersion shouldBe 1L
+                f.store.getById(RealmId("r"), created.sessionId).shouldNotBeNull().value.permissionVersion shouldBe 1L
+                f.raw(read).permissionVersion shouldBe 1L
+                f.store.cutoffOf(RealmId("r"), UserId("u1")).shouldNotBeNull()
+                f.store.listForUser(RealmId("r"), UserId("u1")).single().value.permissionVersion shouldBe 1L
+            }
         }
 
         "an old row that still carries deviceFingerprint loads" {

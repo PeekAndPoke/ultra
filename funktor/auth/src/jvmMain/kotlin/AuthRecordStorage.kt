@@ -71,7 +71,7 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
                 return emptyList()
             }
 
-            override suspend fun bumpSessionVersions(realm: RealmId?, owner: UserId): Long {
+            override suspend fun bumpSessionVersions(realm: RealmId?, owners: Collection<UserId>): Long {
                 return 0
             }
 
@@ -107,7 +107,7 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
 
                 suspend fun removeIfClaimedBy(id: String, expected: String?): RemoveResult
 
-                suspend fun bumpSessionVersions(realm: RealmId?, owner: UserId): Long
+                suspend fun bumpSessionVersions(realm: RealmId?, owners: Collection<UserId>): Long
 
                 suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?): Boolean
             }
@@ -166,8 +166,8 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
                 return inner.findCreatedBefore(realm, type, before, orClaimedBy, after, limit)
             }
 
-            override suspend fun bumpSessionVersions(realm: RealmId?, owner: UserId): Long {
-                return inner.bumpSessionVersions(realm, owner)
+            override suspend fun bumpSessionVersions(realm: RealmId?, owners: Collection<UserId>): Long {
+                return inner.bumpSessionVersions(realm, owners)
             }
 
             override suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?): Boolean {
@@ -221,10 +221,10 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
         ): List<Stored<AuthRecord>>
 
         /**
-         * Adds one to the `permissionVersion` of every [AuthRecord.Session] of [owner] (in [realm], or in every realm
-         * when null), in one statement; returns how many rows it changed.
+         * Adds one to the `permissionVersion` of every [AuthRecord.Session] of the [owners] (in [realm], or in every
+         * realm when null), in one statement; returns how many rows it changed.
          */
-        suspend fun bumpSessionVersions(realm: RealmId?, owner: UserId): Long
+        suspend fun bumpSessionVersions(realm: RealmId?, owners: Collection<UserId>): Long
 
         /**
          * Sets `lastSeenAt` and / or `expiresAt` of the [AuthRecord.Session] [id] and nothing else, so a concurrent
@@ -371,9 +371,11 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
             .mapNotNull { it.castTyped() }
     }
 
-    /** Adds one to the permission version of every session row of [owner], in [realm] or in all realms when null. */
-    suspend fun bumpSessionVersions(owner: UserId, realm: RealmId? = null): Long {
-        return adapter.bumpSessionVersions(realm = realm, owner = owner)
+    /** Adds one to the permission version of every session row of the [owners], in [realm] or in all realms when null. */
+    suspend fun bumpSessionVersions(owners: Collection<UserId>, realm: RealmId? = null): Long {
+        if (owners.isEmpty()) return 0
+
+        return adapter.bumpSessionVersions(realm = realm, owners = owners)
     }
 
     /** Writes the session row's `lastSeenAt` only. */

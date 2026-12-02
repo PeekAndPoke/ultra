@@ -63,7 +63,9 @@ class B2bMembersApiTest : AppSpec<FunktorDemoConfig>(testApp) {
     private val otherInstance: OrgMembersStorage by lazy {
         OrgMembersStorage.Vault(
             repo = kontainer.get(KarangoOrgMembersRepo::class),
-            permissionsChanged = listOf(PermissionsChangedListener { authSystem.deps.sessions.bumpPermissionVersion(null, it) }),
+            permissionsChanged = listOf(
+                PermissionsChangedListener { authSystem.deps.sessions.bumpPermissionVersion(null, it) },
+            ),
         )
     }
 

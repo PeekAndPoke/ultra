@@ -26,7 +26,10 @@ import kotlin.time.Duration
 interface SessionStore {
 
     /** A new session: [sessionId] is the raw id for the JWT, [session] the stored row, which holds only its hash. */
-    data class Created(val sessionId: String, val session: Stored<AuthRecord.Session>)
+    data class Created(val sessionId: String, val session: Stored<AuthRecord.Session>) {
+        /** Never renders the session id. */
+        override fun toString(): String = "Created(session=${session._id})"
+    }
 
     /** False for [Null]: sessions are off. */
     val isEnabled: Boolean get() = true
@@ -64,8 +67,8 @@ interface SessionStore {
     /** Ends every session of [ownerId] in [realm], except the one with the raw id [except]. */
     suspend fun revokeAllForUser(realm: RealmId, ownerId: UserId, except: String? = null)
 
-    /** Bumps the permission version of every session of [ownerId] (in [realm], or in all realms when null). */
-    suspend fun bumpPermissionVersion(realm: RealmId?, ownerId: UserId)
+    /** Bumps the permission version of every session of the [ownerIds] (in [realm], or in all realms when null). */
+    suspend fun bumpPermissionVersion(realm: RealmId?, ownerIds: Set<UserId>)
 
     /** The newest sessions-valid-after stamp of [ownerId] in [realm], or null. [Cached] may serve it from memory. */
     suspend fun cutoffOf(realm: RealmId, ownerId: UserId): AuthRecord.SessionCutoff?
@@ -80,10 +83,23 @@ interface SessionStore {
     suspend fun cutOff(realm: RealmId, ownerId: UserId, at: MpInstant, keep: String?, lifetime: Duration)
 
     /**
-     * No store chosen: behaves as [Null], but `AuthSystemAppHooks` refuses to start an app with it. Sessions are on by
-     * default (`useKarango()` / `useMonko()`); off only through `withoutSessions()`.
+     * No store chosen: `AuthSystemAppHooks` refuses to start an app with realms on it, and on its own it fails closed:
+     * creating a session throws, and every token's session is unknown (Ended). Sessions are on by default
+     * (`useKarango()` / `useMonko()`); off only through `withoutSessions()`.
      */
-    object Unconfigured : SessionStore by Null
+    object Unconfigured : SessionStore by Null {
+        /** What the start check and [create] say. */
+        const val MESSAGE: String =
+            "funktor auth has no session store, so sessions could not be revoked. Select a backend in " +
+                    "funktorAuth { useKarango() } or { useMonko() }, register a SessionStore, or switch revocable " +
+                    "sessions off explicitly with funktorAuth { withoutSessions() }."
+
+        override val isEnabled: Boolean = true
+
+        override suspend fun create(
+            realm: RealmId, ownerId: UserId, userAgent: String?, ipAddress: String?, ttl: Duration,
+        ): Created = error(MESSAGE)
+    }
 
     object Null : SessionStore {
         override val isEnabled: Boolean = false
@@ -101,7 +117,7 @@ interface SessionStore {
         override suspend fun revoke(realm: RealmId, sessionId: String) = Unit
         override suspend fun revokeOwned(realm: RealmId, ownerId: UserId, id: String): Boolean = false
         override suspend fun revokeAllForUser(realm: RealmId, ownerId: UserId, except: String?) = Unit
-        override suspend fun bumpPermissionVersion(realm: RealmId?, ownerId: UserId) = Unit
+        override suspend fun bumpPermissionVersion(realm: RealmId?, ownerIds: Set<UserId>) = Unit
         override suspend fun cutoffOf(realm: RealmId, ownerId: UserId): AuthRecord.SessionCutoff? = null
         override suspend fun cutOff(realm: RealmId, ownerId: UserId, at: MpInstant, keep: String?, lifetime: Duration) =
             Unit
@@ -176,8 +192,8 @@ interface SessionStore {
             storage.removeAllByOwner(type = AuthRecord.Session, realm = realm, owner = ownerId, exceptId = exceptRowId)
         }
 
-        override suspend fun bumpPermissionVersion(realm: RealmId?, ownerId: UserId) {
-            storage.bumpSessionVersions(owner = ownerId, realm = realm)
+        override suspend fun bumpPermissionVersion(realm: RealmId?, ownerIds: Set<UserId>) {
+            storage.bumpSessionVersions(owners = ownerIds, realm = realm)
         }
 
         override suspend fun cutoffOf(realm: RealmId, ownerId: UserId): AuthRecord.SessionCutoff? {
@@ -201,8 +217,9 @@ interface SessionStore {
 
     /**
      * [inner] with the per-instance [cache] in front of [getById]: the per-request check reads the database at most
-     * once per [ttlMs] per session. A revoke or bump through any [Cached] of this instance drops the owner's cached
-     * rows; other instances see it within [ttlMs]. Negative lookups are cached for [negativeTtlMs].
+     * once per [ttlMs] per session. Through any [Cached] of this instance, a revoke drops that session's cached row, a
+     * revoke of a user's sessions, a cut-off or a bump drops all the user's cached rows and cut-off; other instances
+     * see it within [ttlMs]. Negative lookups are cached for [negativeTtlMs].
      */
     class Cached(
         private val inner: SessionStore,
@@ -256,10 +273,15 @@ interface SessionStore {
 
             cache.pruneEntries(now)
 
-            if (cache.mayCache(key = key, owner = fresh?.value?.ownerId, since = since)) {
+            val owner = fresh?.value?.ownerId
+
+            if (cache.mayCache(key = key, owner = owner, since = since)) {
                 val entryTtl = if (fresh != null) ttlMs else negativeTtlMs
+                val entry = SessionCache.Entry(value = fresh, expiresAtMs = now + entryTtl)
                 // The first writer wins, so concurrent misses do not overwrite each other
-                cache.entries.putIfAbsent(key, SessionCache.Entry(value = fresh, expiresAtMs = now + entryTtl))
+                cache.entries.putIfAbsent(key, entry)
+                // A forget between the check and the put: taken back
+                if (!cache.mayCache(key = key, owner = owner, since = since)) cache.entries.remove(key, entry)
             }
 
             return fresh
@@ -313,7 +335,10 @@ interface SessionStore {
             val fresh = inner.cutoffOfFresh(realm, ownerId)
 
             if (cache.mayCache(key = key, owner = ownerId, since = since)) {
-                cache.cutoffs.putIfAbsent(key, SessionCache.CutoffEntry(value = fresh, expiresAtMs = now + ttlMs))
+                val entry = SessionCache.CutoffEntry(owner = ownerId, value = fresh, expiresAtMs = now + ttlMs)
+                cache.cutoffs.putIfAbsent(key, entry)
+                // A forget between the check and the put: taken back
+                if (!cache.mayCache(key = key, owner = ownerId, since = since)) cache.cutoffs.remove(key, entry)
             }
 
             return fresh
@@ -321,21 +346,21 @@ interface SessionStore {
 
         override suspend fun cutOff(realm: RealmId, ownerId: UserId, at: MpInstant, keep: String?, lifetime: Duration) {
             inner.cutOff(realm, ownerId, at, keep, lifetime)
-            cache.forget(ownerId)
+            cache.forget(setOf(ownerId))
         }
 
         override suspend fun revokeOwned(realm: RealmId, ownerId: UserId, id: String): Boolean {
-            return inner.revokeOwned(realm, ownerId, id).also { cache.forget(ownerId) }
+            return inner.revokeOwned(realm, ownerId, id).also { cache.forget(setOf(ownerId)) }
         }
 
         override suspend fun revokeAllForUser(realm: RealmId, ownerId: UserId, except: String?) {
             inner.revokeAllForUser(realm, ownerId, except)
-            cache.forget(ownerId)
+            cache.forget(setOf(ownerId))
         }
 
-        override suspend fun bumpPermissionVersion(realm: RealmId?, ownerId: UserId) {
-            inner.bumpPermissionVersion(realm, ownerId)
-            cache.forget(ownerId)
+        override suspend fun bumpPermissionVersion(realm: RealmId?, ownerIds: Set<UserId>) {
+            inner.bumpPermissionVersion(realm, ownerIds)
+            cache.forget(ownerIds)
         }
 
         private fun isExpired(session: Stored<AuthRecord.Session>, nowMs: Long): Boolean {
@@ -376,7 +401,7 @@ class SessionCache(
 
     internal data class Entry(val value: Stored<AuthRecord.Session>?, val expiresAtMs: Long)
 
-    internal data class CutoffEntry(val value: AuthRecord.SessionCutoff?, val expiresAtMs: Long)
+    internal data class CutoffEntry(val owner: UserId, val value: AuthRecord.SessionCutoff?, val expiresAtMs: Long)
 
     /** NUL-delimited: a realm id is `[A-Za-z0-9._-]`, a session id base64; neither contains a NUL. */
     internal fun key(realm: RealmId, sessionId: String) = realm.value + Char(0) + sessionId
@@ -423,14 +448,16 @@ class SessionCache(
         if (forgottenKeys.size > pruneAt) forgottenKeys.entries.removeIf { it.value < horizon }
     }
 
-    /** Drops every cached row and cut-off of [ownerId]: its sessions were revoked, stamped or bumped. */
-    internal fun forget(ownerId: UserId) {
+    /** Drops every cached row and cut-off of the [owners], in one pass: their sessions were revoked, stamped or bumped. */
+    internal fun forget(owners: Set<UserId>) {
+        if (owners.isEmpty()) return
+
         val current = epoch.incrementAndGet()
-        forgottenOwners[ownerId] = current
+        owners.forEach { forgottenOwners[it] = current }
         pruneForgotten(current)
 
-        entries.entries.removeIf { it.value.value?.value?.ownerId == ownerId }
-        cutoffs.entries.removeIf { it.key.endsWith(Char(0).toString() + Char(0) + ownerId.value) }
+        entries.entries.removeIf { it.value.value?.value?.ownerId in owners }
+        cutoffs.entries.removeIf { it.value.owner in owners }
     }
 
     /** Drops the cached row under [key]: that session was revoked. */
@@ -443,7 +470,7 @@ class SessionCache(
     }
 
     /** Empties the cache. */
-    fun clear() {
+    internal fun clear() {
         entries.clear()
         cutoffs.clear()
         touched.clear()

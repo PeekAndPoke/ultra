@@ -110,7 +110,7 @@ class SessionStoreCachedSpec : StringSpec({
         inner.setSessionFor(realm = RealmId("r"), sessionId = "a-session-id-0000", ownerId = UserId("u1"))
         cached.getById(RealmId("r"), "a-session-id-0000")?.resolve()?.permissionVersion shouldBe 0L
 
-        cached.bumpPermissionVersion(null, UserId("u1"))
+        cached.bumpPermissionVersion(null, setOf(UserId("u1")))
 
         cached.getById(RealmId("r"), "a-session-id-0000")?.resolve()?.permissionVersion shouldBe 1L
         inner.getByIdCalls.get() shouldBe 2
@@ -218,7 +218,7 @@ class SessionStoreCachedSpec : StringSpec({
             val read = async { cached.getById(RealmId("r"), "sid-1-session-id-0000") }
             delay(50)
             inner.beforeReturn = null
-            cached.bumpPermissionVersion(null, UserId("u1"))
+            cached.bumpPermissionVersion(null, setOf(UserId("u1")))
             gate.complete(Unit)
             read.await()?.resolve()?.permissionVersion shouldBe 0L
         }
@@ -280,12 +280,45 @@ class SessionStoreCachedSpec : StringSpec({
 
         cached.getById(RealmId("r"), "sid-1-session-id-0000")?.resolve()?.permissionVersion shouldBe 0L
         // Bumped elsewhere: the database changed, this cache did not hear of it
-        inner.bumpPermissionVersion(null, UserId("u1"))
+        inner.bumpPermissionVersion(null, setOf(UserId("u1")))
 
         cached.getFresh(RealmId("r"), "sid-1-session-id-0000")?.resolve()?.permissionVersion shouldBe 1L
         val calls = inner.getByIdCalls.get()
         cached.getById(RealmId("r"), "sid-1-session-id-0000")?.resolve()?.permissionVersion shouldBe 1L
         inner.getByIdCalls.get() shouldBe calls
+    }
+
+    "a user's cut-off is cached, and a stamp or bump through the cache drops it" {
+        val inner = CountingInnerStore()
+        val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000)
+
+        cached.cutoffOf(RealmId("r"), UserId("u1")).shouldBeNull()
+        cached.cutoffOf(RealmId("r"), UserId("u1")).shouldBeNull()
+        inner.cutoffCalls.get() shouldBe 1
+
+        cached.cutOff(RealmId("r"), UserId("u1"), MpInstant.fromEpochSeconds(1_000), keep = null, lifetime = 1.minutes)
+        cached.cutoffOf(RealmId("r"), UserId("u1")).shouldNotBeNull()
+        inner.cutoffCalls.get() shouldBe 2
+
+        // Stamped elsewhere; a bump of the user here drops the cached stamp
+        inner.cutOff(RealmId("r"), UserId("u1"), MpInstant.fromEpochSeconds(2_000), keep = null, lifetime = 1.minutes)
+        cached.bumpPermissionVersion(null, setOf(UserId("u1")))
+        cached.cutoffOf(RealmId("r"), UserId("u1"))?.at shouldBe MpInstant.fromEpochSeconds(2_000)
+    }
+
+    "a cut-off entry past its TTL is replaced: the lookup after the re-read is served from memory again" {
+        val inner = CountingInnerStore()
+        val clock = AtomicLong(1000L)
+        val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000, cache = SessionCache(nowMs = { clock.get() }))
+
+        cached.cutoffOf(RealmId("r"), UserId("u1"))
+        clock.set(clock.get() + 30_001)
+        cached.cutoffOf(RealmId("r"), UserId("u1"))
+        inner.cutoffCalls.get() shouldBe 2
+
+        clock.set(clock.get() + 1_000)
+        cached.cutoffOf(RealmId("r"), UserId("u1"))
+        inner.cutoffCalls.get() shouldBe 2
     }
 
     "negative lookups use a shorter TTL than positive lookups" {
@@ -384,13 +417,23 @@ private class CountingInnerStore : SessionStore {
         revokeAllCalls.incrementAndGet()
     }
 
-    override suspend fun cutoffOf(realm: RealmId, ownerId: UserId): AuthRecord.SessionCutoff? = null
+    val cutoffCalls = AtomicInteger(0)
+    private val cutoffs = ConcurrentHashMap<UserId, AuthRecord.SessionCutoff>()
 
-    override suspend fun cutOff(realm: RealmId, ownerId: UserId, at: MpInstant, keep: String?, lifetime: Duration) = Unit
+    override suspend fun cutoffOf(realm: RealmId, ownerId: UserId): AuthRecord.SessionCutoff? {
+        cutoffCalls.incrementAndGet()
+        return cutoffs[ownerId]
+    }
 
-    override suspend fun bumpPermissionVersion(realm: RealmId?, ownerId: UserId) {
+    override suspend fun cutOff(realm: RealmId, ownerId: UserId, at: MpInstant, keep: String?, lifetime: Duration) {
+        cutoffs[ownerId] = AuthRecord.SessionCutoff(
+            realm = realm, ownerId = ownerId, expiresAt = Long.MAX_VALUE, at = at, keep = keep?.let { TokenHash.of(it) },
+        )
+    }
+
+    override suspend fun bumpPermissionVersion(realm: RealmId?, ownerIds: Set<UserId>) {
         sessions.replaceAll { _, row ->
-            if (row.value.ownerId == ownerId) row.modify { it.copy(permissionVersion = it.permissionVersion + 1) } else row
+            if (row.value.ownerId in ownerIds) row.modify { it.copy(permissionVersion = it.permissionVersion + 1) } else row
         }
     }
 }

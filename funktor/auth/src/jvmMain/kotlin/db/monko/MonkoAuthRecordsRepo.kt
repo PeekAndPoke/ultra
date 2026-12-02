@@ -6,11 +6,11 @@ import com.mongodb.client.model.Sorts
 import com.mongodb.client.model.Updates
 import io.peekandpoke.funktor.auth.AuthRecordStorage
 import io.peekandpoke.funktor.auth.domain.AuthRecord
+import io.peekandpoke.funktor.auth.domain.TokenHash
 import io.peekandpoke.funktor.auth.domain.createdAt
 import io.peekandpoke.funktor.auth.domain.expiresAt
 import io.peekandpoke.funktor.auth.domain.ownerId
 import io.peekandpoke.funktor.auth.domain.realm
-import io.peekandpoke.funktor.auth.domain.TokenHash
 import io.peekandpoke.funktor.auth.domain.token
 import io.peekandpoke.funktor.auth.domain.tokenHash
 import io.peekandpoke.funktor.auth.model.RealmId
@@ -249,11 +249,13 @@ class MonkoAuthRecordsRepo(
         return RemoveResult(count = result.deletedCount, query = null)
     }
 
-    override suspend fun bumpSessionVersions(realm: RealmId?, owner: UserId): Long {
+    override suspend fun bumpSessionVersions(realm: RealmId?, owners: Collection<UserId>): Long {
+        if (owners.isEmpty()) return 0
+
         val filter = Filters.and(
             listOfNotNull(
                 Filters.eq(repoExpr._type.toFieldPath(), AuthRecord.Session.identifier),
-                Filters.eq(repoExpr.ownerId.toFieldPath(), owner.value),
+                Filters.`in`(repoExpr.ownerId.toFieldPath(), owners.map { it.value }.distinct()),
                 realm?.let { Filters.eq(repoExpr.realm.toFieldPath(), it.value) },
             )
         )

@@ -54,6 +54,7 @@ import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.value
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.seconds
 
 class SessionRevocationKarangoE2eSpec : SessionRevocationE2eSpec(sessionKarangoApp) {
     override val users: HardeningUsers by service(HardeningKaUsersRepo::class)
@@ -243,6 +244,7 @@ abstract class SessionRevocationE2eSpec(app: App.Definition<FunktorAllTestConfig
         afterEach {
             SessionGate.maxLifetime = null
             SessionGate.maxSessions = 50
+            SessionGate.onMemberships = {}
         }
 
         "Sign-in issues a session: the token carries its id, version and realm; the row only the hash" {
@@ -630,6 +632,60 @@ abstract class SessionRevocationE2eSpec(app: App.Definition<FunktorAllTestConfig
             refresh(token).shouldNotBeNull().bearerToken.let { expectLive(it) }
         }
 
+        "Renaming an org changes nothing a token carries: no member's token goes stale" {
+            val user = newUser("org-rename", listOf(SessionE2eRealm.ORGS))
+            val acme = newOrg("org-rename")
+            members.add(acme, UserId(user._id))
+
+            val token = signIn(user, SessionE2eRealm.ORGS)
+
+            orgs.save(acme.modify { it.copy(name = "Acme Renamed") })
+
+            expectLive(token)
+        }
+
+        "A password reset between the sign-in's check and the org selection refuses the selection" {
+            val user = newUser("select-race", listOf(SessionE2eRealm.ORGS))
+            val acme = newOrg("select-race-a")
+            val globex = newOrg("select-race-b")
+            members.add(acme, UserId(user._id))
+            members.add(globex, UserId(user._id))
+
+            // After the sign-in read the (absent) stamp, before the selection token is written: a reset elsewhere
+            var fired = false
+            SessionGate.onMemberships = { userId ->
+                if (!fired && userId == UserId(user._id)) {
+                    fired = true
+                    kronos.mutate { advanceBy(1.seconds) }
+                    authSystem.getRealm(SessionE2eRealm.ORGS).endSessionsOf(userId, keep = null)
+                    kronos.mutate { advanceBy(1.seconds) }
+                }
+            }
+
+            var selection: String? = null
+            with(app()) {
+                anonymous {
+                    api.authLogin.signIn(
+                        RealmParam(SessionE2eRealm.ORGS),
+                        body = AuthSignInRequest.EmailAndPassword(
+                            provider = provider, email = user.value.email.value, password = password,
+                        ),
+                    ) {
+                        status shouldBe HttpStatusCode.OK
+                        selection = apiResponseData<AuthSignInResponse>()
+                            .shouldBeInstanceOf<AuthSignInResponse.OrgSelectionRequired>().selectionToken
+                    }
+
+                    api.authLogin.selectOrg(
+                        RealmParam(SessionE2eRealm.ORGS),
+                        body = AuthSelectOrgRequest(selectionToken = selection.shouldNotBeNull(), orgId = OrgId(acme._id)),
+                    ) {
+                        status shouldBe HttpStatusCode.Forbidden
+                    }
+                }
+            }
+        }
+
         "Beyond the cap a sign-in ends the user's least recently used session" {
             SessionGate.maxSessions = 2
 
@@ -685,6 +741,9 @@ abstract class SessionRevocationE2eSpec(app: App.Definition<FunktorAllTestConfig
             authSystem.getRealm(SessionE2eRealm.PLAIN).retirePendingAccount(UserId(user._id)) shouldBe true
 
             authSystem.deps.sessions.getById(SessionE2eRealm.PLAIN, created.sessionId).shouldBeNull()
+            withClue("A sessions-valid-after stamp stays behind, so nothing signed in before it can follow") {
+                authSystem.deps.sessions.cutoffOfFresh(SessionE2eRealm.PLAIN, UserId(user._id)).shouldNotBeNull()
+            }
         }
     }
 }

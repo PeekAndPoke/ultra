@@ -8,6 +8,6 @@ import io.peekandpoke.ultra.security.user.UserId
  * permission change without depending on the module that acts on it.
  */
 fun interface PermissionsChangedListener {
-    /** The permissions of [userId] changed. */
-    suspend fun permissionsChanged(userId: UserId)
+    /** The permissions of the [userIds] changed. */
+    suspend fun permissionsChanged(userIds: Set<UserId>)
 }

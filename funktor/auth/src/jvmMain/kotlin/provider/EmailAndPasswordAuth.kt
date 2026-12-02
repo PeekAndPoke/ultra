@@ -692,12 +692,11 @@ class EmailAndPasswordAuth(
         validateCurrentPassword(realm, user, request.currentPassword)
             ?: throw AuthError.invalidCredentials()
 
-        // 3. Write new password entry into database
+        // 3. Write new password entry into database, and 4. at once (not cancellable, inside endSessionsOf): every other
+        // session of the user ends; the one that changed the password stays
         services.createAuthRecord {
             createPasswordRecord(realmId = realm.id, ownerId = UserId(user._id), password = request.newPassword)
         }
-
-        // 4. Every other session of the user ends; the one that changed the password stays
         realm.endSessionsOf(UserId(user._id), keep = AuthCallContext.current()?.sessionId)
 
         val emailResult = realm.messaging.sendPasswordChangedEmail(user)
@@ -828,6 +827,10 @@ class EmailAndPasswordAuth(
             createPasswordRecord(realmId = realm.id, ownerId = owner, password = request.password)
         }
 
+        // At once (not cancellable, inside endSessionsOf): whoever held a session of the account is out; a reset is what a
+        // user does after losing control of it
+        realm.endSessionsOf(owner, keep = null)
+
         // Following a link mailed to the address proves what the activation link proves, so a completed reset
         // also activates; the new password supersedes any sign-up password (accounts signed up before email
         // first hold one). The password goes in FIRST and the marker atomically, only while unclaimed: if a
@@ -846,9 +849,6 @@ class EmailAndPasswordAuth(
             services.removeEmailVerificationTokens(realm = realm.id, owner = owner)
             services.removeSignUpCancelTokens(realm = realm.id, owner = owner)
         }
-
-        // Whoever held a session of the account is out: a reset is what a user does after losing control of it
-        realm.endSessionsOf(owner, keep = null)
 
         // Send email to the user to notify them that their password has been changed
         realm.users.loadById(tokenRecord.resolve().ownerId)?.let { user ->

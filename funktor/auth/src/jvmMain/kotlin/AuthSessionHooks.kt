@@ -20,7 +20,7 @@ class AuthPermissionsChangedListener(authSystem: Lazy<AuthSystem>) : Permissions
 
     private val authSystem by authSystem
 
-    override suspend fun permissionsChanged(userId: UserId) {
-        authSystem.permissionsChanged(realm = null, userId = userId)
+    override suspend fun permissionsChanged(userIds: Set<UserId>) {
+        authSystem.permissionsChanged(realm = null, userIds = userIds)
     }
 }
