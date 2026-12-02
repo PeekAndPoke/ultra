@@ -347,13 +347,75 @@ val blueprint = kontainer {
     <p>The auth module provides pre-built API endpoints for all auth operations:
         sign up, sign in, org selection, activate account, cancel sign-up
         (<code>POST /auth/{'{realm}'}/activate/cancel</code>), set password, password recovery, token refresh,
-        and user-specific API access queries.
+        the user's own sessions (below), and user-specific API access queries.
         A matching client library (<code>AuthApiClient</code>) is available for Kotlin/JS frontends.</p>
+
+    <h2 id="sessions">Sessions and revocation</h2>
+
+    <p>Every sign-in creates a session row. The JWT carries its id (<code>funktor:sid</code>), its permission
+        version (<code>funktor:sv</code>) and the realm (<code>funktor:realm</code>); the row stores only the hash of
+        the id. Every request with a JWT checks the row: a token whose session is gone, revoked or expired, and a token
+        without a session id, authenticates nobody. Your realm's <code>generateJwt</code> stays as it is: the library
+        adds the claims to the token it returns.</p>
+
+    <ul>
+        <li><strong>401 <code>session_ended</code></strong>: sign in again. Revoked, expired, or signed out
+            elsewhere.</li>
+        <li><strong>401 <code>session_stale</code></strong>: the user's permissions changed since the token was minted.
+            Refresh once and send the request again; refresh re-derives the memberships and refuses org access that
+            is gone.</li>
+    </ul>
+
+    <p>The code is the text of the first error message in the <code>ApiResponse</code> envelope, and the
+        <code>error_description</code> of <code>WWW-Authenticate: Bearer error="invalid_token"</code>. A public route
+        reached with a refused token answers as for an anonymous caller.</p>
+
+    <p><strong>The 30 second window.</strong> Each instance serves a session row from memory for
+        <code>RealmTokenConfig.sessionCacheTtl</code> (30 s). A revocation or permission change made through this
+        instance takes effect at once; on another instance within that window. Refresh always reads the
+        database, so a revoked session can never be refreshed.</p>
+
+    <h3>What changes a session</h3>
+
+    <ul>
+        <li>Adding, removing or changing a saas org membership makes the member's tokens stale.</li>
+        <li>For your own permission changes, call <code>authSystem.permissionsChanged(realm, userId)</code>
+            (<code>realm = null</code>: every realm).</li>
+        <li>A password change ends all the user's other sessions; a password reset ends all of them.</li>
+        <li>Retiring an account ends its sessions.</li>
+    </ul>
+
+    <h3>Lifetimes</h3>
+
+    <p>A session lives <code>sessionLifetime</code> (30 days) from its sign-in, and every refresh moves that to 30 days
+        from now. <code>sessionMaxLifetime</code> (default <code>null</code>, off) caps a session counted from its
+        sign-in, however often it is refreshed. The JWT itself stays short-lived; <code>lastSeenAt</code> is written
+        at most once per <code>sessionTouchInterval</code>.</p>
+
+    <Code code={`override val tokenConfig = RealmTokenConfig(
+    sessionLifetime = 30.days,
+    sessionMaxLifetime = 90.days,   // sign in again at least every 90 days
+)`} lang="kotlin" theme="vitesse-dark"/>
+
+    <h3>The user's own sessions</h3>
+
+    <ul>
+        <li><code>DELETE /auth/{'{realm}'}/session</code>: sign out (ends the current session)</li>
+        <li><code>DELETE /auth/{'{realm}'}/sessions/others</code>: sign out everywhere else</li>
+        <li><code>GET /auth/{'{realm}'}/sessions</code>: user agent, IP address, created, last seen, expiry, and
+            which one is current; never a session id</li>
+        <li><code>POST /auth/{'{realm}'}/sessions/end</code> with <code>{'{'} "id": ... {'}'}</code>: end one of
+            the user's own sessions</li>
+    </ul>
+
+    <p>Sessions are on with <code>useKarango()</code> or <code>useMonko()</code>. <code>withoutSessions()</code>
+        in the auth builder turns them off (tests, or an app that accepts that a stolen token lives until it
+        expires).</p>
 
     <h2>Token refresh</h2>
 
-    <p>The <code>GET /auth/{'{realm}'}/refresh-token</code> endpoint issues a fresh JWT for authenticated users.
-        The server re-loads the user and regenerates the token, so permission changes are picked up automatically.</p>
+    <p><code>GET /auth/{'{realm}'}/refresh-token</code> issues a fresh JWT for a live session. It re-loads the user
+        and re-derives the memberships, so permission changes are picked up, and slides the session forward.</p>
 
     <Code code={`// Frontend: the token is refreshed automatically by AuthState.
 // You can also call it manually:
@@ -453,6 +515,19 @@ val auth = authState<MyUser>(
 // Disable auto-refresh entirely:
 sessionConfig = AuthSessionConfig.disabled`} lang="kotlin" theme="vitesse-dark"/>
 
+    <p>Install <code>FunktorAuthSession</code> on the <code>HttpClient</code> your API clients share: a 401
+        <code>session_stale</code> refreshes once and sends the request again, a 401 <code>session_ended</code>
+        signs out and goes to the login page (or calls <code>onSessionExpired</code>). <code>authState.signOut()</code>
+        ends the session on the server too; <code>logout()</code> only forgets it in this browser.</p>
+
+    <Code code={`HttpClient {
+    install(FunktorAuthSession) { authState = { State.auth } }
+    defaultRequest { State.auth().bearerToken?.let { header(HttpHeaders.Authorization, "Bearer $it") } }
+}`} lang="kotlin" theme="vitesse-dark"/>
+
+    <p>The TypeScript SDK does the same in <code>authTransport(inner, session, {'{'} refresh, onSessionEnded {'}'})</code>;
+        without <code>onSessionEnded</code> it signs the session out locally.</p>
+
     <Aside>The auth module handles the plumbing &mdash; token storage, JWT generation, password hashing,
         recovery tokens, session lifecycle. You implement the user model and the realm, including how an
         account gives up its address. Only your repository knows which of its fields are unique.
@@ -465,6 +540,18 @@ sessionConfig = AuthSessionConfig.disabled`} lang="kotlin" theme="vitesse-dark"/
     <ul>
         <li><code>useKarango()</code> &mdash; ArangoDB via <a href="/ultra/karango/">Karango</a></li>
         <li><code>useMonko()</code> &mdash; MongoDB via <a href="/ultra/monko/">Monko</a></li>
+    </ul>
+
+    <h2 id="upgrading-sessions">Upgrading to revocable sessions</h2>
+
+    <ul>
+        <li><strong>Every user signs in once after the upgrade.</strong> A token minted before it carries no session
+            id and gets 401 <code>session_ended</code>.</li>
+        <li>A token your app mints itself with <code>createJwt</code> is refused the same way: tokens come from a
+            sign-in, or from <code>withoutSessions()</code>.</li>
+        <li>Clients: install <code>FunktorAuthSession</code> (Kraft), or pass <code>refresh</code> to
+            <code>authTransport</code> (TypeScript), or the user is signed out at the first permission change.</li>
+        <li>Session rows on Monko expire through the <code>_ttl</code> TTL index; rows are one per sign-in.</li>
     </ul>
 
     <h2 id="upgrading">Upgrading to email-first sign-up</h2>

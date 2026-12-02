@@ -77,8 +77,9 @@ installKontainer { call ->
 ```
 
 Default `jwtCaller(name, realm)` uses the kontainer-bound `JwtGenerator`. For extra checks
-(revocation list, audience switching) pass a custom `validate` lambda — the lambda has
-`ApplicationCall` as receiver so the per-call kontainer is in scope.
+(a deny list, audience switching) pass a custom `validate` lambda; the lambda has
+`ApplicationCall` as receiver so the per-call kontainer is in scope. With funktor auth installed the
+session check runs after any `validate` (see Sessions and revocation).
 
 **API-key resolver responsibilities (security-critical):** hashed storage (Argon2/HMAC, never
 plaintext), constant-time comparison via `MessageDigest.isEqual`, fast-reject by prefix before
@@ -346,14 +347,41 @@ All endpoints use the `{realm}` path parameter:
 | PUT    | `/auth/{realm}/recover/reset-password/init`         | public        | Start password reset                          |
 | PUT    | `/auth/{realm}/recover/password-reset/validate`     | public        | Validate reset token                          |
 | PUT    | `/auth/{realm}/recover/password-reset/set-password` | public        | Complete password reset                       |
-| GET    | `/auth/{realm}/refresh-token`                       | authenticated | Refresh JWT token                             |
+| GET    | `/auth/{realm}/refresh-token`                       | authenticated | Refresh JWT token (a stale token too)         |
+| DELETE | `/auth/{realm}/session`                             | authenticated | Sign out: end the current session             |
+| DELETE | `/auth/{realm}/sessions/others`                     | authenticated | Sign out everywhere else                      |
+| GET    | `/auth/{realm}/sessions`                            | authenticated | The user's sessions (never a session id)      |
+| POST   | `/auth/{realm}/sessions/end`                        | authenticated | End one own session by its `id`               |
 | GET    | `/auth/my-api-access`                               | authenticated | Get user's API access matrix                  |
 
-### Token refresh
+### Sessions and revocation
 
-`GET /auth/{realm}/refresh-token` issues a fresh JWT for authenticated users. The server re-loads the user and
-regenerates the token, so permission changes are picked up automatically. Cross-realm validation prevents
-privilege escalation.
+Every sign-in creates a session row; the JWT carries `funktor:sid` (the id, stored only hashed), `funktor:sv`
+(permission version) and `funktor:realm`. The library adds them to the token the realm's `generateJwt` returns.
+Every JWT request checks the row (in `jwtCaller`, after `validate`); a refused session authenticates nobody:
+
+- 401 `session_ended`: gone, revoked, expired, or a token without a session id. Sign in again.
+- 401 `session_stale`: permissions changed since minting. Refresh once, resend. Refresh re-derives memberships and
+  refuses org access that is gone.
+
+The code is the first error message text in the `ApiResponse` envelope and the `error_description` of
+`WWW-Authenticate: Bearer error="invalid_token"`. A public route with a refused token answers as for anonymous.
+
+- **30 s window:** each instance caches rows for `RealmTokenConfig.sessionCacheTtl`; a change made on another
+  instance arrives within it. Refresh always reads the database.
+- **Bumps:** saas membership add / remove / change; `authSystem.permissionsChanged(realm, userId)` for app
+  permissions (`realm = null`: all realms).
+- **Revoked:** password change (all other sessions), password reset (all), account retirement (all).
+- **Lifetimes:** `sessionLifetime` (30 days) from sign-in, slid to now + 30 days by each refresh;
+  `sessionMaxLifetime` (null = off) caps from sign-in. `lastSeenAt` is written once per `sessionTouchInterval`.
+- **On / off:** on with `useKarango()` / `useMonko()`; `withoutSessions()` turns them off.
+
+Clients: Kraft `install(FunktorAuthSession) { authState = { State.auth } }` on the shared `HttpClient` (stale:
+refresh + resend; ended: sign out to the login page); `authState.signOut()` ends the server session too. TypeScript:
+`authTransport(inner, session, { refresh, onSessionEnded })` (default on ended: `session.signOut()`).
+
+Upgrade: every user signs in once (old tokens have no session id); tokens an app mints itself with `createJwt` are
+refused; install the client handling or users are signed out at the first permission change.
 
 ### API access matrix (ApiAcl)
 
@@ -443,6 +471,7 @@ Key classes:
 - `AuthFrontend` — mounts login/reset-password routes
 - `AuthFrontendConfig` — redirect-after-login, background image
 - `AuthApiClient` — typed API client for all auth endpoints
+- `FunktorAuthSession`: ktor client plugin, refresh on `session_stale`, sign out on `session_ended`
 
 ### Route protection
 
