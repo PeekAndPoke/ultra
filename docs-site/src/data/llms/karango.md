@@ -959,8 +959,8 @@ missing. Indexes that are not defined are kept by `ensureIndexes()`; they show i
 `recreateIndexes()` removes them.
 
 `ensureRepositories()`, `ensureIndexes()` and `recreateIndexes()` go through every repository even when one fails,
-then throw a `VaultException` that names those that failed, with their errors attached. At app start that is logged
-and the app still starts.
+then throw a `VaultException` that names those that failed, with their errors attached. At app start (`EnsureRepositoriesOnAppStarting`) each failure is logged as it happens, and then the app does not start.
+An index the server refuses is logged inside its repository and does not stop the start.
 
 ## Real-world example: Funktor app setup
 

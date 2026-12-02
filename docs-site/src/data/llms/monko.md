@@ -493,7 +493,8 @@ people.forEach { repo.insert(it) }  // a Monko repository has no batch insert by
 
 A Monko repository that implements `BatchInsertRepository` writes its `batchInsert` with the protected
 `insertMany(values)`: one round trip, with the hooks, the TTL date copy and the entity cache of an `insert`. It is
-ordered: a failure stops the batch, and what came before it stays written.
+ordered: a failure stops the batch. The entities before it stay written, are cached and get their after-save hooks,
+then the error is thrown; the rest are neither written nor hooked.
 
 ## Collection stats
 
@@ -626,7 +627,7 @@ val info = repo.validateIndexes()
 ```
 
 On application startup, Funktor calls `ensureIndexes()` automatically via the `EnsureRepositoriesOnAppStarting`
-lifecycle hook.
+lifecycle hook. A repository that cannot be set up stops the start; an index the server refuses is logged and does not.
 
 ## Lifecycle hooks
 
@@ -776,4 +777,5 @@ val Database.persons get() = getRepository<PersonsRepo>()
 ```
 
 On startup, Funktor's `EnsureRepositoriesOnAppStarting` hook automatically calls `ensureIndexes()` on all
-registered repositories.
+registered repositories. A repository that cannot be set up stops the start; an index the server refuses is logged and
+does not.

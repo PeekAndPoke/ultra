@@ -103,6 +103,7 @@ val driver = kontainer.get(MonkoDriver::class)
 val Database.persons get() = getRepository<PersonsRepo>()`} lang="kotlin" theme="vitesse-dark"/>
 
     <p>On startup, Funktor's <code>EnsureRepositoriesOnAppStarting</code> hook automatically calls
-        <code>ensureIndexes()</code> on all registered repositories.</p>
+        <code>ensureIndexes()</code> on all registered repositories. A repository that cannot be set up stops the
+        start; an index the server refuses is logged and does not.</p>
 
 </DocsLayout>

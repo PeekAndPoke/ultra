@@ -99,7 +99,8 @@ people.forEach { repo.insert(it) }`} lang="kotlin" theme="vitesse-dark"/>
     <p><code>batchInsertValues</code> is a Karango capability (<code>BatchInsertRepository</code>) that a Monko
         repository does not implement by default. One that does writes its <code>batchInsert</code> with the protected
         <code>insertMany(values)</code>: one round trip, with the hooks, the TTL date copy and the entity cache of an
-        <code>insert</code>. It is ordered: a failure stops the batch, and what came before it stays written.</p>
+        <code>insert</code>. It is ordered: a failure stops the batch. The entities before it stay written, are cached
+        and get their after-save hooks, then the error is thrown; the rest are neither written nor hooked.</p>
 
     <h2>Collection stats</h2>
 
