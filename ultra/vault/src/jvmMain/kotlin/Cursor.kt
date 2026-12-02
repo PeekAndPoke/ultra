@@ -73,7 +73,12 @@ interface Cursor<T> {
     /** The total number of results that would match the query */
     val fullCount: Long?
 
-    /** The time the query took */
+    /**
+     * The time the query took in milliseconds, from the query profiler.
+     *
+     * 0.0 unless profiling is on (`VaultConfig.profile`): the default `NullQueryProfiler` records nothing. Monko's
+     * cursor and the in-memory cursors always report 0.0.
+     */
     val timeMs: Double
 
     /**
