@@ -35,6 +35,7 @@ class KarangoCursor<T>(
     private val streamSource: Flow<T>,
     override val query: AqlTypedQuery<T>,
     override val entityCache: EntityCache,
+    override val writeMark: Long,
     override val count: Long,
     override val fullCount: Long?,
     val stats: CursorStats?,
@@ -48,7 +49,7 @@ class KarangoCursor<T>(
             query: AqlTypedQuery<T>,
             codec: KarangoCodec,
             profiler: QueryProfiler.Entry,
-            writeMark: Long = codec.entityCache.writeMark(),
+            writeMark: Long,
         ): KarangoCursor<T> {
             val type = query.root.innerType().type
             val count = arangoCursor.count?.toLong() ?: 0L
@@ -86,6 +87,7 @@ class KarangoCursor<T>(
                 streamSource = itemFlow,
                 query = query,
                 entityCache = codec.entityCache,
+                writeMark = writeMark,
                 count = count,
                 fullCount = fullCount,
                 stats = stats,

@@ -36,17 +36,24 @@ The rule, alike on both backends: every `Stored` a read or write of the reposito
 entity cache; a remove puts null under its id (a later Ref fails "not found"); a bulk remove and `removeAll` clear it.
 A write always wins over a read that is still running.
 
-- Write mark (round 2, against the race found by the gate's round 1): `NullableCache.writeMark()` and
-  `putIfUnwritten(key, mark, value)` (`ultra/cache/src/commonMain/kotlin/NullableCache.kt:99`, `:105`). `put` and
-  `clear` advance a counter; `putIfUnwritten` caches a READ only if its key was not put, and the cache not cleared,
-  since the mark; it counts as no write itself. `EntityCache` gains both, abstract
+- Write mark (round 2, against the race found by the gate's round 1; round 3 for older reads):
+  `NullableCache.writeMark()` and `putIfUnwritten(key, mark, value)`
+  (`ultra/cache/src/commonMain/kotlin/NullableCache.kt:106`, `:113`). One clock ticks on every `put`, `clear` and `writeMark()`, so marks order writes and the starts of reads.
+  `putIfUnwritten` caches a READ only if, since its mark, its key was not put, the cache not cleared, and no read with
+  a newer mark was cached for the key (`readAt`, round 3: an older cursor collected later no longer overwrites a newer
+  read, even with no write in this cache between them); it counts as no write itself. `EntityCache` gains both, abstract
   (`ultra/vault/src/jvmMain/kotlin/caching.kt:17`, `:23`): a custom cache must implement them or it would silently keep
   the race (coordinator, 2026-12-02). `NullEntityCache`: 0 / false.
 - Read paths take the mark BEFORE the query is sent and put with `putIfUnwritten`: Karango in `KarangoDriver.query`
   (`karango/core/src/main/kotlin/vault/KarangoDriver.kt:119`), handed to `KarangoCursor.create` (new parameter
-  `writeMark`, defaulted; `karango/core/src/main/kotlin/cursor.kt:51`, put `:68`), so a cursor collected after a remove
-  does not put the removed document back; Monko in `findStored` (`monko/core/src/main/kotlin/MonkoDriver.kt:605`,
-  `rememberRead` `:563`).
+  `writeMark`, required since round 3: a default taken in `create` is after the server's reply;
+  `karango/core/src/main/kotlin/cursor.kt:52`, put `:69`), so a cursor collected after a remove does not put the
+  removed document back; Monko in `findStored` (`monko/core/src/main/kotlin/MonkoDriver.kt:605`, `rememberRead`
+  `:563`).
+- `Cursor` gains `writeMark` (round 3; `ultra/vault/src/jvmMain/kotlin/Cursor.kt:65`): `KarangoCursor` and
+  `MonkoCursor` carry the mark of their query (a required constructor parameter on `MonkoCursor`), the in-memory
+  cursors 0. `cache()` puts with `putIfUnwritten` (`Cursor.kt:267`), so `findAll(); remove(x); cursor.cache()` no
+  longer puts the removed x back. Its KDoc line (`Cursor.kt:265`) belongs to the KDoc track and was left as is.
 - Write paths put unconditionally: Karango insert, save and batchInsert after the query
   (`karango/core/src/main/kotlin/vault/EntityRepository.kt:311`, `:333`, `:593`; the cursor's own put of the result is
   a read put and would lose to an older read's); Monko `remember(collection, stored)` (`MonkoDriver.kt:552`), called
@@ -76,7 +83,8 @@ A write always wins over a read that is still running.
 - Upper-case hex / 24-hex String keys: a note for ULTRA-00376 ("Decide before implementing"): the cache key must
   follow the id form chosen there. `RefCodec` untouched (another track).
 - Docs: `docs-site/src/pages/ultra/vault/repository.astro` (EntityCache: interface, a list of what reads and writes
-  do) and its mirror `docs-site/src/data/llms/vault.md`; `pnpm astro build` green.
+  do), `docs-site/src/pages/ultra/vault/cursor.astro` (`cache()`), and the mirror `docs-site/src/data/llms/vault.md`;
+  `pnpm astro build` green.
 
 ## Test evidence
 
@@ -138,13 +146,36 @@ A write always wins over a read that is still running.
     - D6 Monko insert cached under an upper-cased key: MONKO INSERT_AUTO_KEY, INSERT_AFTER_MISS (2).
     - D7m Monko `replaceOne` puts before the write: MONKO FAILED_SAVE (1). D7k Karango save puts before the query:
       KARANGO FAILED_SAVE (1).
-  - Not killable here: the mark taken in `KarangoCursor.create` instead of before the query. The gate sits after
-    `create`, so the window between the server's reply and `create` cannot be expressed; that the mark is taken before
-    the query rests on reading the code. SAVE_WITH_HOOK has no natural mutant: a pin.
+  - The mark taken in `KarangoCursor.create` instead of before the query was called not killable here; wrong: the
+    profiler's `measureQuery` wraps only the query, so a gate on it holds between the server's reply and `create`
+    (REMOVE_DURING_QUERY, round 3, mutant N2). SAVE_WITH_HOOK has no natural mutant: a pin.
 - Round 2 suites, all green (counts from the XML): `:karango:core:test` 1707 (KSP test caches cleaned,
   `--no-build-cache`), `:monko:core:test` 332, `:funktor:all:jvmTest` 460, `:ultra:vault:jvmTest` 350,
   `:ultra:cache:jvmTest` 289. Failures 0, errors 0, skipped 0 in each. Compile of funktor-demo:server, cluster, auth,
   saas and logging (main and test) clean; docs build green.
+
+- Round 3 (the gate's round-2 batch, 2026-12-02). New e2e cases: REMOVE_DURING_QUERY (Karango: a gate on
+  `measureQuery` holds after the server's reply, before `create`), OLDER_READ_COLLECTED_LATER (Karango: a cursor read
+  before a newer read, collected after it), CACHE_AFTER_REMOVE (both: `cursor.cache()` after a remove). 39 cases.
+  Unit: `NullableCacheWriteMarkSpec` (older mark loses to a newer read; equal marks both get in; the pin of the old
+  behaviour inverted), `CursorExtensionsSpec` (`cache()` after a remove).
+  - RED against the round-2 code (HEAD versions swapped in after a cp backup, restored, cmp clean): XML tests=39
+    failures=3: KARANGO OLDER_READ_COLLECTED_LATER ("seeded -> seeded", expected "-> outside"), KARANGO and MONKO
+    CACHE_AFTER_REMOVE ("seeded -> seeded", expected "-> not found"). REMOVE_DURING_QUERY was green there (the mark
+    was already taken before the query); it is for mutant N2.
+  - The first fix (`readAt` alone) left OLDER_READ_COLLECTED_LATER RED: marks advanced only on writes, so two reads
+    with no write in this cache between them had equal marks. `writeMark()` now ticks the clock too.
+  - Green: tests=39 failures=0.
+  - Mutants (cp backup, restored, cmp clean), each RED in exactly these cases:
+    - N1a no `readAt` check: KARANGO OLDER_READ_COLLECTED_LATER; unit "a read with an older mark does not overwrite
+      one with a newer mark".
+    - N1b `writeMark()` does not tick: the same two.
+    - N2 the mark taken at `create` (after the reply): KARANGO REMOVE_DURING_QUERY.
+    - N3 `cache()` with a plain `put`: KARANGO and MONKO CACHE_AFTER_REMOVE; unit "cache does not put back an entity
+      removed after the cursor's query was sent".
+- Round 3 suites, all green (counts from the XML): `:ultra:cache:jvmTest` 290, `:ultra:vault:jvmTest` 351,
+  `:karango:core:test` 1707 (KSP test caches cleaned, `--no-build-cache`), `:monko:core:test` 332,
+  `:funktor:all:jvmTest` 464. Failures 0, errors 0, skipped 0 in each. Docs build green.
 
 ## Changelog text
 
@@ -152,6 +183,9 @@ A write always wins over a read that is still running.
 ### Breaking
 - vault: `EntityCache` has two new abstract members, `writeMark()` and `putIfUnwritten(id, mark, value)`
   (ULTRA-00372). A custom entity cache must implement them; `DefaultEntityCache` and `NullEntityCache` do.
+- vault: `Cursor` has a new abstract member `writeMark` (ULTRA-00372); a custom cursor must provide it (0 when it has
+  no entity cache). Karango: `KarangoCursor.create` takes a required `writeMark`. Monko: the `MonkoCursor`
+  constructor takes a required `writeMark`.
 
 ### Fixes
 - vault / Karango / Monko: the request's entity cache follows the request's own writes on both backends
@@ -159,7 +193,8 @@ A write always wins over a read that is still running.
   remove and removeAll clear the cache, also when they fail. On Monko, insert, save and finds now put what they
   return into the cache, as Karango's cursor does: a later Ref sees a save, and an id that was missing before an
   insert is found after it. A read that raced a remove or save (a Karango cursor collected later included) no longer
-  puts its older result over the write.
+  puts its older result over the write, nor over a newer read; `Cursor.cache()` no longer puts back an entity removed
+  after the cursor's query was sent.
 ```
 
 ## History
@@ -171,3 +206,6 @@ A write always wins over a read that is still running.
 - 2026-12-02: gate round 1 CLEAN (0 CRITICAL, 0 MAJOR); its MINOR batch applied: write mark against the read/remove
   race, Monko write keyed by collection and `_key`, clears in `finally`, docs, ULTRA-00376 note, 10 new e2e cases,
   11 mutants killed.
+- 2026-12-02: gate round 2 CLEAN; its last batch applied: older reads no longer overwrite newer ones (a ticking mark
+  clock and `readAt`), `KarangoCursor.create` without a default mark, `Cursor.writeMark` for `cache()`, KDoc fix; 4 new
+  e2e cases, 4 mutants killed; master merged.

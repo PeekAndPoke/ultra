@@ -650,6 +650,7 @@ class MonkoDriver(
                 vars = printed.vars,
             ),
             entityCache = codec.entityCache,
+            writeMark = writeMark,
             _fullCount = fullCount,
         )
 

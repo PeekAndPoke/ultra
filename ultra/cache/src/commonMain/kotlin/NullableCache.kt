@@ -39,14 +39,17 @@ class NullableCache<K : Any, V : Any> {
     /** Providers currently running, by key, so concurrent callers join instead of duplicating work. */
     private val inFlight = mutableMapOf<K, CompletableDeferred<Any>>()
 
-    /** Counts [put] and [clear] calls: the marks of [writeMark]. */
-    private var writes = 0L
+    /** A clock that ticks on every [put], [clear] and [writeMark]: it orders writes and the starts of reads. */
+    private var clock = 0L
 
-    /** The [writes] count of the last [put] per key since the last [clear]. */
+    /** The [clock] of the last [put] per key since the last [clear]. */
     private val writtenAt = mutableMapOf<K, Long>()
 
-    /** The [writes] count of the last [clear]. */
+    /** The [clock] of the last [clear]. */
     private var clearedAt = 0L
+
+    /** The newest mark per key a [putIfUnwritten] was accepted with since the last [clear]. */
+    private val readAt = mutableMapOf<K, Long>()
 
     /** Outcome of trying to take responsibility for computing one key. */
     private sealed interface Claim {
@@ -75,7 +78,8 @@ class NullableCache<K : Any, V : Any> {
             entries.clear()
             inFlight.clear()
             writtenAt.clear()
-            clearedAt = ++writes
+            readAt.clear()
+            clearedAt = ++clock
         }
     }
 
@@ -89,25 +93,30 @@ class NullableCache<K : Any, V : Any> {
     fun put(key: K, value: V?): V? {
         RunSync(lock) {
             entries[key] = value.encode()
-            writtenAt[key] = ++writes
+            writtenAt[key] = ++clock
         }
 
         return value
     }
 
-    /** A mark of the [put] and [clear] calls so far, taken before a read whose result goes to [putIfUnwritten]. */
-    fun writeMark(): Long = RunSync(lock) { writes }
+    /**
+     * A mark of this moment, taken before a read whose result goes to [putIfUnwritten]. Every call gives a newer mark,
+     * so reads are ordered by when they started.
+     */
+    fun writeMark(): Long = RunSync(lock) { ++clock }
 
     /**
-     * Caches [value], READ before [mark] was taken, for [key] unless [key] was [put] or the cache cleared since: then
-     * the value may be older than what the cache holds. Counts as no write itself. True when it cached [value].
+     * Caches [value], read after [mark] was taken, for [key] unless [key] was [put], the cache cleared, or a read with a
+     * newer mark cached for [key] since: then the value may be older than what the cache holds. Counts as no write
+     * itself. True when it cached [value].
      */
     fun putIfUnwritten(key: K, mark: Long, value: V?): Boolean = RunSync(lock) {
-        if (clearedAt > mark || (writtenAt[key] ?: 0L) > mark) {
+        if (clearedAt > mark || (writtenAt[key] ?: 0L) > mark || (readAt[key] ?: 0L) > mark) {
             return@RunSync false
         }
 
         entries[key] = value.encode()
+        readAt[key] = mark
 
         true
     }

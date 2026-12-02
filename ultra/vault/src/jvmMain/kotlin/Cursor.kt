@@ -40,6 +40,7 @@ interface Cursor<T> {
         override fun asFlow(): Flow<T> = items.asFlow()
 
         override val entityCache: EntityCache = NullEntityCache
+        override val writeMark: Long = 0L
         override val count: Long get() = items.size.toLong()
         override val fullCount: Long? get() = null
         override val timeMs: Double get() = 0.0
@@ -50,6 +51,7 @@ interface Cursor<T> {
         override fun asFlow(): Flow<T> = emptyFlow()
 
         override val entityCache: EntityCache = NullEntityCache
+        override val writeMark: Long = 0L
         override val query: TypedQuery<T> = TypedQuery.of(returns = type)
         override val count: Long = 0
         override val fullCount: Long = 0
@@ -58,6 +60,9 @@ interface Cursor<T> {
 
     /** The Entity Cache */
     val entityCache: EntityCache
+
+    /** The [EntityCache.writeMark] taken before the query was sent: [cache] puts with it (ULTRA-00372). */
+    val writeMark: Long
 
     /** The executed query */
     val query: TypedQuery<T>
@@ -259,4 +264,4 @@ suspend fun <T> Cursor<T>.drop(n: Int): List<T> =
 
 /** Converts the cursor into a list and puts all entries into the EntityCache. */
 suspend fun <T> Cursor<Stored<T>>.cache(): List<Stored<T>> =
-    map { entityCache.put(it._id, it) }
+    map { it.also { stored -> entityCache.putIfUnwritten(stored._id, writeMark, stored) } }

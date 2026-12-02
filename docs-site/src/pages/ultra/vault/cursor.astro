@@ -147,7 +147,8 @@ val afterFive: List<Stored<Person>> = cursor.drop(5)`} lang="kotlin" theme="vite
 
     <p>For <code>Cursor&lt;Stored&lt;T&gt;&gt;</code>, the <code>cache()</code> extension collects results
         and registers each entity in the cursor's <code>EntityCache</code>. This is useful when you know
-        you will resolve <code>Ref</code> fields that point back to entities in the same result set:</p>
+        you will resolve <code>Ref</code> fields that point back to entities in the same result set. An entity
+        written or removed after the cursor's query was sent is left as the write made it.</p>
 
     <Code code={`val persons: List<Stored<Person>> = repo.findAll().cache()
 // All persons are now in the EntityCache — Ref resolution can use them`} lang="kotlin" theme="vitesse-dark"/>

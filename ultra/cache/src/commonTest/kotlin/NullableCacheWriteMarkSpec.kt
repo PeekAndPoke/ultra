@@ -59,14 +59,25 @@ class NullableCacheWriteMarkSpec : StringSpec({
         cache.get("k") shouldBe "read"
     }
 
-    "putIfUnwritten counts as no write: a read with an older mark still gets in" {
+    "a read with an older mark does not overwrite one with a newer mark" {
         val cache = NullableCache<String, String>()
+        // no write between the two reads: the database may still have changed between them
         val older = cache.writeMark()
         val newer = cache.writeMark()
 
         cache.putIfUnwritten("k", newer, "newer read") shouldBe true
-        cache.putIfUnwritten("k", older, "older read") shouldBe true
+        cache.putIfUnwritten("k", older, "older read") shouldBe false
 
-        cache.get("k") shouldBe "older read"
+        cache.get("k") shouldBe "newer read"
+    }
+
+    "two reads with the same mark both get in: nothing was written between them" {
+        val cache = NullableCache<String, String>()
+        val mark = cache.writeMark()
+
+        cache.putIfUnwritten("k", mark, "first") shouldBe true
+        cache.putIfUnwritten("k", mark, "second") shouldBe true
+
+        cache.get("k") shouldBe "second"
     }
 })

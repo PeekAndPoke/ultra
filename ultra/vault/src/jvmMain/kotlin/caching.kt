@@ -13,12 +13,12 @@ interface EntityCache {
     /** Puts the [value] with the given [id] into the cache: what a write stored, or null after a remove. */
     fun <T> put(id: String, value: T): T
 
-    /** A mark of the writes ([put], [clear]) so far; take it before a read whose results go to [putIfUnwritten]. */
+    /** A mark of this moment, newer on every call; take it before a read whose results go to [putIfUnwritten]. */
     fun writeMark(): Long
 
     /**
-     * Puts the [value], read after [mark] was taken, unless [id] was put or the cache cleared since then: a remove or
-     * save that ran meanwhile wins over the older read (ULTRA-00372). True when it put [value].
+     * Puts the [value], read after [mark] was taken, unless [id] was put, the cache cleared, or a read with a newer mark
+     * put since then: a remove, save or newer read wins over the older read (ULTRA-00372). True when it put [value].
      */
     fun <T> putIfUnwritten(id: String, mark: Long, value: T): Boolean
 

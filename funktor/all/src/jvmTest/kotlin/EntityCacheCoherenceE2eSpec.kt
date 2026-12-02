@@ -45,6 +45,7 @@ import io.peekandpoke.ultra.vault.Storable
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.Vault
 import io.peekandpoke.ultra.vault.VaultException
+import io.peekandpoke.ultra.vault.cache
 import io.peekandpoke.ultra.vault.profiling.NullQueryProfiler
 import io.peekandpoke.ultra.vault.profiling.QueryProfiler
 import kotlinx.coroutines.CompletableDeferred
@@ -58,6 +59,7 @@ import org.bson.types.ObjectId
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 //  ULTRA-00372: a write or delete in a request is seen by a later Ref of the same request, on both backends  /////////
@@ -128,21 +130,45 @@ class EcMoBadNameRepo(driver: MonkoDriver) :
  */
 class EcGate {
     private val armedKey = AtomicReference<String?>(null)
+    private val armedQuery = AtomicBoolean(false)
     private var entered = CompletableDeferred<Unit>()
     private var release = CountDownLatch(1)
+    private var released = CompletableDeferred<Unit>()
 
     /** Arms the gate for the next decoding of the document [key]. */
     fun arm(key: String) {
+        reset()
+        armedKey.set(key)
+    }
+
+    /** Arms the gate for the next query: it holds after the server replied, before the cursor is made. */
+    fun armQuery() {
+        reset()
+        armedQuery.set(true)
+    }
+
+    private fun reset() {
         entered = CompletableDeferred()
         release = CountDownLatch(1)
-        armedKey.set(key)
+        released = CompletableDeferred()
     }
 
     /** Waits until a reader holds at the gate. */
     suspend fun awaitReader() = withTimeout(10_000) { entered.await() }
 
     /** Lets the reader go on. */
-    fun open() = release.countDown()
+    fun open() {
+        release.countDown()
+        released.complete(Unit)
+    }
+
+    /** Called when a query's server reply arrived: holds the query once, while armed for it. */
+    suspend fun passingQuery() {
+        if (armedQuery.compareAndSet(true, false)) {
+            entered.complete(Unit)
+            withTimeout(10_000) { released.await() }
+        }
+    }
 
     /** Called with every decoded document: holds the thread once, for the armed key. */
     fun passing(decoded: Any?) {
@@ -157,10 +183,14 @@ class EcGate {
     }
 }
 
-/** A profiler that records nothing and passes every decoded document through [EcGate.passing]. */
+/** A profiler that records nothing and passes every query reply and decoded document through [EcGate]. */
 class EcGatedProfiler(private val gate: EcGate) : QueryProfiler by NullQueryProfiler {
 
     private val entry = object : QueryProfiler.Entry by QueryProfiler.Entry.Null {
+        override val measureQuery = object : QueryProfiler.StopWatch by QueryProfiler.StopWatch.Null {
+            override suspend fun <T> async(block: suspend () -> T): T = block().also { gate.passingQuery() }
+        }
+
         override val measureDeserializer = object : QueryProfiler.StopWatch by QueryProfiler.StopWatch.Null {
             override fun <T> invoke(block: () -> T): T = block().also { gate.passing(it) }
         }
@@ -224,6 +254,21 @@ enum class EcOp(
 
     /** As [REMOVE_DURING_FIND], with a Ref resolving: it sees "not found", and so does the next one. */
     REMOVE_DURING_REF(EC_NOT_FOUND, EC_NOT_FOUND),
+
+    /**
+     * Karango: a `findById` whose server reply arrived before a remove, and whose cursor is made after it, does not
+     * put the removed document back: the mark is taken before the query is sent.
+     */
+    REMOVE_DURING_QUERY("seeded", EC_NOT_FOUND, karangoOnly = true),
+
+    /**
+     * Karango: a cursor read before a newer read (after a write behind the cache's back) and collected after it does
+     * not overwrite the newer read.
+     */
+    OLDER_READ_COLLECTED_LATER("seeded", "outside", karangoOnly = true),
+
+    /** `cache()` of a cursor whose query was sent before a remove does not put the removed document back. */
+    CACHE_AFTER_REMOVE("seeded", EC_NOT_FOUND),
 
     /** Karango: a cursor sent before a remove and collected after it does not put the removed document back. */
     REMOVE_BETWEEN_FIND_AND_COLLECT("seeded", EC_NOT_FOUND, karangoOnly = true),
@@ -349,9 +394,17 @@ private class EcSide(kontainer: Kontainer, val backend: EcBackend) {
         }
     }
 
-    /** Runs [read] on another thread, held at the gate right after it decoded [key], while [write] runs. */
-    suspend fun <R> readAcross(key: String, read: suspend () -> R, write: suspend () -> Unit): R = coroutineScope {
-        gate.arm(key)
+    /**
+     * Runs [read] on another thread, held at the gate right after it decoded [key] (or, with [atQuery], right after the
+     * server replied to its query), while [write] runs.
+     */
+    suspend fun <R> readAcross(
+        key: String,
+        read: suspend () -> R,
+        write: suspend () -> Unit,
+        atQuery: Boolean = false,
+    ): R = coroutineScope {
+        if (atQuery) gate.armQuery() else gate.arm(key)
         val reading = async(Dispatchers.IO) { read() }
         gate.awaitReader()
         try {
@@ -406,6 +459,26 @@ private class EcSide(kontainer: Kontainer, val backend: EcBackend) {
             EcOp.REMOVE_DURING_FIND -> readAcross(key, read = { findById(key) }, write = { remove(id) })
 
             EcOp.REMOVE_DURING_REF -> Unit
+
+            EcOp.REMOVE_DURING_QUERY ->
+                readAcross(key, read = { findById(key) }, write = { remove(id) }, atQuery = true)
+
+            EcOp.OLDER_READ_COLLECTED_LATER -> {
+                val older = ka.findByIds(listOf(key))
+                writeOutside(key, "outside")
+                ka.findById(key)
+                older.toList()
+            }
+
+            EcOp.CACHE_AFTER_REMOVE -> if (karango) {
+                val cursor = ka.findByIds(listOf(key))
+                ka.remove(id)
+                cursor.cache()
+            } else {
+                val cursor = mo.find { filter(Filters.eq("_id", key)) }
+                mo.remove(id)
+                cursor.cache()
+            }
 
             EcOp.REMOVE_BETWEEN_FIND_AND_COLLECT -> {
                 val cursor = ka.findByIds(listOf(key))
