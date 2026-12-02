@@ -2,7 +2,12 @@ package io.peekandpoke.monko
 
 import com.mongodb.ConnectionString
 import com.mongodb.ErrorCategory
+import com.mongodb.MongoBulkWriteException
 import com.mongodb.MongoClientSettings
+import com.mongodb.ServerAddress
+import com.mongodb.bulk.BulkWriteError
+import com.mongodb.bulk.BulkWriteResult
+import com.mongodb.bulk.WriteConcernError
 import com.mongodb.client.model.Filters
 import com.mongodb.client.model.IndexOptions
 import com.mongodb.event.CommandListener
@@ -32,6 +37,7 @@ import io.peekandpoke.ultra.vault.VaultHookScope
 import io.peekandpoke.ultra.vault.value
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.toList
+import org.bson.BsonDocument
 import org.bson.Document
 import org.bson.types.ObjectId
 import java.util.Collections
@@ -115,8 +121,8 @@ class MonkoInsertManySpec : FreeSpec() {
     )
 
     /** A fresh, empty collection. */
-    private suspend fun fresh(name: String): ItemsRepo {
-        val driver = driver()
+    private suspend fun fresh(name: String, entityCache: EntityCache = DefaultEntityCache()): ItemsRepo {
+        val driver = driver(entityCache)
         driver.database.getCollection<Document>(name).drop()
         driver.database.createCollection(name)
 
@@ -212,6 +218,33 @@ class MonkoInsertManySpec : FreeSpec() {
             }
         }
 
+        "MonkoQueryException.of a bulk write" - {
+
+            "takes the code of the first write error" {
+                val error = MongoBulkWriteException(
+                    BulkWriteResult.acknowledged(0, 0, 0, 0, emptyList(), emptyList()),
+                    listOf(BulkWriteError(11000, "E11000 duplicate key", BsonDocument(), 1)),
+                    WriteConcernError(64, "WriteConcernFailed", "waiting for replication timed out", BsonDocument()),
+                    ServerAddress(),
+                    emptySet(),
+                )
+
+                MonkoQueryException.of("c", "insertMany", error).code shouldBe 11000
+            }
+
+            "takes the code of the write concern error when no write failed" {
+                val error = MongoBulkWriteException(
+                    BulkWriteResult.acknowledged(0, 0, 0, 0, emptyList(), emptyList()),
+                    emptyList(),
+                    WriteConcernError(64, "WriteConcernFailed", "waiting for replication timed out", BsonDocument()),
+                    ServerAddress(),
+                    emptySet(),
+                )
+
+                MonkoQueryException.of("c", "insertMany", error).code shouldBe 64
+            }
+        }
+
         "MonkoRepository.insertMany" - {
 
             "runs the before-save and after-save hooks for every entity and writes the TTL date copy" {
@@ -230,6 +263,31 @@ class MonkoInsertManySpec : FreeSpec() {
                 val raw = repo.collection.find(Filters.eq("_id", "a")).firstOrNull().shouldNotBeNull()
                 raw["name"] shouldBe "A"
                 raw["_ttl"].shouldBeInstanceOf<Date>().time shouldBe expiresAt * 1000
+
+                repo.collection.drop()
+            }
+
+            "a failure part-way keeps what was written before it: cached and hooked, nothing for the rest" {
+                val cache = DefaultEntityCache()
+                val repo = fresh("monko_insert_many_partial", cache)
+                repo.collection.createIndex(Document("name", 1), IndexOptions().unique(true).name("unique-name"))
+
+                // Upper-cased by the hook: k1 collides with k0, so k0 is written and k1, k2 are not (ordered)
+                shouldThrow<MonkoQueryException> {
+                    repo.batch(
+                        listOf(
+                            New(Item("a"), _key = "k0"),
+                            New(Item("A"), _key = "k1"),
+                            New(Item("c"), _key = "k2"),
+                        )
+                    )
+                }.code shouldBe 11000
+
+                repo.collection.find().toList().map { it["_id"] } shouldContainExactly listOf("k0")
+                repo.recording.received.map { it._id } shouldContainExactly listOf("${repo.name}/k0")
+                cache.getOrPut<Stored<Item>>("${repo.name}/k0") { null }.shouldNotBeNull().value shouldBe Item("A")
+                cache.getOrPut<Stored<Item>>("${repo.name}/k1") { null }.shouldBeNull()
+                cache.getOrPut<Stored<Item>>("${repo.name}/k2") { null }.shouldBeNull()
 
                 repo.collection.drop()
             }

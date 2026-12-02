@@ -229,6 +229,9 @@ abstract class MonkoRepository<T : Any>(
     /**
      * Inserts [values] with one round trip ([MonkoDriver.insertMany]), as [insert] does each: ids checked first,
      * before-save hooks, the TTL date copy, after-save hooks. For a `BatchInsertRepository.batchInsert`.
+     *
+     * Ordered: a failure stops the batch; the entities before it stay written, are cached and get their after-save
+     * hooks, then the error is thrown. The rest are neither written nor hooked.
      */
     protected suspend fun <X : T> insertMany(values: List<New<X>>): List<Stored<X>> {
         values.forEach { it.requireValidIds(name) }
@@ -241,6 +244,8 @@ abstract class MonkoRepository<T : Any>(
                 new._key.takeIf { it.isNotBlank() } to applied.resolve()
             },
             beforeWrite = { withTtlDate(it) },
+            // Ordered: what was written before a failure gets its after-save hooks too, then the error is thrown
+            onPartialWrite = { written -> written.forEach { fireOnAfterSaveHooks(it) } },
         )
 
         return storedInDb.map { fireOnAfterSaveHooks(it) }
