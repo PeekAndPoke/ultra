@@ -444,7 +444,18 @@ export function authTransport<P>(
     // One refresh at a time: the stale answers that arrive while it runs wait for it
     let refreshing: Promise<boolean> | null = null
 
-    const sessionEnded = (): void => {
+    // True only while `options.refresh()` starts: what it sends is the refresh itself, never refreshed again
+    let startingRefresh = false
+
+    // The session generation already ended here: the callback runs once per session
+    let endedGeneration: number | null = null
+
+    /** Ends the session of [generation], once, and only while it is still the current one. */
+    const sessionEnded = (generation: number): void => {
+        if (session.generation() !== generation || endedGeneration === generation) return
+
+        endedGeneration = generation
+
         if (options.onSessionEnded !== undefined) options.onSessionEnded()
         else session.signOut()
     }
@@ -455,7 +466,18 @@ export function authTransport<P>(
 
         const generation = session.generation()
 
-        refreshing = refresh()
+        let started: Promise<ApiResponse<SignInResult<P>>>
+
+        startingRefresh = true
+        try {
+            started = refresh()
+        } catch (e) {
+            started = Promise.reject(e)
+        } finally {
+            startingRefresh = false
+        }
+
+        refreshing = started
             .then((response) => {
                 // Signed out (or in as someone else) meanwhile: this refresh belongs to nobody
                 if (session.generation() !== generation) return false
@@ -469,7 +491,9 @@ export function authTransport<P>(
                 }
 
                 // Refused: the session cannot recover (the org access it held is gone, or it ended meanwhile)
-                sessionEnded()
+                if (status === 401 || status === 403) sessionEnded(generation)
+
+                // Anything else (a 5xx, an unexpected 2xx) is not a session decision
                 return false
             })
             // In transit: not a session decision, the next request tries again
@@ -508,14 +532,29 @@ export function authTransport<P>(
 
             if (authed === null) return inner.send(request)
 
+            // The refresh's own request: its answer is the refresh's to judge, never refreshed or ended here
+            if (startingRefresh) return inner.send(authed)
+
+            const generation = session.generation()
+            const { token: sentToken, userId: sentUser } = session.state()
+
             const response = await inner.send(authed)
 
             switch (sessionRefusal(response)) {
                 case 'session_ended':
-                    sessionEnded()
+                    // Only when the token sent is still the session's: a late answer ends no newer session
+                    sessionEnded(generation)
                     return response
 
                 case 'session_stale': {
+                    // Refreshed meanwhile: resend with the current token, once, no refresh. Never with ANOTHER
+                    // user's token: a request of the previous user is answered as it is
+                    if (session.state().token !== sentToken) {
+                        if (session.state().userId !== sentUser) return response
+                        const again = attach(request)
+                        return again === null ? response : inner.send(again)
+                    }
+
                     if (options.refresh === undefined) return response
                     if (!(await refreshOnce(options.refresh))) return response
 

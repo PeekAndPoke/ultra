@@ -1192,6 +1192,124 @@ async function checkSessionRefusal(report: Report): Promise<void> {
         report(res.status === 401 && seen.length === 1 && s.state().isLoggedIn, 'session: no refresh, no retry')
     }
 
+    // The refresh request itself answered stale (it goes through this transport): no deadlock, no second refresh
+    {
+        const s = new AuthSession<{ roles?: string[] }>(inMemorySession())
+        s.signedIn(bearer('old'))
+        const { transport } = server(new Set(), new Set(['old']))
+        let refreshes = 0
+        const wrapped: HttpTransport = authTransport(transport, s, {
+            refresh: async () => {
+                refreshes += 1
+                const res = await wrapped.send({ method: 'GET', url: 'http://x/refresh', headers: {} })
+                return JSON.parse(res.body)
+            },
+        })
+
+        const outcome = await Promise.race([
+            wrapped.send({ method: 'GET', url: 'http://x/a', headers: {} }).then((r) => r.status),
+            new Promise((resolve) => setTimeout(() => resolve('deadlock'), 500)),
+        ])
+
+        report(outcome === 401, 'session: a stale answer to the refresh itself does not deadlock', String(outcome))
+        report(refreshes === 1, 'session: and starts no second refresh', String(refreshes))
+    }
+
+    // An ended answer for a token that is no longer the session's (signed in again meanwhile) ends nothing
+    {
+        const s = new AuthSession<{ roles?: string[] }>(inMemorySession())
+        s.signedIn(bearer('gone'))
+        let ended = 0
+        const slow: HttpTransport = {
+            send: async () => {
+                s.signedIn(bearer('fresh'))
+                return refused('session_ended')
+            },
+        }
+        const wrapped = authTransport(slow, s, { onSessionEnded: () => { ended += 1 } })
+
+        await wrapped.send({ method: 'GET', url: 'http://x/a', headers: {} })
+
+        report(ended === 0 && s.state().token === 'fresh', 'session: a late ended answer leaves the new session alone')
+    }
+
+    // A late stale answer (the session was refreshed meanwhile) is resent with the current token, no second refresh
+    {
+        const s = new AuthSession<{ roles?: string[] }>(inMemorySession())
+        s.signedIn(bearer('old'))
+        const seen: string[] = []
+        const late: HttpTransport = {
+            send: async (req) => {
+                const token = (req.headers['Authorization'] ?? '').replace('Bearer ', '')
+                seen.push(token)
+                if (token === 'old') {
+                    s.signedIn(bearer('new'))
+                    return refused('session_stale')
+                }
+                return ok(`"hello ${token}"`)
+            },
+        }
+        let refreshes = 0
+        const wrapped = authTransport(late, s, {
+            refresh: () => { refreshes += 1; return Promise.resolve(success('newer')) },
+        })
+
+        const res = await wrapped.send({ method: 'GET', url: 'http://x/a', headers: {} })
+
+        report(res.status === 200 && refreshes === 0, 'session: a late stale answer is resent without refreshing')
+        report(equal(seen, ['old', 'new']), 'session: with the current token', JSON.stringify(seen))
+    }
+
+    // A late stale answer to ANOTHER user's request is not resent with this user's token
+    {
+        const s = new AuthSession<{ roles?: string[] }>(inMemorySession())
+        s.signedIn(bearer('alice'))
+        const seen: string[] = []
+        const late: HttpTransport = {
+            send: async (req) => {
+                const token = (req.headers['Authorization'] ?? '').replace('Bearer ', '')
+                seen.push(token)
+                if (token === 'alice') {
+                    s.signedIn({ ...bearer('bob'), userId: 'u-2' })
+                    return refused('session_stale')
+                }
+                return ok(`"hello ${token}"`)
+            },
+        }
+        const wrapped = authTransport(late, s, { refresh: () => Promise.resolve(success('x')) })
+
+        const res = await wrapped.send({ method: 'GET', url: 'http://x/a', headers: {} })
+
+        report(res.status === 401 && equal(seen, ['alice']), 'session: another user\'s request is never resent', JSON.stringify(seen))
+    }
+
+    // Two requests ended at once: the callback runs once
+    {
+        const s = new AuthSession<{ roles?: string[] }>(inMemorySession())
+        s.signedIn(bearer('gone'))
+        const { transport } = server(new Set(), new Set())
+        let ended = 0
+        const wrapped = authTransport(transport, s, { onSessionEnded: () => { ended += 1 } })
+
+        await Promise.all([1, 2].map(() => wrapped.send({ method: 'GET', url: 'http://x/a', headers: {} })))
+
+        report(ended === 1, 'session: onSessionEnded runs once per session', String(ended))
+    }
+
+    // A refresh the server could not answer (5xx) is not a session decision
+    {
+        const s = new AuthSession<{ roles?: string[] }>(inMemorySession())
+        s.signedIn(bearer('old'))
+        const { transport } = server(new Set(), new Set(['old']))
+        const wrapped = authTransport(transport, s, {
+            refresh: () => Promise.resolve(envelope(502, null, 'Bad Gateway')) as never,
+        })
+
+        const res = await wrapped.send({ method: 'GET', url: 'http://x/a', headers: {} })
+
+        report(res.status === 401 && s.state().token === 'old', 'session: a 5xx refresh keeps the session')
+    }
+
     // An explicit Authorization header is the caller's business: no refresh, no sign-out
     {
         const s = new AuthSession<{ roles?: string[] }>(inMemorySession())

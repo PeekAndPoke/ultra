@@ -303,7 +303,7 @@ class AuthState<USER>(
         val user = response.getTypedUser(userSerializer)
         val data = readSession(response = response, user = user)
 
-        streamSource(data)
+        replaceSession(data)
         startSessionLifecycle()
     }
 
@@ -360,6 +360,7 @@ class AuthState<USER>(
         // A picker left open must not outlive the sign-out, for whoever uses this browser next.
         pendingOrgSelection = null
         stopSessionLifecycle()
+        formerTokens.clear()
         streamSource(Data.empty())
     }
 
@@ -424,7 +425,7 @@ class AuthState<USER>(
                 if (response is AuthSignInResponse.Success) {
                     val user = response.getTypedUser(userSerializer)
                     val newData = readSession(response = response, user = user)
-                    streamSource(newData)
+                    replaceSession(newData)
                     sessionConfig.onTokenRefreshed?.invoke()
                 } else {
                     // A refresh runs `refreshBeforeExpiryMs` BEFORE the token expires, so a failure
@@ -441,6 +442,31 @@ class AuthState<USER>(
     }
 
     // Sessions the server refused (ULTRA-00136) /////////////////////////////////////////////////////
+
+    /** The tokens this session carried before its current one (the last few), see [isOwnToken]. */
+    private val formerTokens = ArrayDeque<String>()
+
+    /** True when [token] is this session's current token or one it carried before (a refresh replaced it). */
+    fun isOwnToken(token: String): Boolean = token == streamSource().bearerToken || token in formerTokens
+
+    /**
+     * Sets [next] as the state, remembering the token it replaces when it is the SAME user's: a late answer to another
+     * user's request is never resent with this user's token.
+     */
+    private fun replaceSession(next: Data<USER>) {
+        val previous = streamSource()
+
+        if (previous.tokenUserId != next.tokenUserId) formerTokens.clear()
+
+        previous.bearerToken
+            ?.takeIf { it != next.bearerToken && previous.tokenUserId == next.tokenUserId }
+            ?.let { old ->
+                formerTokens.addLast(old)
+                while (formerTokens.size > 4) formerTokens.removeFirst()
+            }
+
+        streamSource(next)
+    }
 
     /** The refresh a stale answer started; concurrent stale answers wait for it instead of starting their own. */
     private var staleRefresh: CompletableDeferred<Boolean>? = null
@@ -473,7 +499,7 @@ class AuthState<USER>(
                 // Signed out, or in as someone else, meanwhile: this refresh belongs to nobody
                 streamSource().bearerToken != before -> false
                 response.status.isSuccess() && data is AuthSignInResponse.Success -> {
-                    streamSource(readSession(response = data, user = data.getTypedUser(userSerializer)))
+                    replaceSession(readSession(response = data, user = data.getTypedUser(userSerializer)))
                     sessionConfig.onTokenRefreshed?.invoke()
                     true
                 }

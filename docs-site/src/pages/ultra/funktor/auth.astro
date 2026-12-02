@@ -370,19 +370,25 @@ val blueprint = kontainer {
         <code>error_description</code> of <code>WWW-Authenticate: Bearer error="invalid_token"</code>. A public route
         reached with a refused token answers as for an anonymous caller.</p>
 
-    <p><strong>The 30 second window.</strong> Each instance serves a session row from memory for
-        <code>RealmTokenConfig.sessionCacheTtl</code> (30 s). A revocation or permission change made through this
-        instance takes effect at once; on another instance within that window. Refresh always reads the
-        database, so a revoked session can never be refreshed.</p>
+    <p><strong>The 30 second window.</strong> Each instance serves a session row (and the user's cut-off, below) from
+        memory for <code>RealmTokenConfig.sessionCacheTtl</code> (30 s). A revocation or permission change made
+        through this instance takes effect at once; on another instance within that window. Refresh always reads the
+        database, so a revoked session can never be refreshed. A token refreshed on another instance is not judged
+        stale by an older cached row here: a token newer than the cached row re-reads it.</p>
 
     <h3>What changes a session</h3>
 
     <ul>
-        <li>Adding, removing or changing a saas org membership makes the member's tokens stale.</li>
+        <li>Adding, removing or changing a saas org membership makes the member's tokens stale; saving the org
+            (its plan, its status) makes every member's tokens stale.</li>
         <li>For your own permission changes, call <code>authSystem.permissionsChanged(realm, userId)</code>
             (<code>realm = null</code>: every realm).</li>
-        <li>A password change ends all the user's other sessions; a password reset ends all of them.</li>
-        <li>Retiring an account ends its sessions.</li>
+        <li>A password change ends all the user's other sessions; a password reset ends all of them; retiring an
+            account ends its sessions. Each writes a <strong>sessions-valid-after cut-off</strong>: a session created
+            before it is ended, and a sign-in (also SSO, activation, select-org) whose credential was checked before
+            it creates no session, so a sign-in racing the password change cannot survive it.</li>
+        <li>A user keeps at most <code>maxSessionsPerUser</code> sessions per realm (default 50, <code>null</code>:
+            no cap); a sign-in beyond it ends the least recently used one (by <code>lastSeenAt</code>).</li>
     </ul>
 
     <h3>Lifetimes</h3>
@@ -410,7 +416,7 @@ val blueprint = kontainer {
 
     <p>Sessions are on with <code>useKarango()</code> or <code>useMonko()</code>. <code>withoutSessions()</code>
         in the auth builder turns them off (tests, or an app that accepts that a stolen token lives until it
-        expires).</p>
+        expires). An app with realms and neither does not start.</p>
 
     <h2>Token refresh</h2>
 
@@ -551,7 +557,12 @@ sessionConfig = AuthSessionConfig.disabled`} lang="kotlin" theme="vitesse-dark"/
             sign-in, or from <code>withoutSessions()</code>.</li>
         <li>Clients: install <code>FunktorAuthSession</code> (Kraft), or pass <code>refresh</code> to
             <code>authTransport</code> (TypeScript), or the user is signed out at the first permission change.</li>
-        <li>Session rows on Monko expire through the <code>_ttl</code> TTL index; rows are one per sign-in.</li>
+        <li>An app with realms but no auth backend (and a custom <code>AuthSystem.Deps</code> without a session
+            store) no longer starts: choose <code>useKarango()</code> / <code>useMonko()</code>, a store, or
+            <code>withoutSessions()</code>.</li>
+        <li>Session rows on Monko expire through the <code>_ttl</code> TTL index; rows are one per sign-in, at most
+            <code>maxSessionsPerUser</code> per user. A new index on the auth records (<code>ownerId</code>,
+            <code>_type</code>) is created at start.</li>
     </ul>
 
     <h2 id="upgrading">Upgrading to email-first sign-up</h2>

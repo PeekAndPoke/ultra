@@ -367,21 +367,28 @@ Every JWT request checks the row (in `jwtCaller`, after `validate`); a refused s
 The code is the first error message text in the `ApiResponse` envelope and the `error_description` of
 `WWW-Authenticate: Bearer error="invalid_token"`. A public route with a refused token answers as for anonymous.
 
-- **30 s window:** each instance caches rows for `RealmTokenConfig.sessionCacheTtl`; a change made on another
-  instance arrives within it. Refresh always reads the database.
-- **Bumps:** saas membership add / remove / change; `authSystem.permissionsChanged(realm, userId)` for app
-  permissions (`realm = null`: all realms).
-- **Revoked:** password change (all other sessions), password reset (all), account retirement (all).
+- **30 s window:** each instance caches rows and cut-offs for `RealmTokenConfig.sessionCacheTtl`; a change made on
+  another instance arrives within it. Refresh always reads the database. A token newer than the cached row re-reads it.
+- **Bumps:** saas membership add / remove / change, and saving the org (plan, status: every member);
+  `authSystem.permissionsChanged(realm, userId)` for app permissions (`realm = null`: all realms).
+- **Revoked:** password change (all other sessions), password reset (all), account retirement (all). Each writes a
+  sessions-valid-after cut-off: sessions created before it end, and a sign-in (SSO, activation, select-org too) whose
+  credential was checked before it creates no session.
+- **Cap:** `maxSessionsPerUser` (default 50, null = off) per user and realm; a sign-in beyond it ends the least
+  recently used session (`lastSeenAt`).
 - **Lifetimes:** `sessionLifetime` (30 days) from sign-in, slid to now + 30 days by each refresh;
   `sessionMaxLifetime` (null = off) caps from sign-in. `lastSeenAt` is written once per `sessionTouchInterval`.
-- **On / off:** on with `useKarango()` / `useMonko()`; `withoutSessions()` turns them off.
+- **On / off:** on with `useKarango()` / `useMonko()`; `withoutSessions()` turns them off; an app with realms and
+  neither does not start.
 
 Clients: Kraft `install(FunktorAuthSession) { authState = { State.auth } }` on the shared `HttpClient` (stale:
 refresh + resend; ended: sign out to the login page); `authState.signOut()` ends the server session too. TypeScript:
 `authTransport(inner, session, { refresh, onSessionEnded })` (default on ended: `session.signOut()`).
 
 Upgrade: every user signs in once (old tokens have no session id); tokens an app mints itself with `createJwt` are
-refused; install the client handling or users are signed out at the first permission change.
+refused; install the client handling or users are signed out at the first permission change; an app with realms but no
+auth backend (or a custom `AuthSystem.Deps` without a store) must choose one or `withoutSessions()`; a new auth-records
+index (`ownerId`, `_type`) is created at start.
 
 ### API access matrix (ApiAcl)
 

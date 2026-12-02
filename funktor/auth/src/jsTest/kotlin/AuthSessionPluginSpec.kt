@@ -43,10 +43,10 @@ class AuthSessionPluginSpec : StringSpec({
 
     val realmModel = AuthRealmModel(id = RealmId("test"), providers = emptyList(), passwordPolicy = PasswordPolicy.default)
 
-    fun success(token: String) = AuthSignInResponse.Success(
+    fun success(token: String, user: String = "users/u1") = AuthSignInResponse.Success(
         session = AuthSignInResponse.Session.Bearer(token),
         permissions = UserPermissions(),
-        userId = UserId("users/u1"),
+        userId = UserId(user),
         realm = realmModel,
         user = JsonObject(emptyMap()),
     )
@@ -63,10 +63,13 @@ class AuthSessionPluginSpec : StringSpec({
     class Server(
         val live: MutableSet<String>,
         val stale: MutableSet<String>,
-        val signInToken: String,
+        var signInToken: String,
         var refreshTo: String?,
         val refreshDelayMs: Long = 0,
     ) {
+        var signInUser: String = "users/u1"
+        /** Runs when a protected request arrives, before it is answered: lets a spec change the session meanwhile. */
+        var onThing: suspend (token: String) -> Unit = {}
         val thingTokens = mutableListOf<String>()
         var refreshes = 0
     }
@@ -78,7 +81,7 @@ class AuthSessionPluginSpec : StringSpec({
 
             when (request.url.encodedPath) {
                 "/auth/test/signin" -> respond(
-                    codec.encodeToString(AuthSignInResponse.serializer().api(), ApiResponse.ok(success(server.signInToken))),
+                    codec.encodeToString(AuthSignInResponse.serializer().api(), ApiResponse.ok(success(server.signInToken, server.signInUser))),
                     HttpStatusCode.OK, json,
                 )
 
@@ -100,6 +103,7 @@ class AuthSessionPluginSpec : StringSpec({
 
                 else -> {
                     server.thingTokens += token
+                    server.onThing(token)
                     when (token) {
                         in server.live -> respond("\"hello $token\"", HttpStatusCode.OK, json)
                         in server.stale -> respond(refused("session_stale"), HttpStatusCode.Unauthorized, json)
@@ -200,6 +204,41 @@ class AuthSessionPluginSpec : StringSpec({
 
         s.ended shouldBe 1
         s.state().isLoggedIn shouldBe false
+        server.refreshes shouldBe 0
+    }
+
+    "a late stale answer (the session moved on meanwhile) is resent with the current token, without a refresh" {
+        val server = Server(live = mutableSetOf("new"), stale = mutableSetOf("old"), signInToken = "old", refreshTo = "x")
+        val s = setup(server)
+
+        server.onThing = { token ->
+            if (token == "old") {
+                server.signInToken = "new"
+                s.state.login(AuthSignInRequest.EmailAndPassword(provider = "p", email = "a@b.c", password = "x"))
+            }
+        }
+
+        val response = s.getThing()
+
+        response.status shouldBe HttpStatusCode.OK
+        server.refreshes shouldBe 0
+        server.thingTokens shouldBe listOf("old", "new")
+    }
+
+    "a late stale answer to ANOTHER user's request is not resent with this user's token" {
+        val server = Server(live = mutableSetOf("bob"), stale = mutableSetOf("alice"), signInToken = "alice", refreshTo = "x")
+        val s = setup(server)
+
+        server.onThing = { token ->
+            if (token == "alice") {
+                server.signInToken = "bob"
+                server.signInUser = "users/bob"
+                s.state.login(AuthSignInRequest.EmailAndPassword(provider = "p", email = "b@b.c", password = "x"))
+            }
+        }
+
+        s.getThing().status shouldBe HttpStatusCode.Unauthorized
+        server.thingTokens shouldBe listOf("alice")
         server.refreshes shouldBe 0
     }
 

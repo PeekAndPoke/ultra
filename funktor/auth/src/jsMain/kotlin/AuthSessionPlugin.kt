@@ -25,7 +25,8 @@ class FunktorAuthSessionConfig {
  * - 401 `session_ended` (revoked, expired, signed out elsewhere): signs out ([AuthState.sessionEnded]), which sends
  *   the user to the login page.
  *
- * Only for the session's own token: a request that carried another one is left alone.
+ * Only for a token this session carried: a request with a foreign token is left alone. A stale answer for a token the
+ * session has since replaced is resent with the current one, without a refresh.
  *
  * ```kotlin
  * HttpClient {
@@ -43,22 +44,30 @@ val FunktorAuthSession = createClientPlugin("FunktorAuthSession", ::FunktorAuthS
         if (call.response.status != HttpStatusCode.Unauthorized) return@on call
 
         val auth = authState?.invoke() ?: return@on call
-        val sent = request.headers[HttpHeaders.Authorization]?.removePrefix("Bearer ")
+        val sent = request.headers[HttpHeaders.Authorization]?.removePrefix("Bearer ") ?: return@on call
 
-        // Not this session's token: not ours to act on
-        if (sent == null || sent != auth().bearerToken) return@on call
+        // Not a token this session ever carried: not ours to act on
+        if (!auth.isOwnToken(sent)) return@on call
+
+        val current = auth().bearerToken
 
         when (sessionRefusalOf(call.response.bodyAsText())) {
             SESSION_ENDED -> {
-                auth.sessionEnded()
+                // Only for the session's current token: a late answer ends no newer session
+                if (sent == current) auth.sessionEnded()
                 call
             }
 
             SESSION_STALE -> {
                 // Once per request; and never for the refresh itself, which the server accepts stale anyway
-                val again = !request.attributes.contains(Resent) &&
-                        !request.url.buildString().substringBefore("?").endsWith("/refresh-token") &&
-                        auth.refreshStaleSession()
+                if (request.attributes.contains(Resent)) return@on call
+                if (request.url.buildString().substringBefore("?").endsWith("/refresh-token")) return@on call
+
+                // The session moved on meanwhile (refreshed, signed in again): resend with its token, no refresh
+                val again = when {
+                    current != null && current != sent -> true
+                    else -> auth.refreshStaleSession()
+                }
 
                 val token = auth().bearerToken
 
