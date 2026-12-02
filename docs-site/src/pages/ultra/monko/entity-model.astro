@@ -70,8 +70,9 @@ stored.hasIdIn(listOf(other1, other2))`} lang="kotlin" theme="vitesse-dark"/>
     <p>Monko maps MongoDB document IDs as follows:</p>
 
     <ul>
-        <li>If you provide a key via <code>insert(key, value)</code>, the document's <code>_id</code> is that key,
-            and <code>Stored._id</code> is <code>"collection/key"</code></li>
+        <li>If you provide a key via <code>insert(key, value)</code>, the document's <code>_id</code> is that key
+            (a key of 24 hex characters as its <code>ObjectId</code>, see below), and <code>Stored._id</code> is
+            <code>"collection/key"</code></li>
         <li>If no key is provided, MongoDB assigns an <code>ObjectId</code>; <code>_key</code> is its hex string</li>
         <li>The <code>_key</code> is always the portion after the slash in <code>Stored._id</code></li>
         <li>A new key never contains a slash: <code>insert</code> refuses one with
@@ -88,19 +89,21 @@ stored.hasIdIn(listOf(other1, other2))`} lang="kotlin" theme="vitesse-dark"/>
 
     <h3>Keys of 24 hex characters</h3>
 
-    <p>Such a key can name a document stored with a String <code>_id</code> (a key you gave) or with an
-        <code>ObjectId</code> (one MongoDB generated). Monko treats both as the same id:</p>
+    <p>A key that looks like an <code>ObjectId</code> is stored as one: <code>insert(key, value)</code>, and a save
+        that finds no document, write a 24-hex key (in either letter case) as its <code>ObjectId</code>, exactly like
+        an id MongoDB generated. Any other key stays a String.</p>
 
     <ul>
-        <li><code>findById</code>, <code>save</code>, <code>remove</code> and a <code>Ref</code> match the
-            <code>_id</code> in either form, and in either letter case: <code>5F2B...</code> and <code>5f2b...</code>
-            name one document</li>
-        <li>A save keeps the form the document has. <code>insert(key, value)</code>, and a save that finds no
-            document, write the key as a String in lower case</li>
-        <li>The request's entity cache keys such an id in lower case. Build a <code>Ref</code> from the lower-case
-            id: one spelled in upper case resolves, but does not see a later write of the same request</li>
-        <li><code>insert(key, value)</code> does not look for the <code>ObjectId</code> form: inserting the hex of
-            an existing generated id writes a second document</li>
+        <li><code>_key</code> reads back as the lower-case hex; <code>5F2B...</code> and <code>5f2b...</code> name one
+            document, for <code>findById</code>, <code>save</code>, <code>remove</code> and a <code>Ref</code>, and
+            for the request's entity cache</li>
+        <li>Documents written before (Monko up to this change stored a given key as a String) are still matched:
+            lookups, saves and removes try the String forms as well, and a save keeps the form a document has</li>
+        <li>Inserting a key that exists in either form fails as a duplicate (<code>MonkoQueryException</code>,
+            code 11000)</li>
+        <li>A raw query by the String form (<code>{'{'}_id: "5f2b..."{'}'}</code>) finds only those older documents;
+            query new ones by <code>ObjectId("5f2b...")</code>, or use <code>MonkoDriver.idFilter(key)</code>, which
+            matches every form</li>
     </ul>
 
     <p>Two documents under the same hex (a String and an <code>ObjectId</code>, or two letter cases) are duplicates:

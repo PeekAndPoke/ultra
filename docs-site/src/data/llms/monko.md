@@ -238,8 +238,8 @@ stored.hasIdIn(listOf(other1, other2))
 
 Monko maps MongoDB document IDs as follows:
 
-- If you provide a key via `insert(key, value)`, the document's `_id` is that key, and `Stored._id` is
-  `"collection/key"`
+- If you provide a key via `insert(key, value)`, the document's `_id` is that key (a key of 24 hex characters as its
+  `ObjectId`, see below), and `Stored._id` is `"collection/key"`
 - If no key is provided, MongoDB assigns an `ObjectId`; `_key` is its hex string
 - The `_key` is always the portion after the slash in `Stored._id`
 - A new key never contains a slash: `insert` refuses one with `IllegalArgumentException`, as Karango does;
@@ -253,17 +253,17 @@ Monko maps MongoDB document IDs as follows:
 
 ### Keys of 24 hex characters
 
-Such a key can name a document stored with a String `_id` (a key you gave) or with an `ObjectId` (one MongoDB
-generated). Monko treats both as the same id:
+A key that looks like an `ObjectId` is stored as one: `insert(key, value)`, and a save that finds no document, write a
+24-hex key (in either letter case) as its `ObjectId`, exactly like an id MongoDB generated. Any other key stays a
+String.
 
-- `findById`, `save`, `remove` and a `Ref` match the `_id` in either form, and in either letter case: `5F2B...` and
-  `5f2b...` name one document
-- A save keeps the form the document has. `insert(key, value)`, and a save that finds no document, write the key as a
-  String in lower case
-- The request's entity cache keys such an id in lower case. Build a `Ref` from the lower-case id: one spelled in upper
-  case resolves, but does not see a later write of the same request
-- `insert(key, value)` does not look for the `ObjectId` form: inserting the hex of an existing generated id writes a
-  second document
+- `_key` reads back as the lower-case hex; `5F2B...` and `5f2b...` name one document, for `findById`, `save`,
+  `remove` and a `Ref`, and for the request's entity cache
+- Documents written before (Monko up to this change stored a given key as a String) are still matched: lookups, saves
+  and removes try the String forms as well, and a save keeps the form a document has
+- Inserting a key that exists in either form fails as a duplicate (`MonkoQueryException`, code 11000)
+- A raw query by the String form (`{_id: "5f2b..."}`) finds only those older documents; query new ones by
+  `ObjectId("5f2b...")`, or use `MonkoDriver.idFilter(key)`, which matches every form
 
 Two documents under the same hex (a String and an `ObjectId`, or two letter cases) are duplicates: a lookup reaches
 either of them, a remove by the key removes all. `repo.findIdFormDuplicates()` lists their keys; this query does the
