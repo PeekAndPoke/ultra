@@ -58,6 +58,10 @@ A write always wins over a read that is still running.
   (round 4): its claim takes a mark, and the result it caches, nothing found included, sets `readAt`
   (`ultra/cache/src/commonMain/kotlin/NullableCache.kt`, `cacheRead`). Before, a Ref that found nothing after a delete
   behind the cache's back was overwritten by an older Karango cursor collected later.
+- The provider's result wins over a read cached while it ran unless that read is newer than the claim, or a write
+  landed (round 5): an older read that landed during the provider's run no longer beats a provider that found
+  nothing (`NullableCache.kt`, `getOrPutAsync`, `newerLanded`). The sync `getOrPut` runs its provider under the
+  cache's lock, so nothing can land meanwhile there: not reachable, unchanged.
 - Write paths put unconditionally: Karango insert, save and batchInsert after the query
   (`karango/core/src/main/kotlin/vault/EntityRepository.kt:311`, `:333`, `:593`; the cursor's own put of the result is
   a read put and would lose to an older read's); Monko `remember(collection, stored)` (`MonkoDriver.kt:552`), called
@@ -190,6 +194,17 @@ A write always wins over a read that is still running.
     `:karango:core:test` 1707 (KSP test caches cleaned, `--no-build-cache`), `:monko:core:test` 332,
     `:funktor:all:jvmTest` 471 (master's own additions included). Failures 0, errors 0, skipped 0 in each. Docs build
     green.
+- Round 5 (the check of c123da31, 2026-12-02): KDoc of the clock and `readAt`; the provider-precedence rule above.
+  Unit cases with a gated provider (`NullableCacheWriteMarkSpec`): an older read lands while the provider runs and
+  finds nothing (the provider wins); a write lands (the write wins); a newer read lands (the read wins).
+  - RED against c123da31: `:ultra:cache:jvmTest` tests=295 failures=1 (the older-read case).
+  - Green: tests=295 failures=0.
+  - Mutants (cp backup, restored, cmp clean): P1 the old rule (`entries[key] ?:`): the older-read case RED. P2 the
+    provider always wins: the write and newer-read cases and `NullableCacheClearSpec` "a put while a provider runs
+    wins" RED.
+  - Suites, all green (counts from the XML): `:ultra:cache:jvmTest` 295, `:ultra:vault:jvmTest` 360,
+    `:karango:core:test` 1707 (KSP test caches cleaned, `--no-build-cache`), `:monko:core:test` 332,
+    `:funktor:all:jvmTest` 471. Failures 0, errors 0, skipped 0 in each.
 - Round 3 suites, all green (counts from the XML): `:ultra:cache:jvmTest` 290, `:ultra:vault:jvmTest` 351,
   `:karango:core:test` 1707 (KSP test caches cleaned, `--no-build-cache`), `:monko:core:test` 332,
   `:funktor:all:jvmTest` 464. Failures 0, errors 0, skipped 0 in each. Docs build green.
@@ -228,3 +243,5 @@ A write always wins over a read that is still running.
   e2e cases, 4 mutants killed; master merged.
 - 2026-12-02: merged to master (93639c2a). Delta review CLEAN with 3 MINORs, applied: a provider's result (a Ref,
   nothing found included) counts as a newer read; ticket references; `NullEntityCache.writeMark` KDoc.
+- 2026-12-02: check of c123da31 CLEAN with 2 MINORs, applied: KDoc of the clock and `readAt`; a provider's result wins
+  over an older read that landed while it ran.

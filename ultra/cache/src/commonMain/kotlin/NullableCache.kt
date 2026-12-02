@@ -39,7 +39,10 @@ class NullableCache<K : Any, V : Any> {
     /** Providers currently running, by key, so concurrent callers join instead of duplicating work. */
     private val inFlight = mutableMapOf<K, CompletableDeferred<Any>>()
 
-    /** A clock that ticks on every [put], [clear] and [writeMark]: it orders writes and the starts of reads. */
+    /**
+     * A clock that ticks on every [put], [clear], [writeMark], provider claim of [getOrPutAsync] and miss of
+     * [getOrPut]: it orders writes and the starts of reads.
+     */
     private var clock = 0L
 
     /** The [clock] of the last [put] per key since the last [clear]. */
@@ -48,7 +51,7 @@ class NullableCache<K : Any, V : Any> {
     /** The [clock] of the last [clear]. */
     private var clearedAt = 0L
 
-    /** The newest mark per key a [putIfUnwritten] was accepted with since the last [clear]. */
+    /** The newest mark per key a read was cached with ([putIfUnwritten], or a provider through [cacheRead]). */
     private val readAt = mutableMapOf<K, Long>()
 
     /** Outcome of trying to take responsibility for computing one key. */
@@ -178,10 +181,18 @@ class NullableCache<K : Any, V : Any> {
 
                     val result = RunSync(lock) {
                         // Cache only while the claim is current: clear() drops it, and with it the
-                        // result computed before the clear. A put while the provider ran wins: the
-                        // provider's result is older, and every caller gets the cached value.
+                        // result computed before the clear. A put, or a read started after the claim, while
+                        // the provider ran wins: the provider's result is older, and every caller gets the
+                        // cached value. An older read that landed meanwhile loses to the provider's result.
                         if (releaseIfCurrent(key, claim)) {
-                            entries[key] ?: encoded.also { cacheRead(key, claim.mark, it) }
+                            val current = entries[key]
+                            val newerLanded = (writtenAt[key] ?: 0L) > claim.mark || (readAt[key] ?: 0L) > claim.mark
+
+                            if (current == null || !newerLanded) {
+                                encoded.also { cacheRead(key, claim.mark, it) }
+                            } else {
+                                current
+                            }
                         } else {
                             encoded
                         }
