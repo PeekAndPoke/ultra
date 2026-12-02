@@ -2,10 +2,13 @@ package io.peekandpoke.monko
 
 import com.mongodb.ExplainVerbosity
 import com.mongodb.MongoException
+import com.mongodb.client.model.Accumulators
+import com.mongodb.client.model.Aggregates
 import com.mongodb.client.model.DropIndexOptions
 import com.mongodb.client.model.Filters
 import com.mongodb.client.model.IndexOptions
 import com.mongodb.client.model.ReplaceOptions
+import com.mongodb.client.model.Sorts
 import com.mongodb.client.result.InsertOneResult
 import com.mongodb.client.result.UpdateResult
 import com.mongodb.kotlin.client.coroutine.FindFlow
@@ -77,15 +80,31 @@ class MonkoDriver(
         }
 
         /**
-         * Converts a string key to the appropriate BSON id type.
-         *
-         * When MongoDB auto-generates an _id, it uses ObjectId. The key stored in [Stored._key]
-         * is the hex string representation. This method converts it back to an ObjectId when
-         * appropriate, so that filters match the original document.
+         * The spelling a document of [key] is written and cached under (ULTRA-00376): a key of 24 hex characters in
+         * lower case, as the hex of an ObjectId reads; any other key as it is.
          */
-        internal fun toBsonId(key: String): Any {
-            return if (ObjectId.isValid(key)) ObjectId(key) else key
+        fun canonicalKey(key: String): String = if (ObjectId.isValid(key)) key.lowercase() else key
+
+        /**
+         * The values the `_id` of the document of [key] may have (ULTRA-00376). A key of 24 hex characters: the String
+         * as given, in lower and in upper case, and the ObjectId (Mongo generates one for an insert without a key, and
+         * [Stored._key] holds its hex). Any other key: the String.
+         */
+        fun idForms(key: String): List<Any> = when (ObjectId.isValid(key)) {
+            true -> listOf(key, key.lowercase(), key.uppercase()).distinct() + ObjectId(key)
+            false -> listOf(key)
         }
+
+        /** Matches the document of [key] whatever form of [idForms] its `_id` has: how Monko finds by key. */
+        fun idFilter(key: String): Bson {
+            val forms = idForms(key)
+
+            // Plain equality where there is one form: the query reads as before
+            return forms.singleOrNull()?.let { Filters.eq("_id", it) } ?: Filters.`in`("_id", forms)
+        }
+
+        /** Matches every document except those of [keys], in every form of [idForms]. */
+        fun idNotIn(keys: Collection<String>): Bson = Filters.nin("_id", keys.flatMap(::idForms))
 
         private val documentCodec = DocumentCodec()
 
@@ -399,7 +418,10 @@ class MonkoDriver(
         return sanitisingErrors(collection, "insertOne") { coll.insertOne(document) }
     }
 
-    /** Inserts [value] under [key] (null: a new ObjectId); [beforeWrite] may add to the document. */
+    /**
+     * Inserts [value] under [key] as a String `_id` (a 24-hex key in lower case, see [canonicalKey]), or under a new
+     * ObjectId when [key] is null. [beforeWrite] may add to the document.
+     */
     suspend fun <T : Any> insertOne(
         collection: String,
         value: T,
@@ -410,7 +432,7 @@ class MonkoDriver(
         val slumbered = codec.slumber(value) as Map<String, Any?>
 
         val document = Document(slumbered)
-        key?.let { document["_id"] = it }
+        key?.let { document["_id"] = canonicalKey(it) }
         beforeWrite(document)
 
         val result: InsertOneResult = insertOne(collection, document)
@@ -456,6 +478,10 @@ class MonkoDriver(
         (replace(collection = collection, stored = stored, upsert = false, beforeWrite = beforeWrite).matchedCount > 0)
             .also { replaced -> if (replaced) remember(collection = collection, stored = stored) }
 
+    /**
+     * Replaces the document of the `_key` of [stored] in whichever form of [idForms] its `_id` has, keeping that `_id`.
+     * With [upsert], a key found in no form is inserted as a String, as [insertOne] writes a key (ULTRA-00376).
+     */
     private suspend fun <T : Any> replace(
         collection: String,
         stored: Stored<T>,
@@ -465,23 +491,30 @@ class MonkoDriver(
         @Suppress("UNCHECKED_CAST")
         val slumbered = codec.slumber(stored.resolve()) as Map<String, Any?>
 
-        val bsonId = toBsonId(stored._key)
-
-        val document = Document(slumbered)
-        document["_id"] = bsonId
+        // Without an _id: the replaced document keeps its own, a String or an ObjectId
+        val document = Document(slumbered).apply { remove("_id") }
         beforeWrite(document)
 
         val coll = database.getCollection<Document>(collection)
-        val filter = Filters.eq("_id", bsonId)
-        val options = ReplaceOptions().upsert(upsert)
+
+        val replaced = sanitisingErrors(collection, "replaceOne", fieldNameChecks = true) {
+            coll.replaceOne(idFilter(stored._key), document, ReplaceOptions().upsert(false))
+        }
+
+        if (!upsert || replaced.matchedCount > 0) return replaced
+
+        // In no form: inserted. The upsert matches this one form only, so two racing saves cannot write two documents.
+        val key = canonicalKey(stored._key)
+        val inserted = Document("_id", key).apply { putAll(document) }
 
         return sanitisingErrors(collection, "replaceOne", fieldNameChecks = true) {
-            coll.replaceOne(filter, document, options)
+            coll.replaceOne(Filters.eq("_id", key), inserted, ReplaceOptions().upsert(true))
         }
     }
 
     /**
-     * Deletes the document with the given id or key.
+     * Deletes the document with the given id or key, in every form of [idForms]: a duplicate stored both as the String
+     * and the ObjectId goes as well, and counts (ULTRA-00376).
      *
      * An id of another collection deletes nothing (count 0); one with more than one slash throws
      * [IllegalArgumentException] (ULTRA-00111).
@@ -491,7 +524,7 @@ class MonkoDriver(
 
         val coll = database.getCollection<Document>(collection)
         val result = sanitisingErrors(collection, "deleteOne") {
-            coll.deleteOne(Filters.eq("_id", toBsonId(key)))
+            coll.deleteMany(idFilter(key))
         }
 
         forget(collection = collection, key = key)
@@ -545,32 +578,62 @@ class MonkoDriver(
     }
 
     /**
+     * The keys of 24 hex characters that more than one document of [collection] is stored under: the String and the
+     * ObjectId, or Strings differing in letter case (ULTRA-00376). In lower case, sorted. Lookups, saves and removes
+     * reach one of them at random, so each needs a clean-up by hand; the Monko docs show how. Reads every `_id`.
+     */
+    suspend fun findIdFormDuplicates(collection: String): List<String> {
+        val hexIds = Filters.or(
+            Filters.type("_id", BsonType.OBJECT_ID),
+            Filters.regex("_id", "^[0-9a-fA-F]{24}\$"),
+        )
+
+        val pipeline = listOf(
+            Aggregates.match(hexIds),
+            Aggregates.group(Document("\$toLower", Document("\$toString", "\$_id")), Accumulators.sum("count", 1)),
+            Aggregates.match(Filters.gt("count", 1)),
+            Aggregates.sort(Sorts.ascending("_id")),
+        )
+
+        val coll = database.getCollection<Document>(collection)
+
+        return sanitisingErrors(collection, "aggregate") {
+            coll.aggregate(pipeline).toList().map { it.getString("_id") }
+        }
+    }
+
+    /**
      * Puts [stored], just written to [collection], into the request's entity cache (ULTRA-00372): a later Ref sees it.
-     * The object written is cached as it is, not read back. Keyed by [collection] and the `_key`, whatever `_id` the
-     * caller gave. A legacy key with a slash stays out: a Ref never finds an id with two slashes (ULTRA-00111).
+     * The object written is cached as it is, not read back. Keyed by [collection] and the `_key` in its
+     * [canonicalKey] spelling, whatever `_id` the caller gave (ULTRA-00376). A legacy key with a slash stays out: a Ref
+     * never finds an id with two slashes (ULTRA-00111).
      */
     internal fun <T> remember(collection: String, stored: Stored<T>): Stored<T> {
-        if (!stored._key.contains('/')) {
-            val id = "$collection/${stored._key}"
-
-            codec.entityCache.put(id, if (stored._id == id) stored else stored.copy(_id = id))
-        }
+        cacheable(collection, stored)?.let { codec.entityCache.put(it._id, it) }
 
         return stored
     }
 
     /** Puts [stored], read by a query sent after [writeMark], unless written since ([EntityCache.putIfUnwritten]). */
-    private fun <T> rememberRead(stored: Stored<T>, writeMark: Long): Stored<T> {
-        if (!stored._key.contains('/')) {
-            codec.entityCache.putIfUnwritten(stored._id, writeMark, stored)
-        }
+    private fun <T> rememberRead(collection: String, stored: Stored<T>, writeMark: Long): Stored<T> {
+        cacheable(collection, stored)?.let { codec.entityCache.putIfUnwritten(it._id, writeMark, it) }
 
         return stored
     }
 
+    /** [stored] as the entity cache holds it, see [remember]; null for a legacy key with a slash. */
+    private fun <T> cacheable(collection: String, stored: Stored<T>): Stored<T>? {
+        if (stored._key.contains('/')) return null
+
+        val key = canonicalKey(stored._key)
+        val id = "$collection/$key"
+
+        return if (stored._id == id && stored._key == key) stored else stored.copy(_id = id, _key = key)
+    }
+
     /** Marks the document [key] of [collection] as gone in the request's entity cache (ULTRA-00372), see [remember]. */
     internal fun forget(collection: String, key: String) {
-        codec.entityCache.put("$collection/$key", null)
+        codec.entityCache.put("$collection/${canonicalKey(key)}", null)
     }
 
     /** [queryLanguage] is required: each call site states what kind of text it records. */
@@ -621,7 +684,7 @@ class MonkoDriver(
                     _rev = "",
                     value = value,
                 )
-            }.let { stored -> rememberRead(stored, writeMark) }
+            }.let { stored -> rememberRead(collection, stored, writeMark) }
         }
 
         val storedType = type.wrapWith<Stored<T>>()

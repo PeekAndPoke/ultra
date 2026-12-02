@@ -15,6 +15,7 @@ import io.peekandpoke.ultra.datetime.MpInstant
 import io.peekandpoke.ultra.kontainer.Kontainer
 import io.peekandpoke.ultra.kontainer.KontainerBuilder
 import io.peekandpoke.ultra.security.user.UserId
+import io.peekandpoke.ultra.vault.New
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.value
 import kotlin.time.Duration.Companion.hours
@@ -914,6 +915,47 @@ abstract class AuthRecordStorageBaseSpec : FreeSpec() {
                 .shouldNotBeNull()
             authRecords.findByRawToken(AuthRecord.EmailVerificationToken, RealmId("realm"), "cancel-1").shouldBeNull()
             authRecords.findByRawToken(AuthRecord.SignUpCancelToken, RealmId("realm"), "cancel-old").shouldBeNull()
+        }
+
+        "records under a caller-given key of 24 hex characters are reached by the conditional writes (ULTRA-00376)" {
+            // Monko stores such a key as a String _id, which the writes once looked for as an ObjectId only
+            val kontainer = createKontainer()
+            val authRecords = kontainer.funktorAuth.deps.storage.authRecords
+            authRecords.adapter.removeAll()
+            val repo = (authRecords.adapter as AuthRecordStorage.Adapter.Vault).inner
+
+            suspend fun marker(key: String) =
+                repo.insert(New(_key = key, value = AuthRecord.PendingActivation(RealmId("realm"), UserId("owner1"))))
+
+            val keep = marker("5f2b8c1e9d3a4b6c7e8f9a01")
+            marker("5f2b8c1e9d3a4b6c7e8f9a02")
+
+            withClue("removeAllByOwner excepts it") {
+                authRecords.removeAllByOwner(
+                    AuthRecord.PendingActivation, RealmId("realm"), UserId("owner1"), exceptId = keep._id,
+                ).count shouldBe 1L
+
+                authRecords.findAllByOwner(AuthRecord.PendingActivation, RealmId("realm"), UserId("owner1"))
+                    .map { it._id } shouldBe listOf(keep._id)
+            }
+
+            val claimed = withClue("replaceIfClaimedBy replaces it in place") {
+                authRecords.replaceIfClaimedBy(
+                    keep.modify { it.copy(claimedBy = AuthRecord.PendingActivation.CLAIMED_BY_SSO) }, expected = null,
+                ).shouldNotBeNull().also {
+                    authRecords.findAllByOwner(AuthRecord.PendingActivation, RealmId("realm"), UserId("owner1"))
+                        .map { stored -> stored._id to (stored.value as AuthRecord.PendingActivation).claimedBy }
+                        .shouldBe(listOf(keep._id to AuthRecord.PendingActivation.CLAIMED_BY_SSO))
+                }
+            }
+
+            withClue("removeIfClaimedBy removes it") {
+                val sso = AuthRecord.PendingActivation.CLAIMED_BY_SSO
+                authRecords.removeIfClaimedBy(claimed._id, expected = sso) shouldBe true
+
+                authRecords.findAllByOwner(AuthRecord.PendingActivation, RealmId("realm"), UserId("owner1")) shouldBe
+                        emptyList()
+            }
         }
     }
 }

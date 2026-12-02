@@ -35,7 +35,6 @@ import io.peekandpoke.ultra.vault.keyIn
 import io.peekandpoke.ultra.vault.keyInForRemove
 import io.peekandpoke.ultra.vault.requireValidIds
 import org.bson.Document
-import org.bson.types.ObjectId
 
 class MonkoAuthRecordsRepo(
     name: String = "system_auth_records",
@@ -151,10 +150,11 @@ class MonkoAuthRecordsRepo(
             Filters.eq(repoExpr.realm.toFieldPath(), realm.value),
             Filters.eq(repoExpr.ownerId.toFieldPath(), owner.value),
         )
-        // Stored._id is "$collection/$key"; the Mongo _id is an ObjectId (auto-generated) or the raw string key. An
-        // id of another collection excepts nothing, as on Karango, which compares the full _id (ULTRA-00111).
+        // Stored._id is "$collection/$key"; the Mongo _id is an ObjectId (auto-generated) or the String key, so every
+        // form is excepted (ULTRA-00376). An id of another collection excepts nothing, as on Karango, which compares
+        // the full _id (ULTRA-00111).
         exceptId?.keyIn(name)?.let { key ->
-            filters.add(Filters.ne("_id", bsonIdOf(key)))
+            filters.add(MonkoDriver.idNotIn(listOf(key)))
         }
 
         val result = driver.sanitisingErrors(name, "deleteMany") { coll.deleteMany(Filters.and(filters)) }
@@ -208,13 +208,13 @@ class MonkoAuthRecordsRepo(
         // As the sealed AuthRecord, so the document carries its `_type` exactly like an inserted one.
         @Suppress("UNCHECKED_CAST")
         val document = Document(driver.codec.slumber(kType<AuthRecord>().type, stored.resolve()) as Map<String, Any?>)
-        val bsonId = bsonIdOf(stored._key)
-        document["_id"] = bsonId
+        // Without an _id: the record keeps its own, in whichever form it is stored (ULTRA-00376)
+        document.remove("_id")
         // The Date copy that the TTL index covers, as insert and save write it
         withTtlDate(document)
 
         val coll = driver.database.getCollection<Document>(name)
-        val filter = claimedBy(bsonId, expected, expectedResends)
+        val filter = claimedBy(stored._key, expected, expectedResends)
         val options = ReplaceOptions().upsert(false)
 
         val result = driver.sanitisingErrors(name, "replaceOne", fieldNameChecks = true) {
@@ -229,24 +229,21 @@ class MonkoAuthRecordsRepo(
 
         val result = driver.sanitisingErrors(name, "deleteOne") {
             driver.database.getCollection<Document>(name)
-                .deleteOne(claimedBy(bsonIdOf(key), expected))
+                .deleteOne(claimedBy(key, expected))
         }
 
         return RemoveResult(count = result.deletedCount, query = null)
     }
 
     /**
-     * The document [bsonId] while its `claimedBy` equals [expected] (`eq(null)` also matches a missing field) and, when
+     * The document [key] while its `claimedBy` equals [expected] (`eq(null)` also matches a missing field) and, when
      * given, its `resends` equals [expectedResends].
      */
-    private fun claimedBy(bsonId: Any, expected: String?, expectedResends: Int? = null) = Filters.and(
+    private fun claimedBy(key: String, expected: String?, expectedResends: Int? = null) = Filters.and(
         listOfNotNull(
-            Filters.eq("_id", bsonId),
+            MonkoDriver.idFilter(key),
             Filters.eq("claimedBy", expected),
             expectedResends?.let { Filters.eq("resends", it) },
         )
     )
-
-    /** The Mongo `_id` of [key]: an ObjectId when the key is one, else the raw string. */
-    private fun bsonIdOf(key: String): Any = if (ObjectId.isValid(key)) ObjectId(key) else key
 }
