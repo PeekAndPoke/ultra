@@ -1,7 +1,8 @@
 # ULTRA-00136: Session revocation — wire the JWT half
 
-> **Status (2026-12-02): IN PROGRESS.** Gate round 1 findings fixed (3 MAJOR, 13 MINOR) and the three maintainer
-> decisions built; all suites green on both backends, every fix mutation-checked. Next: gate round 2.
+> **Status (2026-12-02): IN PROGRESS.** Gate round 2 (1 MAJOR, 21 MINOR) fixed in one batch per the maintainer;
+> master merged. Next: gate round 3 at the top level. The setPassword race is its own ticket (filed by the
+> coordinator), not fixed here.
 >
 > **Earlier status (2026-11-30): IN PROGRESS.** All open questions decided by the maintainer on 2026-11-30 (section below); built after wt/vault-small and ULTRA-00371. Decided 2026-11-06: session ids are stored hashed. The storage half exists; the JWT integration does not.
 >
@@ -317,7 +318,7 @@ Tests and evidence:
 | 15 | MINOR | touch debounce recorded before the write | recorded after `inner.touch` returns | Cached (RED first; R4) |
 | 16 | MINOR | `origin.remoteHost` | `origin.remoteAddress`; behind a proxy the client's only with ktor's forwarded-headers plugin (KDoc) | none (information only) |
 | D1 | decision | org changes | `OrgsStorage.Vault.save` bumps every live member through the listener | e2e both backends (R17) |
-| D2 | decision | sessions-valid-after stamp | `AuthRecord.SessionCutoff` (newest counts, lives `sessionLifetime`), cached like the row; written BEFORE revoking by password change / reset (`endSessionsOf`), after the record sweep by retirement; checked per request (row created before it and not the kept one: Ended), at refresh, and after a new row exists (credential checked before it: the row goes, the sign-in is refused); credential times: sign-in, sign-up, activation (before the provider), select-org (the selection token's creation) | unit (R10, R11, R12, R13); storage both backends (newest, scoped, expired) |
+| D2 | decision | sessions-valid-after stamp | `AuthRecord.SessionCutoff` (newest counts, lives `sessionLifetime`), cached like the row; written BEFORE revoking by password change / reset (`endSessionsOf`), after the record sweep by retirement; checked per request (row created at or before it and not the kept one: Ended), at refresh, and after a new row exists (credential checked at or before it: the row goes, the sign-in is refused); credential times: sign-in, sign-up, activation (before the provider), select-org (the sign-in's check time on the selection token since round 2; its creation in round 1, which missed a reset in between) | unit (R10, R11, R12, R13); storage both backends (newest, scoped, expired) |
 | D3 | decision | cap | `RealmTokenConfig.maxSessionsPerUser = 50`; after a sign-in that issued a session, the user's least recently used (`lastSeenAt`) beyond the cap end, never the new one | unit (R14); e2e both backends (R18) |
 
 Counts after round 1 (XML, clean runs): funktor/auth jvm 367/0/0; funktor/auth js 46/0/0; funktor/rest jvm 133/0/0;
@@ -329,6 +330,50 @@ Red-team additions: the reset / password-change race (a sign-in whose credential
 closed by the cut-off; scenarios to try: a sign-in, SSO or select-org racing a reset on two instances; a cut-off
 inside the 30 s window of another instance; evicting another user's session through the cap; a stale answer to the
 refresh request; a late answer after the user switched account on the same browser.
+
+## Gate round 2 (2026-12-02)
+
+Implementation NOT clean (1 MAJOR, 9 MINOR), security CLEAN (12 MINOR). Two rounds without a clean one; the maintainer:
+"Fix all, round 3 (Recommended)": the MAJOR and every MINOR with a clear fix in one batch, then round 3 at the top
+level. Security finding #2 (the setPassword race) becomes its own ticket at the maintainer's request (filed by the
+coordinator) and is NOT fixed here.
+
+Master merged first (ULTRA-00372 entity-cache write marks, ULTRA-00374, ULTRA-00103), no conflicts. Entity cache and the
+hand-written statements: the only reader of the per-request entity cache is `RefCodec` (Ref resolution,
+`getOrPutAsync`); `findById`, the cursors and Monko `findStored` only put into it. Every session and cut-off read
+(`findByTokenHash`, `findAllByOwner`, `getFresh`, `cutoffOfFresh`) is a find that queries the database, and no auth
+record is reached through a `Ref`. On Karango the hand-written `UPDATE ... RETURN NEW` even refreshes the entry. Pinned
+by `SessionStoreVaultBaseSpec` "after the hand-written writes, every session read in the same kontainer sees them" on
+both backends (the row is in the entity cache before the writes).
+
+| # | Finding | Fix | Test / mutant |
+|---|---|---|---|
+| M1 (impl M1, sec 1) | select-org used the selection token's creation time | `OrgSelectionToken.credentialCheckedAt` (written by the sign-in, threaded through `resolveSignIn`), used by `selectOrg`; old rows fall back to `createdAt` | unit (check T0, reset T1, token T2: refused) + e2e both backends via a memberships hook (S1, S1e) |
+| m1 (sec 3) | `<` in the cut-off comparisons | `<=` in `SessionCutoff.ends` and at sign-in; KDoc and docs: only as tight as the instances' clocks agree (next to the 30 s window) | unit "at the very instant" (S2, S3) |
+| m2 (sec 6) | the stamp could be cancelled away from the password write | `endSessionsOf` directly after the password write (set and reset), under `NonCancellable`; a failed stamp still revokes, then rethrows | unit (S4) |
+| m3 (sec 7) | refresh ignored a failed extend | `sessionEnded()` when `extend` answers false | unit (S5) |
+| m4 (sec 7) | orphan rows | the row goes when the stamp read throws; eviction failures logged and swallowed; the OrgSelectionRequired revoke under `NonCancellable` | unit (S6, S7) |
+| m5 (sec 9) | every org save bumped, one by one | only when a token-carried field changed (all but name, slug, stamps); one statement for all members (`ownerId IN`), one cache pass (`SessionStore.bumpPermissionVersion(realm, Set)`, `PermissionsChangedListener(Set)`); listeners continue past a failure and rethrow the first; `OrgsStorage.Vault` with listeners and no members repo FAILS at construction (`require`) | e2e rename (S8); batch bump on both backends |
+| m6 (sec 12) | check-then-put race | re-checked after the put, the entry taken back | no deterministic test (a race between two map calls); not mutation-checked |
+| m7 | retirement e2e | asserts the cut-off exists | e2e |
+| m8 (sec 4) | cut-off races untested per path | a provider that stamps while it checks: sign-in refused, sign-up and activation sign nobody in; select-org via the memberships hook; two cut-off cases in the Cached spec (forget, TTL replacement) | unit; Cached |
+| sec 5 | optional credential time | `issueSignIn(user, credentialCheckedAt)` required | compiler |
+| sec 8 | `Unconfigured` relied on the start check | fails closed on its own: `isEnabled = true`, `create` throws the start-up message, tokens Ended | unit (S9) |
+| m9 (sec 10) | Kraft: late scheduled refresh, lost refresh | `refreshScheduled` drops an answer for a session that changed; after `refreshStaleSession` the request is resent whenever the current token differs from the one sent and was this session's | Karma (RED first; K3, K6) |
+| sec 11 | Kraft handler twice; absent user ids; refresh KDoc | custom `onSessionExpired` once per session; two absent user ids are not one user (Kraft and TS); KDoc: the refresh must send before its first `await` | Karma, TS (RED first; K4, K5, T7) |
+| sec 12 | session ids rendered | `Created` and `SessionClaims` `toString` without the id; the Cached revoke KDoc corrected | unit (S10) |
+| style | | `SessionCache.clear()` internal; imports sorted in `AuthSystem.kt` and both repos | |
+
+Mutants round 2 (each RED for the named test, restored by cp + cmp): S1 select-org on the token's creation time (unit,
+e2e both backends); S2 / S3 `<` instead of `<=` (sign-in, `ends`); S4 a failed stamp skips the revocation; S5 refresh
+ignores a failed extend; S6 orphan row on a failed stamp read; S7 eviction failure fails the sign-in; S8 every org save
+bumps (e2e rename, both backends); S9 `Unconfigured` off; S10 claims render the id; K3 scheduled refresh not dropped; K4
+custom handler on every answer; K5 / T7 absent user ids as one user; K6 no resend after a lost refresh. Not
+mutation-checked: m6 (no deterministic seam for the race between two map calls).
+
+Counts after round 2 (XML, clean runs after the mutants): funktor/auth jvm 383/0/0, js 50/0/0; funktor/rest 133/0/0;
+funktor/saas 58/0/0; funktor/cluster 168/0/0; funktor/all 518/0/0 (session e2e 24 + 24, EntityCacheCoherence 39);
+funktor-demo/server 57/0/0; TS verify all passed. Repo-wide compile sweep (JVM + JS): no errors. Docs build: 119 pages.
 
 ## Proposed red-team scenarios (for the auth red-team ticket)
 
@@ -356,7 +401,9 @@ Breaking:
   reshaped (`create` returns `Created`, `touch(session, now, interval)`, `extend`, `revokeOwned`,
   `bumpPermissionVersion`, `getFresh`).
 - funktor auth: `AuthSystem.Deps` gains `sessions` and `sessionCache` (with defaults); `refreshToken` takes the
-  session id; `issueSignIn` takes the credential check time.
+  session id; `issueSignIn` requires the credential check time.
+- funktor core: `PermissionsChangedListener.permissionsChanged` takes a set of user ids; `SessionStore`
+  `bumpPermissionVersion` too.
 - funktor auth: an app with realms and no session store (no `useKarango()` / `useMonko()`, a custom
   `AuthSystem.Deps` without a store) does not start; `withoutSessions()` opts out.
 - funktor auth: a new index on the auth records (`ownerId`, `_type`), created at start.
@@ -424,3 +471,5 @@ mirrored as the row's `_key`. When sessions are issued, decide whether the id is
   gate next.
 - 2026-12-02: gate round 1 (implementation 2 MAJOR, security 1 MAJOR, 13 MINOR): maintainer decided org-change bumps,
   the sessions-valid-after cut-off and the session cap; all fixed, mutation-checked, suites green. Round 2 next.
+- 2026-12-02: gate round 2 (impl 1 MAJOR 9 MINOR, security clean 12 MINOR); maintainer: fix all, round 3 at the top
+  level; the setPassword race goes to its own ticket. Master merged; all fixed in one batch.
