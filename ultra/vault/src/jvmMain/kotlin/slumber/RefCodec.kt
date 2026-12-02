@@ -18,13 +18,13 @@ import io.peekandpoke.ultra.vault.VaultException
  * the context attributes. [VaultSlumberModule] wraps this codec for a non-nullable `Ref`, so there the `null` becomes
  * an `AwakerException` naming the field's path; a nullable `Ref?` awakes to `null`.
  *
- * Failures surface only at resolve time: [Ref.resolve] throws [VaultException] when the id has no collection prefix,
- * names a collection without a repository, has an empty key, or the document does not exist. For a malformed id the
- * message names the collection at most, never the key. [VaultException] extends `Throwable`, not `Exception`, so a
- * surrounding `catch (e: Exception)` does NOT catch it.
+ * Failures surface only at resolve time, as [VaultException]. A malformed id is refused before the entity cache is
+ * asked, checked in this order: no collection prefix (the message names nothing), a collection without a repository
+ * (names the collection), an empty key or a key with a slash (name the collection). These messages never contain the
+ * key. A well-formed id without a document gives "Referenced entity not found: <id>", which quotes the whole id.
+ * [VaultException] extends `Throwable`, not `Exception`, so a surrounding `catch (e: Exception)` does NOT catch it.
  *
- * The repository is the one the id's prefix names, so a ref never resolves in another collection; an id with more
- * than one slash finds nothing (ULTRA-00111).
+ * The repository is the one the id's prefix names, so a ref never resolves in another collection (ULTRA-00111).
  *
  * **Slumbering:** serializes a [Ref] back to its `_id` string; any other input slumbers to `null`.
  */
@@ -52,8 +52,15 @@ object RefCodec : Awaker, Slumberer {
             val repo = database.getRepositoryOrNull(coll)
                 ?: throw VaultException("A ref id names the collection '$coll', which has no repository")
 
-            if (data.substringAfter('/').isEmpty()) {
+            val key = data.substringAfter('/')
+
+            if (key.isEmpty()) {
                 throw VaultException("A ref id of the collection '$coll' has an empty key")
+            }
+
+            // Keys never contain a slash (ULTRA-00111); looking such an id up would only report it as not found
+            if (key.contains('/')) {
+                throw VaultException("A ref id of the collection '$coll' has a slash in its key")
             }
 
             val found = cache.getOrPutAsync(data) {

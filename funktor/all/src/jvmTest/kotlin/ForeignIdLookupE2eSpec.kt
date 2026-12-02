@@ -7,6 +7,7 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldNotContain
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.peekandpoke.funktor.core.AppKontainers
@@ -177,6 +178,21 @@ enum class FidDsl {
     /** `UPSERT_REPLACE(entity) INTO repo`. */
     UPSERT_ENTITY,
 }
+
+/** A malformed ref id of the things repository, and the part its resolve error names (ULTRA-00374). */
+enum class FidRefId(val problem: String) {
+    /** `things/`. */
+    EMPTY_KEY("has an empty key"),
+
+    /** `things/k/x`, k stored in things. */
+    SEVERAL_SLASHES("has a slash in its key"),
+
+    /** `things//`. */
+    DOUBLE_SLASH("has a slash in its key"),
+}
+
+/** A document holding a reference, as an entity would. */
+data class FidRefHolder(val ref: Ref<Any>)
 
 data class FidParams<T>(val id: Stored<T>)
 
@@ -418,6 +434,32 @@ class ForeignIdLookupE2eSpec : AppSpec<FunktorAllTestConfig>(fidTestApp) {
                             FidShape.FOREIGN_PREFIX_LOCAL_KEY,
                             FidShape.SEVERAL_SLASHES -> shouldThrow<VaultException> { ref.resolve() }
                         }
+                    }
+                }
+            }
+        }
+
+        "a ref with a malformed id says which part is wrong, without the key (ULTRA-00374)" - {
+            matrixTest2d<FidBackend, FidRefId> {
+                dim1(FidBackend.entries)
+                dim2(FidRefId.entries)
+
+                default("resolve throws a VaultException naming the collection and the problem") { backend, shape ->
+                    val side = Side(backend)
+
+                    "$backend / $shape" {
+                        val fx = Fixture(side, FidShape.OWN_PREFIX).apply { seed() }
+                        val id = when (shape) {
+                            FidRefId.EMPTY_KEY -> "${side.things.name}/"
+                            FidRefId.SEVERAL_SLASHES -> "${side.things.name}/${fx.localKey}/x"
+                            FidRefId.DOUBLE_SLASH -> "${side.things.name}//"
+                        }
+
+                        val holder = side.codec.awake<FidRefHolder>(mapOf("ref" to id)).shouldNotBeNull()
+                        val ex = shouldThrow<VaultException> { holder.ref.resolve() }
+
+                        ex.message shouldBe "A ref id of the collection '${side.things.name}' ${shape.problem}"
+                        ex.message.shouldNotBeNull() shouldNotContain fx.localKey
                     }
                 }
             }

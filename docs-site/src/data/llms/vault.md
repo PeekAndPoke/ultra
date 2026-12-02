@@ -126,8 +126,8 @@ val lazy: Ref<Person> = Ref.lazy(id) { repo.findById(id)!! }
 
 When serialized to the database, `Ref<T>` is stored as just the ID string. When deserialized, a lazy ref is created
 and the entity is resolved on demand from the cache or database. That `resolve()` throws a `VaultException` when the
-ID has no collection prefix, names a collection without a repository, has an empty key, or the document does not
-exist.
+ID has no collection prefix, names a collection without a repository, has an empty key or a key with a slash, or
+the document does not exist.
 
 Equality for `Ref` is based on `_id` only. Two Refs with the same non-empty ID are equal regardless of their
 resolution state; a Ref with an empty `_id` equals only itself.

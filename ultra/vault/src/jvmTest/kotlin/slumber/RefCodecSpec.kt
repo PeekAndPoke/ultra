@@ -34,10 +34,10 @@ class RefCodecSpec : StringSpec({
     fun createCodec(
         stored: Stored<String>? = storedEntity,
         onFindById: () -> Unit = {},
+        cache: DefaultEntityCache = DefaultEntityCache(),
     ): Codec {
         val repo = TestStringRepo(stored, onFindById)
         val database = Database.of { listOf(repo) }
-        val cache = DefaultEntityCache()
 
         val attributes = TypedAttributes.of {
             add(VaultSlumberModule.DatabaseKey, database)
@@ -141,6 +141,48 @@ class RefCodecSpec : StringSpec({
 
         ex.message shouldBe "A ref id of the collection 'test_things' has an empty key"
         findByIdCount shouldBe 0
+    }
+
+    "resolve of a ref id with a slash in its key says so, without the key and without a lookup" {
+        listOf("test_things/secret/token", "test_things//").forEach { id ->
+            var findByIdCount = 0
+            val codec = createCodec(onFindById = { findByIdCount++ })
+            val ref = codec.awake<Ref<String>>(id)!!
+
+            val ex = shouldThrow<VaultException> { ref.resolve() }
+
+            ex.message shouldBe "A ref id of the collection 'test_things' has a slash in its key"
+            ex.message shouldNotContain "secret"
+            findByIdCount shouldBe 0
+        }
+    }
+
+    "an unknown collection is reported before an empty key" {
+        val codec = createCodec()
+        val ref = codec.awake<Ref<String>>("nowhere/")!!
+
+        val ex = shouldThrow<VaultException> { ref.resolve() }
+
+        ex.message shouldBe "A ref id names the collection 'nowhere', which has no repository"
+    }
+
+    "a malformed ref id is refused even when the entity cache holds an entry under it" {
+        val cases = mapOf(
+            "abc123" to "A ref id has no collection prefix",
+            "nowhere/abc123" to "A ref id names the collection 'nowhere', which has no repository",
+            "test_things/" to "A ref id of the collection 'test_things' has an empty key",
+            "test_things/a/b" to "A ref id of the collection 'test_things' has a slash in its key",
+        )
+
+        cases.forEach { (id, message) ->
+            val cache = DefaultEntityCache().apply { put(id, storedEntity) }
+            val codec = createCodec(cache = cache)
+            val ref = codec.awake<Ref<String>>(id)!!
+
+            val ex = shouldThrow<VaultException> { ref.resolve() }
+
+            ex.message shouldBe message
+        }
     }
 
     // slumber (Ref serialization) /////////////////////////////////////////////////////////////////
