@@ -86,6 +86,33 @@ stored.hasIdIn(listOf(other1, other2))`} lang="kotlin" theme="vitesse-dark"/>
         <li><code>findById("other_collection/key")</code> finds nothing, though <code>key</code> may exist here</li>
     </ul>
 
+    <h3>Keys of 24 hex characters</h3>
+
+    <p>Such a key can name a document stored with a String <code>_id</code> (a key you gave) or with an
+        <code>ObjectId</code> (one MongoDB generated). Monko treats both as the same id:</p>
+
+    <ul>
+        <li><code>findById</code>, <code>save</code>, <code>remove</code> and a <code>Ref</code> match the
+            <code>_id</code> in either form, and in either letter case: <code>5F2B...</code> and <code>5f2b...</code>
+            name one document</li>
+        <li>A save keeps the form the document has. <code>insert(key, value)</code>, and a save that finds no
+            document, write the key as a String in lower case</li>
+        <li>The request's entity cache keys such an id in lower case. Build a <code>Ref</code> from the lower-case
+            id: one spelled in upper case resolves, but does not see a later write of the same request</li>
+        <li><code>insert(key, value)</code> does not look for the <code>ObjectId</code> form: inserting the hex of
+            an existing generated id writes a second document</li>
+    </ul>
+
+    <p>Two documents under the same hex (a String and an <code>ObjectId</code>, or two letter cases) are duplicates:
+        a lookup reaches either of them, a remove by the key removes all. <code>repo.findIdFormDuplicates()</code>
+        lists their keys; this query does the same in <code>mongosh</code>, for a clean-up by hand:</p>
+
+    <Code code={`db.<collection>.aggregate([
+  {$match: {$or: [{_id: {$type: "objectId"}}, {_id: /^[0-9a-fA-F]{24}$/}]}},
+  {$group: {_id: {$toLower: {$toString: "$_id"}}, count: {$sum: 1}}},
+  {$match: {count: {$gt: 1}}}
+])`} lang="js" theme="vitesse-dark"/>
+
     <div class="mt-12">
         <a href="/ultra/monko/query-dsl"
            class="inline-flex items-center gap-2 px-6 py-3 rounded-lg bg-brand-400/10 text-brand-400 border border-brand-400/30 hover:bg-brand-400/20 transition-all font-medium">

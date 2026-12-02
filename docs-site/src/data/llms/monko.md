@@ -251,6 +251,32 @@ Monko maps MongoDB document IDs as follows:
   not saved. Re-keying them is advised.
 - `findById("other_collection/key")` finds nothing, though `key` may exist here
 
+### Keys of 24 hex characters
+
+Such a key can name a document stored with a String `_id` (a key you gave) or with an `ObjectId` (one MongoDB
+generated). Monko treats both as the same id:
+
+- `findById`, `save`, `remove` and a `Ref` match the `_id` in either form, and in either letter case: `5F2B...` and
+  `5f2b...` name one document
+- A save keeps the form the document has. `insert(key, value)`, and a save that finds no document, write the key as a
+  String in lower case
+- The request's entity cache keys such an id in lower case. Build a `Ref` from the lower-case id: one spelled in upper
+  case resolves, but does not see a later write of the same request
+- `insert(key, value)` does not look for the `ObjectId` form: inserting the hex of an existing generated id writes a
+  second document
+
+Two documents under the same hex (a String and an `ObjectId`, or two letter cases) are duplicates: a lookup reaches
+either of them, a remove by the key removes all. `repo.findIdFormDuplicates()` lists their keys; this query does the
+same in `mongosh`, for a clean-up by hand:
+
+```js
+db.<collection>.aggregate([
+  {$match: {$or: [{_id: {$type: "objectId"}}, {_id: /^[0-9a-fA-F]{24}$/}]}},
+  {$group: {_id: {$toLower: {$toString: "$_id"}}, count: {$sum: 1}}},
+  {$match: {count: {$gt: 1}}}
+])
+```
+
 ---
 
 ### Query DSL {#monko-query-dsl}
