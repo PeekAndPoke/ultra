@@ -1,8 +1,8 @@
 # ULTRA-00136: Session revocation — wire the JWT half
 
-> **Status (2026-12-02): IN PROGRESS.** Gate round 2 (1 MAJOR, 21 MINOR) fixed in one batch per the maintainer;
-> master merged. Next: gate round 3 at the top level. The setPassword race is its own ticket (filed by the
-> coordinator), not fixed here.
+> **Status (2026-12-02): IN PROGRESS.** Gate round 3 CLEAN on both charters; the last batch (start check for every
+> app, N1 to N6, security minors) done, master merged. Next: the delta review, then the merge. The setPassword race is
+> ULTRA-00378 (password writes race a reset), not fixed here.
 >
 > **Earlier status (2026-11-30): IN PROGRESS.** All open questions decided by the maintainer on 2026-11-30 (section below); built after wt/vault-small and ULTRA-00371. Decided 2026-11-06: session ids are stored hashed. The storage half exists; the JWT integration does not.
 >
@@ -326,6 +326,9 @@ funktor/saas jvm 58/0/0; funktor/cluster jvm 168/0/0; funktor/all jvm 469/0/0 (s
 funktor-demo/server 57/0/0; TS verify all passed (28 session checks). Docs: page and mirror (cut-off, cap, org changes,
 cache window, upgrade notes); `pnpm astro build` 119 pages, no errors.
 
+Red-team additions (round 3): an app wired without a store or opt-out (it must not start); a cancelled password
+change or reset (the stamp must follow the write); an org save racing another save (the lost-update residue).
+
 Red-team additions: the reset / password-change race (a sign-in whose credential check ran before the change) is now
 closed by the cut-off; scenarios to try: a sign-in, SSO or select-org racing a reset on two instances; a cut-off
 inside the 30 s window of another instance; evicting another user's session through the cap; a stale answer to the
@@ -335,8 +338,8 @@ refresh request; a late answer after the user switched account on the same brows
 
 Implementation NOT clean (1 MAJOR, 9 MINOR), security CLEAN (12 MINOR). Two rounds without a clean one; the maintainer:
 "Fix all, round 3 (Recommended)": the MAJOR and every MINOR with a clear fix in one batch, then round 3 at the top
-level. Security finding #2 (the setPassword race) becomes its own ticket at the maintainer's request (filed by the
-coordinator) and is NOT fixed here.
+level. Security finding #2 (the setPassword race) becomes its own ticket at the maintainer's request: ULTRA-00378
+(password writes race a reset); NOT fixed here.
 
 Master merged first (ULTRA-00372 entity-cache write marks, ULTRA-00374, ULTRA-00103), no conflicts. Entity cache and the
 hand-written statements: the only reader of the per-request entity cache is `RefCodec` (Ref resolution,
@@ -375,6 +378,34 @@ Counts after round 2 (XML, clean runs after the mutants): funktor/auth jvm 383/0
 funktor/saas 58/0/0; funktor/cluster 168/0/0; funktor/all 518/0/0 (session e2e 24 + 24, EntityCacheCoherence 39);
 funktor-demo/server 57/0/0; TS verify all passed. Repo-wide compile sweep (JVM + JS): no errors. Docs build: 119 pages.
 
+## Gate round 3 (2026-12-02): CLEAN; the last batch
+
+Round 3 CLEAN on both charters (0 CRITICAL, 0 MAJOR). Maintainer, verbatim: "Start check for every app (Recommended)":
+drop the realms condition from the start check; every app with funktor auth must configure a session store or call
+`withoutSessions()`; a realm-less app fails at start with the message.
+
+| # | Finding | Fix | Test / mutant |
+|---|---|---|---|
+| N2 / sec 1 | start check only with realms | `requireSessionsConfigured` for every app; `SessionStore` KDoc line on `Unconfigured` corrected (sec 2) | e2e: a realm-less app without a store does not start and names the message; with `withoutSessions()` it starts and its own tokens work (U1) |
+| found | the start check never stopped an app | the new e2e was RED against the round-2 code: the lifecycle only LOGS a failing `OnAppStarting` hook ("hook failed!") and starts anyway, unless it throws `AppStartException`. `AuthSystemAppHooks` now wraps the check's failure in `AppStartException`. The round-1 and round-2 claims "does not start" were true only of `requireSessionsConfigured` itself, not of the app (the duplicate-realm check beside it has the same shape and is untouched: a follow-up) | e2e (RED first; U0) |
+| N1 | password write and stamp separable | one `withContext(NonCancellable)` around the password write and `endSessionsOf`, in set and reset | no cancellation seam; not mutation-checked |
+| N3 / sec 3 | org bump compared with the caller's value only | compares the row read before the save with the row read back after it; KDoc on the lost-update residue | no deterministic seam for the concurrent save; not mutation-checked |
+| N4 | one Karango statement for every member | chunks of 200 owners per statement, each with its own conflict retries; continues past a failing chunk and rethrows the first | storage: 450 owners (U6) |
+| sec 3 | the Karango bump decoded every bumped row | `COLLECT WITH COUNT INTO n RETURN n`: a count, no rows, no entity-cache traffic | storage: the count (U5) |
+| N5 | the stamping provider did not catch a late check time | it advances the clock after the stamp as well | U2 sign-in, U3 sign-up, U4 activation: check time taken after the provider, each RED |
+| N6 | TS: no resend after a lost refresh | after a false `refreshOnce`, resend once when the token changed and the user is the same non-null user (as Kraft) | TS (RED first; T8) |
+| sec 3 | the `OrgsStorage` `require` runs per request in custom wiring | said in its KDoc (kept at construction) | |
+
+Mutants of the last batch (each RED for the named test, restored by cp + cmp): U0 the start check only logged; U1 the
+start check only with realms (both the realm-less e2e); U2 / U3 / U4 the check time taken after the provider for
+sign-in, sign-up, activation; U5 the Karango bump counting nothing; U6 only the first chunk bumped; T8 no resend after a
+lost refresh. Not mutation-checked: N1 (no cancellation seam), N3 (no deterministic concurrent-save seam).
+
+Counts after the last batch and the second master merge (7e187155; XML, clean runs): funktor/auth jvm 385/0/0, js
+50/0/0; funktor/rest 133/0/0; funktor/saas 58/0/0; funktor/cluster 168/0/0; funktor/all 521/0/0 (incl.
+SessionsStartCheck 1, SessionsOptOut 1); funktor-demo/server 57/0/0; TS verify all passed; compile sweep (JVM + JS) no
+errors. Docs build: 119 pages.
+
 ## Proposed red-team scenarios (for the auth red-team ticket)
 
 1. Forge with a stolen signing key: a token without `funktor:sid`, with a guessed sid, with a sid of another realm.
@@ -404,8 +435,8 @@ Breaking:
   session id; `issueSignIn` requires the credential check time.
 - funktor core: `PermissionsChangedListener.permissionsChanged` takes a set of user ids; `SessionStore`
   `bumpPermissionVersion` too.
-- funktor auth: an app with realms and no session store (no `useKarango()` / `useMonko()`, a custom
-  `AuthSystem.Deps` without a store) does not start; `withoutSessions()` opts out.
+- funktor auth: an app with funktor auth and no session store (no `useKarango()` / `useMonko()`, a custom
+  `AuthSystem.Deps` without a store), realms or not, does not start; `withoutSessions()` opts out.
 - funktor auth: a new index on the auth records (`ownerId`, `_type`), created at start.
 
 New:
@@ -473,3 +504,5 @@ mirrored as the row's `_key`. When sessions are issued, decide whether the id is
   the sessions-valid-after cut-off and the session cap; all fixed, mutation-checked, suites green. Round 2 next.
 - 2026-12-02: gate round 2 (impl 1 MAJOR 9 MINOR, security clean 12 MINOR); maintainer: fix all, round 3 at the top
   level; the setPassword race goes to its own ticket. Master merged; all fixed in one batch.
+- 2026-12-02: gate round 3 CLEAN on both charters; maintainer: start check for every app. Last batch done, master
+  merged; delta review next.
