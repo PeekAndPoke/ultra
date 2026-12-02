@@ -488,8 +488,12 @@ val people = listOf(
     Person("Charlie", 35, "charlie@example.com"),
 )
 
-people.forEach { repo.insert(it) }  // Monko has NO batch insert (Karango does)
+people.forEach { repo.insert(it) }  // a Monko repository has no batch insert by default (Karango does)
 ```
+
+A Monko repository that implements `BatchInsertRepository` writes its `batchInsert` with the protected
+`insertMany(values)`: one round trip, with the hooks, the TTL date copy and the entity cache of an `insert`. It is
+ordered: a failure stops the batch, and what came before it stays written.
 
 ## Collection stats
 

@@ -958,6 +958,10 @@ create it. Before tightening an index, check the data for duplicates; `validateI
 missing. Indexes that are not defined are kept by `ensureIndexes()`; they show in `excessIndexes`, and only
 `recreateIndexes()` removes them.
 
+`ensureRepositories()`, `ensureIndexes()` and `recreateIndexes()` go through every repository even when one fails,
+then throw a `VaultException` that names those that failed, with their errors attached. At app start that is logged
+and the app still starts.
+
 ## Real-world example: Funktor app setup
 
 Simplified from the Funktor demo app:
