@@ -68,7 +68,8 @@ data class RealmTokenConfig(
     /**
      * The bound on the writes that end sessions and must not be cancelled (a password write with its cut-off, the
      * cut-off with its revocation): not cancellable, so without a bound a hung database would hold them for ever.
-     * Past it they fail as an ordinary error.
+     * Past it they fail as an ordinary error. It applies to EACH step, the password write and the session end, so a
+     * password change can take up to twice this value.
      */
     val sessionWriteTimeout: Duration = 30.seconds,
     /** A session's `lastSeenAt` is written at most once per this interval per instance, not on every request. */

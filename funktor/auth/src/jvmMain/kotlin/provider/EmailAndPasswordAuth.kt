@@ -56,6 +56,9 @@ class EmailAndPasswordAuth(
 
     companion object {
         const val ID = "email-password"
+
+        /** The `SECURITY:` log ending when a password may be written but the user's sessions are still alive. */
+        private const val SESSIONS_NOT_ENDED = "were NOT ended (operator action: end them)"
     }
 
     /**
@@ -868,8 +871,12 @@ class EmailAndPasswordAuth(
      * Writes a password ([write]) and ends the sessions of [owner] but [keep], not cancellable: a cancelled request
      * cannot leave the new password with the old sessions alive. Each step has its own
      * `RealmTokenConfig.sessionWriteTimeout` (the session end bounds itself), so a slow success is never reported as a
-     * failure. A write that takes longer fails, but may still land: the sessions are ended anyway, and a `SECURITY:` line
-     * says whether that worked.
+     * failure.
+     *
+     * A write that fails or takes longer may still land: the sessions are ended anyway, a `SECURITY:` line says whether
+     * that worked, and the failure is rethrown. So is a failed session end after a written password, with a `SECURITY:`
+     * line. Residue: a write that lands after the cut-off, while a sign-in with the old password between the cut-off
+     * and the landing keeps its session. ULTRA-00378 (auth generation, conditional writes) removes it.
      */
     private suspend fun <USER : AuthUser, T : Any> writePasswordAndEndSessions(
         realm: AuthRealm<USER>,
@@ -879,29 +886,52 @@ class EmailAndPasswordAuth(
         write: suspend () -> T,
     ): T = withContext(NonCancellable) {
         val timeout = realm.tokenConfig.sessionWriteTimeout
+        val doing = "$what the password of $owner in realm ${realm.id}"
 
-        val written = withTimeoutOrNull(timeout) { write() }
+        val written = try {
+            withTimeoutOrNull(timeout) { write() }
+        } catch (e: Throwable) {
+            // Any failure may still land; a cancellation (not expected here) is rethrown untouched as well
+            endSessionsAfterFailedWrite(realm, owner, keep, failure = "$doing failed", cause = e)
+            throw e
+        }
 
         if (written == null) {
-            val ended = try {
-                realm.endSessionsOf(owner, keep = keep)
-                true
-            } catch (_: Throwable) {
-                false
-            }
-
-            log.error(
-                "SECURITY: $what the password of $owner in realm ${realm.id} took longer than $timeout; the password " +
-                        "may be written, and the user's sessions " +
-                        if (ended) "were ended" else "were NOT ended (operator action: end them)"
-            )
-
+            endSessionsAfterFailedWrite(realm, owner, keep, failure = "$doing took longer than $timeout", cause = null)
             error("$what the password of $owner took longer than $timeout")
         }
 
-        realm.endSessionsOf(owner, keep = keep)
+        try {
+            realm.endSessionsOf(owner, keep = keep)
+        } catch (e: Throwable) {
+            log.error(
+                "SECURITY: $doing: the password was written, and the user's sessions $SESSIONS_NOT_ENDED", e
+            )
+            throw e
+        }
 
         written
+    }
+
+    /** Ends the sessions of [owner] but [keep] after a failed password write ([failure]); logs whether that worked. */
+    private suspend fun <USER : AuthUser> endSessionsAfterFailedWrite(
+        realm: AuthRealm<USER>,
+        owner: UserId,
+        keep: String?,
+        failure: String,
+        cause: Throwable?,
+    ) {
+        val ended = try {
+            realm.endSessionsOf(owner, keep = keep)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+
+        val message = "SECURITY: $failure; the password may be written, and the user's sessions " +
+                if (ended) "were ended" else SESSIONS_NOT_ENDED
+
+        if (cause != null) log.error(message, cause) else log.error(message)
     }
 
     /** True when [owner]'s row exists and carries a retired key. */

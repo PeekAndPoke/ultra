@@ -434,6 +434,18 @@ funktor-demo/server 57/0/0.
 Counts (XML, clean runs): funktor/auth jvm 391/0/0; funktor/saas 60/0/0; funktor/all 521/0/0; funktor-demo/server
 57/0/0.
 
+## Quick look of 56ab61e8 / 2bcbe642 (2026-12-03): CLEAN, 4 MINOR, fixed
+
+| # | Finding | Fix | Test / mutant |
+|---|---|---|---|
+| F1 | a written password whose session end then fails or times out was rethrown without a word: the certain case, worse than the maybe | a `SECURITY:` line "the password was written, and the user's sessions were NOT ended (operator action: end them)" with the cause, then rethrow | unit: write ok, cut-off fails (RED first); mutant: drop the line, RED |
+| F2 | `sessionWriteTimeout` KDoc did not say the bound is per step | it applies to EACH of the password write and the session end; a password change can take up to twice the value | KDoc only |
+| F3 | only a timed-out write ended the sessions; any other failure of the write may land just the same | any failure of the write ends the sessions (the kept one kept), logs whether that worked, and rethrows the original untouched (a cancellation, not expected under `NonCancellable`, too, after the sessions end). The helper's KDoc names the residue: a write that lands after the cut-off, while a sign-in with the old password between the cut-off and the landing keeps its session; ULTRA-00378 (auth generation, conditional writes) removes it | unit: write fails with a non-timeout error, sessions end, error rethrown (RED first); mutant: no session end on that path, RED |
+| F4 | the log lines were untested | a capturing log: the hung-write test asserts "were ended"; a hung write whose session end fails asserts "were NOT ended (operator action: end them)" | unit; mutant: swap the ended / NOT ended message, 3 tests RED |
+
+Counts (XML, clean runs): funktor/auth jvm 394/0/0 (391 + 3 new); funktor/saas 60/0/0; funktor/all 521/0/0;
+funktor-demo/server 57/0/0. Mutants restored from a backup, checked with cmp.
+
 ## Proposed red-team scenarios (for the auth red-team ticket)
 
 1. Forge with a stolen signing key: a token without `funktor:sid`, with a guessed sid, with a sid of another realm.
@@ -537,3 +549,5 @@ mirrored as the row's `_key`. When sessions are issued, decide whether the id is
   merged; delta review next.
 - 2026-12-03: delta review CLEAN (4 MINOR), fixed; the duplicate-realm start check moves to ULTRA-00379.
 - 2026-12-03: short check CLEAN with 3 MINOR on the timeouts, fixed (one budget per step).
+- 2026-12-03: quick look CLEAN with 4 MINOR (F1 to F4: any failed password write ends the sessions, a failed
+  session end after a written password is logged), fixed.
