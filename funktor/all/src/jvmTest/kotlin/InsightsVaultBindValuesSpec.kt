@@ -51,7 +51,6 @@ import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.remote.ApiResponse
 import io.peekandpoke.ultra.remote.TypedApiEndpoint.Get
 import io.peekandpoke.ultra.remote.api
-import io.peekandpoke.ultra.security.jwt.JwtGenerator
 import io.peekandpoke.ultra.security.jwt.JwtUserData
 import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.UserId
@@ -253,10 +252,9 @@ class InsightsVaultBindValuesSpec : AppSpec<FunktorAllTestConfig>(s1TestApp) {
     private val probeFeature by service(S1ProbeFeature::class)
     private val kaSessions by service(S1KaSessionsRepo::class)
     private val moSessions by service(S1MoSessionsRepo::class)
-    private val jwt by service(JwtGenerator::class)
 
     private val superUser: String by lazy {
-        jwt.createJwt(
+        kontainer.sessionBackedToken(
             user = JwtUserData(
                 id = UserId("s1-e2e"),
                 desc = "s1 e2e",

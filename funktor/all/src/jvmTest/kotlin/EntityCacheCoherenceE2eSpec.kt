@@ -30,7 +30,6 @@ import io.peekandpoke.ultra.kontainer.Kontainer
 import io.peekandpoke.ultra.kontainer.kontainer
 import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.remote.ApiResponse
-import io.peekandpoke.ultra.security.jwt.JwtGenerator
 import io.peekandpoke.ultra.security.jwt.JwtUserData
 import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.UserId
@@ -634,10 +633,9 @@ class EntityCacheCoherenceE2eSpec : AppSpec<FunktorAllTestConfig>(ecTestApp) {
     private val kaUnique by service(EcKaUniqueRepo::class)
     private val moUnique by service(EcMoUniqueRepo::class)
     private val moDriver by service(MonkoDriver::class)
-    private val jwt by service(JwtGenerator::class)
 
     private val superUser: String by lazy {
-        jwt.createJwt(
+        kontainer.sessionBackedToken(
             user = JwtUserData(
                 id = UserId("ec-e2e"),
                 desc = "ec e2e",

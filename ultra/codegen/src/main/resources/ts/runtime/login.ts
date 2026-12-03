@@ -26,28 +26,11 @@
  * types satisfy it without this file importing anything generated.
  */
 import type { ApiResponse } from './apiResponse.ts'
-import type { AuthSession, AuthSessionState, SignedIn } from './auth.ts'
+import type { AuthSession, AuthSessionState, OrgChoice, SignInResult } from './auth.ts'
 
-/**
- * The sign-in response as the server sends it, mirroring `AuthSignInResponse`.
- *
- * The generated `AuthSignInResponse` satisfies it. [P] is the permissions type — pass the generated
- * `UserPermissions` and the outcome is typed end to end.
- */
-export type SignInResult<P = unknown> =
-    | ({ readonly _type: 'success' } & SignedIn<P>)
-    | {
-          readonly _type: 'org-selection-required'
-          /** Short-lived, single-use proof the credential check passed. Feeds `selectOrg`. */
-          readonly selectionToken: string
-          readonly organisations: readonly OrgChoice[]
-      }
-
-/** One organisation the user may sign in to. Structural — the generated `AuthOrgRef` satisfies it. */
-export interface OrgChoice {
-    readonly id: string
-    readonly name?: string
-}
+// The wire types live in auth.ts, which needs them for the refresh option; re-exported so callers keep importing
+// them from here
+export type { OrgChoice, SignInResult } from './auth.ts'
 
 /**
  * What the caller should do next.

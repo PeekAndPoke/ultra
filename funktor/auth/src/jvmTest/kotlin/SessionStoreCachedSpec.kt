@@ -5,13 +5,22 @@ import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.peekandpoke.funktor.auth.domain.AuthRecord
+import io.peekandpoke.funktor.auth.domain.TokenHash
 import io.peekandpoke.funktor.auth.model.RealmId
 import io.peekandpoke.ultra.datetime.MpInstant
 import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.vault.Stored
+import io.peekandpoke.ultra.vault.value
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 class SessionStoreCachedSpec : StringSpec({
 
@@ -20,24 +29,24 @@ class SessionStoreCachedSpec : StringSpec({
         val clock = AtomicLong(1000L)
         val ttlMs = 30_000L
 
-        val cached = SessionStore.Cached(inner = inner, ttlMs = ttlMs, nowMs = { clock.get() })
+        val cached = SessionStore.Cached(inner = inner, ttlMs = ttlMs, cache = SessionCache(nowMs = { clock.get() }))
 
-        inner.setSessionFor(realm = RealmId("r"), sessionId = "sid-1", ownerId = UserId("u1"))
+        inner.setSessionFor(realm = RealmId("r"), sessionId = "sid-1-session-id-0000", ownerId = UserId("u1"))
 
         // Miss → inner hit, result cached
-        val first = cached.getById(RealmId("r"), "sid-1")
+        val first = cached.getById(RealmId("r"), "sid-1-session-id-0000")
         first.shouldNotBeNull()
         inner.getByIdCalls.get() shouldBe 1
 
         // Inside TTL → cache hit, inner not touched
         clock.set(clock.get() + 15_000)
-        cached.getById(RealmId("r"), "sid-1")
-        cached.getById(RealmId("r"), "sid-1")
+        cached.getById(RealmId("r"), "sid-1-session-id-0000")
+        cached.getById(RealmId("r"), "sid-1-session-id-0000")
         inner.getByIdCalls.get() shouldBe 1
 
         // After TTL → re-fetch from inner
         clock.set(clock.get() + ttlMs + 1)
-        cached.getById(RealmId("r"), "sid-1")
+        cached.getById(RealmId("r"), "sid-1-session-id-0000")
         inner.getByIdCalls.get() shouldBe 2
     }
 
@@ -46,9 +55,9 @@ class SessionStoreCachedSpec : StringSpec({
         val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000)
 
         // No session configured → inner returns null
-        cached.getById(RealmId("r"), "ghost").shouldBeNull()
-        cached.getById(RealmId("r"), "ghost").shouldBeNull()
-        cached.getById(RealmId("r"), "ghost").shouldBeNull()
+        cached.getById(RealmId("r"), "ghost-session-id").shouldBeNull()
+        cached.getById(RealmId("r"), "ghost-session-id").shouldBeNull()
+        cached.getById(RealmId("r"), "ghost-session-id").shouldBeNull()
 
         inner.getByIdCalls.get() shouldBe 1
     }
@@ -57,67 +66,259 @@ class SessionStoreCachedSpec : StringSpec({
         val inner = CountingInnerStore()
         val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000)
 
-        inner.setSessionFor(realm = RealmId("r"), sessionId = "sid-1", ownerId = UserId("u1"))
+        inner.setSessionFor(realm = RealmId("r"), sessionId = "sid-1-session-id-0000", ownerId = UserId("u1"))
 
-        cached.getById(RealmId("r"), "sid-1").shouldNotBeNull()
+        cached.getById(RealmId("r"), "sid-1-session-id-0000").shouldNotBeNull()
         inner.getByIdCalls.get() shouldBe 1
 
         // Simulate server-side removal then a client revoke() call
-        inner.clearSession(RealmId("r"), "sid-1")
-        cached.revoke(RealmId("r"), "sid-1")
+        inner.clearSession(RealmId("r"), "sid-1-session-id-0000")
+        cached.revoke(RealmId("r"), "sid-1-session-id-0000")
 
         // After revoke the cache entry is dropped; next lookup re-queries inner and gets null
-        cached.getById(RealmId("r"), "sid-1").shouldBeNull()
+        cached.getById(RealmId("r"), "sid-1-session-id-0000").shouldBeNull()
         inner.revokeCalls.get() shouldBe 1
         inner.getByIdCalls.get() shouldBe 2
     }
 
-    "revokeAllForUser clears the full local cache since we don't index by ownerId" {
+    "revokeAllForUser drops the user's cached rows and keeps the others" {
         val inner = CountingInnerStore()
         val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000)
 
-        inner.setSessionFor(realm = RealmId("r"), sessionId = "a", ownerId = UserId("u1"))
-        inner.setSessionFor(realm = RealmId("r"), sessionId = "b", ownerId = UserId("u1"))
-        inner.setSessionFor(realm = RealmId("r"), sessionId = "c", ownerId = UserId("u2"))
+        inner.setSessionFor(realm = RealmId("r"), sessionId = "a-session-id-0000", ownerId = UserId("u1"))
+        inner.setSessionFor(realm = RealmId("r"), sessionId = "b-session-id-0000", ownerId = UserId("u1"))
+        inner.setSessionFor(realm = RealmId("r"), sessionId = "c-session-id-0000", ownerId = UserId("u2"))
 
-        cached.getById(RealmId("r"), "a").shouldNotBeNull()
-        cached.getById(RealmId("r"), "b").shouldNotBeNull()
-        cached.getById(RealmId("r"), "c").shouldNotBeNull()
+        cached.getById(RealmId("r"), "a-session-id-0000").shouldNotBeNull()
+        cached.getById(RealmId("r"), "b-session-id-0000").shouldNotBeNull()
+        cached.getById(RealmId("r"), "c-session-id-0000").shouldNotBeNull()
         cached.cacheSize() shouldBe 3
 
-        inner.clearSession(RealmId("r"), "a")
-        inner.clearSession(RealmId("r"), "b")
+        inner.clearSession(RealmId("r"), "a-session-id-0000")
+        inner.clearSession(RealmId("r"), "b-session-id-0000")
         cached.revokeAllForUser(RealmId("r"), UserId("u1"))
 
-        cached.cacheSize() shouldBe 0
+        cached.cacheSize() shouldBe 1
         inner.revokeAllCalls.get() shouldBe 1
+        cached.getById(RealmId("r"), "a-session-id-0000").shouldBeNull()
+    }
+
+    "bumpPermissionVersion drops the user's cached rows, so the next lookup reads the new version" {
+        val inner = CountingInnerStore()
+        val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000)
+
+        inner.setSessionFor(realm = RealmId("r"), sessionId = "a-session-id-0000", ownerId = UserId("u1"))
+        cached.getById(RealmId("r"), "a-session-id-0000")?.resolve()?.permissionVersion shouldBe 0L
+
+        cached.bumpPermissionVersion(null, setOf(UserId("u1")))
+
+        cached.getById(RealmId("r"), "a-session-id-0000")?.resolve()?.permissionVersion shouldBe 1L
+        inner.getByIdCalls.get() shouldBe 2
+    }
+
+    "a cache shared by two Cached views (two requests) serves both" {
+        val inner = CountingInnerStore()
+        val shared = SessionCache()
+
+        inner.setSessionFor(realm = RealmId("r"), sessionId = "a-session-id-0000", ownerId = UserId("u1"))
+
+        SessionStore.Cached(inner = inner, ttlMs = 30_000, cache = shared).getById(RealmId("r"), "a-session-id-0000").shouldNotBeNull()
+        SessionStore.Cached(inner = inner, ttlMs = 30_000, cache = shared).getById(RealmId("r"), "a-session-id-0000").shouldNotBeNull()
+
+        inner.getByIdCalls.get() shouldBe 1
+    }
+
+    "touch writes at most once per interval per instance, though the cached row's lastSeenAt is old" {
+        val inner = CountingInnerStore()
+        val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000)
+
+        inner.setSessionFor(realm = RealmId("r"), sessionId = "a-session-id-0000", ownerId = UserId("u1"))
+        val row = cached.getById(RealmId("r"), "a-session-id-0000").shouldNotBeNull()
+        val t0 = MpInstant.fromEpochSeconds(1_000_000)
+
+        cached.touch(row, t0, 1.minutes)
+        cached.touch(row, t0.plus(30.seconds), 1.minutes)
+        inner.touchCalls.get() shouldBe 1
+
+        cached.touch(row, t0.plus(61.seconds), 1.minutes)
+        inner.touchCalls.get() shouldBe 2
     }
 
     "realm is part of the cache key so two realms with the same sessionId don't collide" {
         val inner = CountingInnerStore()
         val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000)
 
-        inner.setSessionFor(realm = RealmId("r1"), sessionId = "same", ownerId = UserId("u1"))
-        inner.setSessionFor(realm = RealmId("r2"), sessionId = "same", ownerId = UserId("u2"))
+        inner.setSessionFor(realm = RealmId("r1"), sessionId = "same-session-id-0000", ownerId = UserId("u1"))
+        inner.setSessionFor(realm = RealmId("r2"), sessionId = "same-session-id-0000", ownerId = UserId("u2"))
 
-        cached.getById(RealmId("r1"), "same")?.resolve()?.ownerId shouldBe UserId("u1")
-        cached.getById(RealmId("r2"), "same")?.resolve()?.ownerId shouldBe UserId("u2")
+        cached.getById(RealmId("r1"), "same-session-id-0000")?.resolve()?.ownerId shouldBe UserId("u1")
+        cached.getById(RealmId("r2"), "same-session-id-0000")?.resolve()?.ownerId shouldBe UserId("u2")
     }
 
     "a session that expires while cached is dropped on the next lookup instead of being served" {
         val inner = CountingInnerStore()
         val clock = AtomicLong(1000L)
-        val cached = SessionStore.Cached(inner = inner, ttlMs = 60_000, nowMs = { clock.get() })
+        val cached = SessionStore.Cached(inner = inner, ttlMs = 60_000, cache = SessionCache(nowMs = { clock.get() }))
 
         // Session expires at clock=2 sec, so it's valid while we prime the cache.
-        inner.setSessionFor(realm = RealmId("r"), sessionId = "sid", ownerId = UserId("u1"), expiresAtSec = 2)
-        cached.getById(RealmId("r"), "sid").shouldNotBeNull()
+        inner.setSessionFor(realm = RealmId("r"), sessionId = "sid-session-id-0000", ownerId = UserId("u1"), expiresAtSec = 2)
+        cached.getById(RealmId("r"), "sid-session-id-0000").shouldNotBeNull()
 
         // Advance past the session's expiresAt but stay within the cache TTL window.
         clock.set(5_000L) // 5 seconds; session expired at 2 sec.
 
         // The Cached layer must detect the expired row and refetch — not serve a stale session.
-        cached.getById(RealmId("r"), "sid").shouldBeNull()
+        cached.getById(RealmId("r"), "sid-session-id-0000").shouldBeNull()
+    }
+
+    "a positive entry past its TTL is replaced: the lookup after the re-read is served from memory again" {
+        val inner = CountingInnerStore()
+        val clock = AtomicLong(1000L)
+        val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000, cache = SessionCache(nowMs = { clock.get() }))
+
+        inner.setSessionFor(realm = RealmId("r"), sessionId = "sid-1-session-id-0000", ownerId = UserId("u1"))
+
+        cached.getById(RealmId("r"), "sid-1-session-id-0000").shouldNotBeNull()
+        clock.set(clock.get() + 30_001)
+        cached.getById(RealmId("r"), "sid-1-session-id-0000").shouldNotBeNull()
+        inner.getByIdCalls.get() shouldBe 2
+
+        clock.set(clock.get() + 1_000)
+        cached.getById(RealmId("r"), "sid-1-session-id-0000").shouldNotBeNull()
+        inner.getByIdCalls.get() shouldBe 2
+    }
+
+    "a negative entry past its TTL is replaced as well" {
+        val inner = CountingInnerStore()
+        val clock = AtomicLong(1000L)
+        val cached = SessionStore.Cached(
+            inner = inner, ttlMs = 30_000, negativeTtlMs = 3_000, cache = SessionCache(nowMs = { clock.get() }),
+        )
+
+        cached.getById(RealmId("r"), "ghost-session-id").shouldBeNull()
+        clock.set(clock.get() + 3_001)
+        cached.getById(RealmId("r"), "ghost-session-id").shouldBeNull()
+        inner.getByIdCalls.get() shouldBe 2
+
+        clock.set(clock.get() + 1_000)
+        cached.getById(RealmId("r"), "ghost-session-id").shouldBeNull()
+        inner.getByIdCalls.get() shouldBe 2
+    }
+
+    "a read that a bump overtakes does not put the old row back into the cache" {
+        val inner = CountingInnerStore()
+        val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000)
+        inner.setSessionFor(realm = RealmId("r"), sessionId = "sid-1-session-id-0000", ownerId = UserId("u1"))
+
+        // The read has fetched the old row and waits; the bump lands meanwhile
+        val gate = CompletableDeferred<Unit>()
+        inner.beforeReturn = { gate.await() }
+
+        coroutineScope {
+            val read = async { cached.getById(RealmId("r"), "sid-1-session-id-0000") }
+            delay(50)
+            inner.beforeReturn = null
+            cached.bumpPermissionVersion(null, setOf(UserId("u1")))
+            gate.complete(Unit)
+            read.await()?.resolve()?.permissionVersion shouldBe 0L
+        }
+
+        cached.getById(RealmId("r"), "sid-1-session-id-0000")?.resolve()?.permissionVersion shouldBe 1L
+    }
+
+    "a read that a revoke overtakes does not put the revoked row back into the cache" {
+        val inner = CountingInnerStore()
+        val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000)
+        inner.setSessionFor(realm = RealmId("r"), sessionId = "sid-1-session-id-0000", ownerId = UserId("u1"))
+
+        val gate = CompletableDeferred<Unit>()
+        inner.beforeReturn = { gate.await() }
+
+        coroutineScope {
+            val read = async { cached.getById(RealmId("r"), "sid-1-session-id-0000") }
+            delay(50)
+            inner.beforeReturn = null
+            inner.clearSession(RealmId("r"), "sid-1-session-id-0000")
+            cached.revoke(RealmId("r"), "sid-1-session-id-0000")
+            gate.complete(Unit)
+            read.await()
+        }
+
+        cached.getById(RealmId("r"), "sid-1-session-id-0000").shouldBeNull()
+    }
+
+    "an id of a silly length is neither looked up nor cached" {
+        val inner = CountingInnerStore()
+        val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000)
+
+        cached.getById(RealmId("r"), "x".repeat(SessionStore.SESSION_ID_MAX_LEN + 1)).shouldBeNull()
+        cached.getById(RealmId("r"), "short").shouldBeNull()
+
+        inner.getByIdCalls.get() shouldBe 0
+        cached.cacheSize() shouldBe 0
+    }
+
+    "a touch that fails is not debounced: the next one writes" {
+        val inner = CountingInnerStore()
+        val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000)
+        inner.setSessionFor(realm = RealmId("r"), sessionId = "sid-1-session-id-0000", ownerId = UserId("u1"))
+        val row = cached.getById(RealmId("r"), "sid-1-session-id-0000").shouldNotBeNull()
+        val t0 = MpInstant.fromEpochSeconds(1_000_000)
+
+        inner.failTouch = true
+        runCatching { cached.touch(row, t0, 1.minutes) }
+        inner.failTouch = false
+
+        cached.touch(row, t0.plus(1.seconds), 1.minutes)
+        inner.touchCalls.get() shouldBe 2
+    }
+
+    "getFresh reads the database and replaces the cached row" {
+        val inner = CountingInnerStore()
+        val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000)
+        inner.setSessionFor(realm = RealmId("r"), sessionId = "sid-1-session-id-0000", ownerId = UserId("u1"))
+
+        cached.getById(RealmId("r"), "sid-1-session-id-0000")?.resolve()?.permissionVersion shouldBe 0L
+        // Bumped elsewhere: the database changed, this cache did not hear of it
+        inner.bumpPermissionVersion(null, setOf(UserId("u1")))
+
+        cached.getFresh(RealmId("r"), "sid-1-session-id-0000")?.resolve()?.permissionVersion shouldBe 1L
+        val calls = inner.getByIdCalls.get()
+        cached.getById(RealmId("r"), "sid-1-session-id-0000")?.resolve()?.permissionVersion shouldBe 1L
+        inner.getByIdCalls.get() shouldBe calls
+    }
+
+    "a user's cut-off is cached, and a stamp or bump through the cache drops it" {
+        val inner = CountingInnerStore()
+        val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000)
+
+        cached.cutoffOf(RealmId("r"), UserId("u1")).shouldBeNull()
+        cached.cutoffOf(RealmId("r"), UserId("u1")).shouldBeNull()
+        inner.cutoffCalls.get() shouldBe 1
+
+        cached.cutOff(RealmId("r"), UserId("u1"), MpInstant.fromEpochSeconds(1_000), keep = null, lifetime = 1.minutes)
+        cached.cutoffOf(RealmId("r"), UserId("u1")).shouldNotBeNull()
+        inner.cutoffCalls.get() shouldBe 2
+
+        // Stamped elsewhere; a bump of the user here drops the cached stamp
+        inner.cutOff(RealmId("r"), UserId("u1"), MpInstant.fromEpochSeconds(2_000), keep = null, lifetime = 1.minutes)
+        cached.bumpPermissionVersion(null, setOf(UserId("u1")))
+        cached.cutoffOf(RealmId("r"), UserId("u1"))?.at shouldBe MpInstant.fromEpochSeconds(2_000)
+    }
+
+    "a cut-off entry past its TTL is replaced: the lookup after the re-read is served from memory again" {
+        val inner = CountingInnerStore()
+        val clock = AtomicLong(1000L)
+        val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000, cache = SessionCache(nowMs = { clock.get() }))
+
+        cached.cutoffOf(RealmId("r"), UserId("u1"))
+        clock.set(clock.get() + 30_001)
+        cached.cutoffOf(RealmId("r"), UserId("u1"))
+        inner.cutoffCalls.get() shouldBe 2
+
+        clock.set(clock.get() + 1_000)
+        cached.cutoffOf(RealmId("r"), UserId("u1"))
+        inner.cutoffCalls.get() shouldBe 2
     }
 
     "negative lookups use a shorter TTL than positive lookups" {
@@ -127,16 +328,16 @@ class SessionStoreCachedSpec : StringSpec({
         val negTtl = 3_000L
 
         val cached = SessionStore.Cached(
-            inner = inner, ttlMs = ttl, negativeTtlMs = negTtl, nowMs = { clock.get() },
+            inner = inner, ttlMs = ttl, negativeTtlMs = negTtl, cache = SessionCache(nowMs = { clock.get() }),
         )
 
         // Negative lookup caches briefly.
-        cached.getById(RealmId("r"), "ghost").shouldBeNull()
+        cached.getById(RealmId("r"), "ghost-session-id").shouldBeNull()
         inner.getByIdCalls.get() shouldBe 1
 
         // Just past negative TTL — should refetch.
         clock.set(clock.get() + negTtl + 1)
-        cached.getById(RealmId("r"), "ghost").shouldBeNull()
+        cached.getById(RealmId("r"), "ghost-session-id").shouldBeNull()
         inner.getByIdCalls.get() shouldBe 2
 
         // Still well before the positive TTL boundary.
@@ -150,10 +351,18 @@ private class CountingInnerStore : SessionStore {
     val getByIdCalls = AtomicInteger(0)
     val revokeCalls = AtomicInteger(0)
     val revokeAllCalls = AtomicInteger(0)
+    val touchCalls = AtomicInteger(0)
+
+    /** Runs before getById returns, after the row was read: lets a spec act while a read is in flight. */
+    @Volatile
+    var beforeReturn: (suspend () -> Unit)? = null
+
+    @Volatile
+    var failTouch = false
 
     private data class Key(val realm: RealmId, val sessionId: String)
 
-    private val sessions = mutableMapOf<Key, Stored<AuthRecord.Session>>()
+    private val sessions = ConcurrentHashMap<Key, Stored<AuthRecord.Session>>()
 
     fun setSessionFor(
         realm: RealmId, sessionId: String, ownerId: UserId, expiresAtSec: Long = Long.MAX_VALUE,
@@ -166,8 +375,7 @@ private class CountingInnerStore : SessionStore {
                 realm = realm,
                 ownerId = ownerId,
                 expiresAt = expiresAtSec,
-                token = sessionId,
-                deviceFingerprint = "fp",
+                tokenHash = TokenHash.of(sessionId),
                 userAgent = null,
                 ipAddress = null,
                 lastSeenAt = MpInstant.Epoch,
@@ -180,16 +388,22 @@ private class CountingInnerStore : SessionStore {
     }
 
     override suspend fun create(
-        realm: RealmId, ownerId: UserId, deviceFingerprint: String,
-        userAgent: String?, ipAddress: String?, ttl: Duration,
-    ): Stored<AuthRecord.Session> = error("not used in these tests")
+        realm: RealmId, ownerId: UserId, userAgent: String?, ipAddress: String?, ttl: Duration,
+    ): SessionStore.Created = error("not used in these tests")
 
     override suspend fun getById(realm: RealmId, sessionId: String): Stored<AuthRecord.Session>? {
         getByIdCalls.incrementAndGet()
-        return sessions[Key(realm, sessionId)]
+        val row = sessions[Key(realm, sessionId)]
+        beforeReturn?.invoke()
+        return row
     }
 
-    override suspend fun touch(realm: RealmId, sessionId: String, now: MpInstant) = Unit
+    override suspend fun touch(session: Stored<AuthRecord.Session>, now: MpInstant, interval: Duration) {
+        touchCalls.incrementAndGet()
+        if (failTouch) error("the database is gone")
+    }
+
+    override suspend fun extend(session: Stored<AuthRecord.Session>, expiresAt: Long) = true
 
     override suspend fun listForUser(realm: RealmId, ownerId: UserId) = emptyList<Stored<AuthRecord.Session>>()
 
@@ -197,8 +411,29 @@ private class CountingInnerStore : SessionStore {
         revokeCalls.incrementAndGet()
     }
 
+    override suspend fun revokeOwned(realm: RealmId, ownerId: UserId, id: String) = false
+
     override suspend fun revokeAllForUser(realm: RealmId, ownerId: UserId, except: String?) {
         revokeAllCalls.incrementAndGet()
     }
-}
 
+    val cutoffCalls = AtomicInteger(0)
+    private val cutoffs = ConcurrentHashMap<UserId, AuthRecord.SessionCutoff>()
+
+    override suspend fun cutoffOf(realm: RealmId, ownerId: UserId): AuthRecord.SessionCutoff? {
+        cutoffCalls.incrementAndGet()
+        return cutoffs[ownerId]
+    }
+
+    override suspend fun cutOff(realm: RealmId, ownerId: UserId, at: MpInstant, keep: String?, lifetime: Duration) {
+        cutoffs[ownerId] = AuthRecord.SessionCutoff(
+            realm = realm, ownerId = ownerId, expiresAt = Long.MAX_VALUE, at = at, keep = keep?.let { TokenHash.of(it) },
+        )
+    }
+
+    override suspend fun bumpPermissionVersion(realm: RealmId?, ownerIds: Set<UserId>) {
+        sessions.replaceAll { _, row ->
+            if (row.value.ownerId in ownerIds) row.modify { it.copy(permissionVersion = it.permissionVersion + 1) } else row
+        }
+    }
+}

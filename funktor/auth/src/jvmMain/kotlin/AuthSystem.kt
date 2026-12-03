@@ -6,6 +6,7 @@ import io.peekandpoke.funktor.auth.model.AuthCancelSignUpRequest
 import io.peekandpoke.funktor.auth.model.AuthCancelSignUpResponse
 import io.peekandpoke.funktor.auth.model.AuthRecoverAccountRequest
 import io.peekandpoke.funktor.auth.model.AuthRecoverAccountResponse
+import io.peekandpoke.funktor.auth.model.AuthSessionModel
 import io.peekandpoke.funktor.auth.model.AuthSetPasswordRequest
 import io.peekandpoke.funktor.auth.model.AuthSetPasswordResponse
 import io.peekandpoke.funktor.auth.model.AuthSignInRequest
@@ -15,9 +16,11 @@ import io.peekandpoke.funktor.auth.model.AuthSignUpResponse
 import io.peekandpoke.funktor.auth.model.RealmId
 import io.peekandpoke.funktor.core.config.AppConfig
 import io.peekandpoke.funktor.messaging.MessagingServices
+import io.peekandpoke.funktor.rest.auth.JwtSessionCheck
 import io.peekandpoke.ultra.datetime.Kronos
 import io.peekandpoke.ultra.log.Log
 import io.peekandpoke.ultra.security.jwt.JwtGenerator
+import io.peekandpoke.ultra.security.jwt.JwtPayload
 import io.peekandpoke.ultra.security.password.PasswordHasher
 import io.peekandpoke.ultra.security.user.OrgId
 import io.peekandpoke.ultra.security.user.UserId
@@ -42,6 +45,15 @@ class AuthSystem(
         val passwordHasher: PasswordHasher
         val log: Log
         val random: AuthRandom
+
+        /**
+         * The session rows; [SessionStore.Null] when sessions are off. The default, [SessionStore.Unconfigured], stops
+         * the app at start: a custom [Deps] chooses a store or opts out explicitly.
+         */
+        val sessions: SessionStore get() = SessionStore.Unconfigured
+
+        /** The per-instance session cache, see [SessionStore.Cached]. Default: one per process. */
+        val sessionCache: SessionCache get() = SessionCache.fallback
     }
 
     class DefaultDeps(
@@ -53,6 +65,8 @@ class AuthSystem(
         passwordHasher: Lazy<PasswordHasher>,
         log: Lazy<Log>,
         random: Lazy<AuthRandom>,
+        sessions: Lazy<SessionStore>,
+        sessionCache: Lazy<SessionCache>,
     ) : Deps {
         override val kronos by kronos
         override val messaging by messaging
@@ -61,6 +75,8 @@ class AuthSystem(
         override val passwordHasher by passwordHasher
         override val log by log
         override val random by random
+        override val sessions by sessions
+        override val sessionCache by sessionCache
     }
 
     class Storage(
@@ -71,6 +87,14 @@ class AuthSystem(
 
     val realms by realms
     val deps by deps
+
+    /**
+     * Refuses to run with no session store chosen ([SessionStore.Unconfigured]), realms or not: revocation is on by
+     * default, and a silently disabled security control is what this check exists to prevent.
+     */
+    fun requireSessionsConfigured() {
+        if (deps.sessions === SessionStore.Unconfigured) error(SessionStore.Unconfigured.MESSAGE)
+    }
 
     /** Validate that all realms
      *
@@ -141,11 +165,70 @@ class AuthSystem(
         return getRealm(realm).selectOrg(selectionToken, orgId)
     }
 
-    /** Refresh the token for the user with the given [userId] in the given [realm] */
+    /**
+     * Refresh the token for the user with the given [userId] in the given [realm]. With sessions on, [sessionId] (the
+     * token's `funktor:sid`) must name a live session of the user in [realm].
+     */
     suspend fun refreshToken(
-        realm: RealmId, userId: UserId, expectedUserType: String?, currentOrgId: OrgId?,
+        realm: RealmId, userId: UserId, expectedUserType: String?, currentOrgId: OrgId?, sessionId: String? = null,
     ): AuthSignInResponse {
-        return getRealm(realm).refreshToken(userId, expectedUserType, currentOrgId)
+        return getRealm(realm).refreshToken(userId, expectedUserType, currentOrgId, sessionId)
+    }
+
+    /**
+     * The verdict on the session of the verified token [payload]; [JwtSessionCheck.Verdict.Live] when sessions are
+     * off. A token without session claims, of an unknown realm, or whose session is gone, revoked, expired or
+     * another user's is [JwtSessionCheck.Verdict.Ended]; one minted before a permission change is
+     * [JwtSessionCheck.Verdict.Stale].
+     */
+    suspend fun checkSession(payload: JwtPayload): JwtSessionCheck.Verdict {
+        if (!deps.sessions.isEnabled) return JwtSessionCheck.Verdict.Live
+
+        val claims = SessionClaims.of(payload) ?: return JwtSessionCheck.Verdict.Ended
+        val realm = getRealmOrNull(claims.realm) ?: return JwtSessionCheck.Verdict.Ended
+
+        return realm.checkSession(payload, claims)
+    }
+
+    /**
+     * Tell the auth system that the permissions of [userId] changed: their live tokens become stale (401
+     * `session_stale`), so the clients refresh and get tokens with the permissions re-derived. [realm] null: the
+     * user's sessions in every realm. Reaches other instances within `RealmTokenConfig.sessionCacheTtl`.
+     */
+    suspend fun permissionsChanged(realm: RealmId?, userId: UserId) {
+        permissionsChanged(realm, setOf(userId))
+    }
+
+    /** As [permissionsChanged] for one user, for many in one statement (e.g. every member of an org). */
+    suspend fun permissionsChanged(realm: RealmId?, userIds: Set<UserId>) {
+        if (userIds.isEmpty()) return
+
+        try {
+            deps.sessions.bumpPermissionVersion(realm, userIds)
+        } finally {
+            // A partly failed bump (one chunk of many) still drops this instance's cached rows
+            deps.sessionCache.forget(userIds)
+        }
+    }
+
+    /** Ends the caller's own session [sessionId] in [realm] ("sign out"). */
+    suspend fun signOut(realm: RealmId, userId: UserId, sessionId: String) {
+        getRealm(realm).signOut(userId, sessionId)
+    }
+
+    /** Ends every session of [userId] in [realm] except [sessionId] ("sign out everywhere else"). */
+    suspend fun signOutOthers(realm: RealmId, userId: UserId, sessionId: String) {
+        getRealm(realm).signOutOthers(userId, sessionId)
+    }
+
+    /** The live sessions of [userId] in [realm]; [sessionId] marks the current one. */
+    suspend fun listSessions(realm: RealmId, userId: UserId, sessionId: String?): List<AuthSessionModel> {
+        return getRealm(realm).listSessions(userId, sessionId)
+    }
+
+    /** Ends the session with the public id [id] when [userId] owns it; false otherwise. */
+    suspend fun endSession(realm: RealmId, userId: UserId, id: String): Boolean {
+        return getRealm(realm).endSession(userId, id)
     }
 
     /** Set the password of a user by [realm] and [request] */

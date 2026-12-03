@@ -5,21 +5,24 @@ import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FreeSpec
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.peekandpoke.funktor.auth.AccountRetirement
 import io.peekandpoke.funktor.auth.AuthError
+import io.peekandpoke.funktor.auth.AuthSystem
 import io.peekandpoke.funktor.auth.MinimalTestDeps
 import io.peekandpoke.funktor.auth.MinimalTestRealm
 import io.peekandpoke.funktor.auth.MinimalTestUser
 import io.peekandpoke.funktor.auth.NullStorageTestDeps
 import io.peekandpoke.funktor.auth.RealmTokenConfig
+import io.peekandpoke.funktor.auth.SessionStore
 import io.peekandpoke.funktor.auth.TestMessaging
 import io.peekandpoke.funktor.auth.domain.AuthRecord
 import io.peekandpoke.funktor.auth.domain.TokenHash
 import io.peekandpoke.funktor.auth.model.AuthActivateAccountRequest
 import io.peekandpoke.funktor.auth.model.AuthActivateAccountResponse
-import io.peekandpoke.funktor.auth.model.AuthDisplayName
 import io.peekandpoke.funktor.auth.model.AuthCancelSignUpRequest
+import io.peekandpoke.funktor.auth.model.AuthDisplayName
 import io.peekandpoke.funktor.auth.model.AuthProviderModel
 import io.peekandpoke.funktor.auth.model.AuthRecoverAccountRequest
 import io.peekandpoke.funktor.auth.model.AuthSetPasswordRequest
@@ -31,6 +34,8 @@ import io.peekandpoke.funktor.auth.model.RealmId
 import io.peekandpoke.funktor.messaging.api.EmailResult
 import io.peekandpoke.ultra.datetime.Kronos
 import io.peekandpoke.ultra.datetime.MpInstant
+import io.peekandpoke.ultra.log.Log
+import io.peekandpoke.ultra.log.LogLevel
 import io.peekandpoke.ultra.log.NullLog
 import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.UserId
@@ -38,7 +43,9 @@ import io.peekandpoke.ultra.vault.Stored
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.delay
 
 class EmailAndPasswordAuthSpec : FreeSpec() {
 
@@ -1463,6 +1470,65 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
 
                 created.map { it::class } shouldBe listOf(AuthRecord.Password::class)
             }
+
+            "a failing password hasher fails before the write: no session ends and nothing may be written" {
+                val storedUser = Stored(_id = "user-id", value = MinimalTestUser())
+                val cutOffs = mutableListOf<UserId>()
+                var writes = 0
+                val sessions = object : SessionStore by SessionStore.Null {
+                    override val isEnabled = true
+                    override suspend fun cutOff(
+                        realm: RealmId, ownerId: UserId, at: MpInstant, keep: String?, lifetime: Duration,
+                    ) {
+                        cutOffs += ownerId
+                    }
+                }
+                val services = lazy {
+                    TestServices(
+                        onHashPassword = { error("hasher down") },
+                        onFindPasswordRecoveryToken = { realm, token ->
+                            Stored(
+                                _id = "recovery-record",
+                                value = AuthRecord.PasswordRecoveryToken(
+                                    realm = realm,
+                                    ownerId = UserId(storedUser._id),
+                                    tokenHash = TokenHash.of(token),
+                                    expiresAt = Long.MAX_VALUE,
+                                ),
+                            )
+                        },
+                        onRemoveAuthRecord = { true },
+                        onFindPendingActivation = { _, _ -> null },
+                        onCreateAuthRecord = { create ->
+                            writes++
+                            Stored(_id = "new-password-record", value = create())
+                        },
+                    )
+                }
+                val subject = EmailAndPasswordAuth(
+                    capabilities = setOf(AuthProviderModel.Capability.SignIn),
+                    frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c/auth"),
+                    log = NullLog,
+                    services = services,
+                )
+
+                shouldThrow<IllegalStateException> {
+                    subject.recoverAccountSetPasswordWithToken(
+                        MinimalTestRealm(
+                            onLoadUserById = { storedUser },
+                            getDeps = {
+                                object : AuthSystem.Deps by NullStorageTestDeps() { override val sessions = sessions }
+                            },
+                        ),
+                        AuthRecoverAccountRequest.SetPasswordWithToken(
+                            provider = subject.id, token = "the-recovery-token", password = "A-valid-password-123!",
+                        ),
+                    )
+                }.message shouldBe "hasher down"
+
+                cutOffs shouldBe emptyList()
+                writes shouldBe 0
+            }
         }
 
         "recoverAccountSetPasswordWithToken on a pending account that is not plainly live" - {
@@ -1705,6 +1771,108 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 error.message shouldBe "Invalid credentials"
             }
 
+            "a slow password write and a slow session end, each within the bound, are a success, not a failure" {
+                val storedUser = Stored(_id = "user-id", value = MinimalTestUser())
+                val cutOffs = mutableListOf<UserId>()
+                val slowSessions = object : SessionStore by SessionStore.Null {
+                    override val isEnabled = true
+                    override suspend fun cutOff(
+                        realm: RealmId, ownerId: UserId, at: MpInstant, keep: String?, lifetime: Duration,
+                    ) {
+                        delay(700)
+                        cutOffs += ownerId
+                    }
+                }
+                val subject = EmailAndPasswordAuth(
+                    frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c"),
+                    log = NullLog,
+                    services = lazy {
+                        TestServices(
+                            onFindLatestPasswordRecord = { realm, owner ->
+                                Stored(_id = "password-record", value = AuthRecord.Password(realm, owner, token = "h"))
+                            },
+                            onCheckPassword = { _, _ -> true },
+                            onHashPassword = { "hashed" },
+                            onCreateAuthRecord = { create ->
+                                delay(700)
+                                Stored(_id = "new-password-record", value = create())
+                            },
+                        )
+                    },
+                )
+                val realm = MinimalTestRealm(
+                    onLoadUserById = { storedUser },
+                    getMessaging = { TestMessaging(onSendPasswordChangedEmail = { EmailResult.ofMessageId("m") }) },
+                    getDeps = { object : AuthSystem.Deps by NullStorageTestDeps() { override val sessions = slowSessions } },
+                    tokenConfig = RealmTokenConfig(sessionWriteTimeout = 1.seconds),
+                )
+
+                subject.setPassword(
+                    realm,
+                    AuthSetPasswordRequest(subject.id, UserId(storedUser._id), "Current-password-1!", "Strong-password-123!"),
+                ) shouldBe AuthSetPasswordResponse(success = true)
+
+                cutOffs shouldBe listOf(UserId(storedUser._id))
+            }
+
+            "a hung password write cannot hold the request: it fails within the bound, and the sessions still end" {
+                val fixture = PasswordWriteFixture(write = { delay(60_000) }, bound = 200.milliseconds)
+
+                val started = System.currentTimeMillis()
+                shouldThrow<IllegalStateException> { fixture.setPassword() }
+
+                (System.currentTimeMillis() - started < 10_000) shouldBe true
+                withClue("The write may still land: the sessions end anyway") {
+                    fixture.cutOffs shouldBe listOf(fixture.owner)
+                }
+                fixture.log.errors.single() shouldContain "SECURITY:"
+                fixture.log.errors.single() shouldContain "may be written, and the user's sessions were ended"
+            }
+
+            "a hung password write whose session end fails too logs that the sessions may NOT have been ended" {
+                val fixture = PasswordWriteFixture(
+                    write = { delay(60_000) },
+                    cutOff = { error("cut-off down") },
+                    bound = 200.milliseconds,
+                )
+
+                shouldThrow<IllegalStateException> { fixture.setPassword() }.message shouldContain "took longer than"
+
+                fixture.log.errors.single() shouldContain
+                        "may be written, and the user's sessions may NOT have been ended (operator action: end them)"
+            }
+
+            "a written password whose session end fails logs that the sessions may NOT have been ended and fails" {
+                val fixture = PasswordWriteFixture(write = {}, cutOff = { error("cut-off down") })
+
+                shouldThrow<IllegalStateException> { fixture.setPassword() }.message shouldBe "cut-off down"
+
+                fixture.log.errors.single() shouldContain "SECURITY:"
+                fixture.log.errors.single() shouldContain
+                        "was written, and the user's sessions may NOT have been ended (operator action: end them)"
+            }
+
+            "a failing password hasher fails before the write: no session ends and nothing may be written" {
+                val fixture = PasswordWriteFixture(write = {}, hash = { error("hasher down") })
+
+                shouldThrow<IllegalStateException> { fixture.setPassword() }.message shouldBe "hasher down"
+
+                fixture.cutOffs shouldBe emptyList()
+                fixture.writes shouldBe 0
+                fixture.log.errors shouldBe emptyList()
+            }
+
+            "a password write failing with any error still ends the sessions, and the error is rethrown" {
+                val fixture = PasswordWriteFixture(write = { throw IllegalArgumentException("database down") })
+
+                shouldThrow<IllegalArgumentException> { fixture.setPassword() }.message shouldBe "database down"
+
+                withClue("The failed write may still land: the sessions end anyway") {
+                    fixture.cutOffs shouldBe listOf(fixture.owner)
+                }
+                fixture.log.errors.single() shouldContain "may be written, and the user's sessions were ended"
+            }
+
             "should set the password successfully when current password is correct" {
                 // Setup
                 val storedUser = Stored(_id = "user-id", value = MinimalTestUser())
@@ -1777,5 +1945,75 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 passwordEmailSent shouldBe true
             }
         }
+    }
+
+    /** Records the messages logged at [LogLevel.ERROR]. */
+    private class ErrorLog : Log {
+        val errors = mutableListOf<String>()
+
+        override fun log(level: LogLevel, message: String, error: Throwable?) {
+            if (level == LogLevel.ERROR) errors += message
+        }
+    }
+
+    /** A password change whose [hash], [write] and session [cutOff] behave as given, each step bounded by [bound]. */
+    private class PasswordWriteFixture(
+        write: suspend () -> Unit,
+        cutOff: suspend () -> Unit = {},
+        hash: () -> String = { "hashed" },
+        bound: Duration = 1.seconds,
+    ) {
+        val log = ErrorLog()
+        val owner = UserId("user-id")
+        val cutOffs = mutableListOf<UserId>()
+        var writes = 0
+
+        private val storedUser = Stored(_id = owner.value, value = MinimalTestUser())
+
+        private val sessions = object : SessionStore by SessionStore.Null {
+            override val isEnabled = true
+
+            override suspend fun cutOff(
+                realm: RealmId, ownerId: UserId, at: MpInstant, keep: String?, lifetime: Duration,
+            ) {
+                cutOffs += ownerId
+                cutOff()
+            }
+        }
+
+        private val subject = EmailAndPasswordAuth(
+            frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c"),
+            log = log,
+            services = lazy {
+                TestServices(
+                    onFindLatestPasswordRecord = { realm, owner ->
+                        Stored(_id = "password-record", value = AuthRecord.Password(realm, owner, token = "h"))
+                    },
+                    onCheckPassword = { _, _ -> true },
+                    onHashPassword = { hash() },
+                    onCreateAuthRecord = { create ->
+                        writes++
+                        write()
+                        Stored(_id = "new-password-record", value = create())
+                    },
+                )
+            },
+        )
+
+        private val realm = MinimalTestRealm(
+            onLoadUserById = { storedUser },
+            getMessaging = { TestMessaging(onSendPasswordChangedEmail = { EmailResult.ofMessageId("m") }) },
+            getDeps = {
+                object : AuthSystem.Deps by NullStorageTestDeps() {
+                    override val sessions = this@PasswordWriteFixture.sessions
+                }
+            },
+            tokenConfig = RealmTokenConfig(sessionWriteTimeout = bound),
+        )
+
+        suspend fun setPassword(): AuthSetPasswordResponse = subject.setPassword(
+            realm,
+            AuthSetPasswordRequest(subject.id, owner, "Current-password-1!", "Strong-password-123!"),
+        )
     }
 }

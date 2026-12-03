@@ -82,6 +82,9 @@ kotlin {
 
                 // Compile-rejection tests for the auth-rule DSL (@DslMarker scoping)
                 implementation(Deps.Ksp.compiletesting_core)
+
+                // The session check inside jwtCaller, through a real ktor pipeline
+                implementation(Deps.Ktor.Server.Test.host)
             }
         }
     }

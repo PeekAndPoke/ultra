@@ -10,8 +10,11 @@ import io.peekandpoke.funktor.auth.provider.EmailAndPasswordAuth
 import io.peekandpoke.funktor.auth.provider.GithubSsoAuth
 import io.peekandpoke.funktor.auth.provider.GoogleSsoAuth
 import io.peekandpoke.funktor.core.kontainer
+import io.peekandpoke.funktor.core.security.PermissionsChangedListener
+import io.peekandpoke.funktor.rest.auth.JwtSessionCheck
 import io.peekandpoke.karango.vault.KarangoDriver
 import io.peekandpoke.monko.MonkoDriver
+import io.peekandpoke.ultra.datetime.Kronos
 import io.peekandpoke.ultra.kontainer.KontainerAware
 import io.peekandpoke.ultra.kontainer.KontainerBuilder
 import io.peekandpoke.ultra.kontainer.module
@@ -41,6 +44,14 @@ val FunktorAuth = module { builder: FunktorAuthBuilder.() -> Unit ->
     // Storage
     dynamic(AuthRecordStorage::class)
     dynamic(AuthRecordStorage.Adapter::class) { AuthRecordStorage.Adapter.Null }
+    // Sessions: unconfigured (the app does not start) until a backend is selected or withoutSessions() is called
+    dynamic(SessionStore::class) { SessionStore.Unconfigured }
+    // Shared by all requests: no dependencies, see SessionCache
+    singleton(SessionCache::class) { SessionCache() }
+    // The per-request session check of jwtCaller
+    dynamic(JwtSessionCheck::class, AuthJwtSessionCheck::class)
+    // Permission changes (e.g. saas memberships) make the user's tokens stale
+    dynamic(PermissionsChangedListener::class, AuthPermissionsChangedListener::class)
     // API
     singleton(AuthApiFeature::class)
     // CLI
@@ -53,6 +64,26 @@ class FunktorAuthBuilder internal constructor(private val kontainer: KontainerBu
 
     companion object {
         const val DEFAULT_AUTH_RECORDS_REPO_NAME = "system_auth_records"
+    }
+
+    private var sessionsOff = false
+
+    /**
+     * Switches revocable sessions off: no session rows, tokens without session claims, no per-request check, and
+     * refresh on the token alone. For tests and apps that opt out; a revoked or stolen token then lives until it
+     * expires.
+     */
+    fun withoutSessions() {
+        sessionsOff = true
+        kontainer.dynamic(SessionStore::class) { SessionStore.Null }
+    }
+
+    private fun useVaultSessions() {
+        if (sessionsOff) return
+
+        kontainer.dynamic(SessionStore::class) { storage: AuthRecordStorage, random: AuthRandom, kronos: Kronos ->
+            SessionStore.Vault(storage = storage, random = random, kronos = kronos)
+        }
     }
 
     fun useKarango(
@@ -76,6 +107,8 @@ class FunktorAuthBuilder internal constructor(private val kontainer: KontainerBu
 
             dynamic(KarangoAuthRecordsRepo.Fixtures::class)
         }
+
+        useVaultSessions()
     }
 
     fun useMonko(
@@ -99,5 +132,7 @@ class FunktorAuthBuilder internal constructor(private val kontainer: KontainerBu
 
             dynamic(MonkoAuthRecordsRepo.Fixtures::class)
         }
+
+        useVaultSessions()
     }
 }

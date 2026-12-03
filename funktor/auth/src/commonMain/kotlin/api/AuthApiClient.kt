@@ -4,14 +4,17 @@ import io.peekandpoke.funktor.auth.model.AuthActivateAccountRequest
 import io.peekandpoke.funktor.auth.model.AuthActivateAccountResponse
 import io.peekandpoke.funktor.auth.model.AuthCancelSignUpRequest
 import io.peekandpoke.funktor.auth.model.AuthCancelSignUpResponse
+import io.peekandpoke.funktor.auth.model.AuthEndSessionRequest
 import io.peekandpoke.funktor.auth.model.AuthRealmModel
 import io.peekandpoke.funktor.auth.model.AuthRecoverAccountRequest
 import io.peekandpoke.funktor.auth.model.AuthRecoverAccountResponse
 import io.peekandpoke.funktor.auth.model.AuthSelectOrgRequest
+import io.peekandpoke.funktor.auth.model.AuthSessionModel
 import io.peekandpoke.funktor.auth.model.AuthSetPasswordRequest
 import io.peekandpoke.funktor.auth.model.AuthSetPasswordResponse
 import io.peekandpoke.funktor.auth.model.AuthSignInRequest
 import io.peekandpoke.funktor.auth.model.AuthSignInResponse
+import io.peekandpoke.funktor.auth.model.AuthSignOutResponse
 import io.peekandpoke.funktor.auth.model.AuthSignUpRequest
 import io.peekandpoke.funktor.auth.model.AuthSignUpResponse
 import io.peekandpoke.funktor.auth.model.RealmId
@@ -22,6 +25,7 @@ import io.peekandpoke.ultra.remote.TypedApiEndpoint
 import io.peekandpoke.ultra.remote.api
 import io.peekandpoke.ultra.remote.call
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.builtins.ListSerializer
 
 class AuthApiClient(private val realm: RealmId, config: Config) : ApiClient(config) {
 
@@ -96,6 +100,31 @@ class AuthApiClient(private val realm: RealmId, config: Config) : ApiClient(conf
             uri = "$BASE/{realm}/refresh-token",
             response = AuthSignInResponse.serializer().api(),
         )
+
+        /** Ends the caller's own session ("sign out"). */
+        val SignOut = TypedApiEndpoint.Delete(
+            uri = "$BASE/{realm}/session",
+            response = AuthSignOutResponse.serializer().api(),
+        )
+
+        /** Ends every other session of the caller ("sign out everywhere else"). */
+        val SignOutOthers = TypedApiEndpoint.Delete(
+            uri = "$BASE/{realm}/sessions/others",
+            response = AuthSignOutResponse.serializer().api(),
+        )
+
+        /** The caller's live sessions. */
+        val ListSessions = TypedApiEndpoint.Get(
+            uri = "$BASE/{realm}/sessions",
+            response = ListSerializer(AuthSessionModel.serializer()).api(),
+        )
+
+        /** Ends one of the caller's own sessions by its public id. */
+        val EndSession = TypedApiEndpoint.Post(
+            uri = "$BASE/{realm}/sessions/end",
+            body = AuthEndSessionRequest.serializer(),
+            response = AuthSignOutResponse.serializer().api(),
+        )
     }
 
     fun getRealm(): Flow<ApiResponse<AuthRealmModel>> = call(
@@ -150,5 +179,21 @@ class AuthApiClient(private val realm: RealmId, config: Config) : ApiClient(conf
 
     fun refreshToken(): Flow<ApiResponse<AuthSignInResponse>> = call(
         RefreshToken("realm" to realm.value)
+    )
+
+    fun signOut(): Flow<ApiResponse<AuthSignOutResponse>> = call(
+        SignOut("realm" to realm.value)
+    )
+
+    fun signOutOthers(): Flow<ApiResponse<AuthSignOutResponse>> = call(
+        SignOutOthers("realm" to realm.value)
+    )
+
+    fun listSessions(): Flow<ApiResponse<List<AuthSessionModel>>> = call(
+        ListSessions("realm" to realm.value)
+    )
+
+    fun endSession(request: AuthEndSessionRequest): Flow<ApiResponse<AuthSignOutResponse>> = call(
+        EndSession("realm" to realm.value, body = request)
     )
 }

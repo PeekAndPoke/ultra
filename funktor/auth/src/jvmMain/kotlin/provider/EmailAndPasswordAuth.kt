@@ -1,6 +1,7 @@
 package io.peekandpoke.funktor.auth.provider
 
 import io.peekandpoke.funktor.auth.AccountRetirement
+import io.peekandpoke.funktor.auth.AuthCallContext
 import io.peekandpoke.funktor.auth.AuthError
 import io.peekandpoke.funktor.auth.AuthFrontendRoutes
 import io.peekandpoke.funktor.auth.AuthRandom
@@ -33,6 +34,9 @@ import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.value
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -52,6 +56,9 @@ class EmailAndPasswordAuth(
 
     companion object {
         const val ID = "email-password"
+
+        /** The `SECURITY:` log ending when a password may be written but the user's sessions may still be alive. */
+        private const val SESSIONS_NOT_ENDED = "may NOT have been ended (operator action: end them)"
     }
 
     /**
@@ -691,9 +698,15 @@ class EmailAndPasswordAuth(
         validateCurrentPassword(realm, user, request.currentPassword)
             ?: throw AuthError.invalidCredentials()
 
-        // 3. Write new password entry into database
-        services.createAuthRecord {
-            createPasswordRecord(realmId = realm.id, ownerId = UserId(user._id), password = request.newPassword)
+        // 3. Write the new password and 4. end every other session of the user (the one that changed it stays),
+        // together and not cancellable: a cancelled request cannot leave the new password with the old sessions alive
+        // The hash comes first: a failing hasher writes nothing, so no session needs ending
+        val record = createPasswordRecord(
+            realmId = realm.id, ownerId = UserId(user._id), password = request.newPassword,
+        )
+        val keep = AuthCallContext.current()?.sessionId
+        writePasswordAndEndSessions(realm, UserId(user._id), keep = keep, what = "Changing") {
+            services.createAuthRecord { record }
         }
 
         val emailResult = realm.messaging.sendPasswordChangedEmail(user)
@@ -819,9 +832,12 @@ class EmailAndPasswordAuth(
             }
         }
 
-        // Write a new password entry into the auth records storage
-        val newPassword = services.createAuthRecord {
-            createPasswordRecord(realmId = realm.id, ownerId = owner, password = request.password)
+        // Write the new password and end every session of the account, together and not cancellable: a reset is what a
+        // user does after losing control of it, and a cancelled request cannot leave the old sessions alive
+        // The hash comes first: a failing hasher writes nothing, so no session needs ending
+        val record = createPasswordRecord(realmId = realm.id, ownerId = owner, password = request.password)
+        val newPassword = writePasswordAndEndSessions(realm, owner, keep = null, what = "Resetting") {
+            services.createAuthRecord { record }
         }
 
         // Following a link mailed to the address proves what the activation link proves, so a completed reset
@@ -851,6 +867,73 @@ class EmailAndPasswordAuth(
         return AuthRecoverAccountResponse.SetPasswordWithToken(
             success = true,
         )
+    }
+
+    /**
+     * Writes a password ([write]) and ends the sessions of [owner] but [keep], not cancellable: a cancelled request
+     * cannot leave the new password with the old sessions alive. Each step has its own
+     * `RealmTokenConfig.sessionWriteTimeout` (the session end bounds itself), so a slow success is never reported as a
+     * failure.
+     *
+     * A write that fails or takes longer may still land: the sessions are ended anyway, a `SECURITY:` line says whether
+     * that worked, and the failure is rethrown. So is a failed session end after a written password, with a `SECURITY:`
+     * line. Residue: a write that lands after the cut-off, while a sign-in with the old password between the cut-off
+     * and the landing keeps its session. ULTRA-00378 (auth generation, conditional writes) removes it.
+     */
+    private suspend fun <USER : AuthUser, T : Any> writePasswordAndEndSessions(
+        realm: AuthRealm<USER>,
+        owner: UserId,
+        keep: String?,
+        what: String,
+        write: suspend () -> T,
+    ): T = withContext(NonCancellable) {
+        val timeout = realm.tokenConfig.sessionWriteTimeout
+        val doing = "$what the password of $owner in realm ${realm.id}"
+
+        val written = try {
+            withTimeoutOrNull(timeout) { write() }
+        } catch (e: Throwable) {
+            // Any failure may still land; a cancellation (not expected here) is rethrown untouched as well
+            endSessionsAfterFailedWrite(realm, owner, keep, failure = "$doing failed", cause = e)
+            throw e
+        }
+
+        if (written == null) {
+            endSessionsAfterFailedWrite(realm, owner, keep, failure = "$doing took longer than $timeout", cause = null)
+            error("$what the password of $owner took longer than $timeout")
+        }
+
+        try {
+            realm.endSessionsOf(owner, keep = keep)
+        } catch (e: Throwable) {
+            log.error(
+                "SECURITY: $doing: the password was written, and the user's sessions $SESSIONS_NOT_ENDED", e
+            )
+            throw e
+        }
+
+        written
+    }
+
+    /** Ends the sessions of [owner] but [keep] after a failed password write ([failure]); logs whether that worked. */
+    private suspend fun <USER : AuthUser> endSessionsAfterFailedWrite(
+        realm: AuthRealm<USER>,
+        owner: UserId,
+        keep: String?,
+        failure: String,
+        cause: Throwable?,
+    ) {
+        val ended = try {
+            realm.endSessionsOf(owner, keep = keep)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+
+        val message = "SECURITY: $failure; the password may be written, and the user's sessions " +
+                if (ended) "were ended" else SESSIONS_NOT_ENDED
+
+        if (cause != null) log.error(message, cause) else log.error(message)
     }
 
     /** True when [owner]'s row exists and carries a retired key. */

@@ -5,6 +5,11 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.http.HttpStatusCode
+import io.peekandpoke.funktor.auth.AuthSystem
+import io.peekandpoke.funktor.core.security.PermissionsChangedListener
+import io.peekandpoke.funktor.rest.auth.JwtSessionCheck
+import io.peekandpoke.funktor.saas.storage.karango.KarangoOrgMembersRepo
+import io.peekandpoke.ultra.security.jwt.JwtGenerator
 import io.peekandpoke.funktor.auth.api.AuthApiFeature
 import io.peekandpoke.funktor.auth.api.AuthApiFeature.RealmParam
 import io.peekandpoke.funktor.auth.model.AuthSignInRequest
@@ -46,6 +51,28 @@ class B2bMembersApiTest : AppSpec<FunktorDemoConfig>(testApp) {
     private val orgs by service(OrgsStorage::class)
     private val orgMembers by service(OrgMembersStorage::class)
     private val b2bUsers by service(B2bUsersRepo::class)
+
+    private val authSystem by service(AuthSystem::class)
+    private val jwt by service(JwtGenerator::class)
+
+    /**
+     * The org members storage of ANOTHER instance: its writes bump the members' session versions in the database, but
+     * this instance keeps serving the rows it has cached for `sessionCacheTtl` (30 s). Inside that window a stale token
+     * still reaches the handlers, and B2bMembersApi's own database checks are what refuse it (ULTRA-00136).
+     */
+    private val otherInstance: OrgMembersStorage by lazy {
+        OrgMembersStorage.Vault(
+            repo = kontainer.get(KarangoOrgMembersRepo::class),
+            permissionsChanged = listOf(
+                PermissionsChangedListener { authSystem.deps.sessions.bumpPermissionVersion(null, it) },
+            ),
+        )
+    }
+
+    /** One request's session check with [token], so this instance caches its session row. */
+    private suspend fun prime(token: String) {
+        authSystem.checkSession(jwt.verify(token)) shouldBe JwtSessionCheck.Verdict.Live
+    }
 
     private fun signIn(email: String) = AuthSignInRequest.EmailAndPassword(
         provider = "email-password",
@@ -123,8 +150,10 @@ class B2bMembersApiTest : AppSpec<FunktorDemoConfig>(testApp) {
                         }
                     }
 
-                    // Removed after sign-in: the token still carries the membership
-                    orgMembers.remove(b2bMember("acme", "single@b2b.test"))
+                    // Removed after sign-in, on another instance: inside this one's cache window the token still
+                    // carries the membership, and the handler's own database check refuses it
+                    prime(token)
+                    otherInstance.remove(b2bMember("acme", "single@b2b.test"))
                     authenticate(token) {
                         list(B2bMembersApi.OrgParam(org = acme)) {
                             status shouldBe HttpStatusCode.Forbidden
@@ -132,10 +161,20 @@ class B2bMembersApiTest : AppSpec<FunktorDemoConfig>(testApp) {
                     }
 
                     // Back as a live member (the fixture's roles): the same token lists again
-                    orgMembers.add(acme, UserId(singleId), roles = setOf(OrgRole.ADMIN))
+                    prime(token)
+                    otherInstance.add(acme, UserId(singleId), roles = setOf(OrgRole.ADMIN))
                     authenticate(token) {
                         list(B2bMembersApi.OrgParam(org = acme)) {
                             status shouldBe HttpStatusCode.OK
+                        }
+                    }
+
+                    // After the window (here: the cached rows dropped) the token is stale: the client refreshes
+                    authSystem.permissionsChanged(null, UserId(singleId))
+                    authenticate(token) {
+                        list(B2bMembersApi.OrgParam(org = acme)) {
+                            status shouldBe HttpStatusCode.Unauthorized
+                            apiResponse<Any?>().messages?.first()?.text shouldBe "session_stale"
                         }
                     }
                 }
@@ -339,7 +378,8 @@ class B2bMembersApiTest : AppSpec<FunktorDemoConfig>(testApp) {
                     }
 
                     // Removed after sign-in: the token still carries the owner role (the stale window).
-                    orgMembers.remove(b2bMember("acme", "owner@b2b.test"))
+                    prime(token)
+                    otherInstance.remove(b2bMember("acme", "owner@b2b.test"))
 
                     authenticate(token) {
                         add(
@@ -372,7 +412,8 @@ class B2bMembersApiTest : AppSpec<FunktorDemoConfig>(testApp) {
                     }
 
                     // Removed after sign-in: the token still carries the owner role.
-                    orgMembers.remove(b2bMember("acme", "owner@b2b.test"))
+                    prime(token)
+                    otherInstance.remove(b2bMember("acme", "owner@b2b.test"))
 
                     authenticate(token) {
                         add(
@@ -386,7 +427,8 @@ class B2bMembersApiTest : AppSpec<FunktorDemoConfig>(testApp) {
                     orgMembers.findByOrgAndUser(acme.asRef, UserId(noorgId)) shouldBe null
 
                     // Back as an owner (stored): the same token is accepted again.
-                    orgMembers.add(acme, UserId(ownerId), roles = setOf(OrgRole.OWNER))
+                    prime(token)
+                    otherInstance.add(acme, UserId(ownerId), roles = setOf(OrgRole.OWNER))
 
                     authenticate(token) {
                         add(
@@ -425,7 +467,8 @@ class B2bMembersApiTest : AppSpec<FunktorDemoConfig>(testApp) {
                     }
 
                     // Removed after sign-in: it cannot remove anybody
-                    orgMembers.remove(b2bMember("acme", "owner@b2b.test"))
+                    prime(token)
+                    otherInstance.remove(b2bMember("acme", "owner@b2b.test"))
                     authenticate(token) {
                         remove(B2bMembersApi.MemberParam(org = acme, member = single)) {
                             status shouldBe HttpStatusCode.Forbidden
@@ -434,9 +477,11 @@ class B2bMembersApiTest : AppSpec<FunktorDemoConfig>(testApp) {
                     b2bMember("acme", "single@b2b.test").value().roles shouldBe setOf(OrgRole.ADMIN)
 
                     // Back, but demoted to admin; multi@ is the owner now
-                    orgMembers.add(acme, UserId(ownerId), roles = setOf(OrgRole.ADMIN))
+                    prime(token)
+                    otherInstance.add(acme, UserId(ownerId), roles = setOf(OrgRole.ADMIN))
                     val multi = b2bMember("acme", "multi@b2b.test")
-                    orgMembers.save(multi.modify { it.copy(roles = setOf(OrgRole.OWNER)) })
+                    prime(token)
+                    otherInstance.save(multi.modify { it.copy(roles = setOf(OrgRole.OWNER)) })
 
                     authenticate(token) {
                         // removing an owner is owner-only
@@ -478,7 +523,8 @@ class B2bMembersApiTest : AppSpec<FunktorDemoConfig>(testApp) {
                     }
 
                     // Demoted to admin after sign-in: granting ownership is owner-only.
-                    b2bMember("acme", "owner@b2b.test").let { orgMembers.save(it.modify { m -> m.copy(roles = setOf(OrgRole.ADMIN)) }) }
+                    prime(token)
+                    b2bMember("acme", "owner@b2b.test").let { otherInstance.save(it.modify { m -> m.copy(roles = setOf(OrgRole.ADMIN)) }) }
 
                     authenticate(token) {
                         changeRoles(
@@ -490,7 +536,8 @@ class B2bMembersApiTest : AppSpec<FunktorDemoConfig>(testApp) {
                     }
 
                     // Demoted to member: no member management at all.
-                    b2bMember("acme", "owner@b2b.test").let { orgMembers.save(it.modify { m -> m.copy(roles = setOf("member")) }) }
+                    prime(token)
+                    b2bMember("acme", "owner@b2b.test").let { otherInstance.save(it.modify { m -> m.copy(roles = setOf("member")) }) }
 
                     authenticate(token) {
                         changeRoles(
@@ -598,13 +645,15 @@ class B2bMembersApiTest : AppSpec<FunktorDemoConfig>(testApp) {
                             status shouldBe HttpStatusCode.OK
                         }
 
-                        // owner@ removed ITSELF: its token is now refused outright (the caller's stored
-                        // membership is gone), before the target is even looked at, so 403, never resurrected.
+                        // owner@ removed ITSELF on this instance: its session is stale at once (ULTRA-00136), so the
+                        // token is refused before any handler runs and the target is never resurrected. Inside another
+                        // instance's cache window the handler's database check refuses it with 403 (tests above).
                         changeRoles(
                             B2bMembersApi.MemberParam(org = acme, member = owner),
                             ChangeMemberRolesRequest(roles = setOf(OrgRole.ADMIN)),
                         ) {
-                            status shouldBe HttpStatusCode.Forbidden
+                            status shouldBe HttpStatusCode.Unauthorized
+                            apiResponse<Any?>().messages?.first()?.text shouldBe "session_stale"
                         }
                     }
 

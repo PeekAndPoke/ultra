@@ -15,11 +15,17 @@ import kotlin.time.Duration.Companion.seconds
  */
 data class RealmTokenConfig(
     /**
-     * Lifetime of an active session row and the JWT it backs. JWTs are renewed via
-     * `refreshToken` before they expire; revoking the session row logs the user out within
-     * one [sessionCacheTtl] window.
+     * How long a session lives without a refresh: sign-in sets the row's expiry to now plus this, and every refresh
+     * moves it to now plus this again (sliding), capped by [sessionMaxLifetime]. The JWT itself stays short-lived.
      */
     val sessionLifetime: Duration = 30.days,
+    /** The absolute cap on a session, counted from its sign-in, however often it is refreshed; null: no cap. */
+    val sessionMaxLifetime: Duration? = null,
+    /**
+     * The most sessions one user keeps in this realm; a sign-in beyond it ends the user's least recently used one
+     * (by `lastSeenAt`). Null: no cap.
+     */
+    val maxSessionsPerUser: Int? = 50,
     /** Lifetime of email-verification tokens issued at sign-up; never beyond [pendingAccountLifetime]. */
     val emailVerificationTokenLifetime: Duration = 24.hours,
     /**
@@ -60,13 +66,17 @@ data class RealmTokenConfig(
     /** Lifetime of email-change confirmation tokens sent to the *new* address. */
     val emailChangeTokenLifetime: Duration = 24.hours,
     /**
-     * Debounce window for `Session.lastSeenAt` writes. Inside this window only the in-memory
-     * cache value is updated; persistence is deferred. Avoids a per-request DB write.
+     * The bound on the writes that end sessions and must not be cancelled (a password write with its cut-off, the
+     * cut-off with its revocation): not cancellable, so without a bound a hung database would hold them for ever.
+     * Past it they fail as an ordinary error. It applies to EACH step, the password write and the session end, so a
+     * password change can take up to twice this value.
      */
+    val sessionWriteTimeout: Duration = 30.seconds,
+    /** A session's `lastSeenAt` is written at most once per this interval per instance, not on every request. */
     val sessionTouchInterval: Duration = 1.minutes,
     /**
-     * In-memory TTL for session lookups in [SessionStore.Cached]. Determines the worst-case
-     * window between `revoke()` and the user actually being logged out on a given JVM.
+     * How long an instance serves a session row from memory ([SessionStore.Cached]): the longest a revocation or a
+     * permission change made on another instance takes to reach a request here.
      */
     val sessionCacheTtl: Duration = 30.seconds,
     /** Length in bytes of randomly generated tokens (verification, recovery, email-change); 32 at least. */
@@ -80,6 +90,10 @@ data class RealmTokenConfig(
         require(maxSignUpCancelTokens >= 2) { "maxSignUpCancelTokens must be at least 2" }
         // The stored hash is unsalted and fast (`TokenHash`): only a long random token makes it unguessable.
         require(randomTokenByteLength >= 32) { "randomTokenByteLength must be at least 32" }
+        require(sessionLifetime.isPositive()) { "sessionLifetime must be positive" }
+        require(sessionMaxLifetime == null || sessionMaxLifetime.isPositive()) { "sessionMaxLifetime must be positive" }
+        require(maxSessionsPerUser == null || maxSessionsPerUser >= 1) { "maxSessionsPerUser must be at least 1" }
+        require(sessionWriteTimeout.isPositive()) { "sessionWriteTimeout must be positive" }
     }
 
     /** The wait before the re-sent mail that follows [resends] earlier ones. */
