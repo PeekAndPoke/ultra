@@ -253,9 +253,9 @@ Monko maps MongoDB document IDs as follows:
 
 ### Keys of 24 hex characters
 
-A key that looks like an `ObjectId` is stored as one: `insert(key, value)`, and a save that finds no document, write a
-24-hex key (in either letter case) as its `ObjectId`, exactly like an id MongoDB generated. Any other key stays a
-String.
+A key that looks like an `ObjectId` is stored as one: `insert(key, value)`, a batch through `insertMany`, and a save
+that finds no document write a 24-hex key (in either letter case) as its `ObjectId`, exactly like an id MongoDB
+generated. Any other key stays a String.
 
 - `_key` reads back as the lower-case hex; `5F2B...` and `5f2b...` name one document, for `findById`, `save`,
   `remove` and a `Ref`, and for the request's entity cache. A `Ref` keeps the spelling it was given; one spelled in

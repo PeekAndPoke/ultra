@@ -89,9 +89,9 @@ stored.hasIdIn(listOf(other1, other2))`} lang="kotlin" theme="vitesse-dark"/>
 
     <h3>Keys of 24 hex characters</h3>
 
-    <p>A key that looks like an <code>ObjectId</code> is stored as one: <code>insert(key, value)</code>, and a save
-        that finds no document, write a 24-hex key (in either letter case) as its <code>ObjectId</code>, exactly like
-        an id MongoDB generated. Any other key stays a String.</p>
+    <p>A key that looks like an <code>ObjectId</code> is stored as one: <code>insert(key, value)</code>, a batch
+        through <code>insertMany</code>, and a save that finds no document write a 24-hex key (in either letter case) as
+        its <code>ObjectId</code>, exactly like an id MongoDB generated. Any other key stays a String.</p>
 
     <ul>
         <li><code>_key</code> reads back as the lower-case hex; <code>5F2B...</code> and <code>5f2b...</code> name one
