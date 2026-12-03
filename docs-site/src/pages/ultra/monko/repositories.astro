@@ -88,7 +88,7 @@ cursor.entries     // List<Stored<Person>>`} lang="kotlin" theme="vitesse-dark"/
 
     <h2>Batch operations</h2>
 
-    <Code code={`// Monko has no batch insert — loop and insert.
+    <Code code={`// A Monko repository has no batch insert by default: loop and insert.
 val people = listOf(
     Person("Alice", 30, "alice@example.com"),
     Person("Bob", 25, "bob@example.com"),
@@ -96,8 +96,13 @@ val people = listOf(
 
 people.forEach { repo.insert(it) }`} lang="kotlin" theme="vitesse-dark"/>
 
-    <p><code>batchInsertValues</code> is a Karango capability (<code>BatchInsertRepository</code>) that
-        Monko does not implement.</p>
+    <p><code>batchInsertValues</code> is a Karango capability (<code>BatchInsertRepository</code>) that a Monko
+        repository does not implement by default. One that does writes its <code>batchInsert</code> with the protected
+        <code>insertMany(values)</code>: one round trip, with the hooks, the TTL date copy and the entity cache of an
+        <code>insert</code>. It is ordered: a write error stops the batch. The entities before it stay written, are
+        cached and get their after-save hooks, then the error is thrown; the rest are neither written nor hooked. On
+        any other failure (a timeout, a lost connection) what was written is unknown, and no hooks run. A write concern
+        error alone still throws, after the whole batch was written, cached and hooked.</p>
 
     <h2>Collection stats</h2>
 

@@ -143,6 +143,12 @@ database.validateIndexes()`} lang="kotlin" theme="vitesse-dark"/>
         afterwards shows what is missing. Indexes that are not defined are kept by <code>ensureIndexes()</code>;
         they show in <code>excessIndexes</code>, and only <code>recreateIndexes()</code> removes them.</p>
 
+    <p><code>ensureRepositories()</code>, <code>ensureIndexes()</code> and <code>recreateIndexes()</code> go through
+        every repository even when one fails, then throw a <code>VaultException</code> that names those that failed,
+        with their errors attached. At app start (<code>EnsureRepositoriesOnAppStarting</code>) each failure is logged
+        as it happens, and then the app does not start. An index the server refuses is logged inside its repository
+        and does not stop the start.</p>
+
     <h2>Real-world example: Funktor app setup</h2>
 
     <p>Simplified from the Funktor demo app:</p>

@@ -5,12 +5,14 @@ import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import io.kotest.matchers.string.shouldStartWith
 import io.peekandpoke.ultra.log.Log
 import io.peekandpoke.ultra.log.LogLevel
 import io.peekandpoke.ultra.log.NullLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
@@ -18,6 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -202,6 +205,33 @@ class VaultHookScopeSpec : StringSpec({
         job.cancelAndJoin()
 
         withTimeout(5.seconds) { cancelled.await() }
+    }
+
+    "Deferred logs a hook whose scope was cancelled between the activity check and the launch" {
+        val log = RecordingLog()
+        val live = Job()
+        val dead = Job().apply { cancel() }
+        val reads = AtomicInteger(0)
+        // The isActive check reads the context first and sees the live job; the launch reads it next and gets the
+        // cancelled one: the race, made deterministic
+        val racing = object : CoroutineScope {
+            override val coroutineContext: CoroutineContext
+                get() = if (reads.getAndIncrement() == 0) live else dead
+        }
+        val subject = DeferredVaultHookScope().apply { bind(racing, log) }
+
+        subject.runHook("raced-hook") { delay(1) }
+
+        // A coroutine launched into a cancelled job never starts unless it is started ATOMIC: the hook would vanish
+        withTimeout(5.seconds) {
+            while (log.snapshot().isEmpty()) {
+                delay(10)
+            }
+        }
+
+        log.snapshot().single() shouldStartWith "WARNING: Vault hook 'raced-hook' was cancelled before it completed"
+
+        live.cancel()
     }
 
     // Depth guard: hooks that trigger hooks (ULTRA-00060) /////////////////////////////////////////

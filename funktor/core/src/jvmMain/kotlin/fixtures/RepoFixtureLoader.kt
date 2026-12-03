@@ -186,7 +186,10 @@ abstract class RepoFixtureLoader<T : Any>(protected val repo: Repository<T>) : F
             val results = (repo as BatchInsertRepository<T>).batchInsertPairs(
                 batchable.map { it.block }
             )
-            // Populate the Fix instances
+            // Populate the Fix instances, matched by position: a count that differs would mis-assign them
+            check(results.size == batchable.size) {
+                "Batch insert into ${repo.name} returned ${results.size} results for ${batchable.size} fixtures"
+            }
             results.forEachIndexed { idx, res -> batchable[idx].stored = res }
 
             // Now install all the rest

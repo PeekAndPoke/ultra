@@ -6,7 +6,7 @@ package io.peekandpoke.ultra.vault.hooks
  * The stamping is done by [TimestampedMillisHook], which a repository runs before every save.
  *
  * Implementations of the `with...` methods must return the receiver's own type: the hook casts the
- * result back to the entity type, and that cast is unchecked.
+ * result back to the entity type, so it refuses any other with an [IllegalStateException].
  *
  * See [Timestamped] for the `MpInstant` variant.
  */

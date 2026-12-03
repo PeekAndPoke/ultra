@@ -89,6 +89,9 @@ val replaced = stored.withValue(Person("Bob", 25))
 val person = repo.findById(id)!!
 val updated = person.modify { it.copy(name = "Alice Smith") }
 repo.save(updated)
+
+// Save only if modified (compared with equals); a New is always inserted
+repo.saveIfModified(person) { it.copy(name = "Alice Smith") }
 ```
 
 ## Ref<T> -- lazy entity references
@@ -250,14 +253,16 @@ Hooks run during entity lifecycle events. Three hook interfaces:
 - **save()**: OnBeforeSave -> persist -> OnAfterSave
 - **remove(entity)**: delete -> OnAfterDelete, only when something was deleted (removing an entity that is already
   gone runs none; `remove(idOrKey)` and `removeAll()` run no hooks)
-- **batchInsert()** (Karango): OnBeforeSave (each) -> persist all -> OnAfterSave (each)
+- **batchInsert()** (Karango, or a Monko repository through `insertMany`): OnBeforeSave (each) -> persist all ->
+  OnAfterSave (each)
 
 OnAfterSave and OnAfterDelete run through the driver's `VaultHookScope`. A driver you construct yourself awaits them
 (`VaultHookScope.Inline`). A driver from the Kontainer module gets `DeferredVaultHookScope`, which runs them inline
 until something binds it to an application scope. Funktor binds it at app start, so in a Funktor app they run in the
 background, and a read right after a save may not yet see what a hook writes. In the background the hooks of one
 write still run in order, but those of different writes, including the entities of one batch insert, may run in any
-order. Hook failures are logged, never thrown.
+order. Hook failures are logged, never thrown. Each hook is contained on its own: one that throws does not stop the
+later ones, and the log names its class.
 
 Hooks that trigger hooks are bounded in depth, in both scopes. A hook fired from inside another hook (an after-save
 hook that saves into its own repository, or two repositories whose hooks save into each other) runs one level deeper.

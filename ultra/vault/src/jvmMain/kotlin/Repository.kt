@@ -4,6 +4,9 @@ import io.peekandpoke.ultra.reflection.TypeRef
 import io.peekandpoke.ultra.slumber.builtin.polymorphism.PolymorphicParentUtil
 import io.peekandpoke.ultra.vault.lang.Aliased
 import io.peekandpoke.ultra.vault.lang.Expression
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlin.reflect.KClass
 import kotlin.reflect.KClassifier
 import kotlin.reflect.full.isSubclassOf
@@ -85,18 +88,73 @@ interface Repository<T : Any> : Expression<List<T>>, Aliased {
             return onBeforeSave.fold(storable) { acc, hook -> hook.onBeforeSave(repo, acc) }
         }
 
-        /** Runs every after-save hook in order and returns [stored] unchanged. */
+        /**
+         * Runs every after-save hook in order and returns [stored] unchanged.
+         *
+         * A failing hook does not stop the later ones. Afterwards a [VaultException] names the class of the first that
+         * failed, the later failures suppressed in it; cancellation of the caller stops the remaining hooks.
+         */
         suspend fun <X : T> applyOnAfterSaveHooks(repo: Repository<T>, stored: Stored<X>): Stored<X> {
-            onAfterSave.forEach { hook -> hook.onAfterSave(repo, stored) }
+            runEachContained(repo, "after-save", onAfterSave) { hook -> hook.onAfterSave(repo, stored) }
 
             return stored
         }
 
-        /** Runs every after-delete hook in order and returns [stored] unchanged. */
+        /**
+         * Runs every after-delete hook in order and returns [stored] unchanged.
+         *
+         * A failing hook does not stop the later ones. Afterwards a [VaultException] names the class of the first that
+         * failed, the later failures suppressed in it; cancellation of the caller stops the remaining hooks.
+         */
         suspend fun <X : T> applyOnAfterDeleteHooks(repo: Repository<T>, stored: Stored<X>): Stored<X> {
-            onAfterDelete.forEach { hook -> hook.onAfterDelete(repo, stored) }
+            runEachContained(repo, "after-delete", onAfterDelete) { hook -> hook.onAfterDelete(repo, stored) }
 
             return stored
+        }
+
+        /**
+         * Runs [block] for each of [hooks], then throws a [VaultException] naming the class of the first hook that
+         * failed, with the failures of later ones suppressed in it. Cancellation of the caller is rethrown at once and
+         * stops the remaining hooks; a hook's own `CancellationException`, e.g. from its `withTimeout`, is a failure.
+         */
+        private suspend fun <H : Any> runEachContained(
+            repo: Repository<T>,
+            kind: String,
+            hooks: List<H>,
+            block: suspend (H) -> Unit,
+        ) {
+            var failure: VaultException? = null
+
+            hooks.forEach { hook ->
+                try {
+                    block(hook)
+                } catch (e: Throwable) {
+                    if (e is CancellationException && !currentCoroutineContext().isActive) {
+                        // A hook that failed before the cancellation still has to reach the log. Not added to e: other
+                        // operations cancelled by the same parent share that instance. A fresh one per operation.
+                        throw when (val first = failure) {
+                            null -> e
+                            else -> CancellationException(
+                                "Cancelled after the $kind hooks of repository '${repo.name}' had failed"
+                            ).apply {
+                                initCause(e)
+                                addSuppressed(first)
+                            }
+                        }
+                    }
+
+                    val wrapped = VaultException(
+                        "The $kind hook ${hook::class.java.name} of repository '${repo.name}' failed", e
+                    )
+
+                    when (val first = failure) {
+                        null -> failure = wrapped
+                        else -> first.addSuppressed(wrapped)
+                    }
+                }
+            }
+
+            failure?.let { throw it }
         }
     }
 
@@ -323,15 +381,16 @@ interface Repository<T : Any> : Expression<List<T>>, Aliased {
     /**
      * Applies [modify] to [stored] and writes it only if the value actually changed.
      *
-     * Returns the saved version, or [stored] as-is when [modify] was a no-op. Change detection is
-     * `equals`, so it only works for values with proper equality — data classes.
+     * Returns the saved version, or [stored] as-is when [modify] was a no-op. A [New] is always inserted: it has
+     * never been written. Change detection is `equals`, so it only works for values with proper equality — data
+     * classes.
      */
     suspend fun <X : T> saveIfModified(stored: Storable<X>, modify: suspend (X) -> X): Stored<X> {
 
         val originalValue = stored.resolve()
         val modifiedValue = modify(originalValue)
 
-        return when (originalValue != modifiedValue) {
+        return when (stored is New<X> || originalValue != modifiedValue) {
             true -> save(stored.withValue(modifiedValue))
             else -> stored.asStored
         }

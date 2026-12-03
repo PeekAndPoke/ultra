@@ -3,6 +3,9 @@ package io.peekandpoke.monko
 import com.mongodb.MongoClientSettings
 import com.mongodb.MongoCommandException
 import com.mongodb.MongoException
+import com.mongodb.MongoNodeIsRecoveringException
+import com.mongodb.MongoNotPrimaryException
+import com.mongodb.MongoServerException
 import com.mongodb.client.model.IndexOptions
 import io.peekandpoke.monko.lang.MongoIterableExpr
 import io.peekandpoke.monko.lang.MongoPropertyPath
@@ -47,6 +50,27 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
 
         /** MongoDB: IndexNotFound. */
         const val INDEX_NOT_FOUND = 27
+
+        /** The label a server puts on a write that failed for a passing reason and may be retried. */
+        private const val RETRYABLE_WRITE_ERROR = "RetryableWriteError"
+
+        /**
+         * [e] when the server answered and refused this index: an index result that is logged, and the start goes on.
+         * That is any [MongoServerException] (a conflict, duplicate values, a bad option, also 13 Unauthorized, so a
+         * least-privilege app starts) except those below.
+         *
+         * Thrown, so the ensure of the repository fails and an app start stops: everything that is not a server's
+         * answer (a timeout, a socket or an authentication failure, and client-side errors such as a
+         * `CodecConfigurationException` for a definition the client cannot encode), and the server answers that are
+         * about the server, not the index: [MongoNotPrimaryException], [MongoNodeIsRecoveringException] (including 91
+         * ShutdownInProgress) and any error labelled `RetryableWriteError`.
+         */
+        fun refusalOrThrow(e: Exception): Exception = when {
+            e !is MongoServerException -> throw e
+            e is MongoNotPrimaryException || e is MongoNodeIsRecoveringException -> throw e
+            e.hasErrorLabel(RETRYABLE_WRITE_ERROR) -> throw e
+            else -> e
+        }
     }
 
     /** Base builder for all index types. */
@@ -156,30 +180,44 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
          * result carries the differences, for a warning, and only `recreateIndexes()` rebuilds it. Only an
          * index whose KEYS differ is dropped and re-created (see [reCreate]).
          */
-        internal suspend fun create(driver: MonkoDriver, collection: String): EnsureResult {
+        internal suspend fun create(driver: MonkoDriver, collection: String): EnsureResult = createWith(
+            createIndex = { driver.createIndex(collection, buildKeys(), buildOptions()) },
+            listIndexes = { driver.listIndexes(collection) },
+            reCreate = { existing -> reCreate(driver, collection, existing) },
+        )
+
+        /** [create] with its database calls given, so its decisions can be tested on cue. */
+        internal suspend fun createWith(
+            createIndex: suspend () -> Unit,
+            listIndexes: suspend () -> List<Document>,
+            reCreate: suspend (existing: Document) -> EnsureResult,
+        ): EnsureResult {
             return try {
-                driver.createIndex(collection, buildKeys(), buildOptions())
+                createIndex()
                 EnsureResult.Ensured(repo, getEffectiveName(), getFieldPaths())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: MongoCommandException) {
+                // Not primary, recovering, retryable: about the server, not the index, so thrown before anything else
+                refusalOrThrow(e)
+
                 // Index already exists with same name — check if it still matches what we want.
                 try {
-                    val existing = driver.listIndexes(collection).firstOrNull { it["name"] == getEffectiveName() }
+                    val existing = listIndexes().firstOrNull { it["name"] == getEffectiveName() }
 
                     when {
                         existing == null -> EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e)
                         // Other key NAMES: drop and recreate. Another direction is only reported.
-                        keyNamesOf(existing) != fields -> reCreate(driver, collection, existing)
+                        keyNamesOf(existing) != fields -> reCreate(existing)
                         else -> EnsureResult.Kept(repo, getEffectiveName(), getFieldPaths(), differencesTo(existing))
                     }
                 } catch (e2: CancellationException) {
                     throw e2
                 } catch (e2: Exception) {
-                    EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e2)
+                    EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), refusalOrThrow(e2))
                 }
             } catch (e: Exception) {
-                EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e)
+                EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), refusalOrThrow(e))
             }
         }
 
@@ -203,26 +241,77 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
                 try {
                     driver.dropIndex(collection, existing["key"] as Document)
                 } catch (e: MongoCommandException) {
-                    if (e.errorCode != INDEX_NOT_FOUND) {
-                        return@withContext EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e)
-                    }
+                    afterFailedDrop(e)?.let { return@withContext it }
                 }
 
                 try {
                     driver.createIndex(collection, buildKeys(), buildOptions())
                     EnsureResult.ReCreated(repo, getEffectiveName(), getFieldPaths())
                 } catch (e: Exception) {
-                    // Refused: put the dropped index back, so the collection keeps the index it had
-                    try {
-                        EnsureResult.Error(
-                            repo, getEffectiveName(), getFieldPaths(), e,
-                            restoredIndex = restore(driver, collection, existing),
-                        )
-                    } catch (restoreError: Exception) {
-                        EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e, restoreError = restoreError)
+                    afterFailedReCreate(existing, e) { restore(driver, collection, existing) }
+                }
+            }
+
+        /** The result after the drop of the stale index failed with [e], or null when it was gone already (27). */
+        internal fun afterFailedDrop(e: MongoCommandException): EnsureResult? = when (e.errorCode) {
+            INDEX_NOT_FOUND -> null
+            else -> EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), refusalOrThrow(e))
+        }
+
+        /**
+         * After the index [existing] was dropped and its replacement failed with [e]: puts [existing] back through
+         * [restore], so the collection keeps the index it had, and decides what is logged and what is thrown.
+         */
+        internal suspend fun afterFailedReCreate(
+            existing: Document,
+            e: Exception,
+            restore: suspend () -> Document,
+        ): EnsureResult {
+            var restoredIndex: Document? = null
+            var restoreError: Exception? = null
+
+            try {
+                restoredIndex = restore()
+            } catch (r: Exception) {
+                restoreError = r
+            }
+
+            // A failure that is not a refusal (the server went away) fails the ensure, after that attempt
+            try {
+                refusalOrThrow(e)
+            } catch (notRefused: Exception) {
+                throw notRefused.apply { restoreError?.let { addSuppressed(standIn(it)) } }
+            }
+
+            // Refused, and the old index could not be put back for a reason that is not a refusal either
+            if (restoreError != null) {
+                try {
+                    refusalOrThrow(restoreError)
+                } catch (notRefused: Exception) {
+                    throw MonkoException(
+                        "index ${existing["name"]} on ${repo.name} was dropped and could not be put back"
+                    ).apply {
+                        initCause(notRefused)
+                        addSuppressed(standIn(e))
                     }
                 }
             }
+
+            return EnsureResult.Error(
+                repo, getEffectiveName(), getFieldPaths(), e,
+                restoredIndex = restoredIndex,
+                restoreError = restoreError,
+            )
+        }
+
+        /**
+         * A stand-in for [e] that keeps its class and code but not its text: an E11000 quotes the duplicate value
+         * (ULTRA-00300), and what is thrown here reaches the app-start log and the CLI.
+         */
+        private fun standIn(e: Exception): Exception = when (e) {
+            is RuntimeException -> MonkoQueryException.of(collection = repo.name, operation = "createIndexes", error = e)
+            else -> MonkoException("${e::class.simpleName} during createIndexes on '${repo.name}'")
+        }
 
         /** Creates the index of [spec] (as `listIndexes` reports it) again, verbatim but `v` and `ns`. */
         internal suspend fun restore(driver: MonkoDriver, collection: String, spec: Document): Document {

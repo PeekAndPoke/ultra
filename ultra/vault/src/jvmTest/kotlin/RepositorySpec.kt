@@ -92,6 +92,25 @@ class RepositorySpec : StringSpec({
         result._key shouldBe "1"
         result._rev shouldBe "rev-7"
     }
+
+    "saveIfModified inserts a New even when modify changes nothing" {
+        val repo = RecordingAnimalRepo()
+
+        val result = repo.saveIfModified(New(Animal.Cat("Mimi"))) { it }
+
+        // A New has never been written: returning it as a Stored would hand out an _id of "" for nothing
+        repo.inserted shouldBe listOf(Animal.Cat("Mimi"))
+        result._id shouldBe "animals/new-1"
+    }
+
+    "saveIfModified inserts a New with the modified value" {
+        val repo = RecordingAnimalRepo()
+
+        val result = repo.saveIfModified(New(Animal.Cat("Mimi"))) { Animal.Cat("Momo") }
+
+        repo.inserted shouldBe listOf(Animal.Cat("Momo"))
+        result.value shouldBe Animal.Cat("Momo")
+    }
 })
 
 // Test fixtures ///////////////////////////////////////////////////////////////////////////////////
@@ -116,9 +135,15 @@ private open class AnimalRepo : Repository<Animal> {
     override suspend fun removeAll(): RemoveResult = RemoveResult.empty
 }
 
-/** Records what actually reached [save], so a skipped write is observable. */
+/** Records what actually reached [save] and [insert], so a skipped write is observable. */
 private class RecordingAnimalRepo : AnimalRepo() {
     val saved = mutableListOf<Animal>()
+    val inserted = mutableListOf<Animal>()
+
+    override suspend fun <X : Animal> insert(new: New<X>): Stored<X> {
+        inserted.add(new.value)
+        return Stored(value = new.value, _id = "animals/new-${inserted.size}")
+    }
 
     override suspend fun <X : Animal> save(stored: Stored<X>): Stored<X> {
         saved.add(stored.value)

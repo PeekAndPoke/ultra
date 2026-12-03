@@ -8,6 +8,7 @@ import io.peekandpoke.karango.config.ArangoDbConfig
 import io.peekandpoke.karango.slumber.KarangoCodec
 import io.peekandpoke.karango.testdomain.TestOpenRangesRepository
 import io.peekandpoke.karango.testdomain.TestPersonsRepository
+import io.peekandpoke.karango.testdomain.TestTimestampedMillisRepository
 import io.peekandpoke.karango.testdomain.TestTimestampedRepository
 import io.peekandpoke.karango.testdomain.TestVcRecordsRepository
 import io.peekandpoke.karango.toArangoDb
@@ -20,6 +21,7 @@ import io.peekandpoke.ultra.vault.DefaultEntityCache
 import io.peekandpoke.ultra.vault.Repository
 import io.peekandpoke.ultra.vault.VaultHookScope
 import io.peekandpoke.ultra.vault.hooks.TimestampedHook
+import io.peekandpoke.ultra.vault.hooks.TimestampedMillisHook
 import io.peekandpoke.ultra.vault.slumber.VaultSlumberModule
 import kotlinx.coroutines.runBlocking
 
@@ -58,6 +60,7 @@ private val dbAndDriver = createDatabase { driver ->
     listOf(
         TestPersonsRepository(driver = driver),
         TestTimestampedRepository(driver = driver, timestamped = TimestampedHook(lazy { kronos })),
+        TestTimestampedMillisRepository(driver = driver, timestampedMillis = TimestampedMillisHook(lazy { kronos })),
         TestVcRecordsRepository(driver = driver),
         TestOpenRangesRepository(driver = driver),
     )
