@@ -438,8 +438,9 @@ class MonkoDriver(
      * Inserts [values], each under its key (null: a new ObjectId), with one round trip, and returns them in the same
      * order. [beforeWrite] may add to each document. An empty list sends nothing.
      *
-     * Ordered: a failure stops the batch, and the documents before it stay written. Those are put into the entity
-     * cache and handed to [onPartialWrite] before the error is thrown.
+     * Ordered: a write error stops the batch, and the documents before it stay written. Those are put into the entity
+     * cache and handed to [onPartialWrite] before the error is thrown. On any other failure (a timeout, a lost
+     * connection) what was written is unknown, and nothing is cached or handed on.
      */
     suspend fun <T : Any> insertMany(
         collection: String,

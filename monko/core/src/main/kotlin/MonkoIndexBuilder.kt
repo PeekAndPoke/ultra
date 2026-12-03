@@ -3,6 +3,7 @@ package io.peekandpoke.monko
 import com.mongodb.MongoClientSettings
 import com.mongodb.MongoCommandException
 import com.mongodb.MongoException
+import com.mongodb.MongoServerException
 import com.mongodb.client.model.IndexOptions
 import io.peekandpoke.monko.lang.MongoIterableExpr
 import io.peekandpoke.monko.lang.MongoPropertyPath
@@ -47,6 +48,13 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
 
         /** MongoDB: IndexNotFound. */
         const val INDEX_NOT_FOUND = 27
+
+        /**
+         * [e] when the server answered and refused (a conflict, duplicate values, a bad option): an index result to
+         * log. Anything else (a timeout, a socket or an authentication failure) is not about the index and is thrown,
+         * so the ensure of the repository fails.
+         */
+        fun refusalOrThrow(e: Exception): Exception = if (e is MongoServerException) e else throw e
     }
 
     /** Base builder for all index types. */
@@ -176,10 +184,10 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
                 } catch (e2: CancellationException) {
                     throw e2
                 } catch (e2: Exception) {
-                    EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e2)
+                    EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), refusalOrThrow(e2))
                 }
             } catch (e: Exception) {
-                EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e)
+                EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), refusalOrThrow(e))
             }
         }
 
@@ -212,15 +220,25 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
                     driver.createIndex(collection, buildKeys(), buildOptions())
                     EnsureResult.ReCreated(repo, getEffectiveName(), getFieldPaths())
                 } catch (e: Exception) {
-                    // Refused: put the dropped index back, so the collection keeps the index it had
+                    // Put the dropped index back, so the collection keeps the index it had
+                    var restoredIndex: Document? = null
+                    var restoreError: Exception? = null
+
                     try {
-                        EnsureResult.Error(
-                            repo, getEffectiveName(), getFieldPaths(), e,
-                            restoredIndex = restore(driver, collection, existing),
-                        )
-                    } catch (restoreError: Exception) {
-                        EnsureResult.Error(repo, getEffectiveName(), getFieldPaths(), e, restoreError = restoreError)
+                        restoredIndex = restore(driver, collection, existing)
+                    } catch (r: Exception) {
+                        restoreError = r
                     }
+
+                    // A failure that is not a refusal (the server went away) fails the ensure, after that attempt
+                    if (e !is MongoServerException) throw e.apply { restoreError?.let { addSuppressed(it) } }
+                    if (restoreError != null) refusalOrThrow(restoreError)
+
+                    EnsureResult.Error(
+                        repo, getEffectiveName(), getFieldPaths(), e,
+                        restoredIndex = restoredIndex,
+                        restoreError = restoreError,
+                    )
                 }
             }
 

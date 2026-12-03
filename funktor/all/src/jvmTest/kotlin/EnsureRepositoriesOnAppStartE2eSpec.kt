@@ -1,5 +1,6 @@
 package io.peekandpoke.funktor
 
+import com.mongodb.kotlin.client.coroutine.MongoClient
 import io.kotest.assertions.throwables.shouldThrowAny
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -24,20 +25,34 @@ import org.bson.Document
 
 data class Er0Thing(val name: String)
 
-/** Ensures like any Monko repository, unless [unreachable]: then it fails as an unreachable database would. */
-class Er0FlakyRepo(driver: MonkoDriver) : MonkoRepository<Er0Thing>(
-    name = "ensure_start_e2e_flaky",
+/**
+ * A Monko repository without indexes. Built on a driver for a server that does not exist (nothing listens on port 1)
+ * while [unreachable] is set, so its ensure meets a real server-selection timeout.
+ */
+class Er0RemoteRepo(driver: MonkoDriver) : MonkoRepository<Er0Thing>(
+    name = "ensure_start_e2e_remote",
     storedType = kType(),
     driver = driver,
 ) {
     companion object {
         @Volatile
         var unreachable = false
-    }
 
-    override suspend fun ensureRepository() {
-        check(!unreachable) { "database unreachable" }
-        super.ensureRepository()
+        private val nowhere: MongoClient by lazy {
+            MongoClient.create("mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=300&connectTimeoutMS=300")
+        }
+
+        /** [real] while reachable; else the same codec and scope on a client for a server that is not there. */
+        fun driverFor(real: MonkoDriver): MonkoDriver = when (unreachable) {
+            false -> real
+            true -> MonkoDriver(
+                lazyCodec = lazy { real.codec },
+                lazyClient = lazy { nowhere },
+                lazyDatabase = lazy { nowhere.getDatabase(real.database.name) },
+                log = real.log,
+                hookScope = real.hookScope,
+            )
+        }
     }
 }
 
@@ -57,7 +72,7 @@ private val er0App = funktorApp<FunktorAllTestConfig>(
         AppKontainers(
             createBlueprint(config).extend {
                 monko(config = MongoDbConfig.forUnitTests)
-                dynamic(Er0FlakyRepo::class)
+                dynamic(Er0RemoteRepo::class) { driver: MonkoDriver -> Er0RemoteRepo(Er0RemoteRepo.driverFor(driver)) }
                 dynamic(Er0UniqueRepo::class)
             }
         )
@@ -74,13 +89,13 @@ private suspend fun AppSpec<FunktorAllTestConfig>.start() {
 /** A start that failed leaves its test application unusable, so each start gets a spec of its own. */
 class EnsureRepositoriesOnAppStartE2eSpec : AppSpec<FunktorAllTestConfig>(er0App) {
     init {
-        "an app whose repository cannot be ensured does not start, and names the repository" {
-            Er0FlakyRepo.unreachable = true
+        "an app whose Monko database cannot be reached does not start, and names the repository" {
+            Er0RemoteRepo.unreachable = true
 
             val thrown = try {
                 shouldThrowAny { start() }
             } finally {
-                Er0FlakyRepo.unreachable = false
+                Er0RemoteRepo.unreachable = false
             }
 
             val startError = generateSequence(thrown) { it.cause }.filterIsInstance<AppStartException>().firstOrNull()
@@ -89,7 +104,7 @@ class EnsureRepositoriesOnAppStartE2eSpec : AppSpec<FunktorAllTestConfig>(er0App
                 startError.shouldNotBeNull()
             }
 
-            startError!!.message.shouldNotBeNull() shouldContain "'ensure_start_e2e_flaky'"
+            startError!!.message.shouldNotBeNull() shouldContain "'ensure_start_e2e_remote'"
         }
     }
 }

@@ -1,5 +1,6 @@
 package io.peekandpoke.monko
 
+import com.mongodb.MongoCommandException
 import com.mongodb.MongoException
 import com.mongodb.client.model.Filters.eq
 import io.peekandpoke.monko.MonkoIndexBuilder.TtlIndexBuilder
@@ -23,6 +24,9 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withContext
 import org.bson.Document
 import java.util.Date
+
+/** MongoDB: a collection of that name exists already. */
+private const val NAMESPACE_EXISTS = 48
 
 /** See [MonkoRepository.withTtlDate]. */
 internal fun withTtlDate(document: Document, epochSecondsField: String?): Document {
@@ -81,6 +85,18 @@ abstract class MonkoRepository<T : Any>(
     /** Extracts a dot-notation field path string from a KSP-generated property path. */
     fun <R> field(block: (MongoIterableExpr<T>) -> MongoPropertyPath<R, *>): String {
         return block(repoExpr).toFieldPath()
+    }
+
+    /**
+     * Creates the collection; one that exists already (NamespaceExists, 48) is fine. Talks to the server even for a
+     * repository without indexes, so an unreachable database fails the ensure.
+     */
+    override suspend fun ensureRepository() {
+        try {
+            driver.database.createCollection(name)
+        } catch (e: MongoCommandException) {
+            if (e.errorCode != NAMESPACE_EXISTS) throw e
+        }
     }
 
     override suspend fun validateIndexes(): VaultModels.IndexesInfo {
@@ -230,8 +246,9 @@ abstract class MonkoRepository<T : Any>(
      * Inserts [values] with one round trip ([MonkoDriver.insertMany]), as [insert] does each: ids checked first,
      * before-save hooks, the TTL date copy, after-save hooks. For a `BatchInsertRepository.batchInsert`.
      *
-     * Ordered: a failure stops the batch; the entities before it stay written, are cached and get their after-save
-     * hooks, then the error is thrown. The rest are neither written nor hooked.
+     * Ordered: a write error stops the batch; the entities before it stay written, are cached and get their
+     * after-save hooks, then the error is thrown. The rest are neither written nor hooked. On any other failure (a
+     * timeout, a lost connection) what was written is unknown, and no hooks run.
      */
     protected suspend fun <X : T> insertMany(values: List<New<X>>): List<Stored<X>> {
         values.forEach { it.requireValidIds(name) }
