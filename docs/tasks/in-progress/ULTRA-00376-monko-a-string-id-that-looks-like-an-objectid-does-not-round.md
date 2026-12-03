@@ -378,6 +378,33 @@ Suite (`console/wt-gradle.sh --continue`, XML counts, 0 failures and 0 errors ea
 `:funktor:cluster:jvmTest` 171, `:funktor:auth:jvmTest` 332, `:funktor:logging:jvmTest` 14,
 `:funktor-demo:server:test` 57. Docs build: 119 pages, no errors.
 
+## Delta look of round-3 fixes (2026-12-03): CLEAN, 6 MINORs fixed
+
+Fixed in `baec1a4a`:
+
+- D1: `replace` step 2 runs `findOneAndReplace` over every form (`idFilter`, sorted by `idSort`), not the String forms
+  only. The round-3 mutant "step 2 also holding the ObjectId" was equivalent only sequentially: an ObjectId copy that
+  appears between step 1 and step 2 (an old instance in a rolling deploy writing one, or an insert through the lower
+  case while only a mixed-case String exists) must still win. Not testable deterministically; recorded here.
+- D2: the String-case pair test also saves (through the upper-case spelling) and runs `modifyById`, with raw
+  assertions: the lower-case copy is written, the upper-case one untouched. Mutant "step 2 without sort": KILLED.
+- D3: `AuthRealm.selectOrg` single-use check is `count < 1L` (a remove also takes legacy copies, as in
+  `EmailAndPasswordAuth.removeAuthRecord`). Test: an org-selection token stored in both forms passes the check (the
+  realm reaches `loadById`) and no copy is left. RED before (the count was 2); mutant back to `!= 1L`: KILLED.
+- D4 (coordinator's decision): the auth conditional writes go ObjectId-first: for a 24-hex key the `replaceOne` /
+  `deleteOne` runs on `eq("_id", ObjectId)` first, with no read; only when it writes nothing, on the `_id` that
+  `recordIdOf` reads (an ObjectId copy that fails the condition fails it again there). Public helper chosen:
+  `MonkoDriver.objectIdOrNull(key): ObjectId?` (narrow; `storedId` stays internal). The pair cleanup's non-atomic
+  window is one sentence in the code comment. Mutant "no fallback after the ObjectId attempt": KILLED (the legacy
+  String auth test). The saved read is not observable in a test here (no command listener in the auth kontainer).
+- D5: the 7.1 note says "a save of a 24-hex key that is not stored as an ObjectId (a legacy String document, or a key
+  that does not exist yet)", in both docs, the changelog text and the code comment.
+- D6: the shadowing `val id` is gone (the lambda parameter is `recordId`).
+
+Suite (XML counts, 0 failures and 0 errors each): `:monko:core:test` 392, `:ultra:vault:jvmTest` 363,
+`:funktor:all:jvmTest` 588, `:funktor:cluster:jvmTest` 171, `:funktor:auth:jvmTest` 333, `:funktor:logging:jvmTest`
+14, `:funktor-demo:server:test` 57. Docs build: 119 pages, no errors.
+
 ## Changelog text
 
 ```
@@ -408,8 +435,9 @@ Suite (`console/wt-gradle.sh --continue`, XML counts, 0 failures and 0 errors ea
   repository whose ids have several spellings overrides it.
 - Monko: MonkoDriver.toBsonId (internal) is replaced by the public idFilter, idSort, idNotIn and keyOf (storedId,
   idForms and canonicalKey are internal).
-- Monko: on a sharded collection, a save of a legacy String document (24 hex characters) needs MongoDB 7.1 or later
-  (findOneAndReplace with _id $in); a save of an ObjectId document is a plain _id equality, as before.
+- Monko: on a sharded collection, a save of a 24-hex key that is not stored as an ObjectId (a legacy String document,
+  or a key that does not exist yet) needs MongoDB 7.1 or later (findOneAndReplace with _id $in); a save of an ObjectId
+  document is a plain _id equality, as before.
 - Monko: a remove by key used to delete only the ObjectId form, so String copies of removed documents may exist and
   are found again by their key after the upgrade. Before upgrading, review them:
   db.<collection>.find({_id: /^[0-9a-fA-F]{24}$/}), and delete the ones whose record was removed.
@@ -434,3 +462,5 @@ Suite (`console/wt-gradle.sh --continue`, XML counts, 0 failures and 0 errors ea
 - 2026-12-03: the maintainer accepted the findById refinement ("Accept refinement (Recommended)").
 - 2026-12-03: gate round 3 CLEAN; its MINOR batch fixed (plain _id saves, auth judges the winner, orphans,
   refinement pinned). insertMany still waits for ULTRA-00373 on master.
+- 2026-12-03: delta look CLEAN; its 6 MINORs fixed. insertMany waits for ULTRA-00373, updateSession for
+  ULTRA-00136.
