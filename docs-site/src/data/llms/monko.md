@@ -495,7 +495,8 @@ A Monko repository that implements `BatchInsertRepository` writes its `batchInse
 `insertMany(values)`: one round trip, with the hooks, the TTL date copy and the entity cache of an `insert`. It is
 ordered: a write error stops the batch. The entities before it stay written, are cached and get their after-save
 hooks, then the error is thrown; the rest are neither written nor hooked. On any other failure (a timeout, a lost
-connection) what was written is unknown, and no hooks run.
+connection) what was written is unknown, and no hooks run. A write concern error alone still throws, after the whole
+batch was written, cached and hooked.
 
 ## Collection stats
 
@@ -628,8 +629,13 @@ val info = repo.validateIndexes()
 ```
 
 On application startup, Funktor creates each collection and ensures its indexes via the
-`EnsureRepositoriesOnAppStarting` lifecycle hook. A repository that cannot be set up (an unreachable database, a collection that cannot be created) stops the start; an
-index the server refuses is logged and does not.
+`EnsureRepositoriesOnAppStarting` lifecycle hook. A repository that cannot be set up (an unreachable database, a
+collection that cannot be created) stops the start; an index the server refuses is logged and does not.
+
+A collection is created only when it is missing, so a user with the read role starts on existing collections (an
+index it may not create is logged). A collection that needs options (capped, time-series, clustered, a validator, a
+collation) must exist before the first start, or its repository overrides `modifyCollectionCreationOptions`; an
+existing collection is never changed.
 
 ## Lifecycle hooks
 
@@ -779,5 +785,5 @@ val Database.persons get() = getRepository<PersonsRepo>()
 ```
 
 On startup, Funktor's `EnsureRepositoriesOnAppStarting` hook creates the collection and ensures the indexes of every
-registered repository. A repository that cannot be set up (an unreachable database, a collection that cannot be created) stops the start; an
-index the server refuses is logged and does not.
+registered repository. A repository that cannot be set up (an unreachable database, a collection that cannot be
+created) stops the start; an index the server refuses is logged and does not.

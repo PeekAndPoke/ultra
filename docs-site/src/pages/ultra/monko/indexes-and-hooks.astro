@@ -142,6 +142,11 @@ val info = repo.validateIndexes()`} lang="kotlin" theme="vitesse-dark"/>
         start; an index the server refuses is logged and does not.
     </Aside>
 
+    <p>A collection is created only when it is missing, so a user with the read role starts on existing collections
+        (an index it may not create is logged). A collection that needs options (capped, time-series, clustered, a
+        validator, a collation) must exist before the first start, or its repository overrides
+        <code>modifyCollectionCreationOptions</code>; an existing collection is never changed.</p>
+
     <h2>Lifecycle hooks</h2>
 
     <p>Hooks run during entity lifecycle events. They use the same Vault hook interfaces as Karango.</p>
