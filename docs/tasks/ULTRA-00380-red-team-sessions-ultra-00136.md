@@ -2,7 +2,7 @@
 
 > **Status (2026-12-03): DESIGNED.** 
 >
-> **Part of:** ULTRA-00248 (Epic: Auth and sessions)
+> **Part of:** ULTRA-00259 (Red-team sessions epic)
 
 ## Why this exists
 
