@@ -98,6 +98,23 @@
   `refreshToken` takes the session id; `issueSignIn` requires the credential check time. A new index on the auth
   records (`ownerId`, `_type`) is created at start (ULTRA-00136).
 - `funktor/core`: `PermissionsChangedListener.permissionsChanged` takes a set of user ids (ULTRA-00136).
+- `monko/core`: a given key of 24 hex characters (either case) is stored as its ObjectId, by insert, batch insert
+  and a save that finds no document; it reads back as the lower-case hex. Documents written before keep their String
+  `_id` and read back exactly as stored. Raw queries by the String form (`{_id: "5f2b..."}`) find only those older
+  documents; use `ObjectId("5f2b...")` or `MonkoDriver.idFilter(key)`. Upgrade all instances together: during a
+  rolling deploy an old instance still writes String hex ids next to the new ObjectIds (ULTRA-00376).
+- `monko/core`: inserting a 24-hex key that exists as an ObjectId or as a legacy String fails as a duplicate
+  (`MonkoQueryException`, code 11000); a remove by key removes the document in every `_id` form, so the count can be 2
+  for a duplicate (ULTRA-00376).
+- `monko/core`: a remove by key used to delete only the ObjectId form, so String copies of removed documents may
+  exist and are found again by their key after the upgrade. Before upgrading, review them with
+  `db.<collection>.find({_id: /^[0-9a-fA-F]{24}$/})` and delete the ones whose record was removed (ULTRA-00376).
+- `monko/core`: on a sharded collection, a save of a 24-hex key that is not stored as an ObjectId (a legacy String
+  document, or a key that does not exist yet) needs MongoDB 7.1 or later; a save of an ObjectId document is a plain
+  `_id` equality, as before (ULTRA-00376).
+- `ultra/vault`: `Repository.canonicalId(id): String?` is new (identity by default; null means no shared cache
+  entry); a repository whose ids have several spellings overrides it. `MonkoDriver.toBsonId` (internal) is replaced by
+  the public `idFilter`, `idSort`, `idNotIn`, `keyOf` and `objectIdOrNull` (ULTRA-00376).
 
 ### New
 
@@ -129,6 +146,8 @@
   session), `sessionMaxLifetime` (off by default), `sessionWriteTimeout` (30 s) (ULTRA-00136).
 - Kraft: the `FunktorAuthSession` ktor client plugin; `AuthState.signOut()` ends the server session. TypeScript SDK:
   `authTransport(inner, session, { refresh, onSessionEnded })` and `sessionRefusal` (ULTRA-00136).
+- `monko/core`: `MonkoRepository.findIdFormDuplicates()` lists keys stored in more than one `_id` form, for a clean-up
+  by hand; the Monko docs show the same query for mongosh (ULTRA-00376).
 
 ### Changed
 
@@ -230,6 +249,15 @@
   without driver text (ULTRA-00373).
 - `funktor/core`: fixtures fail when a batch insert answers with another number of results instead of inserting the
   rest a second time; the Monko worker history writes a batch in one round trip (ULTRA-00373).
+- `monko/core`: a key of 24 hex characters names one document. `findById`, save, remove, `modifyById` and Refs match
+  its `_id` as the ObjectId or as a legacy String (as given, lower or upper case); saving a `Stored` that a query
+  returned no longer writes a second document. Where several copies exist, lookups and saves reach the ObjectId one,
+  else the lower-case String; queries never cache a legacy String copy (ULTRA-00376).
+- `ultra/vault`: a Ref spelled differently from the id its repository caches under (Monko: an upper-case hex key)
+  sees a write of the same request and keeps its own spelling; an id without a shared entry (Monko: a mixed-case hex
+  key) is looked up on every resolve (ULTRA-00376).
+- `funktor/cluster`: the Monko worker history kept none of the newest successful runs in
+  `removeAllButLastSuccessful` (it compared ObjectId `_id`s with hex Strings); it keeps them now (ULTRA-00376).
 
 ### Docs
 

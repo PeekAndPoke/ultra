@@ -1,6 +1,6 @@
 # ULTRA-00376: Monko: a String _id that looks like an ObjectId does not round-trip
 
-> **Status (2026-12-02): IN PROGRESS.**
+> **Status (2026-12-03): DONE.** Gate CLEAN in round 3 (standard gate, two unclean rounds asked: the maintainer chose "Fix and round 3"); the batches after it checked by delta reviews (clean); merged into master (f48e254b).
 >
 > **Part of:** ULTRA-00254 (Epic: Persistence (vault, Karango, Monko))
 
@@ -532,3 +532,7 @@ incremental-compilation error in `:funktor:auth:compileKotlinJvm` (classpath sna
 - 2026-12-03: master merged (ULTRA-00373); insertMany adapted. updateSession waits for ULTRA-00136.
 - 2026-12-03: master merged (ULTRA-00136); updateSession and revokeOwned adapted to the two-form rules.
 - 2026-12-03: final delta review CLEAN; E1 (changelog text) and E2 (chunked legacy lookup in insertMany) fixed.
+- 2026-12-03: E2 diff checked by the coordinator; full suite on the branch green (20 947 tests, 0 failures,
+  0 errors, 4 skipped, fresh XML); merged into master (f48e254b). CHANGELOG written. Docs changed in the same
+  branch (Monko entity model page and mirror): no DOCS follow-up. DONE.
+- 2026-12-03: DONE.
