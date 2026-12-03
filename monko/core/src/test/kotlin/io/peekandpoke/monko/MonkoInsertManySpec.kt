@@ -272,7 +272,7 @@ class MonkoInsertManySpec : FreeSpec() {
                 repo.collection.drop()
             }
 
-            "the legacy String lookup runs in chunks and still finds a clash in a later chunk, before anything is sent" {
+            "the legacy String lookup runs in chunks, and finds a clash in a later one before anything is sent" {
                 val repo = fresh("monko_insert_many_hex_chunks")
                 val legacy = ObjectId().toHexString()
                 repo.collection.insertOne(Document("_id", legacy).append("name", "legacy"))

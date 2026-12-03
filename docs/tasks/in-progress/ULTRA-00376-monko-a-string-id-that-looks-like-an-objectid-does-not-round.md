@@ -488,9 +488,9 @@ incremental-compilation error in `:funktor:auth:compileKotlinJvm` (classpath sna
 
 ### Breaking
 - Monko: a given key of 24 hex characters (either case) is stored as its ObjectId, by insert, by a batch insert and by
-  a save that finds no document; it reads back as the lower-case hex. Documents written before keep their String _id and read back
-  exactly as stored. Raw queries by the String form ({_id: "5f2b..."}) find only those older documents; use
-  ObjectId("5f2b...") or MonkoDriver.idFilter(key).
+  a save that finds no document; it reads back as the lower-case hex. Documents written before keep their String _id
+  and read back exactly as stored. Raw queries by the String form ({_id: "5f2b..."}) find only those older documents;
+  use ObjectId("5f2b...") or MonkoDriver.idFilter(key).
 - Monko: upgrade all instances together. During a rolling deploy an old instance still writes String hex ids next to
   the new ObjectIds (for example two holders of one hex-keyed lock); findIdFormDuplicates() finds what that left.
 - Monko: inserting a 24-hex key that exists as an ObjectId or as a legacy String fails as a duplicate
