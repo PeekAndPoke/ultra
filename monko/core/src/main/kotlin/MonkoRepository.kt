@@ -18,7 +18,6 @@ import io.peekandpoke.ultra.vault.VaultModels
 import io.peekandpoke.ultra.vault.keyIn
 import io.peekandpoke.ultra.vault.requireValidIds
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withContext
 import org.bson.Document
 import java.util.Date
@@ -204,14 +203,8 @@ abstract class MonkoRepository<T : Any>(
      */
     override suspend fun findById(id: String?): Stored<T>? {
         val key = id?.keyIn(name) ?: return null
-        val result = driver.findStored(collection = name, type = storedType) {
-            filter(MonkoDriver.idFilter(key))
-            // Of a key stored in several forms, the ObjectId copy
-            if (MonkoDriver.idForms(key).size > 1) sort(MonkoDriver.idSort)
-            limit(1)
-        }
 
-        return result.asFlow().firstOrNull()
+        return driver.findStoredByKey(collection = name, type = storedType, key = key)
     }
 
     override suspend fun <X : T> insert(new: New<X>): Stored<X> {

@@ -263,7 +263,8 @@ String.
 - Documents written by Monko 0.120.0 and earlier, which stored a given key as a String, are still matched: lookups,
   saves and removes try the String as given, in lower and in upper case, and a save keeps the form a document has. Such
   a document reads back with its `_key` exactly as stored; one stored in mixed case is found only by that spelling.
-  Reads never put such a document into the entity cache: a `Ref` to it looks it up
+  Queries (`findAll`, `find`, `Cursor.cache()`) never put such a document into the entity cache, as they may return it
+  beside its `ObjectId` copy; `findById` and a `Ref` cache the copy that wins
 - Inserting a key that exists in either form fails as a duplicate (`MonkoQueryException`, code 11000)
 - A raw query by the String form (`{_id: "5f2b..."}`) finds only those older documents; query new ones by
   `ObjectId("5f2b...")`, or use `MonkoDriver.idFilter(key)`, which matches every form

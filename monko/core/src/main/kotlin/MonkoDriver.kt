@@ -31,6 +31,7 @@ import io.peekandpoke.ultra.vault.keyInForRemove
 import io.peekandpoke.ultra.vault.profiling.NullQueryProfiler
 import io.peekandpoke.ultra.vault.profiling.QueryProfiler
 import io.peekandpoke.ultra.vault.profiling.withholdingValues
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -638,10 +639,28 @@ class MonkoDriver(
         collection: String,
         type: TypeRef<T>,
         query: FindQueryBuilder.() -> Unit = {},
+    ): MonkoCursor<Stored<T>> = findStored(collection, type, cacheLegacyHexStrings = false, query = query)
+
+    /**
+     * The document of [key] in [collection], the copy every lookup reads: of a key stored in several forms the first
+     * by [idSort]. Cached even when its `_id` is a legacy hex String, as no other copy can win the entry (ULTRA-00376).
+     */
+    internal suspend fun <T> findStoredByKey(collection: String, type: TypeRef<T>, key: String): Stored<T>? =
+        findStored(collection, type, cacheLegacyHexStrings = true) {
+            filter(idFilter(key))
+            if (idForms(key).size > 1) sort(idSort)
+            limit(1)
+        }.asFlow().firstOrNull()
+
+    private suspend fun <T> findStored(
+        collection: String,
+        type: TypeRef<T>,
+        cacheLegacyHexStrings: Boolean,
+        query: FindQueryBuilder.() -> Unit,
     ): MonkoCursor<Stored<T>> {
         return profile(queryLanguage = FindQueryBuilder.Printed.LANGUAGE) {
             // The query, the count and the explain: each may fail with the server quoting a value.
-            sanitisingErrors(collection, "find") { findStored(collection, type, query) }
+            sanitisingErrors(collection, "find") { findStored(collection, type, cacheLegacyHexStrings, query) }
         }
     }
 
@@ -757,7 +776,8 @@ class MonkoDriver(
     private suspend fun <T> QueryProfiler.Entry.findStored(
         collection: String,
         type: TypeRef<T>,
-        query: FindQueryBuilder.() -> Unit = {},
+        cacheLegacyHexStrings: Boolean,
+        query: FindQueryBuilder.() -> Unit,
     ): MonkoCursor<Stored<T>> {
         val profile = this
 
@@ -768,8 +788,9 @@ class MonkoDriver(
         val builder = found.first
         val flow = found.second
 
-        // Read with a legacy hex String _id: never cached, neither here nor by Cursor.cache() (ULTRA-00376). A read may
-        // return it beside its ObjectId copy, and the last one would win the entry.
+        // Read with a legacy hex String _id: not cached, neither here nor by Cursor.cache() (ULTRA-00376). A read may
+        // return it beside its ObjectId copy, and the last one would win the entry. A lookup by key returns only the
+        // copy that wins, so it may.
         val uncached: MutableSet<Any?> = Collections.synchronizedSet(Collections.newSetFromMap(IdentityHashMap()))
 
         val mapped = flow.map {
@@ -786,7 +807,7 @@ class MonkoDriver(
                     value = value,
                 )
             }.let { stored ->
-                when (isLegacyHexString(it["_id"])) {
+                when (!cacheLegacyHexStrings && isLegacyHexString(it["_id"])) {
                     true -> stored.also(uncached::add)
                     false -> rememberRead(collection, stored, writeMark)
                 }

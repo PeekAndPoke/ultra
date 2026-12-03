@@ -101,8 +101,9 @@ stored.hasIdIn(listOf(other1, other2))`} lang="kotlin" theme="vitesse-dark"/>
         <li>Documents written by Monko 0.120.0 and earlier, which stored a given key as a String, are still matched:
             lookups, saves and removes try the String as given, in lower and in upper case, and a save keeps the form
             a document has. Such a document reads back with its <code>_key</code> exactly as stored; one stored in
-            mixed case is found only by that spelling. Reads never put such a document into the entity cache: a
-            <code>Ref</code> to it looks it up</li>
+            mixed case is found only by that spelling. Queries (<code>findAll</code>, <code>find</code>,
+            <code>Cursor.cache()</code>) never put such a document into the entity cache, as they may return it beside
+            its <code>ObjectId</code> copy; <code>findById</code> and a <code>Ref</code> cache the copy that wins</li>
         <li>Inserting a key that exists in either form fails as a duplicate (<code>MonkoQueryException</code>,
             code 11000)</li>
         <li>A raw query by the String form (<code>{'{'}_id: "5f2b..."{'}'}</code>) finds only those older documents;

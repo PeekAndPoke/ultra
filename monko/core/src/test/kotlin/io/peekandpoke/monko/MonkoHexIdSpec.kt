@@ -198,19 +198,30 @@ class MonkoHexIdSpec : FreeSpec() {
                     }
                 }
 
-                "a read is cached under the lower-case id, unless it is a legacy String" {
+                "findById caches it under the lower-case id, as read" {
                     val cache = DefaultEntityCache()
                     val repo = createRepo(cache).apply { removeAll() }
                     val key = repo.seed(form)
 
                     repo.findById(key.uppercase()).shouldNotBeNull()._key shouldBe key
 
+                    // The copy every lookup reads, so even a legacy String may hold the entry
+                    cache.getOrPut<Stored<Item>>("${repo.name}/${key.lowercase()}") { null }
+                        .shouldNotBeNull()._key shouldBe key
+                }
+
+                "a query caches it under the lower-case id, unless it is a legacy String" {
+                    val cache = DefaultEntityCache()
+                    val repo = createRepo(cache).apply { removeAll() }
+                    val key = repo.seed(form)
+
+                    repo.find { filter(Filters.eq("name", "seeded")) }.toList().single()._key shouldBe key
+
                     val cached = cache.getOrPut<Stored<Item>>("${repo.name}/${key.lowercase()}") { null }
 
                     when (form) {
-                        // A read may return it beside its ObjectId copy, so it is never cached
+                        // A query may return it beside its ObjectId copy, and the last one would win the entry
                         Form.LEGACY_STRING, Form.LEGACY_UPPER_STRING -> cached.shouldBeNull()
-                        // Keyed canonically, the value as read
                         else -> cached.shouldNotBeNull()._key shouldBe key
                     }
                 }
