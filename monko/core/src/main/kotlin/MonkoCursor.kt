@@ -26,3 +26,15 @@ class MonkoCursor<T>(
     override val timeMs: Double
         get() = _timeMs
 }
+
+/**
+ * The request's entity cache as a Monko cursor hands it to `Cursor.cache()`: it does not put the [skipped] entries,
+ * read with a legacy hex String `_id` (ULTRA-00376); by identity, as such an entry and its ObjectId copy share an id.
+ */
+internal class SkippingEntityCache(
+    private val inner: EntityCache,
+    private val skipped: Set<Any?>,
+) : EntityCache by inner {
+    override fun <T> putIfUnwritten(id: String, mark: Long, value: T): Boolean =
+        if (value in skipped) false else inner.putIfUnwritten(id, mark, value)
+}

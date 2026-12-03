@@ -258,17 +258,20 @@ A key that looks like an `ObjectId` is stored as one: `insert(key, value)`, and 
 String.
 
 - `_key` reads back as the lower-case hex; `5F2B...` and `5f2b...` name one document, for `findById`, `save`,
-  `remove` and a `Ref`, and for the request's entity cache. A `Ref` keeps the spelling it was given
+  `remove` and a `Ref`, and for the request's entity cache. A `Ref` keeps the spelling it was given; one spelled in
+  mixed case (`5f2B...`) is never served from the cache, it is looked up each time
 - Documents written by Monko 0.120.0 and earlier, which stored a given key as a String, are still matched: lookups,
   saves and removes try the String as given, in lower and in upper case, and a save keeps the form a document has. Such
-  a document reads back with its `_key` exactly as stored; one stored in mixed case is found only by that spelling
+  a document reads back with its `_key` exactly as stored; one stored in mixed case is found only by that spelling.
+  Reads never put such a document into the entity cache: a `Ref` to it looks it up
 - Inserting a key that exists in either form fails as a duplicate (`MonkoQueryException`, code 11000)
 - A raw query by the String form (`{_id: "5f2b..."}`) finds only those older documents; query new ones by
   `ObjectId("5f2b...")`, or use `MonkoDriver.idFilter(key)`, which matches every form
 
 Two documents under the same hex (a String and an `ObjectId`, or two letter cases) are duplicates: lookups and saves
-reach the `ObjectId` copy, a remove by the key removes all. `repo.findIdFormDuplicates()` lists their keys; this query
-does the same in `mongosh`, for a clean-up by hand:
+reach the `ObjectId` copy, else the lower-case String (both sort first by `_id` descending); a mixed-case copy only by
+its own spelling. A remove by the key removes every copy it matches. `repo.findIdFormDuplicates()` lists their keys;
+this query does the same in `mongosh`, for a clean-up by hand:
 
 ```js
 db.<collection>.aggregate([
@@ -277,6 +280,9 @@ db.<collection>.aggregate([
   {$match: {count: {$gt: 1}}}
 ])
 ```
+
+On a sharded collection, a save of a 24-hex key needs MongoDB 7.1 or later: it uses `findOneAndReplace` with
+`_id $in`, and before 7.1 a findAndModify on a sharded collection needs an equality on the shard key or `_id`.
 
 ---
 

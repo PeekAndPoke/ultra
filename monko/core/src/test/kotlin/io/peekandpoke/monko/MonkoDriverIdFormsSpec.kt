@@ -41,9 +41,10 @@ class MonkoDriverIdFormsSpec : FreeSpec() {
 
         "canonicalKey" - {
 
-            "a key of 24 hex characters in lower case, any other key as it is" {
+            "a 24-hex key all in one case in lower case, a mixed-case one none, any other key as it is" {
                 MonkoDriver.canonicalKey("DEADBEEF0123456789ABCDEF") shouldBe "deadbeef0123456789abcdef"
                 MonkoDriver.canonicalKey("deadbeef0123456789abcdef") shouldBe "deadbeef0123456789abcdef"
+                MonkoDriver.canonicalKey("DeadBeef0123456789abcdef") shouldBe null
                 MonkoDriver.canonicalKey("My-Key") shouldBe "My-Key"
                 MonkoDriver.canonicalKey("GGGGGGGGGGGGGGGGGGGGGGGG") shouldBe "GGGGGGGGGGGGGGGGGGGGGGGG"
             }

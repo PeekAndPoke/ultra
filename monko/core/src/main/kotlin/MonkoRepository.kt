@@ -321,14 +321,15 @@ abstract class MonkoRepository<T : Any>(
         return driver.removeAll(collection = name)
     }
 
-    /** [id] with its key in [MonkoDriver.canonicalKey] spelling: a 24-hex key in lower case (ULTRA-00376). */
-    override fun canonicalId(id: String): String {
+    /**
+     * [id] with its key as [MonkoDriver.canonicalKey] spells it (ULTRA-00376): a 24-hex key all in lower or all in
+     * upper case in lower case, any other key as it is; null (no shared entry) for a mixed-case 24-hex key.
+     */
+    override fun canonicalId(id: String): String? {
         val slash = id.indexOf('/')
+        val key = MonkoDriver.canonicalKey(id.substring(slash + 1)) ?: return null
 
-        return when {
-            slash < 0 -> MonkoDriver.canonicalKey(id)
-            else -> id.substring(0, slash + 1) + MonkoDriver.canonicalKey(id.substring(slash + 1))
-        }
+        return id.substring(0, slash + 1) + key
     }
 
     /** See [MonkoDriver.findIdFormDuplicates]. */

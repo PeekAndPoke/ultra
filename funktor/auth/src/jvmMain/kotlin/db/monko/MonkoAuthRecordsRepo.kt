@@ -1,7 +1,9 @@
 package io.peekandpoke.funktor.auth.db.monko
 
 import com.mongodb.client.model.Filters
-import com.mongodb.client.model.ReplaceOptions
+import com.mongodb.client.model.FindOneAndDeleteOptions
+import com.mongodb.client.model.FindOneAndReplaceOptions
+import com.mongodb.client.model.Projections
 import com.mongodb.client.model.Sorts
 import io.peekandpoke.funktor.auth.AuthRecordStorage
 import io.peekandpoke.funktor.auth.domain.AuthRecord
@@ -215,24 +217,27 @@ class MonkoAuthRecordsRepo(
 
         val coll = driver.database.getCollection<Document>(name)
         val filter = claimedBy(stored._key, expected, expectedResends)
-        val options = ReplaceOptions().upsert(false)
+        // Of a key stored in several forms, the copy findById reads (ULTRA-00376)
+        val options = FindOneAndReplaceOptions().sort(MonkoDriver.idSort).projection(Projections.include("_id"))
 
-        val result = driver.sanitisingErrors(name, "replaceOne", fieldNameChecks = true) {
-            coll.replaceOne(filter, document, options)
+        val replaced = driver.sanitisingErrors(name, "replaceOne", fieldNameChecks = true) {
+            coll.findOneAndReplace(filter, document, options)
         }
 
-        return stored.takeIf { result.matchedCount == 1L }
+        return stored.takeIf { replaced != null }
     }
 
     override suspend fun removeIfClaimedBy(id: String, expected: String?): RemoveResult {
         val key = id.keyInForRemove(name) ?: return RemoveResult(count = 0, query = null)
 
-        val result = driver.sanitisingErrors(name, "deleteOne") {
-            driver.database.getCollection<Document>(name)
-                .deleteOne(claimedBy(key, expected))
+        // Of a key stored in several forms, the copy findById reads (ULTRA-00376)
+        val options = FindOneAndDeleteOptions().sort(MonkoDriver.idSort).projection(Projections.include("_id"))
+
+        val deleted = driver.sanitisingErrors(name, "deleteOne") {
+            driver.database.getCollection<Document>(name).findOneAndDelete(claimedBy(key, expected), options)
         }
 
-        return RemoveResult(count = result.deletedCount, query = null)
+        return RemoveResult(count = if (deleted != null) 1L else 0L, query = null)
     }
 
     /**

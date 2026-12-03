@@ -1,14 +1,14 @@
 package io.peekandpoke.monko
 
-import com.mongodb.ExplainVerbosity
 import com.mongodb.ErrorCategory
+import com.mongodb.ExplainVerbosity
 import com.mongodb.MongoException
 import com.mongodb.client.model.Accumulators
 import com.mongodb.client.model.Aggregates
 import com.mongodb.client.model.CountOptions
 import com.mongodb.client.model.DropIndexOptions
-import com.mongodb.client.model.FindOneAndReplaceOptions
 import com.mongodb.client.model.Filters
+import com.mongodb.client.model.FindOneAndReplaceOptions
 import com.mongodb.client.model.IndexOptions
 import com.mongodb.client.model.Projections
 import com.mongodb.client.model.ReplaceOptions
@@ -50,6 +50,7 @@ import org.bson.conversions.Bson
 import org.bson.json.JsonWriterSettings
 import org.bson.types.ObjectId
 import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.WeakHashMap
 
 class MonkoDriver(
@@ -84,13 +85,18 @@ class MonkoDriver(
 
         /**
          * The spelling of [key] the entity cache keys its document by (ULTRA-00376): a key of 24 hex characters, all in
-         * lower or all in upper case, in lower case, as the hex of its ObjectId reads. Any other key as it is, a
-         * mixed-case 24-hex key included: it may name a legacy String `_id` that the lower-case key does not reach.
+         * lower or all in upper case, in lower case, as the hex of its ObjectId reads; any other key as it is. Null for
+         * a mixed-case 24-hex key, which has no cache entry: it may name a legacy String `_id` that the lower-case key
+         * does not reach.
          */
-        fun canonicalKey(key: String): String = when {
-            ObjectId.isValid(key) && (key == key.lowercase() || key == key.uppercase()) -> key.lowercase()
-            else -> key
+        fun canonicalKey(key: String): String? = when {
+            !ObjectId.isValid(key) -> key
+            key == key.lowercase() || key == key.uppercase() -> key.lowercase()
+            else -> null
         }
+
+        /** True for a legacy `_id`: a String that is 24 hex characters, written before ULTRA-00376. */
+        internal fun isLegacyHexString(id: Any?): Boolean = id is String && ObjectId.isValid(id)
 
         /**
          * The `_id` a document of [key] is written with (ULTRA-00376): a key of 24 hex characters, in either case, as
@@ -118,8 +124,8 @@ class MonkoDriver(
 
         /**
          * The order that puts the ObjectId copy of a key before its legacy String copies (BSON orders String before
-         * ObjectId): a lookup or a save reaches the ObjectId copy of a duplicate (ULTRA-00376). The `_id` index serves
-         * it.
+         * ObjectId), and of String copies the lower-case one first: a lookup or a save reaches that copy of a duplicate
+         * (ULTRA-00376). The `_id` index serves it.
          */
         val idSort: Bson = Sorts.descending("_id")
 
@@ -656,8 +662,8 @@ class MonkoDriver(
     /**
      * The keys of 24 hex characters that more than one document of [collection] is stored under: the String and the
      * ObjectId, or Strings differing in letter case (ULTRA-00376). In lower case, sorted. Lookups and saves reach the
-     * ObjectId copy ([idSort]), a remove by the key removes all; each needs a clean-up by hand, the Monko docs show
-     * how. Reads every `_id`.
+     * ObjectId copy, else the lower-case String ([idSort]); a mixed-case copy only by its own spelling. A remove by the
+     * key removes every copy it matches. Each needs a clean-up by hand, the Monko docs show how. Reads every `_id`.
      */
     suspend fun findIdFormDuplicates(collection: String): List<String> {
         val hexIds = Filters.or(
@@ -701,14 +707,18 @@ class MonkoDriver(
         return stored
     }
 
-    /** The cache id and [stored] as the entity cache holds it, see [remember]; null for a legacy key with a slash. */
+    /**
+     * The cache id and [stored] as the entity cache holds it, see [remember]; null for a legacy key with a slash and
+     * for a mixed-case 24-hex key ([canonicalKey]).
+     */
     private fun <T> cacheable(collection: String, stored: Stored<T>, writtenKey: String?): Pair<String, Stored<T>>? {
         if (stored._key.contains('/')) return null
 
+        val cacheKey = canonicalKey(writtenKey ?: stored._key) ?: return null
         val id = "$collection/${stored._key}"
         val value = if (stored._id == id) stored else stored.copy(_id = id)
 
-        return "$collection/${canonicalKey(writtenKey ?: stored._key)}" to value
+        return "$collection/$cacheKey" to value
     }
 
     /**
@@ -717,6 +727,7 @@ class MonkoDriver(
      * form.
      */
     internal fun forget(collection: String, key: String) {
+        // A mixed-case key has no entry of its own
         val keys = setOfNotNull(canonicalKey(key), key.lowercase().takeIf { ObjectId.isValid(key) })
 
         keys.forEach { codec.entityCache.put("$collection/$it", null) }
@@ -757,6 +768,10 @@ class MonkoDriver(
         val builder = found.first
         val flow = found.second
 
+        // Read with a legacy hex String _id: never cached, neither here nor by Cursor.cache() (ULTRA-00376). A read may
+        // return it beside its ObjectId copy, and the last one would win the entry.
+        val uncached: MutableSet<Any?> = Collections.synchronizedSet(Collections.newSetFromMap(IdentityHashMap()))
+
         val mapped = flow.map {
             profile.measureDeserializer {
                 val key = keyOf(it["_id"])
@@ -770,7 +785,12 @@ class MonkoDriver(
                     _rev = "",
                     value = value,
                 )
-            }.let { stored -> rememberRead(collection, stored, writeMark) }
+            }.let { stored ->
+                when (isLegacyHexString(it["_id"])) {
+                    true -> stored.also(uncached::add)
+                    false -> rememberRead(collection, stored, writeMark)
+                }
+            }
         }
 
         val storedType = type.wrapWith<Stored<T>>()
@@ -798,7 +818,7 @@ class MonkoDriver(
                 query = printed.query,
                 vars = printed.vars,
             ),
-            entityCache = codec.entityCache,
+            entityCache = SkippingEntityCache(inner = codec.entityCache, skipped = uncached),
             writeMark = writeMark,
             _fullCount = fullCount,
         )

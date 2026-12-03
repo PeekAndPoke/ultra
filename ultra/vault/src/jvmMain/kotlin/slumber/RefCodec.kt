@@ -27,8 +27,8 @@ import io.peekandpoke.ultra.vault.VaultException
  * [VaultException] extends `Throwable`, not `Exception`, so a surrounding `catch (e: Exception)` does NOT catch it.
  *
  * The repository is the one the id's prefix names, so a ref never resolves in another collection (ULTRA-00111). The
- * entity cache is asked under the repository's [Repository.canonicalId] of the id; an entity found under another
- * spelling of the id resolves with the Ref's own `_id` and key.
+ * entity cache is asked under the repository's [Repository.canonicalId] of the id, and skipped when that is null; an
+ * entity found under another spelling of the id resolves with the Ref's own `_id` and key.
  *
  * **Slumbering:** serializes a [Ref] back to its `_id` string; any other input slumbers to `null`.
  */
@@ -67,9 +67,11 @@ object RefCodec : Awaker, Slumberer {
                 throw VaultException("A ref id of the collection '$coll' has a slash in its key")
             }
 
-            // Keyed as the repository spells the id, so two spellings of one document share the entry (ULTRA-00376)
-            val found = cache.getOrPutAsync(repo.canonicalId(data)) {
-                repo.findById(data)
+            // Keyed as the repository spells the id, so two spellings of one document share the entry; an id without
+            // a shared entry is looked up each time (ULTRA-00376)
+            val found = when (val cacheId = repo.canonicalId(data)) {
+                null -> repo.findById(data)
+                else -> cache.getOrPutAsync(cacheId) { repo.findById(data) }
             }
             val storable = found as? Storable<Any> ?: throw VaultException("Referenced entity not found: $data")
 

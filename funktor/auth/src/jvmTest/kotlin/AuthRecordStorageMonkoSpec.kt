@@ -14,6 +14,7 @@ import io.peekandpoke.ultra.kontainer.KontainerBuilder
 import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.vault.Stored
+import kotlinx.coroutines.flow.toList
 import org.bson.Document
 import org.bson.types.ObjectId
 
@@ -64,6 +65,46 @@ class AuthRecordStorageMonkoSpec : AuthRecordStorageBaseSpec() {
                 .shouldBe(true)
             authRecords.findAllByOwner(AuthRecord.PendingActivation, RealmId("realm"), UserId("owner1"))
                 .shouldBe(emptyList())
+        }
+    }
+
+    init {
+        "of a record stored both as a legacy String and as the ObjectId, the conditional writes act on the ObjectId" {
+            val kontainer = createKontainer()
+            val authRecords = kontainer.funktorAuth.deps.storage.authRecords
+            authRecords.adapter.removeAll()
+            val driver = kontainer.get(MonkoDriver::class)
+            val raw = driver.database.getCollection<Document>("system_auth_records")
+            val key = "5f2b8c1e9d3a4b6c7e8f9b02"
+
+            @Suppress("UNCHECKED_CAST")
+            val written = driver.codec.slumber(
+                kType<AuthRecord>().type, AuthRecord.PendingActivation(RealmId("realm"), UserId("owner1")),
+            ) as Map<String, Any?>
+            raw.insertOne(Document(written).append("_id", ObjectId(key)))
+            raw.insertOne(Document(written).append("_id", key))
+
+            suspend fun claimedBy(id: Any): Any? =
+                raw.find(Filters.eq("_id", id)).toList().singleOrNull()?.get("claimedBy")
+
+            @Suppress("UNCHECKED_CAST")
+            val read = authRecords.findAllByOwner(AuthRecord.PendingActivation, RealmId("realm"), UserId("owner1"))
+                .first() as Stored<AuthRecord.PendingActivation>
+
+            authRecords.replaceIfClaimedBy(
+                read.modify { it.copy(claimedBy = AuthRecord.PendingActivation.CLAIMED_BY_SSO) }, expected = null,
+            ).shouldNotBeNull()
+            claimedBy(ObjectId(key)) shouldBe AuthRecord.PendingActivation.CLAIMED_BY_SSO
+            claimedBy(key) shouldBe null
+
+            // Another pair, both unclaimed: the remove takes the ObjectId copy
+            val other = "5f2b8c1e9d3a4b6c7e8f9b03"
+            raw.insertOne(Document(written).append("_id", ObjectId(other)))
+            raw.insertOne(Document(written).append("_id", other))
+
+            authRecords.removeIfClaimedBy("system_auth_records/$other", expected = null) shouldBe true
+            raw.countDocuments(Filters.eq("_id", ObjectId(other))) shouldBe 0L
+            raw.countDocuments(Filters.eq("_id", other)) shouldBe 1L
         }
     }
 
