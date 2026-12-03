@@ -2,6 +2,7 @@ package io.peekandpoke.funktor.saas.storage
 
 import io.peekandpoke.funktor.saas.domain.OrgMember
 import io.peekandpoke.funktor.saas.domain.Organisation
+import io.peekandpoke.funktor.core.security.PermissionsChangedListener
 import io.peekandpoke.ultra.datetime.Kronos
 import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.vault.Ref
@@ -9,6 +10,9 @@ import io.peekandpoke.ultra.vault.Repository
 import io.peekandpoke.ultra.vault.Storable
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.addons.SoftDelete
+import io.peekandpoke.ultra.vault.value
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 /**
  * Storage for [OrgMember]s — the org↔user membership collection, unique per (org, userId).
@@ -45,8 +49,17 @@ interface OrgMembersStorage {
             error("OrgMembersStorage backend not configured — call useKarango() or useMonko() on funktorSaas { }")
     }
 
-    /** Vault-backed storage, delegating to a backend [Repo] (Karango or Monko). */
-    class Vault(private val repo: Repo) : OrgMembersStorage {
+    /**
+     * Vault-backed storage, delegating to a backend [Repo] (Karango or Monko). Every write tells [permissionsChanged]
+     * about the member, after it landed: their sessions' tokens become stale (funktor auth).
+     *
+     * Holds no state of its own. funktor auth's listener is per request, so the kontainer builds this per request too
+     * (a singleton that injects a dynamic is promoted): one small object, the repo stays a singleton.
+     */
+    class Vault(
+        private val repo: Repo,
+        private val permissionsChanged: List<PermissionsChangedListener> = emptyList(),
+    ) : OrgMembersStorage {
         interface Repo : Repository<OrgMember> {
             suspend fun findByUser(userId: UserId): List<Stored<OrgMember>>
             suspend fun findByOrg(org: Ref<Organisation>): List<Stored<OrgMember>>
@@ -62,7 +75,9 @@ interface OrgMembersStorage {
         override suspend fun findByOrgAndUserIncludingDeleted(org: Ref<Organisation>, userId: UserId) =
             repo.findByOrgAndUserIncludingDeleted(org, userId)
 
-        override suspend fun save(member: Storable<OrgMember>) = repo.save(member)
+        override suspend fun save(member: Storable<OrgMember>): Stored<OrgMember> {
+            return repo.save(member).also { changed(it.value.userId) }
+        }
         override suspend fun clear() { repo.removeAll() }
 
         override suspend fun add(
@@ -78,7 +93,7 @@ interface OrgMembersStorage {
 
             val retained = repo.findByOrgAndUserIncludingDeleted(org.asRef, userId)
 
-            return when {
+            val added = when {
                 // No row: insert. The unique index still rejects a concurrent insert of the same pair.
                 retained == null -> repo.insert(
                     OrgMember(org = org.asRef, userId = userId, roles = roles, branchIds = branchIds)
@@ -93,11 +108,22 @@ interface OrgMembersStorage {
                     retained.modify { it.copy(roles = roles, branchIds = branchIds, softDelete = null) }
                 )
             }
+
+            changed(userId)
+
+            return added
         }
 
         override suspend fun remove(member: Stored<OrgMember>) {
             // Soft-delete: retain the row as an audit record. Reads exclude it (the repos' notDeleted filter).
             repo.save(member.modify { it.withSoftDelete(SoftDelete(deletedAt = Kronos.systemUtc.instantNow())) })
+
+            changed(member.value.userId)
+        }
+
+        /** After the write landed, so not cancellable: a lost bump would leave the member's tokens current. */
+        private suspend fun changed(userId: UserId) = withContext(NonCancellable) {
+            permissionsChanged.notifyAll(setOf(userId))
         }
     }
 

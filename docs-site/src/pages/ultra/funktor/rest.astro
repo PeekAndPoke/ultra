@@ -118,11 +118,13 @@ installKontainer { call ->
 
     <p>The default <code>jwtCaller</code> validates the bearer token via the kontainer-bound
         <code>JwtGenerator</code>. Pass a custom <code>validate</code> lambda when you need extra
-        checks (revocation list, audience switching, multi-tenant verifier selection):</p>
+        checks (a deny list, audience switching, multi-tenant verifier selection). With funktor auth
+        installed, the session check runs after any <code>validate</code>, custom or not; see
+        <a href="/ultra/funktor/auth#sessions">Sessions and revocation</a>.</p>
 
     <Code code={`jwtCaller(AUTH_JWT) { token ->
     val payload = jwtGenerator.tryVerify(token) ?: return@jwtCaller null
-    if (kontainer.get<RevocationList>().isRevoked(payload.subject)) return@jwtCaller null
+    if (kontainer.get<DenyList>().isDenied(payload.subject)) return@jwtCaller null
     Caller.JwtCaller(payload)
 }`} lang="kotlin" theme="vitesse-dark"/>
 

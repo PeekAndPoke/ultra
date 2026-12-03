@@ -47,7 +47,6 @@ import io.peekandpoke.ultra.log.LogLevel
 import io.peekandpoke.ultra.model.Paged
 import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.remote.ApiResponse
-import io.peekandpoke.ultra.security.jwt.JwtGenerator
 import io.peekandpoke.ultra.security.jwt.JwtUserData
 import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.UserId
@@ -229,13 +228,12 @@ class DriverErrorsLeakE2eSpec : AppSpec<FunktorAllTestConfig>(dl0TestApp) {
     private val moDriver by service(MonkoDriver::class)
     private val kaLogs by service(KarangoLogRepository::class)
     private val moLogs by service(MonkoLogRepository::class)
-    private val jwt by service(JwtGenerator::class)
     private val rootKontainer by kontainer()
 
     private val secret get() = Dl0Api.secret
 
     private val superUser: String by lazy {
-        jwt.createJwt(
+        kontainer.sessionBackedToken(
             user = JwtUserData(
                 id = UserId("dl0-e2e"),
                 desc = "dl0 e2e",

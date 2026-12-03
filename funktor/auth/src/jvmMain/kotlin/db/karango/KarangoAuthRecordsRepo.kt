@@ -2,11 +2,11 @@ package io.peekandpoke.funktor.auth.db.karango
 
 import io.peekandpoke.funktor.auth.AuthRecordStorage
 import io.peekandpoke.funktor.auth.domain.AuthRecord
+import io.peekandpoke.funktor.auth.domain.TokenHash
 import io.peekandpoke.funktor.auth.domain.createdAt
 import io.peekandpoke.funktor.auth.domain.expiresAt
 import io.peekandpoke.funktor.auth.domain.ownerId
 import io.peekandpoke.funktor.auth.domain.realm
-import io.peekandpoke.funktor.auth.domain.TokenHash
 import io.peekandpoke.funktor.auth.domain.token
 import io.peekandpoke.funktor.auth.domain.tokenHash
 import io.peekandpoke.funktor.auth.model.RealmId
@@ -38,8 +38,9 @@ import io.peekandpoke.ultra.vault.hooks.TimestampedHook
 import io.peekandpoke.ultra.vault.keyIn
 import io.peekandpoke.ultra.vault.keyInForRemove
 import io.peekandpoke.ultra.vault.requireValidIds
-import kotlinx.coroutines.delay
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.random.Random
+import kotlinx.coroutines.delay
 
 class KarangoAuthRecordsRepo(
     name: String = "system_auth_records",
@@ -63,6 +64,9 @@ class KarangoAuthRecordsRepo(
 
         /** Runs of one write before a conflict is thrown; each re-run sees the writes that beat the last. */
         const val CONFLICT_ATTEMPTS = 8
+
+        /** Owners per permission-bump statement. */
+        const val BUMP_CHUNK = 200
     }
 
     override fun KarangoIndexBuilder<AuthRecord>.buildIndexes() {
@@ -82,6 +86,12 @@ class KarangoAuthRecordsRepo(
         // The one-shot lookup by its hash.
         persistentIndex {
             field { tokenHash }
+        }
+
+        // A permission bump of a user in every realm (no realm to lead with)
+        persistentIndex {
+            field { ownerId }
+            field { _type }
         }
 
         ttlIndex {
@@ -234,6 +244,74 @@ class KarangoAuthRecordsRepo(
         return RemoveResult(count = removed.size.toLong(), query = null)
     }
 
+    override suspend fun bumpSessionVersions(realm: RealmId?, owners: Collection<UserId>): Long {
+        if (owners.isEmpty()) return 0
+
+        var bumped = 0L
+        var failure: Throwable? = null
+
+        // In chunks: each statement stays short, and a conflict that outlasts its retries costs one chunk only
+        owners.map { it.value }.distinct().chunked(BUMP_CHUNK).forEach { chunk ->
+            try {
+                bumped += retryOnConflict { bumpChunk(realm, chunk) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (failure == null) failure = e else failure?.addSuppressed(e)
+            }
+        }
+
+        failure?.let { throw it }
+
+        return bumped
+    }
+
+    /** One statement for the session rows of [owners]; answers how many it bumped, decoding none of them. */
+    private suspend fun bumpChunk(realm: RealmId?, owners: List<String>): Long {
+        // Hand-written: a row without the field (written before it existed) reads as null, and null + 1 is 1 in AQL.
+        val counted = query {
+            Count { p ->
+                p.append("FOR r IN ").append(repo).appendLine()
+                p.indent {
+                    append("FILTER r._type == ").value("type", AuthRecord.Session.identifier)
+                        .append(" && r.ownerId IN ").value("owners", owners).appendLine()
+                    if (realm != null) append("FILTER r.realm == ").value("realm", realm.value).appendLine()
+                    append("UPDATE r WITH { permissionVersion: r.permissionVersion + 1 } IN ").append(repo).appendLine()
+                    append("COLLECT WITH COUNT INTO n").appendLine()
+                    append("RETURN n").appendLine()
+                }
+            }
+        }
+
+        return counted.toList().firstOrNull() ?: 0L
+    }
+
+    override suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?): Boolean {
+        val key = id.keyInForRemove(name) ?: return false
+
+        if (lastSeenAt == null && expiresAt == null) return false
+
+        val updated = retryOnConflict {
+            find {
+                Aql(repo) { p ->
+                    p.append("FOR r IN ").append(repo)
+                        .append(" FILTER r._key == ").value("key", key)
+                        .append(" && r._type == ").value("type", AuthRecord.Session.identifier).appendLine()
+                    p.indent {
+                        append("UPDATE r WITH { ")
+                        if (lastSeenAt != null) append("lastSeenAt: ").value("lastSeenAt", lastSeenAt)
+                        if (lastSeenAt != null && expiresAt != null) append(", ")
+                        if (expiresAt != null) append("expiresAt: ").value("expiresAt", expiresAt)
+                        append(" } IN ").append(repo).appendLine()
+                        append("RETURN NEW").appendLine()
+                    }
+                }
+            }.toList()
+        }
+
+        return updated.isNotEmpty()
+    }
+
     /**
      * Runs a write [block] again when Arango aborted it with a write-write conflict (1200): another write of the same
      * document committed meanwhile. The aborted statement wrote nothing, and its FILTER never saw the other's result,
@@ -255,6 +333,16 @@ class KarangoAuthRecordsRepo(
                 attempt++
             }
         }
+    }
+
+    /** A hand-written AQL statement that returns one number. */
+    private class Count(private val printer: (AqlPrinter) -> Unit) : AqlTerminalExpr<Long> {
+
+        override fun innerType(): TypeRef<Long> = kType<Long>()
+
+        override fun getType(): TypeRef<List<Long>> = kType<List<Long>>()
+
+        override fun print(p: AqlPrinter) = printer(p)
     }
 
     /** A hand-written AQL query over [repo], returning its documents. */

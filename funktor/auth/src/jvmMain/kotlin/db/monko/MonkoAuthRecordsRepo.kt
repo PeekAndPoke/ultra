@@ -4,13 +4,14 @@ import com.mongodb.client.model.Filters
 import com.mongodb.client.model.Projections
 import com.mongodb.client.model.ReplaceOptions
 import com.mongodb.client.model.Sorts
+import com.mongodb.client.model.Updates
 import io.peekandpoke.funktor.auth.AuthRecordStorage
 import io.peekandpoke.funktor.auth.domain.AuthRecord
+import io.peekandpoke.funktor.auth.domain.TokenHash
 import io.peekandpoke.funktor.auth.domain.createdAt
 import io.peekandpoke.funktor.auth.domain.expiresAt
 import io.peekandpoke.funktor.auth.domain.ownerId
 import io.peekandpoke.funktor.auth.domain.realm
-import io.peekandpoke.funktor.auth.domain.TokenHash
 import io.peekandpoke.funktor.auth.domain.token
 import io.peekandpoke.funktor.auth.domain.tokenHash
 import io.peekandpoke.funktor.auth.model.RealmId
@@ -37,6 +38,7 @@ import io.peekandpoke.ultra.vault.keyInForRemove
 import io.peekandpoke.ultra.vault.requireValidIds
 import kotlinx.coroutines.flow.firstOrNull
 import org.bson.Document
+import java.util.Date
 
 class MonkoAuthRecordsRepo(
     name: String = "system_auth_records",
@@ -53,6 +55,12 @@ class MonkoAuthRecordsRepo(
         .plus(timestamped.onBeforeSave())
 ) {
     class Fixtures(repo: MonkoAuthRecordsRepo) : RepoFixtureLoader<AuthRecord>(repo)
+
+    private companion object {
+        /** Fields of [AuthRecord.Session] only, so the typed DSL has no path to them. */
+        const val PERMISSION_VERSION = "permissionVersion"
+        const val LAST_SEEN_AT = "lastSeenAt"
+    }
 
     override fun MonkoIndexBuilder<AuthRecord>.buildIndexes() {
         persistentIndex {
@@ -71,6 +79,12 @@ class MonkoAuthRecordsRepo(
         // The one-shot lookup by its hash.
         persistentIndex {
             field { it.tokenHash }
+        }
+
+        // A permission bump of a user in every realm (no realm to lead with)
+        persistentIndex {
+            field { it.ownerId }
+            field { it._type }
         }
 
         // Culls expired records; `hasNotExpired()` in AuthRecordStorage still guards reads until the server does.
@@ -217,7 +231,7 @@ class MonkoAuthRecordsRepo(
 
         val coll = driver.database.getCollection<Document>(name)
 
-        val replaced = whereClaimedBy(stored._key) { recordId ->
+        val replaced = onWinningCopy(stored._key) { recordId ->
             val filter = claimedBy(recordId, expected, expectedResends)
 
             driver.sanitisingErrors(name, "replaceOne", fieldNameChecks = true) {
@@ -233,7 +247,7 @@ class MonkoAuthRecordsRepo(
 
         val coll = driver.database.getCollection<Document>(name)
 
-        val deleted = whereClaimedBy(key) { recordId ->
+        val deleted = onWinningCopy(key) { recordId ->
             driver.sanitisingErrors(name, "deleteOne") { coll.deleteOne(claimedBy(recordId, expected)).deletedCount }
         }
 
@@ -246,13 +260,62 @@ class MonkoAuthRecordsRepo(
         return RemoveResult(count = deleted, query = null)
     }
 
+    override suspend fun bumpSessionVersions(realm: RealmId?, owners: Collection<UserId>): Long {
+        if (owners.isEmpty()) return 0
+
+        val filter = Filters.and(
+            listOfNotNull(
+                Filters.eq(repoExpr._type.toFieldPath(), AuthRecord.Session.identifier),
+                Filters.`in`(repoExpr.ownerId.toFieldPath(), owners.map { it.value }.distinct()),
+                realm?.let { Filters.eq(repoExpr.realm.toFieldPath(), it.value) },
+            )
+        )
+
+        // `$inc` on a missing field (a row written before it existed) sets it to 1
+        val result = driver.sanitisingErrors(name, "updateMany") {
+            driver.database.getCollection<Document>(name).updateMany(filter, Updates.inc(PERMISSION_VERSION, 1L))
+        }
+
+        return result.modifiedCount
+    }
+
+    override suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?): Boolean {
+        val key = id.keyInForRemove(name) ?: return false
+
+        val updates = listOfNotNull(
+            lastSeenAt?.let {
+                @Suppress("UNCHECKED_CAST")
+                Updates.set(LAST_SEEN_AT, Document(driver.codec.slumber(kType<MpInstant>().type, it) as Map<String, Any?>))
+            },
+            expiresAt?.let { Updates.set(repoExpr.expiresAt.toFieldPath(), it) },
+            // The Date copy the TTL index covers moves with `expiresAt`, see MonkoRepository.withTtlDate
+            expiresAt?.let { Updates.set(MonkoIndexBuilder.TtlIndexBuilder.DATE_FIELD, Date(it * 1000)) },
+        )
+
+        if (updates.isEmpty()) return false
+
+        val coll = driver.database.getCollection<Document>(name)
+
+        // The copy findById reads, and only while it is a session; never an upsert (ULTRA-00376)
+        val updated = onWinningCopy(key) { recordId ->
+            val filter = Filters.and(
+                Filters.eq("_id", recordId),
+                Filters.eq(repoExpr._type.toFieldPath(), AuthRecord.Session.identifier),
+            )
+
+            driver.sanitisingErrors(name, "updateOne") { coll.updateOne(filter, Updates.combine(updates)).matchedCount }
+        }
+
+        return updated == 1L
+    }
+
     /**
-     * Runs the conditional [write] (returning the count it wrote) on the copy of [key] that findById reads, by plain
+     * Runs the conditional [write] (returning the count it matched) on the copy of [key] that findById reads, by plain
      * `_id` equality, which a sharded collection serves (ULTRA-00376). A 24-hex key first as its ObjectId, the copy
      * that wins, with no read; only when that writes nothing, on the `_id` [recordIdOf] reads. An ObjectId copy that
      * fails the condition fails it again there.
      */
-    private suspend fun whereClaimedBy(key: String, write: suspend (recordId: Any) -> Long): Long {
+    private suspend fun onWinningCopy(key: String, write: suspend (recordId: Any) -> Long): Long {
         MonkoDriver.objectIdOrNull(key)?.let { objectId ->
             write(objectId).takeIf { it > 0 }?.let { return it }
         }

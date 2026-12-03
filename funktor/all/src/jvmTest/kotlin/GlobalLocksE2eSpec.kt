@@ -23,7 +23,6 @@ import io.peekandpoke.karango.karango
 import io.peekandpoke.monko.MongoDbConfig
 import io.peekandpoke.monko.monko
 import io.peekandpoke.ultra.kontainer.kontainer
-import io.peekandpoke.ultra.security.jwt.JwtGenerator
 import io.peekandpoke.ultra.security.jwt.JwtUserData
 import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.UserId
@@ -76,10 +75,9 @@ abstract class GlobalLocksE2eSpec(
 
     private val api by service(FunktorClusterApiFeature::class)
     private val locks by service(GlobalLocksProvider::class)
-    private val jwt by service(JwtGenerator::class)
 
     private val superUserToken: String by lazy {
-        jwt.createJwt(
+        kontainer.sessionBackedToken(
             user = JwtUserData(
                 id = UserId("e2e-locks"),
                 desc = "e2e",

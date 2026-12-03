@@ -267,6 +267,23 @@ class JwtGenerator(
         .let { sign(it.claims) }
 
     /**
+     * Re-issues [token] with [claims] added, signed with the current signing key as [createJwt] signs.
+     *
+     * [token] must verify under this generator ([JwtVerificationException] otherwise), so only a token this issuer
+     * minted is extended. A claim the token already has is never overwritten: [IllegalArgumentException]. Used by
+     * funktor auth to add its session claims to the token a realm's `generateJwt` built.
+     */
+    fun addClaims(token: String, claims: Map<String, JsonElement>): String {
+        val payload = verify(token)
+
+        val clashes = claims.keys.filter { it in payload.claims }
+
+        require(clashes.isEmpty()) { "addClaims does not overwrite existing claims: $clashes" }
+
+        return sign(payload.claims + claims)
+    }
+
+    /**
      * Signs a claim set into a JWS compact token.
      *
      * The MAC comes from [JwtSignatureGate.mac] — the very method [verify] checks with — so issuer

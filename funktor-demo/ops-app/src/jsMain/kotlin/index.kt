@@ -13,7 +13,7 @@ import io.peekandpoke.kraft.vdom.preact.PreactVDomEngine
 
 val Config = OpsAppConfig()
 
-val Apis: OpsAppApis = OpsAppApis(Config) { State.auth().bearerToken }
+val Apis: OpsAppApis = OpsAppApis(Config) { State.auth }
 
 val State: OpsAppState = OpsAppState(
     auth = authState<OperatorUserModel>(

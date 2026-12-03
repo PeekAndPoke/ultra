@@ -90,9 +90,10 @@ object TsRuntime {
                 // acl.ts borrows RouteRef and nothing else — deliberately NOT Client, so the access
                 // lookup does not drag the transport in behind it.
                 Acl -> setOf(Route)
-                // auth.ts wraps an HttpTransport. Deliberately NOT Client: the session knows nothing
-                // about the envelope or about generated members.
-                Auth -> setOf(Http)
+                // auth.ts wraps an HttpTransport and types its refresh call with the envelope (type only).
+                // Deliberately NOT Client: the session knows nothing about generated members. It owns
+                // the sign-in wire types, so it does not import login.ts (no Auth <-> Login cycle).
+                Auth -> setOf(Http, ApiResponse)
                 // login.ts drives an AuthSession and reads the ApiResponse envelope.
                 Login -> setOf(Auth, ApiResponse)
                 // refresh.ts imports all three DIRECTLY — applySignIn from login.ts, AuthSession from

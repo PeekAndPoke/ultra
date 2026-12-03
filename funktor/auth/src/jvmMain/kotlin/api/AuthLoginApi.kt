@@ -1,5 +1,6 @@
 package io.peekandpoke.funktor.auth.api
 
+import io.peekandpoke.funktor.auth.AuthCallContext
 import io.peekandpoke.funktor.auth.AuthError
 import io.peekandpoke.funktor.auth.api.AuthApiFeature.RealmParam
 import io.peekandpoke.funktor.auth.funktorAuth
@@ -12,6 +13,7 @@ import io.peekandpoke.funktor.rest.ApiRoutes
 import io.peekandpoke.funktor.rest.docs.codeGen
 import io.peekandpoke.funktor.rest.docs.docs
 import io.peekandpoke.ultra.remote.ApiResponse
+import kotlinx.coroutines.withContext
 
 /**
  * The PUBLIC auth endpoints — reachable by anonymous callers (sign-in, sign-up, account recovery,
@@ -46,8 +48,7 @@ class AuthLoginApi : ApiRoutes("login", authFloor = { public() }) {
             letTheBotsWait()
 
             try {
-                funktorAuth
-                    .signIn(params.realm, body)
+                withContext(AuthCallContext.of(call)) { funktorAuth.signIn(params.realm, body) }
                     .let { ApiResponse.ok(it) }
             } catch (e: AuthError) {
                 ApiResponse.forbidden<AuthSignInResponse>()
@@ -66,8 +67,9 @@ class AuthLoginApi : ApiRoutes("login", authFloor = { public() }) {
             letTheBotsWait()
 
             try {
-                funktorAuth
-                    .selectOrg(params.realm, body.selectionToken, body.orgId)
+                withContext(AuthCallContext.of(call)) {
+                    funktorAuth.selectOrg(params.realm, body.selectionToken, body.orgId)
+                }
                     .let { ApiResponse.ok(it) }
             } catch (e: AuthError) {
                 ApiResponse.forbidden<AuthSignInResponse>()
@@ -85,8 +87,7 @@ class AuthLoginApi : ApiRoutes("login", authFloor = { public() }) {
             letTheBotsWait()
 
             try {
-                funktorAuth
-                    .signUp(params.realm, body)
+                withContext(AuthCallContext.of(call)) { funktorAuth.signUp(params.realm, body) }
                     .let { ApiResponse.ok(it) }
             } catch (e: AuthError) {
                 ApiResponse.badRequest(AuthSignUpResponse.failed)
@@ -104,8 +105,7 @@ class AuthLoginApi : ApiRoutes("login", authFloor = { public() }) {
             letTheBotsWait()
 
             try {
-                funktorAuth
-                    .activate(params.realm, body)
+                withContext(AuthCallContext.of(call)) { funktorAuth.activate(params.realm, body) }
                     .let { ApiResponse.ok(it) }
             } catch (_: AuthError) {
                 // No `withInfo(e.message)`: anonymous endpoint, and the message can echo caller input — as for
@@ -187,8 +187,9 @@ class AuthLoginApi : ApiRoutes("login", authFloor = { public() }) {
                 letTheBotsWait()
 
                 try {
-                    funktorAuth
-                        .recoverAccountSetPasswordWithToken(params.realm, body)
+                    withContext(AuthCallContext.of(call)) {
+                        funktorAuth.recoverAccountSetPasswordWithToken(params.realm, body)
+                    }
                         .let { ApiResponse.ok(it) }
                 } catch (e: AuthError) {
                     ApiResponse.badRequest(AuthRecoverAccountResponse.SetPasswordWithToken(success = false))
