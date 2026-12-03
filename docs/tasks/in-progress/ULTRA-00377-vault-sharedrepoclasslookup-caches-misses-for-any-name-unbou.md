@@ -1,6 +1,6 @@
 # ULTRA-00377: Vault: SharedRepoClassLookup caches misses for any name, unbounded
 
-> **Status (2026-12-02): NOT STARTED.** 
+> **Status (2026-12-03): IN PROGRESS.**
 >
 > **Part of:** ULTRA-00254 (Epic: Persistence (vault, Karango, Monko))
 
@@ -29,3 +29,4 @@ The maintainer (2026-12-02): "File a ticket (Recommended)".
 
 - 2026-12-02: created.
 - 2026-12-02: filed at the maintainer's request (from the ULTRA-00374 review).
+- 2026-12-03: IN PROGRESS.
