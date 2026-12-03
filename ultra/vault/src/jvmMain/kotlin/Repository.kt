@@ -130,9 +130,17 @@ interface Repository<T : Any> : Expression<List<T>>, Aliased {
                     block(hook)
                 } catch (e: Throwable) {
                     if (e is CancellationException && !currentCoroutineContext().isActive) {
-                        // Carried along, so a hook that failed before the cancellation still reaches the log
-                        failure?.let { e.addSuppressed(it) }
-                        throw e
+                        // A hook that failed before the cancellation still has to reach the log. Not added to e: other
+                        // operations cancelled by the same parent share that instance. A fresh one per operation.
+                        throw when (val first = failure) {
+                            null -> e
+                            else -> CancellationException(
+                                "Cancelled after the $kind hooks of repository '${repo.name}' had failed"
+                            ).apply {
+                                initCause(e)
+                                addSuppressed(first)
+                            }
+                        }
                     }
 
                     val wrapped = VaultException(

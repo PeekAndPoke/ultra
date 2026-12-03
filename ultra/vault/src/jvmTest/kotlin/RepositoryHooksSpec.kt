@@ -4,8 +4,10 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.peekandpoke.ultra.log.Log
 import io.peekandpoke.ultra.log.LogLevel
 import io.peekandpoke.ultra.reflection.TypeRef
@@ -18,7 +20,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.util.Collections
 import kotlin.time.Duration.Companion.milliseconds
 
 class RepositoryHooksSpec : StringSpec({
@@ -248,6 +252,45 @@ class RepositoryHooksSpec : StringSpec({
         line shouldContain "WARNING: Vault hook 'test_hooks.onAfterSave' was cancelled before it completed"
         line shouldContain ThrowingAfterSave::class.java.name
     }
+
+    "two operations cancelled with one shared cancellation each carry only their own hook failure" {
+        // Without debug mode, coroutines hand the same CancellationException (the parent's root cause) to every
+        // operation it cancels. Tests run with stack-trace recovery, which copies it per resume, so the hook throws
+        // one shared instance itself.
+        val shared = CancellationException("cancelled together")
+        val cancelling = object : Repository.Hooks.OnAfterSave<String> {
+            override suspend fun <X : String> onAfterSave(repo: Repository<String>, stored: Stored<X>) {
+                currentCoroutineContext().job.cancel()
+                throw shared
+            }
+        }
+        val stored = Stored(value = "hello", _id = "test_hooks/1", _key = "1")
+
+        suspend fun operation(first: Repository.Hooks.OnAfterSave<String>): Throwable? {
+            var caught: Throwable? = null
+
+            runCatching {
+                withContext(Job()) {
+                    try {
+                        Repository.Hooks.of(first, cancelling).applyOnAfterSaveHooks(TestHooksRepo(), stored)
+                    } catch (e: CancellationException) {
+                        caught = e
+                    }
+                }
+            }
+
+            return caught
+        }
+
+        val a = operation(ThrowingAfterSave()).shouldNotBeNull().allMessages()
+        val b = operation(OtherThrowingAfterSave()).shouldNotBeNull().allMessages()
+
+        a shouldContain "${ThrowingAfterSave::class.java.name} of"
+        a shouldNotContain OtherThrowingAfterSave::class.java.name
+        b shouldContain OtherThrowingAfterSave::class.java.name
+        b shouldNotContain "${ThrowingAfterSave::class.java.name} of"
+        shared.suppressed.toList().shouldBeEmpty()
+    }
 })
 
 // Test fixtures ///////////////////////////////////////////////////////////////////////////////////
@@ -264,13 +307,18 @@ private class TestHooksRepo : Repository<String> {
     override suspend fun removeAll(): RemoveResult = RemoveResult.empty
 }
 
+/** The messages of this error, its causes and its suppressed errors, as one string. */
+private fun Throwable.allMessages(): String =
+    (listOf(message.toString()) + listOfNotNull(cause?.allMessages()) + suppressed.map { it.allMessages() })
+        .joinToString(" | ")
+
 /**
  * Every line logged, with the messages of the error, its causes and its suppressed errors, as a real logger prints
  * them. Messages only: a stack frame of the hook would name its class whatever the message says. (Coroutines'
  * stack-trace recovery may hand over a copy of the error, whose cause is the original.)
  */
 private class CapturingHookLog : Log {
-    val lines = mutableListOf<String>()
+    val lines: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
     private fun Throwable.messages(): List<String> =
         listOf(message.toString()) + (cause?.messages() ?: emptyList()) + suppressed.flatMap { it.messages() }
