@@ -134,6 +134,12 @@ class MonkoDriver(
         /** The ObjectId a 24-hex [key] is written as (either case), null for any other key (ULTRA-00376). */
         fun objectIdOrNull(key: String): ObjectId? = if (ObjectId.isValid(key)) ObjectId(key) else null
 
+        /**
+         * How many 24-hex keys one legacy String lookup of a batch insert covers: up to three Strings each, so a lookup
+         * stays far below MongoDB's 16 MB command size limit (ULTRA-00376).
+         */
+        internal const val LEGACY_CHECK_CHUNK_KEYS: Int = 10_000
+
         /** The server's code for a duplicate key (E11000). */
         internal const val DUPLICATE_KEY: Int = 11000
 
@@ -388,6 +394,9 @@ class MonkoDriver(
 
     private val version: String by lazy { versionOf(client) }
 
+    /** How many 24-hex keys one legacy String lookup of an insert covers ([LEGACY_CHECK_CHUNK_KEYS]); set by tests. */
+    internal var legacyCheckChunkKeys: Int = LEGACY_CHECK_CHUNK_KEYS
+
     /**
      * Runs [block], throwing a driver error ([MongoException], or a [BSONException] from encoding) as a
      * [MonkoQueryException]: its text quotes values (ULTRA-00300). Every write and find of this driver goes through
@@ -608,19 +617,25 @@ class MonkoDriver(
     /**
      * Fails as a duplicate key, like the server's E11000, when any 24-hex key of [keys] is stored as a legacy String
      * `_id` in a form of [idForms]: the ObjectId the insert writes would be its twin (ULTRA-00376). One indexed lookup
-     * for all of them; none when no key is 24 hex characters.
+     * per [legacyCheckChunkKeys] keys, so a large batch stays below the command size limit; it stops at the first hit.
+     * None when no key is 24 hex characters.
      */
     private suspend fun requireNoLegacyStringIds(collection: String, keys: List<String>, operation: String) {
-        val strings = keys.filter { ObjectId.isValid(it) }.flatMap { key -> idForms(key).filterIsInstance<String>() }
+        val hexKeys = keys.filter { ObjectId.isValid(it) }
 
-        if (strings.isEmpty()) return
+        if (hexKeys.isEmpty()) return
 
         val coll = database.getCollection<Document>(collection)
-        val found = sanitisingErrors(collection, operation) {
-            coll.countDocuments(Filters.`in`("_id", strings), CountOptions().limit(1))
+
+        val found = hexKeys.chunked(legacyCheckChunkKeys).any { chunk ->
+            val strings = chunk.flatMap { key -> idForms(key).filterIsInstance<String>() }
+
+            sanitisingErrors(collection, operation) {
+                coll.countDocuments(Filters.`in`("_id", strings), CountOptions().limit(1))
+            } > 0
         }
 
-        if (found > 0) {
+        if (found) {
             throw MonkoQueryException(
                 collection = collection,
                 operation = operation,

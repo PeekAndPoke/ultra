@@ -272,6 +272,34 @@ class MonkoInsertManySpec : FreeSpec() {
                 repo.collection.drop()
             }
 
+            "the legacy String lookup runs in chunks and still finds a clash in a later chunk, before anything is sent" {
+                val repo = fresh("monko_insert_many_hex_chunks")
+                val legacy = ObjectId().toHexString()
+                repo.collection.insertOne(Document("_id", legacy).append("name", "legacy"))
+                val driver = driver().apply { legacyCheckChunkKeys = 2 }
+                val countsBefore = commands.count { it == "aggregate:${repo.name}" }
+                val before = insertsInto(repo.name)
+
+                shouldThrow<MonkoQueryException> {
+                    driver.insertMany(
+                        collection = repo.name,
+                        values = listOf(
+                            ObjectId().toHexString() to Item("a"),
+                            ObjectId().toHexString() to Item("b"),
+                            ObjectId().toHexString() to Item("c"),
+                            legacy.uppercase() to Item("d"),
+                        ),
+                    )
+                }.code shouldBe 11000
+
+                // Two lookups (countDocuments runs as an aggregate), no insert
+                commands.count { it == "aggregate:${repo.name}" } - countsBefore shouldBe 2
+                insertsInto(repo.name) - before shouldBe 0
+                repo.collection.countDocuments() shouldBe 1L
+
+                repo.collection.drop()
+            }
+
             "a key stored as an ObjectId fails the batch at it, the documents before it stay written" {
                 val repo = fresh("monko_insert_many_hex_partial")
                 val cache = DefaultEntityCache()

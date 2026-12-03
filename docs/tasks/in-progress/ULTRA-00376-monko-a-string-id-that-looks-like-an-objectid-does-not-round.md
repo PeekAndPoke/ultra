@@ -458,6 +458,18 @@ Suite after the merge (`console/wt-gradle.sh --continue`, XML counts, 0 failures
 `:funktor:core:jvmTest` 777 (2 skipped, not from this track), `:funktor:saas:jvmTest` 60, `:ultra:codegen:test` 331.
 Docs build: 119 pages, no errors.
 
+## Final delta review (2026-12-03): CLEAN, 2 MINORs fixed
+
+- E1: changelog text: "a batch insert" in the first Breaking line, `objectIdOrNull` in the public helper list.
+- E2: the legacy String lookup of `insertMany` ran as one `$in` over 2 to 3 Strings per 24-hex key, which a batch of
+  about 200 000 hex keys would push past MongoDB's 16 MB command limit. It now runs per `LEGACY_CHECK_CHUNK_KEYS`
+  (10 000) keys and stops at the first hit; `insertOne` keeps its single lookup. Test (`MonkoInsertManySpec`): with
+  `legacyCheckChunkKeys = 2`, a legacy clash in the second chunk is found (11000), two lookups ran, no insert was
+  sent. Mutant "first chunk only": KILLED.
+
+`:monko:core:test` 429, `:funktor:all:jvmTest` 640 (XML counts, 0 failures and 0 errors). The first run hit a Kotlin
+incremental-compilation error in `:funktor:auth:compileKotlinJvm` (classpath snapshot); the rerun compiled clean.
+
 ## Changelog text
 
 ```
@@ -475,8 +487,8 @@ Docs build: 119 pages, no errors.
   removeAllButLastSuccessful (it compared ObjectId _ids with hex Strings); it keeps them now. (ULTRA-00376)
 
 ### Breaking
-- Monko: a given key of 24 hex characters (either case) is stored as its ObjectId, by insert and by a save that finds
-  no document; it reads back as the lower-case hex. Documents written before keep their String _id and read back
+- Monko: a given key of 24 hex characters (either case) is stored as its ObjectId, by insert, by a batch insert and by
+  a save that finds no document; it reads back as the lower-case hex. Documents written before keep their String _id and read back
   exactly as stored. Raw queries by the String form ({_id: "5f2b..."}) find only those older documents; use
   ObjectId("5f2b...") or MonkoDriver.idFilter(key).
 - Monko: upgrade all instances together. During a rolling deploy an old instance still writes String hex ids next to
@@ -486,8 +498,8 @@ Docs build: 119 pages, no errors.
 - Monko: remove by key removes the document in every _id form, so the count can be 2 for a duplicate.
 - Vault: Repository.canonicalId(id): String? is new (identity by default; null: no shared cache entry); a
   repository whose ids have several spellings overrides it.
-- Monko: MonkoDriver.toBsonId (internal) is replaced by the public idFilter, idSort, idNotIn and keyOf (storedId,
-  idForms and canonicalKey are internal).
+- Monko: MonkoDriver.toBsonId (internal) is replaced by the public idFilter, idSort, idNotIn, keyOf and
+  objectIdOrNull (storedId, idForms and canonicalKey are internal).
 - Monko: on a sharded collection, a save of a 24-hex key that is not stored as an ObjectId (a legacy String document,
   or a key that does not exist yet) needs MongoDB 7.1 or later (findOneAndReplace with _id $in); a save of an ObjectId
   document is a plain _id equality, as before.
@@ -519,3 +531,4 @@ Docs build: 119 pages, no errors.
   ULTRA-00136.
 - 2026-12-03: master merged (ULTRA-00373); insertMany adapted. updateSession waits for ULTRA-00136.
 - 2026-12-03: master merged (ULTRA-00136); updateSession and revokeOwned adapted to the two-form rules.
+- 2026-12-03: final delta review CLEAN; E1 (changelog text) and E2 (chunked legacy lookup in insertMany) fixed.
