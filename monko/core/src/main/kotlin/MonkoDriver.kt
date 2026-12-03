@@ -478,7 +478,7 @@ class MonkoDriver(
         key?.let { document["_id"] = storedId(it) }
         beforeWrite(document)
 
-        key?.let { requireNoLegacyStringId(collection, it) }
+        key?.let { requireNoLegacyStringIds(collection, listOf(it), operation = "insertOne") }
 
         val result: InsertOneResult = insertOne(collection, document)
 
@@ -504,6 +504,10 @@ class MonkoDriver(
      * Inserts [values], each under its key (null: a new ObjectId), with one round trip, and returns them in the same
      * order. [beforeWrite] may add to each document. An empty list sends nothing.
      *
+     * A key is written as [storedId] (a 24-hex key as its ObjectId). One that exists already fails as a duplicate
+     * ([MonkoQueryException], code 11000): as a legacy String, by one lookup for every 24-hex key of the batch before
+     * anything is sent; as the ObjectId, by the server at that document (ULTRA-00376).
+     *
      * Ordered: a write error stops the batch, and the documents before it stay written. Those are put into the entity
      * cache and handed to [onPartialWrite] before the error is thrown. On any other failure (a timeout, a lost
      * connection) what was written is unknown, and nothing is cached or handed on. A write concern error alone hands
@@ -522,10 +526,12 @@ class MonkoDriver(
             val slumbered = codec.slumber(value) as Map<String, Any?>
 
             Document(slumbered).also { document ->
-                key?.let { document["_id"] = it }
+                key?.let { document["_id"] = storedId(it) }
                 beforeWrite(document)
             }
         }
+
+        requireNoLegacyStringIds(collection, values.mapNotNull { it.first }, operation = "insertMany")
 
         /** The written [value] under [insertedId], remembered in the entity cache. */
         fun written(insertedId: BsonValue, value: T): Stored<T> {
@@ -600,23 +606,26 @@ class MonkoDriver(
     }
 
     /**
-     * Fails as a duplicate key, like the server's E11000, when the 24-hex [key] is stored as a legacy String `_id` in
-     * any form of [idForms]: the ObjectId the insert writes would be its twin (ULTRA-00376). One indexed lookup.
+     * Fails as a duplicate key, like the server's E11000, when any 24-hex key of [keys] is stored as a legacy String
+     * `_id` in a form of [idForms]: the ObjectId the insert writes would be its twin (ULTRA-00376). One indexed lookup
+     * for all of them; none when no key is 24 hex characters.
      */
-    private suspend fun requireNoLegacyStringId(collection: String, key: String) {
-        val strings = idForms(key).filterIsInstance<String>().takeIf { ObjectId.isValid(key) } ?: return
+    private suspend fun requireNoLegacyStringIds(collection: String, keys: List<String>, operation: String) {
+        val strings = keys.filter { ObjectId.isValid(it) }.flatMap { key -> idForms(key).filterIsInstance<String>() }
+
+        if (strings.isEmpty()) return
 
         val coll = database.getCollection<Document>(collection)
-        val found = sanitisingErrors(collection, "insertOne") {
+        val found = sanitisingErrors(collection, operation) {
             coll.countDocuments(Filters.`in`("_id", strings), CountOptions().limit(1))
         }
 
         if (found > 0) {
             throw MonkoQueryException(
                 collection = collection,
-                operation = "insertOne",
+                operation = operation,
                 code = DUPLICATE_KEY,
-                message = "MongoDB failed insertOne on '$collection' " +
+                message = "MongoDB failed $operation on '$collection' " +
                         "(legacy String _id, code $DUPLICATE_KEY, ${ErrorCategory.fromErrorCode(DUPLICATE_KEY)})",
             )
         }
