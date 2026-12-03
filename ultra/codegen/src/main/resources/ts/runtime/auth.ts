@@ -19,7 +19,6 @@
  */
 import type { ApiResponse } from './apiResponse.ts'
 import type { HttpRequest, HttpResponse, HttpTransport } from './http.ts'
-import type { SignInResult } from './login.ts'
 
 //  What the server said  //////////////////////////////////////////////////////////////////////////
 
@@ -65,6 +64,27 @@ export interface SignedIn<P = unknown> {
      */
     readonly expiresAt?: { readonly ts: number } | null
     readonly userId?: string | null
+}
+
+/**
+ * The sign-in response as the server sends it, mirroring `AuthSignInResponse`.
+ *
+ * The generated `AuthSignInResponse` satisfies it. [P] is the permissions type — pass the generated
+ * `UserPermissions` and the outcome is typed end to end.
+ */
+export type SignInResult<P = unknown> =
+    | ({ readonly _type: 'success' } & SignedIn<P>)
+    | {
+          readonly _type: 'org-selection-required'
+          /** Short-lived, single-use proof the credential check passed. Feeds `selectOrg`. */
+          readonly selectionToken: string
+          readonly organisations: readonly OrgChoice[]
+      }
+
+/** One organisation the user may sign in to. Structural — the generated `AuthOrgRef` satisfies it. */
+export interface OrgChoice {
+    readonly id: string
+    readonly name?: string
 }
 
 //  Storage  ///////////////////////////////////////////////////////////////////////////////////////

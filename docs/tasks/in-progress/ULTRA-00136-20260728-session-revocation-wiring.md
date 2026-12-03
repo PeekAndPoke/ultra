@@ -456,6 +456,23 @@ funktor-demo/server 57/0/0. Mutants restored from a backup, checked with cmp.
 Counts (XML, clean runs): funktor/auth jvm 396/0/0 (394 + 2 new); funktor/all 521/0/0; funktor-demo/server 57/0/0
 (funktor/saas does not touch the password flows). Mutants restored from a backup, checked with cmp.
 
+## Full suite on 695660cf (2026-12-03): 1 failure, fixed
+
+`TsRuntimeSpec` "every declared requirement matches what the module actually imports > Auth": `auth.ts` imported
+`login.ts` (for `SignInResult`) and `apiResponse.ts`, but `TsRuntime.Module.Auth.requires` declared only `Http`, so an
+SDK asking for Auth without Login would not compile. The full suite run was the RED.
+
+Fix (the preferred route): `SignInResult` and `OrgChoice` move to `auth.ts`, which already owns `SignedIn`; `login.ts`
+re-exports them, so imports from `login.ts` keep working. `auth.ts` no longer imports `login.ts` (no Auth to Login
+cycle); `Auth.requires` is `Http, ApiResponse` (the envelope types the refresh call, type only), still deliberately not
+Client.
+
+Counts (XML, clean run): ultra/codegen 331/0/0 (TsRuntimeSpec 48/0/0); TS verify all passed (11 fixtures). funktor
+auth and Kraft auth not rerun: the change is in the codegen TS runtime only.
+
+The track's regular test runs: funktor/auth jvm (and js when Kraft auth changes), funktor/rest, funktor/saas,
+funktor/all, funktor-demo/server, ultra/security, and from now on `:ultra:codegen:test` with `:ultra:codegen:tsVerify`.
+
 ## Proposed red-team scenarios (for the auth red-team ticket)
 
 1. Forge with a stolen signing key: a token without `funktor:sid`, with a guessed sid, with a sid of another realm.
@@ -562,3 +579,5 @@ mirrored as the row's `_key`. When sessions are issued, decide whether the id is
 - 2026-12-03: quick look CLEAN with 4 MINOR (F1 to F4: any failed password write ends the sessions, a failed
   session end after a written password is logged), fixed.
 - 2026-12-03: delta look CLEAN with 2 MINOR (G1 hash before the write, G2 wording), fixed.
+- 2026-12-03: full suite on 695660cf: TsRuntimeSpec found an undeclared Auth to Login import; the sign-in wire types
+  move to auth.ts, `:ultra:codegen:test` joins the track's test runs.
