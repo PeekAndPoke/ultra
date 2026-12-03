@@ -1,6 +1,6 @@
 # ULTRA-00221: Plan: insights, then auth, in parallel worktrees
 
-> **Status (2026-10-19): PAUSED.** IN PROGRESS — maintainer go 2026-10-19: **two tracks at a time**; D3, D8, D9 decided (below)
+> **Status (2026-12-03): DONE.** Closed as a plan: every track is done or lives on in its own ticket (see "Closed" below). The maintainer, 2026-12-03: "Delete branch, close plan (Recommended)".
 
 **Plan:** none — maintainer request 2026-10-19 ("finish the insights first, then auth"; "consider multiple agents on
 worktrees … which parts can be developed independently and are easy to merge")
@@ -72,6 +72,22 @@ per-library "mistakes agents make" section, common Kraft UI errors from the exam
 (`/opt/dev/peekandpoke/missioncontrol/blueprints/skills/review-loop/SKILL.md`: usefulness and adoption, changes marked core vs
 ultra-only, the 7 open questions; do NOT adopt before the maintainer decides).
 
+## Closed (2026-12-03)
+
+Where each track went:
+
+- T1 insights-vue: ULTRA-00190 (insights vue tabs) and ULTRA-00197 (insights graphs), DONE.
+- T2 insights-backend: DONE (merged `d9ffbb32`).
+- T3 locks-heartbeat: ULTRA-00219, DONE.
+- T4 insights-kraft: ULTRA-00198, DONE. Its WIP commit `24e745bf` was redone by hand on master (ULTRA-00198 step 1,
+  generated TS SDK byte-identical); the branch `wt/insights-kraft` is obsolete and is deleted.
+- T5 auth-errors: ULTRA-00055 (exception disclosure architecture, NOT STARTED) and the Route auth and error
+  disclosure epic ULTRA-00250; driver and codec text was closed by ULTRA-00300.
+- T6 auth-sso-verification: ULTRA-00118, DONE. T7 auth-sessions: ULTRA-00136, DONE.
+- Insights production gate: ULTRA-00225, DONE. Minors: ULTRA-00226 and ULTRA-00228, DONE. Email first sign-up:
+  ULTRA-00231, DONE.
+- Still open on their own: ULTRA-00298 (refresh token as POST) and ULTRA-00299 (POST content type), both DESIGNED.
+
 ## Working rules for a track agent
 
 - Branch `wt/<track>` from `master`; worktree `/opt/dev/peekandpoke/ultra-wt/<track>`. Commit on the branch, never push.
@@ -107,3 +123,5 @@ ultra-only, the 7 open questions; do NOT adopt before the maintainer decides).
 ## History
 
 - 2026-10-21: numbered ULTRA-00221 (was `docs/tasks/20261019-insights-auth-parallel-plan.md`).
+- 2026-12-03: closed: all tracks done or in their own tickets (see Closed); `wt/insights-kraft` obsolete.
+- 2026-12-03: DONE.
