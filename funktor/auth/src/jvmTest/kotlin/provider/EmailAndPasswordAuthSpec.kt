@@ -1470,6 +1470,65 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
 
                 created.map { it::class } shouldBe listOf(AuthRecord.Password::class)
             }
+
+            "a failing password hasher fails before the write: no session ends and nothing may be written" {
+                val storedUser = Stored(_id = "user-id", value = MinimalTestUser())
+                val cutOffs = mutableListOf<UserId>()
+                var writes = 0
+                val sessions = object : SessionStore by SessionStore.Null {
+                    override val isEnabled = true
+                    override suspend fun cutOff(
+                        realm: RealmId, ownerId: UserId, at: MpInstant, keep: String?, lifetime: Duration,
+                    ) {
+                        cutOffs += ownerId
+                    }
+                }
+                val services = lazy {
+                    TestServices(
+                        onHashPassword = { error("hasher down") },
+                        onFindPasswordRecoveryToken = { realm, token ->
+                            Stored(
+                                _id = "recovery-record",
+                                value = AuthRecord.PasswordRecoveryToken(
+                                    realm = realm,
+                                    ownerId = UserId(storedUser._id),
+                                    tokenHash = TokenHash.of(token),
+                                    expiresAt = Long.MAX_VALUE,
+                                ),
+                            )
+                        },
+                        onRemoveAuthRecord = { true },
+                        onFindPendingActivation = { _, _ -> null },
+                        onCreateAuthRecord = { create ->
+                            writes++
+                            Stored(_id = "new-password-record", value = create())
+                        },
+                    )
+                }
+                val subject = EmailAndPasswordAuth(
+                    capabilities = setOf(AuthProviderModel.Capability.SignIn),
+                    frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c/auth"),
+                    log = NullLog,
+                    services = services,
+                )
+
+                shouldThrow<IllegalStateException> {
+                    subject.recoverAccountSetPasswordWithToken(
+                        MinimalTestRealm(
+                            onLoadUserById = { storedUser },
+                            getDeps = {
+                                object : AuthSystem.Deps by NullStorageTestDeps() { override val sessions = sessions }
+                            },
+                        ),
+                        AuthRecoverAccountRequest.SetPasswordWithToken(
+                            provider = subject.id, token = "the-recovery-token", password = "A-valid-password-123!",
+                        ),
+                    )
+                }.message shouldBe "hasher down"
+
+                cutOffs shouldBe emptyList()
+                writes shouldBe 0
+            }
         }
 
         "recoverAccountSetPasswordWithToken on a pending account that is not plainly live" - {
@@ -1770,7 +1829,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 fixture.log.errors.single() shouldContain "may be written, and the user's sessions were ended"
             }
 
-            "a hung password write whose session end fails too logs that the sessions were NOT ended" {
+            "a hung password write whose session end fails too logs that the sessions may NOT have been ended" {
                 val fixture = PasswordWriteFixture(
                     write = { delay(60_000) },
                     cutOff = { error("cut-off down") },
@@ -1780,17 +1839,27 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 shouldThrow<IllegalStateException> { fixture.setPassword() }.message shouldContain "took longer than"
 
                 fixture.log.errors.single() shouldContain
-                        "may be written, and the user's sessions were NOT ended (operator action: end them)"
+                        "may be written, and the user's sessions may NOT have been ended (operator action: end them)"
             }
 
-            "a written password whose session end fails logs that the sessions were NOT ended and fails" {
+            "a written password whose session end fails logs that the sessions may NOT have been ended and fails" {
                 val fixture = PasswordWriteFixture(write = {}, cutOff = { error("cut-off down") })
 
                 shouldThrow<IllegalStateException> { fixture.setPassword() }.message shouldBe "cut-off down"
 
                 fixture.log.errors.single() shouldContain "SECURITY:"
                 fixture.log.errors.single() shouldContain
-                        "the password was written, and the user's sessions were NOT ended (operator action: end them)"
+                        "was written, and the user's sessions may NOT have been ended (operator action: end them)"
+            }
+
+            "a failing password hasher fails before the write: no session ends and nothing may be written" {
+                val fixture = PasswordWriteFixture(write = {}, hash = { error("hasher down") })
+
+                shouldThrow<IllegalStateException> { fixture.setPassword() }.message shouldBe "hasher down"
+
+                fixture.cutOffs shouldBe emptyList()
+                fixture.writes shouldBe 0
+                fixture.log.errors shouldBe emptyList()
             }
 
             "a password write failing with any error still ends the sessions, and the error is rethrown" {
@@ -1887,15 +1956,17 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
         }
     }
 
-    /** A password change whose [write] and session [cutOff] behave as given, each bounded by [bound]. */
+    /** A password change whose [hash], [write] and session [cutOff] behave as given, each step bounded by [bound]. */
     private class PasswordWriteFixture(
         write: suspend () -> Unit,
         cutOff: suspend () -> Unit = {},
+        hash: () -> String = { "hashed" },
         bound: Duration = 1.seconds,
     ) {
         val log = ErrorLog()
         val owner = UserId("user-id")
         val cutOffs = mutableListOf<UserId>()
+        var writes = 0
 
         private val storedUser = Stored(_id = owner.value, value = MinimalTestUser())
 
@@ -1919,8 +1990,9 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                         Stored(_id = "password-record", value = AuthRecord.Password(realm, owner, token = "h"))
                     },
                     onCheckPassword = { _, _ -> true },
-                    onHashPassword = { "hashed" },
+                    onHashPassword = { hash() },
                     onCreateAuthRecord = { create ->
+                        writes++
                         write()
                         Stored(_id = "new-password-record", value = create())
                     },

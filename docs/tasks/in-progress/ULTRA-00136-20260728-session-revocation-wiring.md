@@ -446,6 +446,16 @@ Counts (XML, clean runs): funktor/auth jvm 391/0/0; funktor/saas 60/0/0; funktor
 Counts (XML, clean runs): funktor/auth jvm 394/0/0 (391 + 3 new); funktor/saas 60/0/0; funktor/all 521/0/0;
 funktor-demo/server 57/0/0. Mutants restored from a backup, checked with cmp.
 
+## Delta look of ae593d77 (2026-12-03): CLEAN, 2 MINOR, fixed
+
+| # | Finding | Fix | Test / mutant |
+|---|---|---|---|
+| G1 | the hash ran inside the write lambda: a failing hasher ended sessions and logged "may be written" | set and reset hash BEFORE the helper; only the insert is inside the write | unit for set and for reset: a failing hasher ends no session and writes nothing (RED first); mutants: the hash back inside, for set and for reset, each RED |
+| G2 | `endSessionsOf` can fail on the stamp after a successful revoke, so "were NOT ended" may be untrue | the wording is "may NOT have been ended (operator action: end them)"; tests expect it | unit (RED first on the old wording) |
+
+Counts (XML, clean runs): funktor/auth jvm 396/0/0 (394 + 2 new); funktor/all 521/0/0; funktor-demo/server 57/0/0
+(funktor/saas does not touch the password flows). Mutants restored from a backup, checked with cmp.
+
 ## Proposed red-team scenarios (for the auth red-team ticket)
 
 1. Forge with a stolen signing key: a token without `funktor:sid`, with a guessed sid, with a sid of another realm.
@@ -551,3 +561,4 @@ mirrored as the row's `_key`. When sessions are issued, decide whether the id is
 - 2026-12-03: short check CLEAN with 3 MINOR on the timeouts, fixed (one budget per step).
 - 2026-12-03: quick look CLEAN with 4 MINOR (F1 to F4: any failed password write ends the sessions, a failed
   session end after a written password is logged), fixed.
+- 2026-12-03: delta look CLEAN with 2 MINOR (G1 hash before the write, G2 wording), fixed.
