@@ -76,6 +76,11 @@ trade-off, verbatim: "No cache for mixed case (Recommended)": a Ref with a mixed
 the cache (RefCodec looks it up each time), and the driver never caches under a mixed-case key either. With it, the
 round-2 MAJOR's fix: reads never cache a legacy hex-String document.
 
+## Decided (maintainer, 2026-12-03, on the findById refinement)
+
+Verbatim: "Accept refinement (Recommended)": queries (`findAll`, `find`) and `Cursor.cache()` never cache a legacy hex
+String; the sorted `findById` still does, only the winning copy.
+
 ## The work
 
 - The chosen round-trip for findById, save, remove(entity), deleteOne, the ULTRA-00111 legacy path
@@ -285,7 +290,7 @@ Domain and security CLEAN (3 MINOR); implementation NOT clean (1 MAJOR, 5 MINOR)
   `MonkoCursor` a `SkippingEntityCache` (`MonkoCursor.kt`) that skips those entries in `putIfUnwritten`, by identity
   (an entry and its ObjectId copy share the id string, so only the instance tells them apart). `Cursor.cache()` in
   ultra/vault is unchanged. A Ref to such a document does its own sorted `findById`.
-- **Deviation from the decided fix, to be confirmed:** `findById` still caches a legacy hex String
+- **Deviation from the decided fix, accepted by the maintainer ("Accept refinement (Recommended)"):** `findById` still caches a legacy hex String
   (`MonkoDriver.findStoredByKey`, `33c24ae5`). With "reads never cache it", the coherence e2e failed 3 cases
   (`LEGACY_STRING*` / `READ_AFTER_OUTSIDE_WRITE`): RefCodec's `getOrPutAsync` caches what the Ref's `findById` found
   anyway, and a later `findById` after a write outside the cache no longer refreshed that entry, so the second Ref
@@ -380,3 +385,4 @@ ULTRA-00373 on master.
   insertMany (MINOR 9) waits for ULTRA-00373 on master.
 - 2026-12-03: gate round 2 fixed (MAJOR: reads never cache a legacy hex String; maintainer: "Fix and round 3",
   "No cache for mixed case"; MINORs). insertMany still waits for ULTRA-00373 on master.
+- 2026-12-03: the maintainer accepted the findById refinement ("Accept refinement (Recommended)").
