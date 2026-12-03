@@ -405,6 +405,30 @@ Suite (XML counts, 0 failures and 0 errors each): `:monko:core:test` 392, `:ultr
 `:funktor:all:jvmTest` 588, `:funktor:cluster:jvmTest` 171, `:funktor:auth:jvmTest` 333, `:funktor:logging:jvmTest`
 14, `:funktor-demo:server:test` 57. Docs build: 119 pages, no errors.
 
+## ULTRA-00373 merged; insertMany adapted (2026-12-03)
+
+- `2e397ee1`: master merged (ULTRA-00373, merge `488e0255`). One conflict, `MonkoRepository.kt` imports: both kept;
+  `kotlinx.coroutines.flow.firstOrNull` restored for master's collection-exists check (this track had dropped it).
+- `17d88360`: `MonkoDriver.insertMany` writes each key as `storedId` (a 24-hex key in either case as its ObjectId);
+  before anything is sent, one `$in` lookup over the String forms of every 24-hex key of the batch
+  (`requireNoLegacyStringIds`, shared with `insertOne`) fails the batch with `MonkoQueryException` code 11000. What
+  was written is cached under the lower-case key (the ObjectId's hex; never a mixed-case key). The partial-write
+  prefix is unchanged: ids from `writeResult.inserts` cut at the first write error, ObjectIds read back as hex.
+- Tests (`MonkoInsertManySpec`, "MonkoDriver.insertMany with keys of 24 hex characters"): keys in either case written
+  as ObjectIds and cached in lower case (not under the upper-case spelling); a mixed-case key read back in lower case;
+  a legacy upper-case String clash refused with 11000 and no insert command sent; a batch failing at a key stored as
+  an ObjectId keeps (and hands on, and caches) the hex document before it. RED: 4 failures against the merged code.
+- Mutants (cp backup, cmp after each; all KILLED): keys written as given (3 tests); the legacy lookup removed from
+  insertMany (1); the lookup checking only the key as given, not its case forms (4, insertOne and insertMany).
+- Checked the merged `MonkoIndexBuilder` and `MonkoRepository.ensureRepository` code: no raw `_id` filters (only the
+  `_id_` index name).
+- Docs: `insertMany` named among the write paths.
+
+Suite after the merge (`console/wt-gradle.sh --continue`, XML counts, 0 failures and 0 errors each):
+`:monko:core:test` 428, `:ultra:vault:jvmTest` 391, `:funktor:all:jvmTest` 590, `:funktor:cluster:jvmTest` 174,
+`:funktor:auth:jvmTest` 333, `:funktor:logging:jvmTest` 14, `:funktor-demo:server:test` 57, `:karango:core:test` 1709,
+`:funktor:core:jvmTest` 777 (2 skipped, not from this track). Docs build: 119 pages, no errors.
+
 ## Changelog text
 
 ```
@@ -464,3 +488,4 @@ Suite (XML counts, 0 failures and 0 errors each): `:monko:core:test` 392, `:ultr
   refinement pinned). insertMany still waits for ULTRA-00373 on master.
 - 2026-12-03: delta look CLEAN; its 6 MINORs fixed. insertMany waits for ULTRA-00373, updateSession for
   ULTRA-00136.
+- 2026-12-03: master merged (ULTRA-00373); insertMany adapted. updateSession waits for ULTRA-00136.
