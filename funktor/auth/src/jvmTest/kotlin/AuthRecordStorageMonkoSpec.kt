@@ -13,6 +13,7 @@ import io.peekandpoke.funktor.auth.provider.EmailAndPasswordAuth
 import io.peekandpoke.monko.MongoDbConfig
 import io.peekandpoke.monko.MonkoDriver
 import io.peekandpoke.monko.monko
+import io.peekandpoke.ultra.datetime.Kronos
 import io.peekandpoke.ultra.kontainer.Kontainer
 import io.peekandpoke.ultra.kontainer.KontainerBuilder
 import io.peekandpoke.ultra.reflection.kType
@@ -22,6 +23,7 @@ import io.peekandpoke.ultra.vault.Stored
 import kotlinx.coroutines.flow.toList
 import org.bson.Document
 import org.bson.types.ObjectId
+import java.util.Date
 import kotlin.time.Duration.Companion.hours
 
 class AuthRecordStorageMonkoSpec : AuthRecordStorageBaseSpec() {
@@ -181,6 +183,81 @@ class AuthRecordStorageMonkoSpec : AuthRecordStorageBaseSpec() {
 
             // Past the single-use check: the remove of both copies counted as consuming the token
             loaded shouldBe true
+            raw.countDocuments() shouldBe 0L
+        }
+
+        "updateSession reaches a legacy String session, moves only the winning copy of a pair, never another type" {
+            val kontainer = createKontainer()
+            val deps = kontainer.funktorAuth.deps
+            val authRecords = deps.storage.authRecords
+            authRecords.adapter.removeAll()
+            val driver = kontainer.get(MonkoDriver::class)
+            val raw = driver.database.getCollection<Document>("system_auth_records")
+
+            fun session() = AuthRecord.Session(
+                RealmId("realm"), UserId("owner1"), expiresAt = 1000L, tokenHash = TokenHash.of("s"),
+                userAgent = null, ipAddress = null,
+            )
+
+            suspend fun seed(record: AuthRecord, id: Any) {
+                @Suppress("UNCHECKED_CAST")
+                val written = driver.codec.slumber(kType<AuthRecord>().type, record) as Map<String, Any?>
+                raw.insertOne(Document(written).append("_id", id))
+            }
+
+            suspend fun expiresAt(id: Any): Any? = raw.find(Filters.eq("_id", id)).toList().single()["expiresAt"]
+            suspend fun ttl(id: Any): Any? = raw.find(Filters.eq("_id", id)).toList().single()["_ttl"]
+
+            // A legacy String session
+            val legacy = "5f2b8c1e9d3a4b6c7e8f9b07"
+            seed(session(), legacy)
+            authRecords.extendSession("system_auth_records/$legacy", expiresAt = 2000L) shouldBe true
+            expiresAt(legacy) shouldBe 2000L
+            (ttl(legacy) as Date).time shouldBe 2_000_000L
+
+            // A pair: only the ObjectId copy moves
+            val pair = "5f2b8c1e9d3a4b6c7e8f9b08"
+            seed(session(), ObjectId(pair))
+            seed(session(), pair)
+            authRecords.extendSession("system_auth_records/$pair", expiresAt = 3000L) shouldBe true
+            expiresAt(ObjectId(pair)) shouldBe 3000L
+            expiresAt(pair) shouldBe 1000L
+
+            // Another record type under the id: never touched, and no session is written
+            val other = "5f2b8c1e9d3a4b6c7e8f9b09"
+            seed(AuthRecord.PendingActivation(RealmId("realm"), UserId("owner1")), ObjectId(other))
+            authRecords.extendSession("system_auth_records/$other", expiresAt = 4000L) shouldBe false
+            raw.find(Filters.eq("_id", ObjectId(other))).toList().single()["expiresAt"] shouldBe null
+            raw.countDocuments(Filters.eq("_id", other)) shouldBe 0L
+
+            // A missing session: nothing is written
+            val missing = "5f2b8c1e9d3a4b6c7e8f9b0a"
+            authRecords.extendSession("system_auth_records/$missing", expiresAt = 5000L) shouldBe false
+            raw.countDocuments(MonkoDriver.idFilter(missing)) shouldBe 0L
+        }
+
+        "revokeOwned of a session row stored in both forms reports it revoked and leaves no copy" {
+            val kontainer = createKontainer()
+            val authRecords = kontainer.funktorAuth.deps.storage.authRecords
+            authRecords.adapter.removeAll()
+            val driver = kontainer.get(MonkoDriver::class)
+            val raw = driver.database.getCollection<Document>("system_auth_records")
+            val key = "5f2b8c1e9d3a4b6c7e8f9b0b"
+
+            @Suppress("UNCHECKED_CAST")
+            val written = driver.codec.slumber(
+                kType<AuthRecord>().type,
+                AuthRecord.Session(
+                    RealmId("r"), UserId("u1"), expiresAt = Kronos.systemUtc.instantNow().toEpochSeconds() + 3600,
+                    tokenHash = TokenHash.of("s"), userAgent = null, ipAddress = null,
+                ),
+            ) as Map<String, Any?>
+            raw.insertOne(Document(written).append("_id", ObjectId(key)))
+            raw.insertOne(Document(written).append("_id", key))
+
+            val store = SessionStore.Vault(storage = authRecords, random = AuthRandom.default, kronos = Kronos.systemUtc)
+
+            store.revokeOwned(RealmId("r"), UserId("u1"), key) shouldBe true
             raw.countDocuments() shouldBe 0L
         }
 
