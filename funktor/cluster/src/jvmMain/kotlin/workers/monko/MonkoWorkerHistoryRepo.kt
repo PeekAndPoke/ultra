@@ -75,7 +75,8 @@ class MonkoWorkerHistoryRepo(
                 Filters.eq(statusFieldPath, VaultWorkerRun.Status.Success.name),
                 Filters.eq(statusFieldPath, null),
             ),
-            Filters.nin("_id", keepIds),
+            // Every form of the kept ids: a generated one is an ObjectId, whose hex the key is (ULTRA-00376)
+            MonkoDriver.idNotIn(keepIds),
         )
 
         val result = driver.deleteMany(collection = name, filter = deleteFilter)

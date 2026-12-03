@@ -1,6 +1,5 @@
 package io.peekandpoke.funktor.cluster.locks.monko
 
-import com.mongodb.client.model.Filters
 import com.mongodb.client.model.Updates
 import io.peekandpoke.funktor.cluster.locks.VaultGlobalLocksProvider
 import io.peekandpoke.funktor.cluster.locks.domain.GlobalLockEntry
@@ -20,9 +19,6 @@ import io.peekandpoke.ultra.datetime.MpInstant
 import io.peekandpoke.ultra.datetime.ts
 import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.slumber.slumber
-import io.peekandpoke.ultra.vault.Stored
-import io.peekandpoke.ultra.vault.keyIn
-import kotlinx.coroutines.flow.firstOrNull
 import org.bson.Document
 import org.bson.conversions.Bson
 
@@ -44,17 +40,6 @@ class MonkoGlobalLocksRepo(driver: MonkoDriver, repoName: String) :
     }
 
     private val collection get() = driver.database.getCollection<Document>(name)
-
-    // The default lookup turns a key that looks like an ObjectId into one, and would then miss the lock.
-    // An id of another collection finds nothing, as in the default (ULTRA-00111).
-    override suspend fun findById(id: String?): Stored<GlobalLockEntry>? {
-        val key = id?.keyIn(name) ?: return null
-
-        return find {
-            filter(byKey(key))
-            limit(1)
-        }.asFlow().firstOrNull()
-    }
 
     override suspend fun heartbeat(key: String, token: String, heartbeatAt: MpInstant, expiresAt: MpInstant): Boolean {
         // Update values bypass slumber. Slumbered here, so that the codec reading them back also decides their shape,
@@ -96,6 +81,5 @@ class MonkoGlobalLocksRepo(driver: MonkoDriver, repoName: String) :
 
     private fun heldWith(key: String, token: String): Bson = and(byKey(key), repoExpr.token eq token)
 
-    // A lock is inserted with its key as a plain string _id, so it is matched as-is.
-    private fun byKey(key: String): Bson = Filters.eq("_id", key)
+    private fun byKey(key: String): Bson = MonkoDriver.idFilter(key)
 }

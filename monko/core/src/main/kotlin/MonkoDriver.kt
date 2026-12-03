@@ -1,14 +1,20 @@
 package io.peekandpoke.monko
 
+import com.mongodb.ErrorCategory
 import com.mongodb.ExplainVerbosity
 import com.mongodb.MongoBulkWriteException
 import com.mongodb.MongoException
+import com.mongodb.client.model.Accumulators
+import com.mongodb.client.model.Aggregates
+import com.mongodb.client.model.CountOptions
 import com.mongodb.client.model.DropIndexOptions
 import com.mongodb.client.model.Filters
+import com.mongodb.client.model.FindOneAndReplaceOptions
 import com.mongodb.client.model.IndexOptions
+import com.mongodb.client.model.Projections
 import com.mongodb.client.model.ReplaceOptions
+import com.mongodb.client.model.Sorts
 import com.mongodb.client.result.InsertOneResult
-import com.mongodb.client.result.UpdateResult
 import com.mongodb.kotlin.client.coroutine.FindFlow
 import com.mongodb.kotlin.client.coroutine.MongoClient
 import com.mongodb.kotlin.client.coroutine.MongoDatabase
@@ -26,6 +32,7 @@ import io.peekandpoke.ultra.vault.keyInForRemove
 import io.peekandpoke.ultra.vault.profiling.NullQueryProfiler
 import io.peekandpoke.ultra.vault.profiling.QueryProfiler
 import io.peekandpoke.ultra.vault.profiling.withholdingValues
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -45,6 +52,7 @@ import org.bson.conversions.Bson
 import org.bson.json.JsonWriterSettings
 import org.bson.types.ObjectId
 import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.WeakHashMap
 
 class MonkoDriver(
@@ -78,15 +86,71 @@ class MonkoDriver(
         }
 
         /**
-         * Converts a string key to the appropriate BSON id type.
-         *
-         * When MongoDB auto-generates an _id, it uses ObjectId. The key stored in [Stored._key]
-         * is the hex string representation. This method converts it back to an ObjectId when
-         * appropriate, so that filters match the original document.
+         * The spelling of [key] the entity cache keys its document by (ULTRA-00376): a key of 24 hex characters, all in
+         * lower or all in upper case, in lower case, as the hex of its ObjectId reads; any other key as it is. Null for
+         * a mixed-case 24-hex key, which has no cache entry: it may name a legacy String `_id` that the lower-case key
+         * does not reach.
          */
-        internal fun toBsonId(key: String): Any {
-            return if (ObjectId.isValid(key)) ObjectId(key) else key
+        internal fun canonicalKey(key: String): String? = when {
+            !ObjectId.isValid(key) -> key
+            key == key.lowercase() || key == key.uppercase() -> key.lowercase()
+            else -> null
         }
+
+        /** True for a legacy `_id`: a String that is 24 hex characters, written before ULTRA-00376. */
+        internal fun isLegacyHexString(id: Any?): Boolean = id is String && ObjectId.isValid(id)
+
+        /**
+         * The `_id` a document of [key] is written with (ULTRA-00376): a key of 24 hex characters, in either case, as
+         * its ObjectId; any other key as the String.
+         */
+        internal fun storedId(key: String): Any = if (ObjectId.isValid(key)) ObjectId(key) else key
+
+        /**
+         * The values the `_id` of the document of [key] may have (ULTRA-00376). A key of 24 hex characters: the String
+         * as given, in lower and in upper case, and the ObjectId (Mongo generates one for an insert without a key, and
+         * [Stored._key] holds its hex). Any other key: the String.
+         */
+        internal fun idForms(key: String): List<Any> = when (ObjectId.isValid(key)) {
+            true -> listOf(key, key.lowercase(), key.uppercase()).distinct() + ObjectId(key)
+            false -> listOf(key)
+        }
+
+        /** Matches the document of [key] whatever form of [idForms] its `_id` has: how Monko finds by key. */
+        fun idFilter(key: String): Bson {
+            val forms = idForms(key)
+
+            // Plain equality where there is one form: the query reads as before
+            return forms.singleOrNull()?.let { Filters.eq("_id", it) } ?: Filters.`in`("_id", forms)
+        }
+
+        /**
+         * The order that puts the ObjectId copy of a key before its legacy String copies (BSON orders String before
+         * ObjectId), and of String copies the lower-case one first: a lookup or a save reaches that copy of a duplicate
+         * (ULTRA-00376). The `_id` index serves it.
+         */
+        val idSort: Bson = Sorts.descending("_id")
+
+        /** The ObjectId a 24-hex [key] is written as (either case), null for any other key (ULTRA-00376). */
+        fun objectIdOrNull(key: String): ObjectId? = if (ObjectId.isValid(key)) ObjectId(key) else null
+
+        /**
+         * How many 24-hex keys one legacy String lookup of a batch insert covers: up to three Strings each, so a lookup
+         * stays far below MongoDB's 16 MB command size limit (ULTRA-00376).
+         */
+        internal const val LEGACY_CHECK_CHUNK_KEYS: Int = 10_000
+
+        /** The server's code for a duplicate key (E11000). */
+        internal const val DUPLICATE_KEY: Int = 11000
+
+        /** The `_key` of a document whose `_id` is [id]: an ObjectId as its lower-case hex, anything else as stored. */
+        fun keyOf(id: Any?): String = when (id) {
+            is ObjectId -> id.toHexString()
+            else -> "" + id
+        }
+
+        /** Matches every document except those of [keys], in every form of [idForms]. */
+        fun idNotIn(keys: Collection<String>): Bson = Filters.nin("_id", keys.flatMap(::idForms))
 
         private val documentCodec = DocumentCodec()
 
@@ -330,6 +394,9 @@ class MonkoDriver(
 
     private val version: String by lazy { versionOf(client) }
 
+    /** How many 24-hex keys one legacy String lookup of an insert covers ([LEGACY_CHECK_CHUNK_KEYS]); set by tests. */
+    internal var legacyCheckChunkKeys: Int = LEGACY_CHECK_CHUNK_KEYS
+
     /**
      * Runs [block], throwing a driver error ([MongoException], or a [BSONException] from encoding) as a
      * [MonkoQueryException]: its text quotes values (ULTRA-00300). Every write and find of this driver goes through
@@ -400,7 +467,13 @@ class MonkoDriver(
         return sanitisingErrors(collection, "insertOne") { coll.insertOne(document) }
     }
 
-    /** Inserts [value] under [key] (null: a new ObjectId); [beforeWrite] may add to the document. */
+    /**
+     * Inserts [value] under [key], written as [storedId] (a 24-hex key as its ObjectId), or under a new ObjectId when
+     * [key] is null. [beforeWrite] may add to the document.
+     *
+     * A 24-hex key that exists already fails as a duplicate ([MonkoQueryException], code 11000): as the ObjectId by
+     * the unique `_id`, as a legacy String by a lookup first (ULTRA-00376).
+     */
     suspend fun <T : Any> insertOne(
         collection: String,
         value: T,
@@ -411,8 +484,10 @@ class MonkoDriver(
         val slumbered = codec.slumber(value) as Map<String, Any?>
 
         val document = Document(slumbered)
-        key?.let { document["_id"] = it }
+        key?.let { document["_id"] = storedId(it) }
         beforeWrite(document)
+
+        key?.let { requireNoLegacyStringIds(collection, listOf(it), operation = "insertOne") }
 
         val result: InsertOneResult = insertOne(collection, document)
 
@@ -438,6 +513,10 @@ class MonkoDriver(
      * Inserts [values], each under its key (null: a new ObjectId), with one round trip, and returns them in the same
      * order. [beforeWrite] may add to each document. An empty list sends nothing.
      *
+     * A key is written as [storedId] (a 24-hex key as its ObjectId). One that exists already fails as a duplicate
+     * ([MonkoQueryException], code 11000): as a legacy String, by one lookup for every 24-hex key of the batch before
+     * anything is sent; as the ObjectId, by the server at that document (ULTRA-00376).
+     *
      * Ordered: a write error stops the batch, and the documents before it stay written. Those are put into the entity
      * cache and handed to [onPartialWrite] before the error is thrown. On any other failure (a timeout, a lost
      * connection) what was written is unknown, and nothing is cached or handed on. A write concern error alone hands
@@ -456,10 +535,12 @@ class MonkoDriver(
             val slumbered = codec.slumber(value) as Map<String, Any?>
 
             Document(slumbered).also { document ->
-                key?.let { document["_id"] = it }
+                key?.let { document["_id"] = storedId(it) }
                 beforeWrite(document)
             }
         }
+
+        requireNoLegacyStringIds(collection, values.mapNotNull { it.first }, operation = "insertMany")
 
         /** The written [value] under [insertedId], remembered in the entity cache. */
         fun written(insertedId: BsonValue, value: T): Stored<T> {
@@ -511,9 +592,9 @@ class MonkoDriver(
         stored: Stored<T>,
         beforeWrite: (Document) -> Unit = {},
     ): Stored<T> {
-        replace(collection = collection, stored = stored, upsert = true, beforeWrite = beforeWrite)
+        val written = replace(collection = collection, stored = stored, upsert = true, beforeWrite = beforeWrite)
 
-        return remember(collection = collection, stored = stored)
+        return remember(collection = collection, stored = stored, writtenId = written)
     }
 
     /**
@@ -524,36 +605,110 @@ class MonkoDriver(
         collection: String,
         stored: Stored<T>,
         beforeWrite: (Document) -> Unit = {},
-    ): Boolean =
-        (replace(collection = collection, stored = stored, upsert = false, beforeWrite = beforeWrite).matchedCount > 0)
-            .also { replaced -> if (replaced) remember(collection = collection, stored = stored) }
+    ): Boolean {
+        val written = replace(collection = collection, stored = stored, upsert = false, beforeWrite = beforeWrite)
+            ?: return false
 
+        remember(collection = collection, stored = stored, writtenId = written)
+
+        return true
+    }
+
+    /**
+     * Fails as a duplicate key, like the server's E11000, when any 24-hex key of [keys] is stored as a legacy String
+     * `_id` in a form of [idForms]: the ObjectId the insert writes would be its twin (ULTRA-00376). One indexed lookup
+     * per [legacyCheckChunkKeys] keys, so a large batch stays below the command size limit; it stops at the first hit.
+     * None when no key is 24 hex characters.
+     */
+    private suspend fun requireNoLegacyStringIds(collection: String, keys: List<String>, operation: String) {
+        val hexKeys = keys.filter { ObjectId.isValid(it) }
+
+        if (hexKeys.isEmpty()) return
+
+        val coll = database.getCollection<Document>(collection)
+
+        val found = hexKeys.chunked(legacyCheckChunkKeys).any { chunk ->
+            val strings = chunk.flatMap { key -> idForms(key).filterIsInstance<String>() }
+
+            sanitisingErrors(collection, operation) {
+                coll.countDocuments(Filters.`in`("_id", strings), CountOptions().limit(1))
+            } > 0
+        }
+
+        if (found) {
+            throw MonkoQueryException(
+                collection = collection,
+                operation = operation,
+                code = DUPLICATE_KEY,
+                message = "MongoDB failed $operation on '$collection' " +
+                        "(legacy String _id, code $DUPLICATE_KEY, ${ErrorCategory.fromErrorCode(DUPLICATE_KEY)})",
+            )
+        }
+    }
+
+    /**
+     * Replaces the document of the `_key` of [stored] in whichever form of [idForms] its `_id` has, keeping that `_id`;
+     * of a duplicate, the ObjectId copy ([idSort]). With [upsert], a key found in no form is inserted as [storedId], as
+     * [insertOne] writes it (ULTRA-00376). Returns the `_id` written, null when nothing was.
+     */
     private suspend fun <T : Any> replace(
         collection: String,
         stored: Stored<T>,
         upsert: Boolean,
         beforeWrite: (Document) -> Unit,
-    ): UpdateResult {
+    ): Any? {
         @Suppress("UNCHECKED_CAST")
         val slumbered = codec.slumber(stored.resolve()) as Map<String, Any?>
 
-        val bsonId = toBsonId(stored._key)
-
-        val document = Document(slumbered)
-        document["_id"] = bsonId
+        // Without an _id: the replaced document keeps its own, a String or an ObjectId
+        val document = Document(slumbered).apply { remove("_id") }
         beforeWrite(document)
 
         val coll = database.getCollection<Document>(collection)
-        val filter = Filters.eq("_id", bsonId)
-        val options = ReplaceOptions().upsert(upsert)
+        val id = storedId(stored._key)
 
-        return sanitisingErrors(collection, "replaceOne", fieldNameChecks = true) {
-            coll.replaceOne(filter, document, options)
+        if (idForms(stored._key).size == 1) {
+            // One form: one statement, as before
+            val whole = Document("_id", id).apply { putAll(document) }
+            val replaced = sanitisingErrors(collection, "replaceOne", fieldNameChecks = true) {
+                coll.replaceOne(Filters.eq("_id", id), whole, ReplaceOptions().upsert(upsert))
+            }
+
+            return id.takeIf { replaced.matchedCount > 0 || replaced.upsertedId != null }
         }
+
+        // The ObjectId copy wins a duplicate, so it goes first: plain _id equality, as before ULTRA-00376, which a
+        // sharded collection serves on every server version
+        val asObjectId = sanitisingErrors(collection, "replaceOne", fieldNameChecks = true) {
+            coll.replaceOne(Filters.eq("_id", id), document, ReplaceOptions().upsert(false))
+        }
+
+        if (asObjectId.matchedCount > 0) return id
+
+        // Not stored as an ObjectId (a legacy String document, or a key that does not exist yet): findAndModify with
+        // `_id $in`, which needs MongoDB 7.1 or later on a sharded collection. Over every form, sorted ([idSort]): an
+        // ObjectId copy written since the step above (an old instance in a rolling deploy) still wins, then the
+        // lower-case String.
+        val options = FindOneAndReplaceOptions().sort(idSort).projection(Projections.include("_id"))
+        val matched = sanitisingErrors(collection, "replaceOne", fieldNameChecks = true) {
+            coll.findOneAndReplace(idFilter(stored._key), document, options)
+        }
+
+        if (matched != null || !upsert) return matched?.get("_id")
+
+        // In no form: inserted. The upsert matches this one form only, so two racing saves cannot write two documents.
+        val inserted = Document("_id", id).apply { putAll(document) }
+
+        sanitisingErrors(collection, "replaceOne", fieldNameChecks = true) {
+            coll.replaceOne(Filters.eq("_id", id), inserted, ReplaceOptions().upsert(true))
+        }
+
+        return id
     }
 
     /**
-     * Deletes the document with the given id or key.
+     * Deletes the document with the given id or key, in every form of [idForms]: a duplicate stored both as the String
+     * and the ObjectId goes as well, and counts (ULTRA-00376).
      *
      * An id of another collection deletes nothing (count 0); one with more than one slash throws
      * [IllegalArgumentException] (ULTRA-00111).
@@ -563,7 +718,7 @@ class MonkoDriver(
 
         val coll = database.getCollection<Document>(collection)
         val result = sanitisingErrors(collection, "deleteOne") {
-            coll.deleteOne(Filters.eq("_id", toBsonId(key)))
+            coll.deleteMany(idFilter(key))
         }
 
         forget(collection = collection, key = key)
@@ -595,10 +750,29 @@ class MonkoDriver(
         collection: String,
         type: TypeRef<T>,
         query: FindQueryBuilder.() -> Unit = {},
+    ): MonkoCursor<Stored<T>> = findStored(collection, type, cacheLegacyHexStrings = false, query = query)
+
+    /**
+     * The document of [key] in [collection], the copy every lookup reads: of a key stored in several forms the first
+     * by [idSort]. Cached even when its `_id` is a legacy hex String, as no other copy can win the entry, unless its
+     * key is mixed-case ([canonicalKey]) (ULTRA-00376).
+     */
+    internal suspend fun <T> findStoredByKey(collection: String, type: TypeRef<T>, key: String): Stored<T>? =
+        findStored(collection, type, cacheLegacyHexStrings = true) {
+            filter(idFilter(key))
+            if (idForms(key).size > 1) sort(idSort)
+            limit(1)
+        }.asFlow().firstOrNull()
+
+    private suspend fun <T> findStored(
+        collection: String,
+        type: TypeRef<T>,
+        cacheLegacyHexStrings: Boolean,
+        query: FindQueryBuilder.() -> Unit,
     ): MonkoCursor<Stored<T>> {
         return profile(queryLanguage = FindQueryBuilder.Printed.LANGUAGE) {
             // The query, the count and the explain: each may fail with the server quoting a value.
-            sanitisingErrors(collection, "find") { findStored(collection, type, query) }
+            sanitisingErrors(collection, "find") { findStored(collection, type, cacheLegacyHexStrings, query) }
         }
     }
 
@@ -617,32 +791,77 @@ class MonkoDriver(
     }
 
     /**
-     * Puts [stored], just written to [collection], into the request's entity cache (ULTRA-00372): a later Ref sees it.
-     * The object written is cached as it is, not read back. Keyed by [collection] and the `_key`, whatever `_id` the
-     * caller gave. A legacy key with a slash stays out: a Ref never finds an id with two slashes (ULTRA-00111).
+     * The keys of 24 hex characters that more than one document of [collection] is stored under: the String and the
+     * ObjectId, or Strings differing in letter case (ULTRA-00376). In lower case, sorted. Lookups and saves reach the
+     * ObjectId copy, else the lower-case String ([idSort]); a mixed-case copy only by its own spelling. A remove by the
+     * key removes every copy it matches. Each needs a clean-up by hand, the Monko docs show how. Reads every `_id`.
      */
-    internal fun <T> remember(collection: String, stored: Stored<T>): Stored<T> {
-        if (!stored._key.contains('/')) {
-            val id = "$collection/${stored._key}"
+    suspend fun findIdFormDuplicates(collection: String): List<String> {
+        val hexIds = Filters.or(
+            Filters.type("_id", BsonType.OBJECT_ID),
+            Filters.regex("_id", "^[0-9a-fA-F]{24}\$"),
+        )
 
-            codec.entityCache.put(id, if (stored._id == id) stored else stored.copy(_id = id))
+        val pipeline = listOf(
+            Aggregates.match(hexIds),
+            Aggregates.group(Document("\$toLower", Document("\$toString", "\$_id")), Accumulators.sum("count", 1)),
+            Aggregates.match(Filters.gt("count", 1)),
+            Aggregates.sort(Sorts.ascending("_id")),
+        )
+
+        val coll = database.getCollection<Document>(collection)
+
+        return sanitisingErrors(collection, "aggregate") {
+            coll.aggregate(pipeline).allowDiskUse(true).toList().map { it.getString("_id") }
         }
+    }
+
+    /**
+     * Puts [stored], just written to [collection] under [writtenId], into the request's entity cache (ULTRA-00372): a
+     * later Ref sees it. The object written is cached as it is, not read back. Keyed by [collection] and the
+     * [canonicalKey] of the key written ([keyOf] of [writtenId], else the `_key`); the value keeps its `_key`, and its
+     * `_id` is put in [collection] whatever `_id` the caller gave (ULTRA-00376). A legacy key with a slash stays out: a
+     * Ref never finds an id with two slashes (ULTRA-00111).
+     */
+    internal fun <T> remember(collection: String, stored: Stored<T>, writtenId: Any? = null): Stored<T> {
+        cacheable(collection, stored, writtenId?.let(::keyOf))?.let { (id, value) -> codec.entityCache.put(id, value) }
 
         return stored
     }
 
     /** Puts [stored], read by a query sent after [writeMark], unless written since ([EntityCache.putIfUnwritten]). */
-    private fun <T> rememberRead(stored: Stored<T>, writeMark: Long): Stored<T> {
-        if (!stored._key.contains('/')) {
-            codec.entityCache.putIfUnwritten(stored._id, writeMark, stored)
+    private fun <T> rememberRead(collection: String, stored: Stored<T>, writeMark: Long): Stored<T> {
+        cacheable(collection, stored, null)?.let { (id, value) ->
+            codec.entityCache.putIfUnwritten(id, writeMark, value)
         }
 
         return stored
     }
 
-    /** Marks the document [key] of [collection] as gone in the request's entity cache (ULTRA-00372), see [remember]. */
+    /**
+     * The cache id and [stored] as the entity cache holds it, see [remember]; null for a legacy key with a slash and
+     * for a mixed-case 24-hex key ([canonicalKey]).
+     */
+    private fun <T> cacheable(collection: String, stored: Stored<T>, writtenKey: String?): Pair<String, Stored<T>>? {
+        if (stored._key.contains('/')) return null
+
+        val cacheKey = canonicalKey(writtenKey ?: stored._key) ?: return null
+        val id = "$collection/${stored._key}"
+        val value = if (stored._id == id) stored else stored.copy(_id = id)
+
+        return "$collection/$cacheKey" to value
+    }
+
+    /**
+     * Marks the document [key] of [collection] as gone in the request's entity cache (ULTRA-00372), see [remember]:
+     * under the [canonicalKey] of [key], and, for a 24-hex key, of its lower case, as a remove by it removes every
+     * form.
+     */
     internal fun forget(collection: String, key: String) {
-        codec.entityCache.put("$collection/$key", null)
+        // A mixed-case key has no entry of its own
+        val keys = setOfNotNull(canonicalKey(key), key.lowercase().takeIf { ObjectId.isValid(key) })
+
+        keys.forEach { codec.entityCache.put("$collection/$it", null) }
     }
 
     /** [queryLanguage] is required: each call site states what kind of text it records. */
@@ -669,7 +888,8 @@ class MonkoDriver(
     private suspend fun <T> QueryProfiler.Entry.findStored(
         collection: String,
         type: TypeRef<T>,
-        query: FindQueryBuilder.() -> Unit = {},
+        cacheLegacyHexStrings: Boolean,
+        query: FindQueryBuilder.() -> Unit,
     ): MonkoCursor<Stored<T>> {
         val profile = this
 
@@ -680,9 +900,14 @@ class MonkoDriver(
         val builder = found.first
         val flow = found.second
 
+        // Read with a legacy hex String _id: not cached, neither here nor by Cursor.cache() (ULTRA-00376). A read may
+        // return it beside its ObjectId copy, and the last one would win the entry. A lookup by key returns only the
+        // copy that wins, so it may.
+        val uncached: MutableSet<Any?> = Collections.synchronizedSet(Collections.newSetFromMap(IdentityHashMap()))
+
         val mapped = flow.map {
             profile.measureDeserializer {
-                val key = "" + it["_id"]
+                val key = keyOf(it["_id"])
 
                 @Suppress("UNCHECKED_CAST")
                 val value = codec.awake(type, it) as T
@@ -693,7 +918,12 @@ class MonkoDriver(
                     _rev = "",
                     value = value,
                 )
-            }.let { stored -> rememberRead(stored, writeMark) }
+            }.let { stored ->
+                when (!cacheLegacyHexStrings && isLegacyHexString(it["_id"])) {
+                    true -> stored.also(uncached::add)
+                    false -> rememberRead(collection, stored, writeMark)
+                }
+            }
         }
 
         val storedType = type.wrapWith<Stored<T>>()
@@ -721,7 +951,7 @@ class MonkoDriver(
                 query = printed.query,
                 vars = printed.vars,
             ),
-            entityCache = codec.entityCache,
+            entityCache = SkippingEntityCache(inner = codec.entityCache, skipped = uncached),
             writeMark = writeMark,
             _fullCount = fullCount,
         )

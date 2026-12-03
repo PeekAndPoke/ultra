@@ -63,7 +63,37 @@ class MonkoGlobalLockProviderSpec : VaultGlobalLocksProviderSpecBase() {
         driver.insertOne(repo.name, Document(written - "token" - "lastHeartbeat").append("_id", key))
     }
 
+    /** Writes a lock as Monko did before ULTRA-00376 for a key of 24 hex characters: under a String `_id`. */
+    private suspend fun insertUnderStringId(key: String, token: String, at: MpInstant) {
+        @Suppress("UNCHECKED_CAST")
+        val written = driver.codec.slumber(
+            GlobalLockEntry(
+                key = key, serverId = "old-server", created = at, expires = at.plus(10.minutes),
+                token = token, lastHeartbeat = at,
+            )
+        ) as Map<String, Any?>
+
+        driver.insertOne(repo.name, Document(written).append("_id", key))
+    }
+
     init {
+        "A lock under a legacy String _id of 24 hex characters is found, beaten, and removed (ULTRA-00376)" {
+            repo.removeAll()
+            val key = "5f2b8c1e9d3a4b6c7e8f9a1d"
+            val now = MpInstant.now()
+            insertUnderStringId(key, token = "old", at = now)
+
+            stored(key)?.token shouldBe "old"
+            repo.heartbeat(key = key, token = "old", heartbeatAt = now, expiresAt = now.plus(10.minutes)) shouldBe true
+            repo.removeIfHeld(key = key, token = "other") shouldBe false
+            repo.removeIfHeld(key = key, token = "old") shouldBe true
+            stored(key) shouldBe null
+
+            insertUnderStringId(key, token = "again", at = now)
+            repo.removeIfUnchanged(stored(key)!!) shouldBe true
+            stored(key) shouldBe null
+        }
+
         "A record written before heartbeats existed decodes, and is taken over only once it has expired" {
             val now = MpInstant.now()
             insertLegacy("alive", created = now.minus(1.hours), expires = now.plus(10.minutes))

@@ -70,8 +70,9 @@ stored.hasIdIn(listOf(other1, other2))`} lang="kotlin" theme="vitesse-dark"/>
     <p>Monko maps MongoDB document IDs as follows:</p>
 
     <ul>
-        <li>If you provide a key via <code>insert(key, value)</code>, the document's <code>_id</code> is that key,
-            and <code>Stored._id</code> is <code>"collection/key"</code></li>
+        <li>If you provide a key via <code>insert(key, value)</code>, the document's <code>_id</code> is that key
+            (a key of 24 hex characters as its <code>ObjectId</code>, see below), and <code>Stored._id</code> is
+            <code>"collection/key"</code></li>
         <li>If no key is provided, MongoDB assigns an <code>ObjectId</code>; <code>_key</code> is its hex string</li>
         <li>The <code>_key</code> is always the portion after the slash in <code>Stored._id</code></li>
         <li>A new key never contains a slash: <code>insert</code> refuses one with
@@ -85,6 +86,54 @@ stored.hasIdIn(listOf(other1, other2))`} lang="kotlin" theme="vitesse-dark"/>
             legacy document with <code>_id ""</code> can be removed but not saved. Re-keying them is advised.</li>
         <li><code>findById("other_collection/key")</code> finds nothing, though <code>key</code> may exist here</li>
     </ul>
+
+    <h3>Keys of 24 hex characters</h3>
+
+    <p>A key that looks like an <code>ObjectId</code> is stored as one: <code>insert(key, value)</code>, a batch
+        through <code>insertMany</code>, and a save that finds no document write a 24-hex key (in either letter case) as
+        its <code>ObjectId</code>, exactly like an id MongoDB generated. Any other key stays a String.</p>
+
+    <ul>
+        <li><code>_key</code> reads back as the lower-case hex; <code>5F2B...</code> and <code>5f2b...</code> name one
+            document, for <code>findById</code>, <code>save</code>, <code>remove</code> and a <code>Ref</code>, and
+            for the request's entity cache. A <code>Ref</code> keeps the spelling it was given; one spelled in mixed
+            case (<code>5f2B...</code>) is never served from the cache, it is looked up each time</li>
+        <li>Documents written by Monko 0.120.0 and earlier, which stored a given key as a String, are still matched:
+            lookups, saves and removes try the String as given, in lower and in upper case, and a save keeps the form
+            a document has. Such a document reads back with its <code>_key</code> exactly as stored; one stored in
+            mixed case is found only by that spelling. Queries (<code>findAll</code>, <code>find</code>,
+            <code>Cursor.cache()</code>) never put such a document into the entity cache, as they may return it beside
+            its <code>ObjectId</code> copy; <code>findById</code> and a <code>Ref</code> cache the copy that wins, and a
+            <code>Ref</code> resolved before a query keeps what it read</li>
+        <li>Inserting a key that exists in either form fails as a duplicate (<code>MonkoQueryException</code>,
+            code 11000)</li>
+        <li>A raw query by the String form (<code>{'{'}_id: "5f2b..."{'}'}</code>) finds only those older documents;
+            query new ones by <code>ObjectId("5f2b...")</code>, or use <code>MonkoDriver.idFilter(key)</code>, which
+            matches every form</li>
+    </ul>
+
+    <p>Two documents under the same hex (a String and an <code>ObjectId</code>, or two letter cases) are duplicates:
+        lookups and saves reach the <code>ObjectId</code> copy, else the lower-case String (both sort first by
+        <code>_id</code> descending); a mixed-case copy only by its own spelling. A remove by the key removes every
+        copy it matches. <code>repo.findIdFormDuplicates()</code> lists their keys; this query does the same in
+        <code>mongosh</code>, for a clean-up by hand:</p>
+
+    <Code code={`db.<collection>.aggregate([
+  {$match: {$or: [{_id: {$type: "objectId"}}, {_id: /^[0-9a-fA-F]{24}$/}]}},
+  {$group: {_id: {$toLower: {$toString: "$_id"}}, count: {$sum: 1}}},
+  {$match: {count: {$gt: 1}}}
+])`} lang="js" theme="vitesse-dark"/>
+
+    <p>On a sharded collection, a save of a 24-hex key that is not stored as an <code>ObjectId</code> (a legacy String
+        document, or a key that does not exist yet) needs MongoDB 7.1 or later: it uses <code>findOneAndReplace</code>
+        with <code>_id $in</code>, and before 7.1 a findAndModify on a sharded collection needs an equality on the shard
+        key or <code>_id</code>. A save of an <code>ObjectId</code> document is a plain <code>_id</code> equality, as
+        before.</p>
+
+    <p>Before upgrading from 0.120.0 or earlier, review the String copies: a remove by key used to delete only the
+        <code>ObjectId</code> form, so a String copy of a removed document may be left, and is now found again by its
+        key. This query lists them; inspect each and delete the ones whose record was removed:
+        <code>db.&lt;collection&gt;.find({'{'}_id: /^[0-9a-fA-F]{'{'}24{'}'}$/{'}'})</code></p>
 
     <div class="mt-12">
         <a href="/ultra/monko/query-dsl"

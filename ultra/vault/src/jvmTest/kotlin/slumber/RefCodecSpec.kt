@@ -35,8 +35,9 @@ class RefCodecSpec : StringSpec({
         stored: Stored<String>? = storedEntity,
         onFindById: () -> Unit = {},
         cache: DefaultEntityCache = DefaultEntityCache(),
+        canonicalId: (String) -> String? = { it },
     ): Codec {
-        val repo = TestStringRepo(stored, onFindById)
+        val repo = TestStringRepo(stored, onFindById, canonicalId)
         val database = Database.of { listOf(repo) }
 
         val attributes = TypedAttributes.of {
@@ -240,6 +241,48 @@ class RefCodecSpec : StringSpec({
 
         shouldThrow<AwakerException> { codec.awake<Ref<String>>(null) }
     }
+
+    // canonicalId (ULTRA-00376) ////////////////////////////////////////////////////////////////////
+
+    "the entity cache is asked under the repository's canonical id, so two spellings share the entry" {
+        var lookups = 0
+        val cache = DefaultEntityCache()
+        val codec = createCodec(onFindById = { lookups++ }, cache = cache, canonicalId = { it.lowercase() })
+
+        // A write of the same request, cached under the canonical id
+        val written = Stored(value = "written", _id = "test_things/abc123", _key = "abc123", _rev = "")
+        cache.put("test_things/abc123", written)
+
+        val ref = codec.awake<Ref<String>>("test_things/ABC123")!!
+        ref.resolve() shouldBe "written"
+        lookups shouldBe 0
+
+        // The Ref keeps its own spelling, so a save through it goes where the Ref points
+        ref._id shouldBe "test_things/ABC123"
+        ref._key shouldBe "ABC123"
+    }
+
+    "an id without a shared entry (canonical id null) is looked up on every resolve, and nothing is cached" {
+        var lookups = 0
+        val cache = DefaultEntityCache()
+        val codec = createCodec(onFindById = { lookups++ }, cache = cache, canonicalId = { null })
+
+        codec.awake<Ref<String>>(entityId)!!.resolve() shouldBe "hello-world"
+        codec.awake<Ref<String>>(entityId)!!.resolve() shouldBe "hello-world"
+        lookups shouldBe 2
+        cache.getOrPut<Stored<String>>(entityId) { null } shouldBe null
+    }
+
+    "with the default canonical id, the entity cache is asked under the id as given" {
+        var lookups = 0
+        val cache = DefaultEntityCache()
+        val written = Stored(value = "written", _id = "test_things/abc123", _key = "abc123", _rev = "")
+        cache.put("test_things/abc123", written)
+        val codec = createCodec(onFindById = { lookups++ }, cache = cache)
+
+        codec.awake<Ref<String>>("test_things/ABC123")!!.resolve() shouldBe "hello-world"
+        lookups shouldBe 1
+    }
 })
 
 // Test fixtures ///////////////////////////////////////////////////////////////////////////////////
@@ -252,10 +295,13 @@ internal data class RefDocOptional(val owner: Ref<String>?, val label: String)
 private class TestStringRepo(
     private val storedResult: Stored<String>?,
     private val onFindById: () -> Unit = {},
+    private val canonical: (String) -> String? = { it },
 ) : Repository<String> {
     override val name: String = "test_things"
     override val connection: String = "default"
     override val storedType: TypeRef<String> = kType()
+
+    override fun canonicalId(id: String): String? = canonical(id)
 
     override suspend fun findById(id: String?): Stored<String>? {
         onFindById()

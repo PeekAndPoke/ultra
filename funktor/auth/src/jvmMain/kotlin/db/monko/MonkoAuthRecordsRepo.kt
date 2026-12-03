@@ -1,6 +1,7 @@
 package io.peekandpoke.funktor.auth.db.monko
 
 import com.mongodb.client.model.Filters
+import com.mongodb.client.model.Projections
 import com.mongodb.client.model.ReplaceOptions
 import com.mongodb.client.model.Sorts
 import com.mongodb.client.model.Updates
@@ -35,8 +36,8 @@ import io.peekandpoke.ultra.vault.hooks.TimestampedHook
 import io.peekandpoke.ultra.vault.keyIn
 import io.peekandpoke.ultra.vault.keyInForRemove
 import io.peekandpoke.ultra.vault.requireValidIds
+import kotlinx.coroutines.flow.firstOrNull
 import org.bson.Document
-import org.bson.types.ObjectId
 import java.util.Date
 
 class MonkoAuthRecordsRepo(
@@ -165,10 +166,11 @@ class MonkoAuthRecordsRepo(
             Filters.eq(repoExpr.realm.toFieldPath(), realm.value),
             Filters.eq(repoExpr.ownerId.toFieldPath(), owner.value),
         )
-        // Stored._id is "$collection/$key"; the Mongo _id is an ObjectId (auto-generated) or the raw string key. An
-        // id of another collection excepts nothing, as on Karango, which compares the full _id (ULTRA-00111).
+        // Stored._id is "$collection/$key"; the Mongo _id is an ObjectId (auto-generated) or the String key, so every
+        // form is excepted (ULTRA-00376). An id of another collection excepts nothing, as on Karango, which compares
+        // the full _id (ULTRA-00111).
         exceptId?.keyIn(name)?.let { key ->
-            filters.add(Filters.ne("_id", bsonIdOf(key)))
+            filters.add(MonkoDriver.idNotIn(listOf(key)))
         }
 
         val result = driver.sanitisingErrors(name, "deleteMany") { coll.deleteMany(Filters.and(filters)) }
@@ -222,31 +224,40 @@ class MonkoAuthRecordsRepo(
         // As the sealed AuthRecord, so the document carries its `_type` exactly like an inserted one.
         @Suppress("UNCHECKED_CAST")
         val document = Document(driver.codec.slumber(kType<AuthRecord>().type, stored.resolve()) as Map<String, Any?>)
-        val bsonId = bsonIdOf(stored._key)
-        document["_id"] = bsonId
+        // Without an _id: the record keeps its own, in whichever form it is stored (ULTRA-00376)
+        document.remove("_id")
         // The Date copy that the TTL index covers, as insert and save write it
         withTtlDate(document)
 
         val coll = driver.database.getCollection<Document>(name)
-        val filter = claimedBy(bsonId, expected, expectedResends)
-        val options = ReplaceOptions().upsert(false)
 
-        val result = driver.sanitisingErrors(name, "replaceOne", fieldNameChecks = true) {
-            coll.replaceOne(filter, document, options)
+        val replaced = onWinningCopy(stored._key) { recordId ->
+            val filter = claimedBy(recordId, expected, expectedResends)
+
+            driver.sanitisingErrors(name, "replaceOne", fieldNameChecks = true) {
+                coll.replaceOne(filter, document, ReplaceOptions().upsert(false)).matchedCount
+            }
         }
 
-        return stored.takeIf { result.matchedCount == 1L }
+        return stored.takeIf { replaced == 1L }
     }
 
     override suspend fun removeIfClaimedBy(id: String, expected: String?): RemoveResult {
         val key = id.keyInForRemove(name) ?: return RemoveResult(count = 0, query = null)
 
-        val result = driver.sanitisingErrors(name, "deleteOne") {
-            driver.database.getCollection<Document>(name)
-                .deleteOne(claimedBy(bsonIdOf(key), expected))
+        val coll = driver.database.getCollection<Document>(name)
+
+        val deleted = onWinningCopy(key) { recordId ->
+            driver.sanitisingErrors(name, "deleteOne") { coll.deleteOne(claimedBy(recordId, expected)).deletedCount }
         }
 
-        return RemoveResult(count = result.deletedCount, query = null)
+        if (deleted == 1L) {
+            // The record is gone: so are its other copies, which would otherwise be read as it (ULTRA-00376). Not
+            // atomic with the delete; copies exist only where an old version left them.
+            driver.sanitisingErrors(name, "deleteMany") { coll.deleteMany(MonkoDriver.idFilter(key)) }
+        }
+
+        return RemoveResult(count = deleted, query = null)
     }
 
     override suspend fun bumpSessionVersions(realm: RealmId?, owners: Collection<UserId>): Long {
@@ -283,30 +294,60 @@ class MonkoAuthRecordsRepo(
 
         if (updates.isEmpty()) return false
 
-        val filter = Filters.and(
-            Filters.eq("_id", bsonIdOf(key)),
-            Filters.eq(repoExpr._type.toFieldPath(), AuthRecord.Session.identifier),
-        )
+        val coll = driver.database.getCollection<Document>(name)
 
-        val result = driver.sanitisingErrors(name, "updateOne") {
-            driver.database.getCollection<Document>(name).updateOne(filter, Updates.combine(updates))
+        // The copy findById reads, and only while it is a session; never an upsert (ULTRA-00376)
+        val updated = onWinningCopy(key) { recordId ->
+            val filter = Filters.and(
+                Filters.eq("_id", recordId),
+                Filters.eq(repoExpr._type.toFieldPath(), AuthRecord.Session.identifier),
+            )
+
+            driver.sanitisingErrors(name, "updateOne") { coll.updateOne(filter, Updates.combine(updates)).matchedCount }
         }
 
-        return result.matchedCount == 1L
+        return updated == 1L
     }
 
     /**
-     * The document [bsonId] while its `claimedBy` equals [expected] (`eq(null)` also matches a missing field) and, when
-     * given, its `resends` equals [expectedResends].
+     * Runs the conditional [write] (returning the count it matched) on the copy of [key] that findById reads, by plain
+     * `_id` equality, which a sharded collection serves (ULTRA-00376). A 24-hex key first as its ObjectId, the copy
+     * that wins, with no read; only when that writes nothing, on the `_id` [recordIdOf] reads. An ObjectId copy that
+     * fails the condition fails it again there.
      */
-    private fun claimedBy(bsonId: Any, expected: String?, expectedResends: Int? = null) = Filters.and(
+    private suspend fun onWinningCopy(key: String, write: suspend (recordId: Any) -> Long): Long {
+        MonkoDriver.objectIdOrNull(key)?.let { objectId ->
+            write(objectId).takeIf { it > 0 }?.let { return it }
+        }
+
+        val recordId = recordIdOf(key) ?: return 0
+
+        return write(recordId)
+    }
+
+    /**
+     * The `_id` of the copy of [key] that findById reads ([MonkoDriver.idSort]), null when there is none: a conditional
+     * write judges that copy, and by plain `_id` equality, which a sharded collection serves (ULTRA-00376).
+     */
+    private suspend fun recordIdOf(key: String): Any? = driver.sanitisingErrors(name, "find") {
+        driver.database.getCollection<Document>(name)
+            .find(MonkoDriver.idFilter(key))
+            .sort(MonkoDriver.idSort)
+            .projection(Projections.include("_id"))
+            .limit(1)
+            .firstOrNull()
+            ?.get("_id")
+    }
+
+    /**
+     * The document with the `_id` [id] while its `claimedBy` equals [expected] (`eq(null)` also matches a missing
+     * field) and, when given, its `resends` equals [expectedResends].
+     */
+    private fun claimedBy(id: Any, expected: String?, expectedResends: Int? = null) = Filters.and(
         listOfNotNull(
-            Filters.eq("_id", bsonId),
+            Filters.eq("_id", id),
             Filters.eq("claimedBy", expected),
             expectedResends?.let { Filters.eq("resends", it) },
         )
     )
-
-    /** The Mongo `_id` of [key]: an ObjectId when the key is one, else the raw string. */
-    private fun bsonIdOf(key: String): Any = if (ObjectId.isValid(key)) ObjectId(key) else key
 }

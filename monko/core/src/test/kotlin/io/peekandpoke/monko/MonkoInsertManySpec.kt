@@ -218,6 +218,113 @@ class MonkoInsertManySpec : FreeSpec() {
             }
         }
 
+        "MonkoDriver.insertMany with keys of 24 hex characters (ULTRA-00376)" - {
+
+            "writes each as its ObjectId, in either case, and returns and caches it under the lower-case key" {
+                val repo = fresh("monko_insert_many_hex")
+                val cache = DefaultEntityCache()
+                val lower = ObjectId().toHexString()
+                val upper = ObjectId().toHexString()
+
+                val result = driver(cache).insertMany(
+                    collection = repo.name,
+                    values = listOf(lower to Item("a"), upper.uppercase() to Item("b"), "plain" to Item("c")),
+                )
+
+                result.map { it._key } shouldContainExactly listOf(lower, upper, "plain")
+                repo.collection.find().toList().map { it["_id"] } shouldContainExactly
+                        listOf(ObjectId(lower), ObjectId(upper), "plain")
+                cache.getOrPut<Stored<Item>>("${repo.name}/$upper") { null }.shouldNotBeNull().value shouldBe Item("b")
+                cache.getOrPut<Stored<Item>>("${repo.name}/${upper.uppercase()}") { null }.shouldBeNull()
+
+                repo.collection.drop()
+            }
+
+            "a mixed-case key is written as its ObjectId and read back in lower case" {
+                val repo = fresh("monko_insert_many_hex_mixed")
+                val key = "ab" + ObjectId().toHexString().substring(2)
+                val mixed = "Ab" + key.substring(2)
+
+                driver().insertMany(collection = repo.name, values = listOf(mixed to Item("m")))
+                    .single()._key shouldBe key
+
+                repo.collection.find().toList().map { it["_id"] } shouldContainExactly listOf(ObjectId(key))
+
+                repo.collection.drop()
+            }
+
+            "a key stored as a legacy String, in any case, fails the batch with code 11000 before anything is sent" {
+                val repo = fresh("monko_insert_many_hex_legacy")
+                val legacy = ObjectId().toHexString()
+                repo.collection.insertOne(Document("_id", legacy.uppercase()).append("name", "legacy"))
+                val before = insertsInto(repo.name)
+
+                shouldThrow<MonkoQueryException> {
+                    driver().insertMany(
+                        collection = repo.name,
+                        values = listOf(ObjectId().toHexString() to Item("a"), legacy to Item("b")),
+                    )
+                }.code shouldBe 11000
+
+                insertsInto(repo.name) - before shouldBe 0
+                repo.collection.countDocuments() shouldBe 1L
+
+                repo.collection.drop()
+            }
+
+            "the legacy String lookup runs in chunks, and finds a clash in a later one before anything is sent" {
+                val repo = fresh("monko_insert_many_hex_chunks")
+                val legacy = ObjectId().toHexString()
+                repo.collection.insertOne(Document("_id", legacy).append("name", "legacy"))
+                val driver = driver().apply { legacyCheckChunkKeys = 2 }
+                val countsBefore = commands.count { it == "aggregate:${repo.name}" }
+                val before = insertsInto(repo.name)
+
+                shouldThrow<MonkoQueryException> {
+                    driver.insertMany(
+                        collection = repo.name,
+                        values = listOf(
+                            ObjectId().toHexString() to Item("a"),
+                            ObjectId().toHexString() to Item("b"),
+                            ObjectId().toHexString() to Item("c"),
+                            legacy.uppercase() to Item("d"),
+                        ),
+                    )
+                }.code shouldBe 11000
+
+                // Two lookups (countDocuments runs as an aggregate), no insert
+                commands.count { it == "aggregate:${repo.name}" } - countsBefore shouldBe 2
+                insertsInto(repo.name) - before shouldBe 0
+                repo.collection.countDocuments() shouldBe 1L
+
+                repo.collection.drop()
+            }
+
+            "a key stored as an ObjectId fails the batch at it, the documents before it stay written" {
+                val repo = fresh("monko_insert_many_hex_partial")
+                val cache = DefaultEntityCache()
+                val existing = ObjectId().toHexString()
+                val first = ObjectId().toHexString()
+                repo.collection.insertOne(Document("_id", ObjectId(existing)).append("name", "there"))
+
+                var partial: List<Stored<Item>> = emptyList()
+                shouldThrow<MonkoQueryException> {
+                    driver(cache).insertMany(
+                        collection = repo.name,
+                        values = listOf(first.uppercase() to Item("a"), existing to Item("b"), "after" to Item("c")),
+                        onPartialWrite = { partial = it },
+                    )
+                }.code shouldBe 11000
+
+                partial.map { it._key } shouldContainExactly listOf(first)
+                cache.getOrPut<Stored<Item>>("${repo.name}/$first") { null }.shouldNotBeNull().value shouldBe Item("a")
+                repo.collection.find().toList().map { it["_id"] }.toSet() shouldBe
+                        setOf(ObjectId(existing), ObjectId(first))
+
+                repo.collection.drop()
+            }
+        }
+
         "MonkoQueryException.of a bulk write" - {
 
             "takes the code of the first write error" {

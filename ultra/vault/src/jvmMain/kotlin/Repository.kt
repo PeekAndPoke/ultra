@@ -291,6 +291,13 @@ interface Repository<T : Any> : Expression<List<T>>, Aliased {
     }
 
     /**
+     * The id the entity cache keys the document [id] by: spellings that always name the same document give one (Monko:
+     * a 24-hex key all in lower or all in upper case). Null when [id] has no shared entry, so a Ref to it is looked up
+     * each time (Monko: a mixed-case 24-hex key). Identity by default.
+     */
+    fun canonicalId(id: String): String? = id
+
+    /**
      * Returns all documents in the repository.
      */
     suspend fun findAll(): Cursor<Stored<T>> = Cursor.empty()

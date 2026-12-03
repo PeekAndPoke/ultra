@@ -98,7 +98,7 @@ class MonkoRandomCacheRepository(
                 .projection(Projections.exclude("data"))
                 .limit(1)
                 .map { doc ->
-                    val docKey = "" + doc["_id"]
+                    val docKey = MonkoDriver.keyOf(doc["_id"])
 
                     @Suppress("UNCHECKED_CAST")
                     val value = driver.codec.awake(storedType.type, doc) as RawCacheData

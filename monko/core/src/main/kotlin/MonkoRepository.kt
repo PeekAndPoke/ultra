@@ -233,15 +233,15 @@ abstract class MonkoRepository<T : Any>(
         }
     }
 
-    /** Finds by id or key; an id of another collection, or with more than one slash, finds nothing (ULTRA-00111). */
+    /**
+     * Finds by id or key; an id of another collection, or with more than one slash, finds nothing (ULTRA-00111). A key
+     * of 24 hex characters finds its document stored as the String or the ObjectId, in either letter case
+     * ([MonkoDriver.idForms], ULTRA-00376); of a duplicate, the ObjectId copy.
+     */
     override suspend fun findById(id: String?): Stored<T>? {
         val key = id?.keyIn(name) ?: return null
-        val result = driver.findStored(collection = name, type = storedType) {
-            filter(eq("_id", MonkoDriver.toBsonId(key)))
-            limit(1)
-        }
 
-        return result.asFlow().firstOrNull()
+        return driver.findStoredByKey(collection = name, type = storedType, key = key)
     }
 
     override suspend fun <X : T> insert(new: New<X>): Stored<X> {
@@ -291,6 +291,9 @@ abstract class MonkoRepository<T : Any>(
     /**
      * Saves [stored], whose `_id` must be exactly `"<name>/<_key>"` (else [IllegalArgumentException]).
      *
+     * The document is replaced in whichever form its `_id` is stored ([MonkoDriver.idForms]); a key found in no form is
+     * inserted as [MonkoDriver.storedId], a 24-hex key as its ObjectId (ULTRA-00376).
+     *
      * A `_key` with a slash is a legacy document, written before keys were checked (ULTRA-00111): it is updated in
      * place and never created, so a missing one throws [IllegalArgumentException].
      */
@@ -324,7 +327,7 @@ abstract class MonkoRepository<T : Any>(
      */
     override suspend fun <X : T> remove(entity: Stored<X>): RemoveResult {
         val key = entity.requireValidIds(name)._key
-        val result = driver.deleteMany(collection = name, filter = eq("_id", MonkoDriver.toBsonId(key)))
+        val result = driver.deleteMany(collection = name, filter = MonkoDriver.idFilter(key))
 
         driver.forget(collection = name, key = key)
 
@@ -374,4 +377,18 @@ abstract class MonkoRepository<T : Any>(
     override suspend fun removeAll(): RemoveResult {
         return driver.removeAll(collection = name)
     }
+
+    /**
+     * [id] with its key as [MonkoDriver.canonicalKey] spells it (ULTRA-00376): a 24-hex key all in lower or all in
+     * upper case in lower case, any other key as it is; null (no shared entry) for a mixed-case 24-hex key.
+     */
+    override fun canonicalId(id: String): String? {
+        val slash = id.indexOf('/')
+        val key = MonkoDriver.canonicalKey(id.substring(slash + 1)) ?: return null
+
+        return id.substring(0, slash + 1) + key
+    }
+
+    /** See [MonkoDriver.findIdFormDuplicates]. */
+    suspend fun findIdFormDuplicates(): List<String> = driver.findIdFormDuplicates(collection = name)
 }

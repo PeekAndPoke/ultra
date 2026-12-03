@@ -4,7 +4,9 @@ import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.Slumberer
 import io.peekandpoke.ultra.vault.NullEntityCache
 import io.peekandpoke.ultra.vault.Ref
+import io.peekandpoke.ultra.vault.Repository
 import io.peekandpoke.ultra.vault.Storable
+import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.VaultException
 
 /**
@@ -24,7 +26,9 @@ import io.peekandpoke.ultra.vault.VaultException
  * key. A well-formed id without a document gives "Referenced entity not found: <id>", which quotes the whole id.
  * [VaultException] extends `Throwable`, not `Exception`, so a surrounding `catch (e: Exception)` does NOT catch it.
  *
- * The repository is the one the id's prefix names, so a ref never resolves in another collection (ULTRA-00111).
+ * The repository is the one the id's prefix names, so a ref never resolves in another collection (ULTRA-00111). The
+ * entity cache is asked under the repository's [Repository.canonicalId] of the id, and skipped when that is null; an
+ * entity found under another spelling of the id resolves with the Ref's own `_id` and key.
  *
  * **Slumbering:** serializes a [Ref] back to its `_id` string; any other input slumbers to `null`.
  */
@@ -63,10 +67,19 @@ object RefCodec : Awaker, Slumberer {
                 throw VaultException("A ref id of the collection '$coll' has a slash in its key")
             }
 
-            val found = cache.getOrPutAsync(data) {
-                repo.findById(data)
+            // Keyed as the repository spells the id, so two spellings of one document share the entry; an id without
+            // a shared entry is looked up each time (ULTRA-00376)
+            val found = when (val cacheId = repo.canonicalId(data)) {
+                null -> repo.findById(data)
+                else -> cache.getOrPutAsync(cacheId) { repo.findById(data) }
             }
-            found as? Storable<Any> ?: throw VaultException("Referenced entity not found: $data")
+            val storable = found as? Storable<Any> ?: throw VaultException("Referenced entity not found: $data")
+
+            // Another spelling of the same document: the Ref keeps its own identity, which reaches it on a save
+            when (storable._id) {
+                data -> storable
+                else -> Stored(value = storable.resolve(), _id = data, _key = key, _rev = storable._rev)
+            }
         }
     }
 

@@ -1,6 +1,9 @@
 package io.peekandpoke.funktor
 
 import com.mongodb.client.model.Filters
+import com.mongodb.client.model.FindOneAndReplaceOptions
+import io.kotest.matchers.collections.shouldBeIn
+import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.shouldBe
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
@@ -52,6 +55,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.withTimeout
 import org.bson.Document
@@ -327,6 +331,44 @@ enum class EcOp(
 
 data class EcParams(val backend: String, val op: String, val key: String)
 
+/** [EcParams], and the spelling of the Refs: `UPPER` or `AS_STORED`. */
+data class EcRefsParams(val backend: String, val op: String, val key: String, val refs: String)
+
+/**
+ * ULTRA-00376: how the Monko document of a 24-hex key is stored, and how the request spells the key in its writes
+ * ([upperWrites]) and its Refs ([upperRefs]); otherwise in lower case, as the database returns it.
+ */
+enum class EcHexForm(
+    val legacyString: Boolean,
+    val upperWrites: Boolean = false,
+    val upperRefs: Boolean = false,
+    val stalePair: Boolean = false,
+) {
+    /** An ObjectId `_id`, written by `insert(New(_key = hex))`. */
+    OBJECT_ID(legacyString = false),
+
+    /** A String `_id`, as the old code wrote a caller-given key. */
+    LEGACY_STRING(legacyString = true),
+
+    OBJECT_ID_UPPER_CASE_WRITES(legacyString = false, upperWrites = true),
+
+    LEGACY_STRING_UPPER_CASE_WRITES(legacyString = true, upperWrites = true),
+
+    OBJECT_ID_UPPER_CASE_REFS(legacyString = false, upperRefs = true),
+
+    LEGACY_STRING_UPPER_CASE_REFS(legacyString = true, upperRefs = true),
+
+    /**
+     * The ObjectId `_id` and, beside it, a stale legacy String copy of the same key (the old code's duplicate): the
+     * ObjectId copy is what everything reads and writes. Only with a seeded thing.
+     */
+    OBJECT_ID_WITH_STALE_STRING(legacyString = false, stalePair = true);
+
+    /** Not [EcOp.LEGACY_SLASH_KEY], whose key has a slash. */
+    fun runs(op: EcOp): Boolean = op.runsOn(EcBackend.MONKO) && op != EcOp.LEGACY_SLASH_KEY &&
+            (!stalePair || (op.seeded && op != EcOp.FAILED_SAVE))
+}
+
 /** One backend inside one request: the repositories, drivers and codec of the request's kontainer. */
 @Suppress("UNCHECKED_CAST")
 private class EcSide(kontainer: Kontainer, val backend: EcBackend) {
@@ -393,9 +435,11 @@ private class EcSide(kontainer: Kontainer, val backend: EcBackend) {
         if (karango) {
             kaDriver.arangoDb.collection(ka.name).replaceDocument(key, kaDriver.codec.slumber(EcKaThing(name))).await()
         } else {
-            moDriver.database.getCollection<Document>(mo.name).replaceOne(
-                Filters.eq("_id", if (ObjectId.isValid(key)) ObjectId(key) else key),
+            // As the driver writes: the ObjectId copy of a key stored in several forms
+            moDriver.database.getCollection<Document>(mo.name).findOneAndReplace(
+                MonkoDriver.idFilter(key),
                 Document(moDriver.codec.slumber(EcMoThing(name)) as Map<String, Any?>),
+                FindOneAndReplaceOptions().sort(MonkoDriver.idSort),
             )
         }
     }
@@ -421,10 +465,16 @@ private class EcSide(kontainer: Kontainer, val backend: EcBackend) {
         reading.await()
     }
 
-    suspend fun run(op: EcOp, key: String): String {
+    suspend fun run(op: EcOp, key: String, upperRefs: Boolean = false): String {
+        // The writes use the key as given, which on Monko may be another spelling of a 24-hex key (ULTRA-00376); the
+        // Refs use it as the database returns it, or in upper case. Not through canonicalKey, which is under test.
+        val docKey = if (!karango && ObjectId.isValid(key)) key.lowercase() else key
+        val refKey = if (upperRefs) key.uppercase() else docKey
+        val writeId = "$name/$key"
+
         val id = when (op) {
-            EcOp.FAILED_SAVE -> "${if (karango) kaUnique.name else moUnique.name}/$key"
-            else -> "$name/$key"
+            EcOp.FAILED_SAVE -> "${if (karango) kaUnique.name else moUnique.name}/$refKey"
+            else -> "$name/$refKey"
         }
 
         var secondId = id
@@ -433,7 +483,7 @@ private class EcSide(kontainer: Kontainer, val backend: EcBackend) {
         var older: KarangoCursor<Stored<EcKaThing>>? = null
 
         val first = when (op) {
-            EcOp.REMOVE_DURING_REF -> readAcross(key, read = { resolve(id) }, write = { remove(id) })
+            EcOp.REMOVE_DURING_REF -> readAcross(docKey, read = { resolve(id) }, write = { remove(writeId) })
 
             EcOp.OLDER_READ_AFTER_EXTERNAL_DELETE -> {
                 older = ka.findByIds(listOf(key))
@@ -457,7 +507,7 @@ private class EcSide(kontainer: Kontainer, val backend: EcBackend) {
                 secondId = "$name/${inserted._key}"
             }
 
-            EcOp.REMOVE_ID -> remove(id)
+            EcOp.REMOVE_ID -> remove(writeId)
 
             EcOp.REMOVE_KEY -> if (karango) ka.remove(key) else mo.remove(key)
 
@@ -471,14 +521,14 @@ private class EcSide(kontainer: Kontainer, val backend: EcBackend) {
 
             EcOp.REMOVE_ALL -> if (karango) ka.removeAll() else mo.removeAll()
 
-            EcOp.REMOVE_DURING_FIND -> readAcross(key, read = { findById(key) }, write = { remove(id) })
+            EcOp.REMOVE_DURING_FIND -> readAcross(docKey, read = { findById(key) }, write = { remove(writeId) })
 
             EcOp.REMOVE_DURING_REF -> Unit
 
             EcOp.OLDER_READ_AFTER_EXTERNAL_DELETE -> older?.toList()
 
             EcOp.REMOVE_DURING_QUERY ->
-                readAcross(key, read = { findById(key) }, write = { remove(id) }, atQuery = true)
+                readAcross(docKey, read = { findById(key) }, write = { remove(writeId) }, atQuery = true)
 
             EcOp.OLDER_READ_COLLECTED_LATER -> {
                 val older = ka.findByIds(listOf(key))
@@ -492,8 +542,8 @@ private class EcSide(kontainer: Kontainer, val backend: EcBackend) {
                 ka.remove(id)
                 cursor.cache()
             } else {
-                val cursor = mo.find { filter(Filters.eq("_id", key)) }
-                mo.remove(id)
+                val cursor = mo.find { filter(MonkoDriver.idFilter(key)) }
+                mo.remove(writeId)
                 cursor.cache()
             }
 
@@ -535,9 +585,9 @@ private class EcSide(kontainer: Kontainer, val backend: EcBackend) {
             EcOp.FAILED_SAVE -> {
                 val failed = runCatching {
                     if (karango) {
-                        kaUnique.save(Stored(value = EcKaUnique("second"), _id = id, _key = key))
+                        kaUnique.save(Stored(value = EcKaUnique("second"), _id = "${kaUnique.name}/$key", _key = key))
                     } else {
-                        moUnique.save(Stored(value = EcMoUnique("second"), _id = id, _key = key))
+                        moUnique.save(Stored(value = EcMoUnique("second"), _id = "${moUnique.name}/$key", _key = key))
                     }
                 }
                 check(failed.isFailure) { "a save that breaks the unique index must fail" }
@@ -570,18 +620,35 @@ private class EcSide(kontainer: Kontainer, val backend: EcBackend) {
 class EcApi : ApiRoutes("entity-cache-e2e", authFloor = { isSuperUser() }) {
     val run = route {
         get<EcParams, ApiResponse<String>>("/_/e2e/entity-cache/{backend}/{op}/{key}").handle { params ->
-            val op = EcOp.valueOf(params.op)
+            ApiResponse.ok(runOp(call.kontainer, params.backend, params.op, params.key, upperRefs = false))
+        }
+    }
+
+    val runWithRefs = route {
+        get<EcRefsParams, ApiResponse<String>>("/_/e2e/entity-cache/{backend}/{op}/{key}/{refs}").handle { params ->
+            val upperRefs = params.refs == "UPPER"
+            ApiResponse.ok(runOp(call.kontainer, params.backend, params.op, params.key, upperRefs = upperRefs))
+        }
+    }
+
+    private suspend fun runOp(
+        requestKontainer: Kontainer,
+        backend: String,
+        op: String,
+        key: String,
+        upperRefs: Boolean,
+    ): String =
+        EcOp.valueOf(op).let { ecOp ->
             // A legacy key has a slash, which a path segment cannot carry
-            val key = if (op == EcOp.LEGACY_SLASH_KEY) "legacy/${params.key}" else params.key
+            val actualKey = if (ecOp == EcOp.LEGACY_SLASH_KEY) "legacy/$key" else key
 
             // A clone of the request's kontainer with the gated profiler: everything below uses the clone, its entity
             // cache included.
-            val gate = call.kontainer.get(EcGate::class)
-            val kontainer = call.kontainer.clone { with(QueryProfiler::class) { EcGatedProfiler(gate) } }
+            val gate = requestKontainer.get(EcGate::class)
+            val kontainer = requestKontainer.clone { with(QueryProfiler::class) { EcGatedProfiler(gate) } }
 
-            ApiResponse.ok(EcSide(kontainer, EcBackend.valueOf(params.backend)).run(op, key))
+            EcSide(kontainer, EcBackend.valueOf(backend)).run(ecOp, actualKey, upperRefs)
         }
-    }
 }
 
 class EcFeature : ApiFeature {
@@ -678,7 +745,75 @@ class EntityCacheCoherenceE2eSpec : AppSpec<FunktorAllTestConfig>(ecTestApp) {
         }
     }
 
+    /** As [seed], for a lower-case 24-hex [key] in [form]: an ObjectId through the repository, or a legacy String. */
+    private suspend fun seedHex(form: EcHexForm, op: EcOp, key: String) {
+        when {
+            form.legacyString && op.seeded && op != EcOp.FAILED_SAVE -> {
+                @Suppress("UNCHECKED_CAST")
+                val raw = moDriver.codec.slumber(EcMoThing("seeded")) as Map<String, Any?>
+                moDriver.insertOne(moThings.name, Document(raw + ("_id" to key)))
+            }
+
+            else -> seed(EcBackend.MONKO, op, key)
+        }
+
+        if (form.stalePair) {
+            @Suppress("UNCHECKED_CAST")
+            val raw = moDriver.codec.slumber(EcMoThing("stale")) as Map<String, Any?>
+            moDriver.insertOne(moThings.name, Document(raw + ("_id" to key)))
+        }
+    }
+
     init {
+        "a Ref resolved after a write in the same request sees the write, for 24-hex keys in any form (ULTRA-00376)" - {
+            matrixTest2d<EcHexForm, EcOp> {
+                dim1(EcHexForm.entries)
+                dim2(EcOp.entries)
+
+                case("on Monko", { form, op -> form.runs(op) }) { form, op ->
+                    "$form / $op" {
+                        val hex = ObjectId().toHexString()
+                        seedHex(form, op, hex)
+                        val key = if (form.upperWrites) hex.uppercase() else hex
+                        val refs = if (form.upperRefs) "UPPER" else "AS_STORED"
+
+                        apiApp {
+                            authenticate(superUser) {
+                                request(HttpMethod.Get, "/_/e2e/entity-cache/${EcBackend.MONKO}/$op/$key/$refs") {
+                                    status shouldBe HttpStatusCode.OK
+                                    apiResponseData<String>() shouldBe "${op.first} -> ${op.second}"
+                                }
+                            }
+                        }
+
+                        if (form.stalePair) {
+                            // Nothing wrote the stale copy: it is gone (a remove) or as it was
+                            val stale = moDriver.database.getCollection<Document>(moThings.name)
+                                .find(Filters.eq("_id", hex)).firstOrNull()
+                            stale?.get("name") shouldBeIn listOf(null, "stale")
+                        } else {
+                            // Nothing wrote a second document
+                            moThings.findIdFormDuplicates() shouldNotContain hex
+                        }
+                    }
+                }
+            }
+        }
+
+        "Karango keys are case-sensitive: an upper-case Ref names another document, before and after a save" {
+            val hex = ObjectId().toHexString()
+            seed(EcBackend.KARANGO, EcOp.SAVE, hex)
+
+            apiApp {
+                authenticate(superUser) {
+                    request(HttpMethod.Get, "/_/e2e/entity-cache/${EcBackend.KARANGO}/${EcOp.SAVE}/$hex/UPPER") {
+                        status shouldBe HttpStatusCode.OK
+                        apiResponseData<String>() shouldBe "$EC_NOT_FOUND -> $EC_NOT_FOUND"
+                    }
+                }
+            }
+        }
+
         "a Ref resolved after a write in the same request sees the write (ULTRA-00372)" - {
             matrixTest2d<EcBackend, EcOp> {
                 dim1(EcBackend.entries)

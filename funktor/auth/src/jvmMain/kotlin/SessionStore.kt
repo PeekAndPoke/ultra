@@ -183,7 +183,8 @@ interface SessionStore {
             // Looked up among the owner's own rows: the id of anybody else's session matches nothing
             val found = listForUser(realm, ownerId).firstOrNull { it._id == id || it._key == id } ?: return false
 
-            return storage.removeById(found._id).count == 1L
+            // At least one: on Monko a remove also takes the row's legacy copies (ULTRA-00376)
+            return storage.removeById(found._id).count >= 1L
         }
 
         override suspend fun revokeAllForUser(realm: RealmId, ownerId: UserId, except: String?) {
