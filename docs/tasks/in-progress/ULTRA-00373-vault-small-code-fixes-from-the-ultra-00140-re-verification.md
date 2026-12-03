@@ -112,6 +112,50 @@ Index refusals inside a repository stay log-only, as decided in ULTRA-00141 / UL
 - Docs: monko partial batch (page + mirror), app start (karango and monko pages + mirrors, funktor `core.astro` and
   a new "App start" section in `funktor.md`, which had no lifecycle section).
 
+## Delta review of the MINOR batch: 1 MAJOR, 3 MINOR (2026-12-03)
+
+The start-findings collector is ULTRA-00379 (maintainer, after these merges); the `AppStartException` path stays.
+
+- M-1 (MAJOR) an unreachable Monko database did not stop the start: the index builder turned every exception into
+  an `EnsureResult.Error` (only logged), and a Monko repository without indexes never talked to the server.
+  (a) `MonkoIndexBuilder.refusalOrThrow`: only a `MongoServerException` (the server answered and refused) stays a
+  logged result; a timeout, socket or authentication failure is thrown, in `create` and in `reCreate` (there after
+  the attempt to put the dropped index back, the restore error suppressed). A restore failure that is not a refusal
+  is thrown too. (b) `MonkoRepository.ensureRepository` creates the collection, tolerating 48 (NamespaceExists).
+  `recreateIndexes` already failed (its `listIndexes` throws). Not covered by a test: the non-refusal branch of
+  `reCreate` (needs a connection lost between the drop and the create).
+- m-1 `KarangoDriver.ensureEntityCollection`: a 1207 (duplicate name) from `createCollection` after `exists()` is
+  another instance's creation; accepted when `exists()` then says so.
+- m-2 `Repository.kt` `runEachContained`: on caller cancellation after a hook failure, a fresh
+  `CancellationException` per operation (cause: the caught one, the failure suppressed), no longer added to the
+  caught instance, which other operations share. The test throws one shared instance itself: with stack-trace
+  recovery on (tests run with `-ea`), coroutines copy the cancellation per resume, so two real child coroutines did
+  not share it and a first version of the test passed on the defect.
+- m-3 the partial-batch contract says "a write error"; on any other failure what was written is unknown (KDoc of
+  `MonkoDriver.insertMany`, `MonkoRepository.insertMany`, monko page and mirror).
+- Docs: monko app-start passages (both pages, both mirror places) say what the hook does (creates each collection,
+  ensures its indexes) and name an unreachable database.
+- e2e: `EnsureRepositoriesOnAppStartE2eSpec` now uses a Monko repository on a driver for a server that does not
+  exist (127.0.0.1:1, `serverSelectionTimeoutMS=300`), chosen at kontainer build while a flag is set, so `AppSpec`'s
+  own ensure still reaches the real database.
+
+RED before these fixes: `MonkoUnreachableSpec` 2 of 3 ("Expected MongoTimeoutException but no exception was
+thrown" for ensureRepository and ensureIndexes; recreateIndexes already failed), the karango race test (ArangoDBException
+409 / 1207 duplicate name), the shared-cancellation test (the first operation's exception carried both failures). The
+e2e on the unreachable driver: RED against mutant D1.
+
+| ID | Mutation | Killed by |
+|---|---|---|
+| D1 | `MonkoRepository.ensureRepository` does nothing | `MonkoUnreachableSpec` (ensureRepository) and the e2e "an app whose Monko database cannot be reached does not start" |
+| D2 | `refusalOrThrow` keeps every exception as a result | `MonkoUnreachableSpec` (ensureIndexes) |
+| D3 | 1207 not tolerated | karango "two instances ensuring a new collection at the same time both succeed" |
+| D4 | failure added to the caught cancellation (the old code) | "two operations cancelled with one shared cancellation each carry only their own hook failure" |
+| D5 | fresh cancellation without the failure | that test and "a hook failure before the caller is cancelled still reaches the log" |
+
+Suites after these fixes, counts from the XML, 0 failures / 0 errors: vault 388, cache 295, karango 1709 (KSP test
+output deleted first, `--no-build-cache`), monko 345, funktor core 777 (2 skipped), funktor cluster 171, funktor all
+473, funktor-demo server 57. Docs build green, 119 pages.
+
 ## Merge gate: wt/hex-ids (ULTRA-00376)
 
 ULTRA-00376 changes how Monko writes `_id`: a 24-hex key (any case) is stored as ObjectId (lower-case hex) via
@@ -233,6 +277,9 @@ Fixes
 - funktor: fixtures fail when a batch insert answers with another number of results instead of inserting the rest a
   second time (ULTRA-00373)
 - funktor: the Monko worker history writes a batch with one round trip (ULTRA-00373)
+- monko: a database that cannot be reached fails ensureRepository() / ensureIndexes() instead of being logged as an
+  index result; ensureRepository() creates the collection. A refused index is still only logged (ULTRA-00373)
+- karango: two instances creating the same new collection at once both succeed (1207 tolerated) (ULTRA-00373)
 - monko: a MonkoQueryException from a bulk write carries the code of the failed write (11000 for a duplicate key),
   or of the write concern error (ULTRA-00373)
 
@@ -255,3 +302,4 @@ Changed
 - 2026-12-02: gate round 1 CLEAN on both charters; the MINOR batch applied (M1 to M7, see above), plus the maintainer
   decision "Fail the start (Recommended)" for EnsureRepositoriesOnAppStarting, with an e2e. Merge gate recorded:
   insertMany follows wt/hex-ids once that is on master.
+- 2026-12-03: delta review of the MINOR batch: M-1, m-1, m-2, m-3 fixed (see the delta review section).
