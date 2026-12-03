@@ -36,6 +36,7 @@ import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.value
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -694,14 +695,17 @@ class EmailAndPasswordAuth(
         validateCurrentPassword(realm, user, request.currentPassword)
             ?: throw AuthError.invalidCredentials()
 
-        // 3. Write the new password and 4. end every other session of the user (the one that changed it stays), together
-        // and not cancellable: a cancelled request cannot leave the new password with the old sessions alive
+        // 3. Write the new password and 4. end every other session of the user (the one that changed it stays),
+        // together and not cancellable: a cancelled request cannot leave the new password with the old sessions alive
         val keep = AuthCallContext.current()?.sessionId
         withContext(NonCancellable) {
-            services.createAuthRecord {
-                createPasswordRecord(realmId = realm.id, ownerId = UserId(user._id), password = request.newPassword)
-            }
-            realm.endSessionsOf(UserId(user._id), keep = keep)
+            // Bounded, see RealmTokenConfig.sessionWriteTimeout
+            withTimeoutOrNull(realm.tokenConfig.sessionWriteTimeout) {
+                services.createAuthRecord {
+                    createPasswordRecord(realmId = realm.id, ownerId = UserId(user._id), password = request.newPassword)
+                }
+                realm.endSessionsOf(UserId(user._id), keep = keep)
+            } ?: error("Changing the password of ${user._id} took longer than ${realm.tokenConfig.sessionWriteTimeout}")
         }
 
         val emailResult = realm.messaging.sendPasswordChangedEmail(user)
@@ -830,9 +834,12 @@ class EmailAndPasswordAuth(
         // Write the new password and end every session of the account, together and not cancellable: a reset is what a
         // user does after losing control of it, and a cancelled request cannot leave the old sessions alive
         val newPassword = withContext(NonCancellable) {
-            services.createAuthRecord {
-                createPasswordRecord(realmId = realm.id, ownerId = owner, password = request.password)
-            }.also { realm.endSessionsOf(owner, keep = null) }
+            // Bounded, see RealmTokenConfig.sessionWriteTimeout
+            withTimeoutOrNull(realm.tokenConfig.sessionWriteTimeout) {
+                services.createAuthRecord {
+                    createPasswordRecord(realmId = realm.id, ownerId = owner, password = request.password)
+                }.also { realm.endSessionsOf(owner, keep = null) }
+            } ?: error("Resetting the password of $owner took longer than ${realm.tokenConfig.sessionWriteTimeout}")
         }
 
         // Following a link mailed to the address proves what the activation link proves, so a completed reset

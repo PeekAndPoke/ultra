@@ -52,6 +52,7 @@ import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.value
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -332,17 +333,22 @@ interface AuthRealm<USER : AuthUser> {
      * Ends the sessions of [userId]: stamps the sessions-valid-after cut-off FIRST (so a sign-in racing this cannot
      * create a row that survives), then revokes every session but the one with the raw id [keep].
      */
-    suspend fun endSessionsOf(userId: UserId, keep: String?) = withContext(NonCancellable) {
+    suspend fun endSessionsOf(userId: UserId, keep: String?): Unit = withContext(NonCancellable) {
         if (!sessions.isEnabled) return@withContext
 
-        // A failed stamp still revokes: the sessions that exist now end either way
-        val stamped = runCatching {
-            sessions.cutOff(id, userId, at = deps.kronos.instantNow(), keep = keep, lifetime = tokenConfig.sessionLifetime)
-        }
+        // Not cancellable, but bounded: a hung database fails this instead of holding it for ever
+        withTimeoutOrNull(tokenConfig.sessionWriteTimeout) {
+            // A failed stamp still revokes: the sessions that exist now end either way
+            val stamped = runCatching {
+                sessions.cutOff(
+                    id, userId, at = deps.kronos.instantNow(), keep = keep, lifetime = tokenConfig.sessionLifetime,
+                )
+            }
 
-        sessions.revokeAllForUser(id, userId, except = keep)
+            sessions.revokeAllForUser(id, userId, except = keep)
 
-        stamped.getOrThrow()
+            stamped.getOrThrow()
+        } ?: error("Ending the sessions of $userId in realm $id took longer than ${tokenConfig.sessionWriteTimeout}")
     }
 
     /** Ends the caller's own session [sessionId]. */

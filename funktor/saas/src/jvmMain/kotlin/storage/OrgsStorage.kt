@@ -38,9 +38,14 @@ interface OrgsStorage {
      * live member ([members]) in one call: their sessions' tokens become stale (funktor auth).
      *
      * "Changed" compares the row read before the save with the row read back after it, so a concurrent save that
-     * landed is seen too. The residue is the lost update: a save that overwrites a concurrent one made between those two
-     * reads leaves tokens refreshed in that moment carrying the overwritten value, until the next bump. Listeners without [members] fail the construction; the storage is built per
-     * request once a listener is per request (funktor auth's is), so in custom wiring that check runs per request.
+     * landed is seen too. The residue is the lost update: a save that overwrites a concurrent one made between those
+     * two reads leaves tokens refreshed in that moment carrying the overwritten value, until the next bump.
+     *
+     * A bump that fails (the save has landed) is thrown, not retried: repair it with
+     * `authSystem.permissionsChanged(null, memberIds)`, not by saving again (an unchanged save bumps nobody).
+     *
+     * Listeners without [members] fail the construction; the storage is built per request once a listener is per
+     * request (funktor auth's is), so in custom wiring that check runs per request.
      */
     class Vault(
         private val repo: Repo,
@@ -78,8 +83,9 @@ interface OrgsStorage {
 
         /** True when [after] differs from [before] in anything a token carries: all but the name, slug and stamps. */
         private fun carriesChange(before: Organisation, after: Organisation): Boolean =
-            before.copy(name = after.name, slug = after.slug, createdAt = after.createdAt, updatedAt = after.updatedAt) !=
-                    after
+            before.copy(
+                name = after.name, slug = after.slug, createdAt = after.createdAt, updatedAt = after.updatedAt,
+            ) != after
 
         /** After the write landed, so not cancellable: a lost bump would leave the members' tokens current. */
         private suspend fun changed(org: Stored<Organisation>) = withContext(NonCancellable) {

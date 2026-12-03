@@ -203,8 +203,12 @@ class AuthSystem(
     suspend fun permissionsChanged(realm: RealmId?, userIds: Set<UserId>) {
         if (userIds.isEmpty()) return
 
-        deps.sessions.bumpPermissionVersion(realm, userIds)
-        deps.sessionCache.forget(userIds)
+        try {
+            deps.sessions.bumpPermissionVersion(realm, userIds)
+        } finally {
+            // A partly failed bump (one chunk of many) still drops this instance's cached rows
+            deps.sessionCache.forget(userIds)
+        }
     }
 
     /** Ends the caller's own session [sessionId] in [realm] ("sign out"). */

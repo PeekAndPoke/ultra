@@ -65,6 +65,12 @@ data class RealmTokenConfig(
     val orgSelectionTokenLifetime: Duration = 5.minutes,
     /** Lifetime of email-change confirmation tokens sent to the *new* address. */
     val emailChangeTokenLifetime: Duration = 24.hours,
+    /**
+     * The bound on the writes that end sessions and must not be cancelled (a password write with its cut-off, the
+     * cut-off with its revocation): not cancellable, so without a bound a hung database would hold them for ever.
+     * Past it they fail as an ordinary error.
+     */
+    val sessionWriteTimeout: Duration = 30.seconds,
     /** A session's `lastSeenAt` is written at most once per this interval per instance, not on every request. */
     val sessionTouchInterval: Duration = 1.minutes,
     /**

@@ -21,6 +21,7 @@ import io.peekandpoke.funktor.auth.model.AuthUser
 import io.peekandpoke.funktor.auth.model.RealmId
 import io.peekandpoke.funktor.auth.provider.AuthProvider
 import io.peekandpoke.funktor.core.config.AppConfig
+import io.peekandpoke.funktor.core.lifecycle.AppStartException
 import io.peekandpoke.funktor.messaging.MessagingServices
 import io.peekandpoke.funktor.rest.auth.JwtSessionCheck
 import io.peekandpoke.ultra.datetime.Kronos
@@ -41,8 +42,10 @@ import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.value
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -425,6 +428,46 @@ class AuthRealmSessionSpec : StringSpec({
         f.store.rows.size shouldBe 0
     }
 
+    "a hung database cannot hold ending the sessions forever: the bound fires" {
+        val f = Fixture(sessionWriteTimeout = 200.milliseconds)
+        f.signIn(f.alice)
+        f.store.hangCutOff = true
+
+        val started = System.currentTimeMillis()
+        shouldThrow<IllegalStateException> { f.realm.endSessionsOf(UserId(f.alice._id), keep = null) }
+
+        (System.currentTimeMillis() - started < 10_000) shouldBe true
+    }
+
+    "a bump that fails part-way still drops this instance's cached rows" {
+        val f = Fixture()
+        val token = f.signIn(f.alice)
+        f.system.checkSession(f.payloadOf(token)) shouldBe JwtSessionCheck.Verdict.Live
+
+        f.store.failBumpAfterWrite = true
+        shouldThrow<IllegalStateException> { f.system.permissionsChanged(null, UserId(f.alice._id)) }
+
+        f.system.checkSession(f.payloadOf(token)) shouldBe JwtSessionCheck.Verdict.Stale
+    }
+
+    "the session start check runs first: duplicate realms cannot hide it" {
+        val f = Fixture()
+        val unconfigured = object : AuthSystem.Deps {
+            override val config: AppConfig get() = testAppConfig
+            override val kronos: Kronos get() = Kronos.systemUtc
+            override val messaging: MessagingServices get() = error("Not needed")
+            override val jwtGenerator: JwtGenerator get() = error("Not needed")
+            override val storage: AuthSystem.Storage get() = error("Not needed")
+            override val passwordHasher: PasswordHasher get() = error("Not needed")
+            override val log: Log = NullLog
+            override val random: AuthRandom = AuthRandom.default
+        }
+        val system = AuthSystem(realms = lazy { listOf(f.realm, f.realm) }, deps = lazy { unconfigured })
+
+        shouldThrow<AppStartException> { AuthSystemAppHooks(lazy { system }).check() }.message shouldBe
+                SessionStore.Unconfigured.MESSAGE
+    }
+
     "a failed read of the stamp leaves no session row behind" {
         val f = Fixture()
         f.store.failCutoffRead = true
@@ -519,6 +562,7 @@ private class Fixture(
     shared: Fixture? = null,
     /** The store the deps hand out; default: [store] (sessions on) or [SessionStore.Null]. */
     storeOverride: SessionStore? = null,
+    sessionWriteTimeout: Duration = 30.seconds,
 ) {
     val kronos: Kronos.Mutable = shared?.kronos ?: Kronos.systemUtc.mutable()
     val jwt: JwtGenerator = shared?.jwt ?: JwtGenerator(testAppConfig.funktor.auth.jwt!!)
@@ -610,7 +654,11 @@ private class Fixture(
         override val deps: AuthSystem.Deps get() = this@Fixture.deps
         override val providers: List<AuthProvider> get() = listOf(stampingProvider)
         override val messaging: AuthRealm.Messaging<MinimalTestUser> = TestMessaging()
-        override val tokenConfig = RealmTokenConfig(sessionMaxLifetime = maxLifetime, maxSessionsPerUser = maxSessions)
+        override val tokenConfig = RealmTokenConfig(
+            sessionMaxLifetime = maxLifetime,
+            maxSessionsPerUser = maxSessions,
+            sessionWriteTimeout = sessionWriteTimeout,
+        )
         override val orgPolicy: OrgPolicy = if (withOrg) OrgPolicy.Required else OrgPolicy.None
 
         override suspend fun getMemberships(user: Stored<MinimalTestUser>): Set<OrgMembership> {
@@ -662,6 +710,8 @@ private class InMemorySessions(private val kronos: Kronos) : SessionStore {
     var failList = false
     var failExtend = false
     var failCutOff = false
+    var hangCutOff = false
+    var failBumpAfterWrite = false
     private var counter = 0
 
     private fun live(row: Stored<AuthRecord.Session>) = row.value.expiresAt > kronos.secondsNow()
@@ -723,6 +773,7 @@ private class InMemorySessions(private val kronos: Kronos) : SessionStore {
 
     override suspend fun cutOff(realm: RealmId, ownerId: UserId, at: MpInstant, keep: String?, lifetime: Duration) {
         if (failCutOff) error("the database is gone")
+        if (hangCutOff) delay(60_000)
         cutoffs += AuthRecord.SessionCutoff(
             realm = realm, ownerId = ownerId, expiresAt = at.plus(lifetime).toEpochSeconds(), at = at,
             keep = keep?.let { TokenHash.of(it) },
@@ -737,5 +788,7 @@ private class InMemorySessions(private val kronos: Kronos) : SessionStore {
                 row
             }
         }
+        // As a later chunk failing after an earlier one landed
+        if (failBumpAfterWrite) error("a later chunk failed")
     }
 }
