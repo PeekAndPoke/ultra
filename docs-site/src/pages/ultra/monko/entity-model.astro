@@ -131,8 +131,8 @@ stored.hasIdIn(listOf(other1, other2))`} lang="kotlin" theme="vitesse-dark"/>
 
     <p>Before upgrading from 0.120.0 or earlier, review the String copies: a remove by key used to delete only the
         <code>ObjectId</code> form, so a String copy of a removed document may be left, and is now found again by its
-        key. <code>db.&lt;collection&gt;.find({'{'}_id: /^[0-9a-fA-F]{'{'}24{'}'}$/{'}'})</code> lists them; inspect each
-        and delete the ones whose record was removed.</p>
+        key. This query lists them; inspect each and delete the ones whose record was removed:
+        <code>db.&lt;collection&gt;.find({'{'}_id: /^[0-9a-fA-F]{'{'}24{'}'}$/{'}'})</code></p>
 
     <div class="mt-12">
         <a href="/ultra/monko/query-dsl"

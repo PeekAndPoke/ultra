@@ -654,8 +654,8 @@ class MonkoDriver(
 
     /**
      * The document of [key] in [collection], the copy every lookup reads: of a key stored in several forms the first
-     * by [idSort]. Cached even when its `_id` is a legacy hex String, as no other copy can win the entry, unless its key
-     * is mixed-case ([canonicalKey]) (ULTRA-00376).
+     * by [idSort]. Cached even when its `_id` is a legacy hex String, as no other copy can win the entry, unless its
+     * key is mixed-case ([canonicalKey]) (ULTRA-00376).
      */
     internal suspend fun <T> findStoredByKey(collection: String, type: TypeRef<T>, key: String): Stored<T>? =
         findStored(collection, type, cacheLegacyHexStrings = true) {
