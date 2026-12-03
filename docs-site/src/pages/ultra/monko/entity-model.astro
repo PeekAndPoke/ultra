@@ -124,10 +124,11 @@ stored.hasIdIn(listOf(other1, other2))`} lang="kotlin" theme="vitesse-dark"/>
   {$match: {count: {$gt: 1}}}
 ])`} lang="js" theme="vitesse-dark"/>
 
-    <p>On a sharded collection, a save of a legacy String document needs MongoDB 7.1 or later: it uses
-        <code>findOneAndReplace</code> with <code>_id $in</code>, and before 7.1 a findAndModify on a sharded collection
-        needs an equality on the shard key or <code>_id</code>. A save of an <code>ObjectId</code> document is a plain
-        <code>_id</code> equality, as before.</p>
+    <p>On a sharded collection, a save of a 24-hex key that is not stored as an <code>ObjectId</code> (a legacy String
+        document, or a key that does not exist yet) needs MongoDB 7.1 or later: it uses <code>findOneAndReplace</code>
+        with <code>_id $in</code>, and before 7.1 a findAndModify on a sharded collection needs an equality on the shard
+        key or <code>_id</code>. A save of an <code>ObjectId</code> document is a plain <code>_id</code> equality, as
+        before.</p>
 
     <p>Before upgrading from 0.120.0 or earlier, review the String copies: a remove by key used to delete only the
         <code>ObjectId</code> form, so a String copy of a removed document may be left, and is now found again by its

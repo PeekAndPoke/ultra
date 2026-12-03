@@ -2,10 +2,12 @@ package io.peekandpoke.funktor.auth
 
 import com.mongodb.client.model.Filters
 import com.mongodb.client.model.Updates
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.peekandpoke.funktor.auth.domain.AuthRecord
+import io.peekandpoke.funktor.auth.domain.TokenHash
 import io.peekandpoke.funktor.auth.model.RealmId
 import io.peekandpoke.funktor.auth.provider.EmailAndPasswordAuth
 import io.peekandpoke.monko.MongoDbConfig
@@ -14,11 +16,13 @@ import io.peekandpoke.monko.monko
 import io.peekandpoke.ultra.kontainer.Kontainer
 import io.peekandpoke.ultra.kontainer.KontainerBuilder
 import io.peekandpoke.ultra.reflection.kType
+import io.peekandpoke.ultra.security.user.OrgId
 import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.vault.Stored
 import kotlinx.coroutines.flow.toList
 import org.bson.Document
 import org.bson.types.ObjectId
+import kotlin.time.Duration.Companion.hours
 
 class AuthRecordStorageMonkoSpec : AuthRecordStorageBaseSpec() {
 
@@ -146,6 +150,37 @@ class AuthRecordStorageMonkoSpec : AuthRecordStorageBaseSpec() {
             // Removed as claimed: no copy of the record is left to be read
             authRecords.removeIfClaimedBy(stored._id, expected = AuthRecord.PendingActivation.CLAIMED_BY_SSO)
                 .shouldBe(true)
+            raw.countDocuments() shouldBe 0L
+        }
+
+        "selectOrg with an org-selection token stored in both forms passes the single-use check" {
+            val kontainer = createKontainer()
+            val deps = kontainer.funktorAuth.deps
+            deps.storage.authRecords.adapter.removeAll()
+            val driver = kontainer.get(MonkoDriver::class)
+            val raw = driver.database.getCollection<Document>("system_auth_records")
+            val key = "5f2b8c1e9d3a4b6c7e8f9b06"
+
+            @Suppress("UNCHECKED_CAST")
+            val written = driver.codec.slumber(
+                kType<AuthRecord>().type,
+                AuthRecord.OrgSelectionToken(
+                    RealmId("test-realm"), UserId("test_users/one"),
+                    expiresAt = deps.kronos.instantNow().plus(1.hours).toEpochSeconds(),
+                    tokenHash = TokenHash.of("pick"),
+                ),
+            ) as Map<String, Any?>
+            raw.insertOne(Document(written).append("_id", ObjectId(key)))
+            raw.insertOne(Document(written).append("_id", key))
+
+            var loaded = false
+            shouldThrow<AuthError> {
+                MinimalTestRealm(getDeps = { deps }, onLoadUserById = { loaded = true; null })
+                    .selectOrg(selectionToken = "pick", orgId = OrgId("orgs/one"))
+            }
+
+            // Past the single-use check: the remove of both copies counted as consuming the token
+            loaded shouldBe true
             raw.countDocuments() shouldBe 0L
         }
 

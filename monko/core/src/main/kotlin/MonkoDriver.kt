@@ -130,6 +130,9 @@ class MonkoDriver(
          */
         val idSort: Bson = Sorts.descending("_id")
 
+        /** The ObjectId a 24-hex [key] is written as (either case), null for any other key (ULTRA-00376). */
+        fun objectIdOrNull(key: String): ObjectId? = if (ObjectId.isValid(key)) ObjectId(key) else null
+
         /** The server's code for a duplicate key (E11000). */
         internal const val DUPLICATE_KEY: Int = 11000
 
@@ -586,12 +589,13 @@ class MonkoDriver(
 
         if (asObjectId.matchedCount > 0) return id
 
-        // A legacy String copy: the lower-case one first ([idSort]). findAndModify with `_id $in` needs MongoDB 7.1 or
-        // later on a sharded collection.
-        val strings = idForms(stored._key).filterIsInstance<String>()
+        // Not stored as an ObjectId (a legacy String document, or a key that does not exist yet): findAndModify with
+        // `_id $in`, which needs MongoDB 7.1 or later on a sharded collection. Over every form, sorted ([idSort]): an
+        // ObjectId copy written since the step above (an old instance in a rolling deploy) still wins, then the
+        // lower-case String.
         val options = FindOneAndReplaceOptions().sort(idSort).projection(Projections.include("_id"))
         val matched = sanitisingErrors(collection, "replaceOne", fieldNameChecks = true) {
-            coll.findOneAndReplace(Filters.`in`("_id", strings), document, options)
+            coll.findOneAndReplace(idFilter(stored._key), document, options)
         }
 
         if (matched != null || !upsert) return matched?.get("_id")

@@ -770,7 +770,8 @@ interface AuthRealm<USER : AuthUser> {
 
         // Single-use: only the request whose delete removed the token goes on. Two that found it (a double submit, a
         // stolen token raced against its owner) both delete, and the one that removed nothing is refused (ULTRA-00295).
-        if (deps.storage.authRecords.removeById(record._id).count != 1L) {
+        // At least one: on Monko a remove also takes the record's legacy copies (ULTRA-00376)
+        if (deps.storage.authRecords.removeById(record._id).count < 1L) {
             throw AuthError.noOrganisationAccess()
         }
 

@@ -529,6 +529,17 @@ class MonkoHexIdSpec : FreeSpec() {
 
             repo.findById(key.uppercase())?.resolve()?.name shouldBe "lower"
             repo.findById(key)?.resolve()?.name shouldBe "lower"
+
+            suspend fun names() = repo.raw.find(Filters.eq("_id", key)).toList().single()["name"] to
+                    repo.raw.find(Filters.eq("_id", key.uppercase())).toList().single()["name"]
+
+            // A save and a modifyById write the lower-case copy too, through either spelling
+            val upper = key.uppercase()
+            repo.save(Stored(_id = "${repo.name}/$upper", _key = upper, _rev = "", value = Item("saved")))
+            names() shouldBe ("saved" to "upper")
+
+            repo.modifyById(key) { it.copy(name = "modified") }.shouldNotBeNull()
+            names() shouldBe ("modified" to "upper")
         }
 
         "canonicalId keeps the collection part and lower-cases only an all-lower or all-upper 24-hex key" {

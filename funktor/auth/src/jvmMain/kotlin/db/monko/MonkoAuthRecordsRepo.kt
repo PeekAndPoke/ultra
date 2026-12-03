@@ -216,31 +216,50 @@ class MonkoAuthRecordsRepo(
         withTtlDate(document)
 
         val coll = driver.database.getCollection<Document>(name)
-        val id = recordIdOf(stored._key) ?: return null
 
-        val result = driver.sanitisingErrors(name, "replaceOne", fieldNameChecks = true) {
-            coll.replaceOne(claimedBy(id, expected, expectedResends), document, ReplaceOptions().upsert(false))
+        val replaced = whereClaimedBy(stored._key) { recordId ->
+            val filter = claimedBy(recordId, expected, expectedResends)
+
+            driver.sanitisingErrors(name, "replaceOne", fieldNameChecks = true) {
+                coll.replaceOne(filter, document, ReplaceOptions().upsert(false)).matchedCount
+            }
         }
 
-        return stored.takeIf { result.matchedCount == 1L }
+        return stored.takeIf { replaced == 1L }
     }
 
     override suspend fun removeIfClaimedBy(id: String, expected: String?): RemoveResult {
         val key = id.keyInForRemove(name) ?: return RemoveResult(count = 0, query = null)
 
         val coll = driver.database.getCollection<Document>(name)
-        val id = recordIdOf(key) ?: return RemoveResult(count = 0, query = null)
 
-        val deleted = driver.sanitisingErrors(name, "deleteOne") {
-            coll.deleteOne(claimedBy(id, expected)).deletedCount
+        val deleted = whereClaimedBy(key) { recordId ->
+            driver.sanitisingErrors(name, "deleteOne") { coll.deleteOne(claimedBy(recordId, expected)).deletedCount }
         }
 
         if (deleted == 1L) {
-            // The record is gone: so are its other copies, which would otherwise be read as it (ULTRA-00376)
+            // The record is gone: so are its other copies, which would otherwise be read as it (ULTRA-00376). Not
+            // atomic with the delete; copies exist only where an old version left them.
             driver.sanitisingErrors(name, "deleteMany") { coll.deleteMany(MonkoDriver.idFilter(key)) }
         }
 
         return RemoveResult(count = deleted, query = null)
+    }
+
+    /**
+     * Runs the conditional [write] (returning the count it wrote) on the copy of [key] that findById reads, by plain
+     * `_id` equality, which a sharded collection serves (ULTRA-00376). A 24-hex key first as its ObjectId, the copy
+     * that wins, with no read; only when that writes nothing, on the `_id` [recordIdOf] reads. An ObjectId copy that
+     * fails the condition fails it again there.
+     */
+    private suspend fun whereClaimedBy(key: String, write: suspend (recordId: Any) -> Long): Long {
+        MonkoDriver.objectIdOrNull(key)?.let { objectId ->
+            write(objectId).takeIf { it > 0 }?.let { return it }
+        }
+
+        val recordId = recordIdOf(key) ?: return 0
+
+        return write(recordId)
     }
 
     /**

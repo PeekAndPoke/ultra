@@ -283,9 +283,10 @@ db.<collection>.aggregate([
 ])
 ```
 
-On a sharded collection, a save of a legacy String document needs MongoDB 7.1 or later: it uses `findOneAndReplace`
-with `_id $in`, and before 7.1 a findAndModify on a sharded collection needs an equality on the shard key or `_id`. A
-save of an `ObjectId` document is a plain `_id` equality, as before.
+On a sharded collection, a save of a 24-hex key that is not stored as an `ObjectId` (a legacy String document, or a key
+that does not exist yet) needs MongoDB 7.1 or later: it uses `findOneAndReplace` with `_id $in`, and before 7.1 a
+findAndModify on a sharded collection needs an equality on the shard key or `_id`. A save of an `ObjectId` document is
+a plain `_id` equality, as before.
 
 Before upgrading from 0.120.0 or earlier, review the String copies: a remove by key used to delete only the `ObjectId`
 form, so a String copy of a removed document may be left, and is now found again by its key.
