@@ -3,6 +3,8 @@ package io.peekandpoke.monko
 import com.mongodb.MongoClientSettings
 import com.mongodb.MongoCommandException
 import com.mongodb.MongoException
+import com.mongodb.MongoNodeIsRecoveringException
+import com.mongodb.MongoNotPrimaryException
 import com.mongodb.MongoServerException
 import com.mongodb.client.model.IndexOptions
 import io.peekandpoke.monko.lang.MongoIterableExpr
@@ -49,12 +51,26 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
         /** MongoDB: IndexNotFound. */
         const val INDEX_NOT_FOUND = 27
 
+        /** The label a server puts on a write that failed for a passing reason and may be retried. */
+        private const val RETRYABLE_WRITE_ERROR = "RetryableWriteError"
+
         /**
-         * [e] when the server answered and refused (a conflict, duplicate values, a bad option): an index result to
-         * log. Anything else (a timeout, a socket or an authentication failure) is not about the index and is thrown,
-         * so the ensure of the repository fails.
+         * [e] when the server answered and refused this index: an index result that is logged, and the start goes on.
+         * That is any [MongoServerException] (a conflict, duplicate values, a bad option, also 13 Unauthorized, so a
+         * least-privilege app starts) except those below.
+         *
+         * Thrown, so the ensure of the repository fails and an app start stops: everything that is not a server's
+         * answer (a timeout, a socket or an authentication failure, and client-side errors such as a
+         * `CodecConfigurationException` for a definition the client cannot encode), and the server answers that are
+         * about the server, not the index: [MongoNotPrimaryException], [MongoNodeIsRecoveringException] (including 91
+         * ShutdownInProgress) and any error labelled `RetryableWriteError`.
          */
-        fun refusalOrThrow(e: Exception): Exception = if (e is MongoServerException) e else throw e
+        fun refusalOrThrow(e: Exception): Exception = when {
+            e !is MongoServerException -> throw e
+            e is MongoNotPrimaryException || e is MongoNodeIsRecoveringException -> throw e
+            e.hasErrorLabel(RETRYABLE_WRITE_ERROR) -> throw e
+            else -> e
+        }
     }
 
     /** Base builder for all index types. */
@@ -220,27 +236,55 @@ class MonkoIndexBuilder<T : Any>(private val repo: MonkoRepository<T>) {
                     driver.createIndex(collection, buildKeys(), buildOptions())
                     EnsureResult.ReCreated(repo, getEffectiveName(), getFieldPaths())
                 } catch (e: Exception) {
-                    // Put the dropped index back, so the collection keeps the index it had
-                    var restoredIndex: Document? = null
-                    var restoreError: Exception? = null
-
-                    try {
-                        restoredIndex = restore(driver, collection, existing)
-                    } catch (r: Exception) {
-                        restoreError = r
-                    }
-
-                    // A failure that is not a refusal (the server went away) fails the ensure, after that attempt
-                    if (e !is MongoServerException) throw e.apply { restoreError?.let { addSuppressed(it) } }
-                    if (restoreError != null) refusalOrThrow(restoreError)
-
-                    EnsureResult.Error(
-                        repo, getEffectiveName(), getFieldPaths(), e,
-                        restoredIndex = restoredIndex,
-                        restoreError = restoreError,
-                    )
+                    afterFailedReCreate(existing, e) { restore(driver, collection, existing) }
                 }
             }
+
+        /**
+         * After the index [existing] was dropped and its replacement failed with [e]: puts [existing] back through
+         * [restore], so the collection keeps the index it had, and decides what is logged and what is thrown.
+         */
+        internal suspend fun afterFailedReCreate(
+            existing: Document,
+            e: Exception,
+            restore: suspend () -> Document,
+        ): EnsureResult {
+            var restoredIndex: Document? = null
+            var restoreError: Exception? = null
+
+            try {
+                restoredIndex = restore()
+            } catch (r: Exception) {
+                restoreError = r
+            }
+
+            // A failure that is not a refusal (the server went away) fails the ensure, after that attempt
+            try {
+                refusalOrThrow(e)
+            } catch (notRefused: Exception) {
+                throw notRefused.apply { restoreError?.let { addSuppressed(it) } }
+            }
+
+            // Refused, and the old index could not be put back for a reason that is not a refusal either
+            if (restoreError != null) {
+                try {
+                    refusalOrThrow(restoreError)
+                } catch (notRefused: Exception) {
+                    throw MonkoException(
+                        "index ${existing["name"]} on ${repo.name} was dropped and could not be put back"
+                    ).apply {
+                        initCause(notRefused)
+                        addSuppressed(e)
+                    }
+                }
+            }
+
+            return EnsureResult.Error(
+                repo, getEffectiveName(), getFieldPaths(), e,
+                restoredIndex = restoredIndex,
+                restoreError = restoreError,
+            )
+        }
 
         /** Creates the index of [spec] (as `listIndexes` reports it) again, verbatim but `v` and `ns`. */
         internal suspend fun restore(driver: MonkoDriver, collection: String, spec: Document): Document {

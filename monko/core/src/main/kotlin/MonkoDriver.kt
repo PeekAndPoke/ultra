@@ -440,7 +440,8 @@ class MonkoDriver(
      *
      * Ordered: a write error stops the batch, and the documents before it stay written. Those are put into the entity
      * cache and handed to [onPartialWrite] before the error is thrown. On any other failure (a timeout, a lost
-     * connection) what was written is unknown, and nothing is cached or handed on.
+     * connection) what was written is unknown, and nothing is cached or handed on. A write concern error alone hands
+     * on the whole batch before it is thrown.
      */
     suspend fun <T : Any> insertMany(
         collection: String,
