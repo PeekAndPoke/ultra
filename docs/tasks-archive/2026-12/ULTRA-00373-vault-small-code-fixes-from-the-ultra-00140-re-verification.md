@@ -1,6 +1,6 @@
 # ULTRA-00373: Vault small code fixes from the ULTRA-00140 re-verification
 
-> **Status (2026-12-02): IN PROGRESS.**
+> **Status (2026-12-03): DONE.** Gate round 1 CLEAN; three delta reviews (the last two clean), the last small batch checked by the coordinator; merged into master (488e0255).
 >
 > **Part of:** ULTRA-00254 (Epic: Persistence (vault, Karango, Monko))
 
@@ -373,3 +373,7 @@ Changed
 - 2026-12-03: second delta review CLEAN (4 MINOR); maintainer decision on m-A "Create only if missing
   (Recommended)"; m-A to m-D applied.
 - 2026-12-03: third delta review CLEAN (3 MINOR); n-1 to n-3 applied.
+- 2026-12-03: n-1 to n-3 diff checked by the coordinator; full suite on the branch green (20 604 tests, 0 failures,
+  0 errors, 4 skipped, from the XML); merged into master (488e0255). CHANGELOG written. Docs changed in the
+  same branch: no DOCS follow-up. The insertMany adaptation for hex ids moves to ULTRA-00376. DONE.
+- 2026-12-03: DONE.
