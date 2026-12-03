@@ -336,6 +336,48 @@ Suite after the fixes (`console/wt-gradle.sh --continue`, XML counts, 0 failures
 `:funktor-demo:server:test` 57. Docs build: 119 pages, no errors. insertMany (round-1 MINOR 9) still waits for
 ULTRA-00373 on master.
 
+## Gate round 3 (2026-12-03): CLEAN, MINORs fixed
+
+Both charters CLEAN (0 CRITICAL, 0 MAJOR). The MINOR batch, in `bb3d7a09` and `034a714e`:
+
+1. Saves without findAndModify for ordinary documents (domain M2): `MonkoDriver.replace` saves a 24-hex key first with
+   `replaceOne(eq("_id", ObjectId))`, plain `_id` equality as before ULTRA-00376 (the ObjectId copy wins anyway); only
+   on a miss `findOneAndReplace` over the String forms (lower case first by `idSort`), then the upsert. The 7.1 note in
+   the docs now covers legacy String documents only. Test: a command listener sees one `update` whose `q` is
+   `{_id: ObjectId(...)}` for the save of an ObjectId document.
+2. Auth conditional writes judge the winner (both reviewers): `MonkoAuthRecordsRepo.recordIdOf` reads the `_id` of the
+   copy findById reads (`idFilter`, `idSort`, projection, limit 1); `replaceIfClaimedBy` and `removeIfClaimedBy` then
+   write with plain `_id` equality on it (`replaceOne` / `deleteOne`). A remove that wins also deletes the record's
+   other copies, so no copy is left to be read as the record (chosen over "fail cleanly"). Test: O claimed, S
+   unclaimed: a claim expecting unclaimed loses, a remove expecting unclaimed loses (nothing removed); a remove
+   expecting the claim wins and leaves no copy. `EmailAndPasswordAuth.removeAuthRecord`: `count >= 1L` (a remove by
+   id also takes legacy copies); test with a pair.
+3. The refinement's cost is pinned: a query after a write outside the cache does not refresh what findById / a Ref
+   cached for a legacy String (a later findById does). Docs: a Ref resolved before a query keeps what it read.
+4. `canonicalKey`, `storedId`, `idForms`, `DUPLICATE_KEY` are internal; the changelog line says so.
+5. Orphans: a Breaking line in the changelog text, and in the docs the review query before upgrading
+   (`db.<collection>.find({_id: /^[0-9a-fA-F]{24}$/})`, inspect each, delete the ones whose record was removed).
+6. Comments: `MonkoHexIdSpec` ("A mixed-case key is never cached"), the `findStoredByKey` KDoc (unless its key is
+   mixed-case), the auth comments.
+
+RED (against `3ad40837`): the command-listener test (a `findAndModify` was sent), the auth claimed/unclaimed pair test
+and the `removeAuthRecord` pair test (count 2 reported as not removed): 1 failure in monko:core, 2 in funktor:auth.
+
+Mutants (cp backup, cmp after each):
+
+| Mutant | Result |
+|---|---|
+| replace without the plain ObjectId step | KILLED: 3 tests (command listener, duplicate pair, duplicate read) |
+| the String step's `$in` also holding the ObjectId | SURVIVED, equivalent: it runs only after the ObjectId step missed |
+| auth condition over every copy (`$in` of the winner and its String) | KILLED: both auth pair tests |
+| auth remove leaves the other copies | KILLED: both auth pair tests |
+| `removeAuthRecord` back to `count == 1L` | KILLED: the `removeAuthRecord` pair test |
+
+Suite (`console/wt-gradle.sh --continue`, XML counts, 0 failures and 0 errors each): `:monko:core:test` 392
+(`MonkoHexIdSpec` 67), `:ultra:vault:jvmTest` 363, `:funktor:all:jvmTest` 588 (coherence e2e 157),
+`:funktor:cluster:jvmTest` 171, `:funktor:auth:jvmTest` 332, `:funktor:logging:jvmTest` 14,
+`:funktor-demo:server:test` 57. Docs build: 119 pages, no errors.
+
 ## Changelog text
 
 ```
@@ -364,9 +406,13 @@ ULTRA-00373 on master.
 - Monko: remove by key removes the document in every _id form, so the count can be 2 for a duplicate.
 - Vault: Repository.canonicalId(id): String? is new (identity by default; null: no shared cache entry); a
   repository whose ids have several spellings overrides it.
-- Monko: on a sharded collection, a save of a 24-hex key needs MongoDB 7.1 or later (findOneAndReplace with
-  _id $in). Monko's MonkoDriver.toBsonId (internal) is replaced by the public storedId, idForms, idFilter, idSort,
-  idNotIn, keyOf and canonicalKey.
+- Monko: MonkoDriver.toBsonId (internal) is replaced by the public idFilter, idSort, idNotIn and keyOf (storedId,
+  idForms and canonicalKey are internal).
+- Monko: on a sharded collection, a save of a legacy String document (24 hex characters) needs MongoDB 7.1 or later
+  (findOneAndReplace with _id $in); a save of an ObjectId document is a plain _id equality, as before.
+- Monko: a remove by key used to delete only the ObjectId form, so String copies of removed documents may exist and
+  are found again by their key after the upgrade. Before upgrading, review them:
+  db.<collection>.find({_id: /^[0-9a-fA-F]{24}$/}), and delete the ones whose record was removed.
 ```
 
 ## History
@@ -386,3 +432,5 @@ ULTRA-00373 on master.
 - 2026-12-03: gate round 2 fixed (MAJOR: reads never cache a legacy hex String; maintainer: "Fix and round 3",
   "No cache for mixed case"; MINORs). insertMany still waits for ULTRA-00373 on master.
 - 2026-12-03: the maintainer accepted the findById refinement ("Accept refinement (Recommended)").
+- 2026-12-03: gate round 3 CLEAN; its MINOR batch fixed (plain _id saves, auth judges the winner, orphans,
+  refinement pinned). insertMany still waits for ULTRA-00373 on master.
