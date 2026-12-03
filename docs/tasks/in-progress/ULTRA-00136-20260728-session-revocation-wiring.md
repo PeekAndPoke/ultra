@@ -387,7 +387,7 @@ drop the realms condition from the start check; every app with funktor auth must
 | # | Finding | Fix | Test / mutant |
 |---|---|---|---|
 | N2 / sec 1 | start check only with realms | `requireSessionsConfigured` for every app; `SessionStore` KDoc line on `Unconfigured` corrected (sec 2) | e2e: a realm-less app without a store does not start and names the message; with `withoutSessions()` it starts and its own tokens work (U1) |
-| found | the start check never stopped an app | the new e2e was RED against the round-2 code: the lifecycle only LOGS a failing `OnAppStarting` hook ("hook failed!") and starts anyway, unless it throws `AppStartException`. `AuthSystemAppHooks` now wraps the check's failure in `AppStartException`. The round-1 and round-2 claims "does not start" were true only of `requireSessionsConfigured` itself, not of the app (the duplicate-realm check beside it has the same shape and is untouched: a follow-up) | e2e (RED first; U0) |
+| found | the start check never stopped an app | the new e2e was RED against the round-2 code: the lifecycle only LOGS a failing `OnAppStarting` hook ("hook failed!") and starts anyway, unless it throws `AppStartException`. `AuthSystemAppHooks` now wraps the check's failure in `AppStartException`. The round-1 and round-2 claims "does not start" were true only of `requireSessionsConfigured` itself, not of the app (the duplicate-realm check beside it has the same shape: ULTRA-00379, start-findings collector, makes it stop the start) | e2e (RED first; U0) |
 | N1 | password write and stamp separable | one `withContext(NonCancellable)` around the password write and `endSessionsOf`, in set and reset | no cancellation seam; not mutation-checked |
 | N3 / sec 3 | org bump compared with the caller's value only | compares the row read before the save with the row read back after it; KDoc on the lost-update residue | no deterministic seam for the concurrent save; not mutation-checked |
 | N4 | one Karango statement for every member | chunks of 200 owners per statement, each with its own conflict retries; continues past a failing chunk and rethrows the first | storage: 450 owners (U6) |
@@ -405,6 +405,23 @@ Counts after the last batch and the second master merge (7e187155; XML, clean ru
 50/0/0; funktor/rest 133/0/0; funktor/saas 58/0/0; funktor/cluster 168/0/0; funktor/all 521/0/0 (incl.
 SessionsStartCheck 1, SessionsOptOut 1); funktor-demo/server 57/0/0; TS verify all passed; compile sweep (JVM + JS) no
 errors. Docs build: 119 pages.
+
+## Delta review of the last batch (2026-12-03): CLEAN, 4 MINOR, fixed
+
+The maintainer decided a start-findings collector, ULTRA-00379: every startup check reports into one service and one gate
+throws one `AppStartException`; the duplicate-realm check moves there.
+
+| # | Finding | Fix | Test / mutant |
+|---|---|---|---|
+| D1 | a partly failed bump left this instance's cache | `AuthSystem.permissionsChanged`: `try { bump } finally { forget }`; `OrgsStorage.Vault` KDoc: a failed bump is thrown, not retried, and is repaired with `authSystem.permissionsChanged(null, memberIds)`, not by saving again | unit (V3) |
+| D2 | the session start check could be hidden | it runs FIRST and wraps any `Throwable` (cancellation rethrown) in `AppStartException`; KDoc: the duplicate-realm check is only logged today, ULTRA-00379 makes it stop the start | unit: duplicate realms and no store still stop the start (V4) |
+| D3 | the non-cancellable blocks were unbounded | `RealmTokenConfig.sessionWriteTimeout` (30 s) around the password write with its session end and inside `endSessionsOf`; `PERMISSIONS_CHANGED_TIMEOUT` (30 s) per listener in the saas storages; past the bound an ordinary error | unit: a hung cut-off write (V1); saas: a hung listener, and every listener hears past a failing one (V2) |
+| D4 | an over-long KDoc line in `OrgsStorage` | wrapped | |
+
+Delta mutants (each RED for the named test, restored by cp + cmp): V1 `endSessionsOf` unbounded; V2 listeners unbounded;
+V2b listeners stop at the first failure; V3 no forget after a failed bump; V4 the duplicate-realm check first. Counts
+(XML, clean runs): funktor/auth jvm 388/0/0; funktor/saas 60/0/0 (PermissionsChangedNotifySpec 2); funktor/all 521/0/0;
+funktor-demo/server 57/0/0.
 
 ## Proposed red-team scenarios (for the auth red-team ticket)
 
@@ -448,6 +465,7 @@ New:
   sign-in whose credential was checked before it creates no session.
 - funktor auth: `RealmTokenConfig.maxSessionsPerUser` (default 50): a sign-in beyond it ends the least recently used
   session.
+- funktor auth: `RealmTokenConfig.sessionWriteTimeout` (30 s) bounds the writes that end sessions.
 - funktor auth: endpoints to sign out, sign out everywhere else, list own sessions, end one own session.
 - funktor auth: `RealmTokenConfig.sessionMaxLifetime` (null = off); `withoutSessions()`.
 - Kraft: `FunktorAuthSession` ktor client plugin; `AuthState.signOut()` ends the server session.
@@ -506,3 +524,4 @@ mirrored as the row's `_key`. When sessions are issued, decide whether the id is
   level; the setPassword race goes to its own ticket. Master merged; all fixed in one batch.
 - 2026-12-02: gate round 3 CLEAN on both charters; maintainer: start check for every app. Last batch done, master
   merged; delta review next.
+- 2026-12-03: delta review CLEAN (4 MINOR), fixed; the duplicate-realm start check moves to ULTRA-00379.
