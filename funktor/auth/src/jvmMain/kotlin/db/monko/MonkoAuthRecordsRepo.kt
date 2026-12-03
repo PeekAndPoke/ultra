@@ -1,9 +1,8 @@
 package io.peekandpoke.funktor.auth.db.monko
 
 import com.mongodb.client.model.Filters
-import com.mongodb.client.model.FindOneAndDeleteOptions
-import com.mongodb.client.model.FindOneAndReplaceOptions
 import com.mongodb.client.model.Projections
+import com.mongodb.client.model.ReplaceOptions
 import com.mongodb.client.model.Sorts
 import io.peekandpoke.funktor.auth.AuthRecordStorage
 import io.peekandpoke.funktor.auth.domain.AuthRecord
@@ -36,6 +35,7 @@ import io.peekandpoke.ultra.vault.hooks.TimestampedHook
 import io.peekandpoke.ultra.vault.keyIn
 import io.peekandpoke.ultra.vault.keyInForRemove
 import io.peekandpoke.ultra.vault.requireValidIds
+import kotlinx.coroutines.flow.firstOrNull
 import org.bson.Document
 
 class MonkoAuthRecordsRepo(
@@ -216,37 +216,54 @@ class MonkoAuthRecordsRepo(
         withTtlDate(document)
 
         val coll = driver.database.getCollection<Document>(name)
-        val filter = claimedBy(stored._key, expected, expectedResends)
-        // Of a key stored in several forms, the copy findById reads (ULTRA-00376)
-        val options = FindOneAndReplaceOptions().sort(MonkoDriver.idSort).projection(Projections.include("_id"))
+        val id = recordIdOf(stored._key) ?: return null
 
-        val replaced = driver.sanitisingErrors(name, "replaceOne", fieldNameChecks = true) {
-            coll.findOneAndReplace(filter, document, options)
+        val result = driver.sanitisingErrors(name, "replaceOne", fieldNameChecks = true) {
+            coll.replaceOne(claimedBy(id, expected, expectedResends), document, ReplaceOptions().upsert(false))
         }
 
-        return stored.takeIf { replaced != null }
+        return stored.takeIf { result.matchedCount == 1L }
     }
 
     override suspend fun removeIfClaimedBy(id: String, expected: String?): RemoveResult {
         val key = id.keyInForRemove(name) ?: return RemoveResult(count = 0, query = null)
 
-        // Of a key stored in several forms, the copy findById reads (ULTRA-00376)
-        val options = FindOneAndDeleteOptions().sort(MonkoDriver.idSort).projection(Projections.include("_id"))
+        val coll = driver.database.getCollection<Document>(name)
+        val id = recordIdOf(key) ?: return RemoveResult(count = 0, query = null)
 
         val deleted = driver.sanitisingErrors(name, "deleteOne") {
-            driver.database.getCollection<Document>(name).findOneAndDelete(claimedBy(key, expected), options)
+            coll.deleteOne(claimedBy(id, expected)).deletedCount
         }
 
-        return RemoveResult(count = if (deleted != null) 1L else 0L, query = null)
+        if (deleted == 1L) {
+            // The record is gone: so are its other copies, which would otherwise be read as it (ULTRA-00376)
+            driver.sanitisingErrors(name, "deleteMany") { coll.deleteMany(MonkoDriver.idFilter(key)) }
+        }
+
+        return RemoveResult(count = deleted, query = null)
     }
 
     /**
-     * The document [key] while its `claimedBy` equals [expected] (`eq(null)` also matches a missing field) and, when
-     * given, its `resends` equals [expectedResends].
+     * The `_id` of the copy of [key] that findById reads ([MonkoDriver.idSort]), null when there is none: a conditional
+     * write judges that copy, and by plain `_id` equality, which a sharded collection serves (ULTRA-00376).
      */
-    private fun claimedBy(key: String, expected: String?, expectedResends: Int? = null) = Filters.and(
+    private suspend fun recordIdOf(key: String): Any? = driver.sanitisingErrors(name, "find") {
+        driver.database.getCollection<Document>(name)
+            .find(MonkoDriver.idFilter(key))
+            .sort(MonkoDriver.idSort)
+            .projection(Projections.include("_id"))
+            .limit(1)
+            .firstOrNull()
+            ?.get("_id")
+    }
+
+    /**
+     * The document with the `_id` [id] while its `claimedBy` equals [expected] (`eq(null)` also matches a missing
+     * field) and, when given, its `resends` equals [expectedResends].
+     */
+    private fun claimedBy(id: Any, expected: String?, expectedResends: Int? = null) = Filters.and(
         listOfNotNull(
-            MonkoDriver.idFilter(key),
+            Filters.eq("_id", id),
             Filters.eq("claimedBy", expected),
             expectedResends?.let { Filters.eq("resends", it) },
         )

@@ -264,7 +264,8 @@ String.
   saves and removes try the String as given, in lower and in upper case, and a save keeps the form a document has. Such
   a document reads back with its `_key` exactly as stored; one stored in mixed case is found only by that spelling.
   Queries (`findAll`, `find`, `Cursor.cache()`) never put such a document into the entity cache, as they may return it
-  beside its `ObjectId` copy; `findById` and a `Ref` cache the copy that wins
+  beside its `ObjectId` copy; `findById` and a `Ref` cache the copy that wins, and a `Ref` resolved before a query
+  keeps what it read
 - Inserting a key that exists in either form fails as a duplicate (`MonkoQueryException`, code 11000)
 - A raw query by the String form (`{_id: "5f2b..."}`) finds only those older documents; query new ones by
   `ObjectId("5f2b...")`, or use `MonkoDriver.idFilter(key)`, which matches every form
@@ -282,8 +283,14 @@ db.<collection>.aggregate([
 ])
 ```
 
-On a sharded collection, a save of a 24-hex key needs MongoDB 7.1 or later: it uses `findOneAndReplace` with
-`_id $in`, and before 7.1 a findAndModify on a sharded collection needs an equality on the shard key or `_id`.
+On a sharded collection, a save of a legacy String document needs MongoDB 7.1 or later: it uses `findOneAndReplace`
+with `_id $in`, and before 7.1 a findAndModify on a sharded collection needs an equality on the shard key or `_id`. A
+save of an `ObjectId` document is a plain `_id` equality, as before.
+
+Before upgrading from 0.120.0 or earlier, review the String copies: a remove by key used to delete only the `ObjectId`
+form, so a String copy of a removed document may be left, and is now found again by its key.
+`db.<collection>.find({_id: /^[0-9a-fA-F]{24}$/})` lists them; inspect each and delete the ones whose record was
+removed.
 
 ---
 

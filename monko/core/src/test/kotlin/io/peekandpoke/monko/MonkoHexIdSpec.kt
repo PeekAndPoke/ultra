@@ -1,6 +1,10 @@
 package io.peekandpoke.monko
 
+import com.mongodb.ConnectionString
+import com.mongodb.MongoClientSettings
 import com.mongodb.client.model.Filters
+import com.mongodb.event.CommandListener
+import com.mongodb.event.CommandStartedEvent
 import com.mongodb.kotlin.client.coroutine.MongoClient
 import com.mongodb.kotlin.client.coroutine.MongoCollection
 import io.kotest.assertions.throwables.shouldThrow
@@ -21,8 +25,11 @@ import io.peekandpoke.ultra.vault.VaultException
 import io.peekandpoke.ultra.vault.VaultHookScope
 import io.peekandpoke.ultra.vault.cache
 import kotlinx.coroutines.flow.toList
+import org.bson.BsonDocument
+import org.bson.BsonObjectId
 import org.bson.Document
 import org.bson.types.ObjectId
+import java.util.Collections
 
 /**
  * ULTRA-00376: a key of 24 hex characters is written as an ObjectId, and names one document whether its `_id` is that
@@ -45,7 +52,7 @@ class MonkoHexIdSpec : FreeSpec() {
     private val client: MongoClient by lazy { config.toMongoClient() }
 
     /** A repository whose codec resolves Refs to it, through [cache]. */
-    private fun createRepo(cache: EntityCache = DefaultEntityCache()): ItemsRepo {
+    private fun createRepo(cache: EntityCache = DefaultEntityCache(), client: MongoClient = this.client): ItemsRepo {
         lateinit var repo: ItemsRepo
 
         val driver = MonkoDriver(
@@ -249,11 +256,8 @@ class MonkoHexIdSpec : FreeSpec() {
                     val key = repo.seed(form)
                     val lower = key.lowercase()
 
-                    repo.save(
-                        Stored(
-                            _id = "${repo.name}/${key.uppercase()}", _key = key.uppercase(), _rev = "", value = Item("saved"),
-                        )
-                    )
+                    val upper = key.uppercase()
+                    repo.save(Stored(_id = "${repo.name}/$upper", _key = upper, _rev = "", value = Item("saved")))
 
                     // The cache is keyed by the lower-case id: a Ref by the id the database returns sees the save
                     cache.getOrPut<Stored<Item>>("${repo.name}/$lower") { null }?.resolve()?.name shouldBe "saved"
@@ -372,7 +376,7 @@ class MonkoHexIdSpec : FreeSpec() {
             loaded._key shouldBe mixed
             repo.findById(key).shouldBeNull()
 
-            // A legacy String is never cached by a read, a mixed-case key never at all
+            // A mixed-case key is never cached
             cache.getOrPut<Stored<Item>>("${repo.name}/$mixed") { null }.shouldBeNull()
             cache.getOrPut<Stored<Item>>("${repo.name}/$key") { null }.shouldBeNull()
 
@@ -469,6 +473,52 @@ class MonkoHexIdSpec : FreeSpec() {
 
             repo.remove(mixed).count shouldBe 1
             repo.resolveRef(mixedId) shouldBe "not found"
+        }
+
+        "A save of an ObjectId document is one update with plain _id equality, no findAndModify" {
+            val commands = Collections.synchronizedList(mutableListOf<BsonDocument>())
+            val listener = object : CommandListener {
+                override fun commandStarted(event: CommandStartedEvent) {
+                    commands.add(event.command.clone())
+                }
+            }
+            val listening = MongoClient.create(
+                MongoClientSettings.builder()
+                    .applyConnectionString(ConnectionString(config.connectionString.value))
+                    .addCommandListener(listener)
+                    .build()
+            )
+
+            try {
+                val repo = createRepo(client = listening).apply { removeAll() }
+                val inserted = repo.insert(New(_key = hex(), value = Item("seeded")))
+                commands.clear()
+
+                repo.save(inserted.modify { it.copy(name = "saved") })
+
+                commands.map { it.firstKey } shouldBe listOf("update")
+                val update = commands.single()["updates"]!!.asArray().single().asDocument()
+                update["q"] shouldBe BsonDocument("_id", BsonObjectId(ObjectId(inserted._key)))
+                repo.single("saved") shouldBe ObjectId(inserted._key)
+            } finally {
+                listening.close()
+            }
+        }
+
+        "A query after a write outside the cache does not refresh what findById cached for a legacy String" {
+            // The documented cost: queries never cache a legacy hex String, so they do not refresh its entry either
+            val repo = createRepo().apply { removeAll() }
+            val key = repo.seed(Form.LEGACY_STRING)
+
+            repo.resolveRef("${repo.name}/$key") shouldBe "seeded"
+            repo.raw.replaceOne(Filters.eq("_id", key), Document("name", "outside"))
+
+            repo.find { filter(Filters.eq("name", "outside")) }.toList().single().resolve().name shouldBe "outside"
+            repo.resolveRef("${repo.name}/$key") shouldBe "seeded"
+
+            // A findById does refresh it
+            repo.findById(key).shouldNotBeNull()
+            repo.resolveRef("${repo.name}/$key") shouldBe "outside"
         }
 
         "Of String copies of one key in different case, the lower-case one wins" {

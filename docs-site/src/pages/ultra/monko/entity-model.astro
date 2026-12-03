@@ -103,7 +103,8 @@ stored.hasIdIn(listOf(other1, other2))`} lang="kotlin" theme="vitesse-dark"/>
             a document has. Such a document reads back with its <code>_key</code> exactly as stored; one stored in
             mixed case is found only by that spelling. Queries (<code>findAll</code>, <code>find</code>,
             <code>Cursor.cache()</code>) never put such a document into the entity cache, as they may return it beside
-            its <code>ObjectId</code> copy; <code>findById</code> and a <code>Ref</code> cache the copy that wins</li>
+            its <code>ObjectId</code> copy; <code>findById</code> and a <code>Ref</code> cache the copy that wins, and a
+            <code>Ref</code> resolved before a query keeps what it read</li>
         <li>Inserting a key that exists in either form fails as a duplicate (<code>MonkoQueryException</code>,
             code 11000)</li>
         <li>A raw query by the String form (<code>{'{'}_id: "5f2b..."{'}'}</code>) finds only those older documents;
@@ -123,9 +124,15 @@ stored.hasIdIn(listOf(other1, other2))`} lang="kotlin" theme="vitesse-dark"/>
   {$match: {count: {$gt: 1}}}
 ])`} lang="js" theme="vitesse-dark"/>
 
-    <p>On a sharded collection, a save of a 24-hex key needs MongoDB 7.1 or later: it uses
+    <p>On a sharded collection, a save of a legacy String document needs MongoDB 7.1 or later: it uses
         <code>findOneAndReplace</code> with <code>_id $in</code>, and before 7.1 a findAndModify on a sharded collection
-        needs an equality on the shard key or <code>_id</code>.</p>
+        needs an equality on the shard key or <code>_id</code>. A save of an <code>ObjectId</code> document is a plain
+        <code>_id</code> equality, as before.</p>
+
+    <p>Before upgrading from 0.120.0 or earlier, review the String copies: a remove by key used to delete only the
+        <code>ObjectId</code> form, so a String copy of a removed document may be left, and is now found again by its
+        key. <code>db.&lt;collection&gt;.find({'{'}_id: /^[0-9a-fA-F]{'{'}24{'}'}$/{'}'})</code> lists them; inspect each
+        and delete the ones whose record was removed.</p>
 
     <div class="mt-12">
         <a href="/ultra/monko/query-dsl"

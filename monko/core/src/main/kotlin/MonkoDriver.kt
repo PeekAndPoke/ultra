@@ -90,7 +90,7 @@ class MonkoDriver(
          * a mixed-case 24-hex key, which has no cache entry: it may name a legacy String `_id` that the lower-case key
          * does not reach.
          */
-        fun canonicalKey(key: String): String? = when {
+        internal fun canonicalKey(key: String): String? = when {
             !ObjectId.isValid(key) -> key
             key == key.lowercase() || key == key.uppercase() -> key.lowercase()
             else -> null
@@ -103,14 +103,14 @@ class MonkoDriver(
          * The `_id` a document of [key] is written with (ULTRA-00376): a key of 24 hex characters, in either case, as
          * its ObjectId; any other key as the String.
          */
-        fun storedId(key: String): Any = if (ObjectId.isValid(key)) ObjectId(key) else key
+        internal fun storedId(key: String): Any = if (ObjectId.isValid(key)) ObjectId(key) else key
 
         /**
          * The values the `_id` of the document of [key] may have (ULTRA-00376). A key of 24 hex characters: the String
          * as given, in lower and in upper case, and the ObjectId (Mongo generates one for an insert without a key, and
          * [Stored._key] holds its hex). Any other key: the String.
          */
-        fun idForms(key: String): List<Any> = when (ObjectId.isValid(key)) {
+        internal fun idForms(key: String): List<Any> = when (ObjectId.isValid(key)) {
             true -> listOf(key, key.lowercase(), key.uppercase()).distinct() + ObjectId(key)
             false -> listOf(key)
         }
@@ -131,7 +131,7 @@ class MonkoDriver(
         val idSort: Bson = Sorts.descending("_id")
 
         /** The server's code for a duplicate key (E11000). */
-        const val DUPLICATE_KEY: Int = 11000
+        internal const val DUPLICATE_KEY: Int = 11000
 
         /** The `_key` of a document whose `_id` is [id]: an ObjectId as its lower-case hex, anything else as stored. */
         fun keyOf(id: Any?): String = when (id) {
@@ -578,9 +578,20 @@ class MonkoDriver(
             return id.takeIf { replaced.matchedCount > 0 || replaced.upsertedId != null }
         }
 
+        // The ObjectId copy wins a duplicate, so it goes first: plain _id equality, as before ULTRA-00376, which a
+        // sharded collection serves on every server version
+        val asObjectId = sanitisingErrors(collection, "replaceOne", fieldNameChecks = true) {
+            coll.replaceOne(Filters.eq("_id", id), document, ReplaceOptions().upsert(false))
+        }
+
+        if (asObjectId.matchedCount > 0) return id
+
+        // A legacy String copy: the lower-case one first ([idSort]). findAndModify with `_id $in` needs MongoDB 7.1 or
+        // later on a sharded collection.
+        val strings = idForms(stored._key).filterIsInstance<String>()
         val options = FindOneAndReplaceOptions().sort(idSort).projection(Projections.include("_id"))
         val matched = sanitisingErrors(collection, "replaceOne", fieldNameChecks = true) {
-            coll.findOneAndReplace(idFilter(stored._key), document, options)
+            coll.findOneAndReplace(Filters.`in`("_id", strings), document, options)
         }
 
         if (matched != null || !upsert) return matched?.get("_id")
@@ -643,7 +654,8 @@ class MonkoDriver(
 
     /**
      * The document of [key] in [collection], the copy every lookup reads: of a key stored in several forms the first
-     * by [idSort]. Cached even when its `_id` is a legacy hex String, as no other copy can win the entry (ULTRA-00376).
+     * by [idSort]. Cached even when its `_id` is a legacy hex String, as no other copy can win the entry, unless its key
+     * is mixed-case ([canonicalKey]) (ULTRA-00376).
      */
     internal suspend fun <T> findStoredByKey(collection: String, type: TypeRef<T>, key: String): Stored<T>? =
         findStored(collection, type, cacheLegacyHexStrings = true) {

@@ -301,7 +301,8 @@ class EmailAndPasswordAuth(
 
         /** @{inheritDoc} */
         override suspend fun removeAuthRecord(id: String): Boolean {
-            return authRecordStorage.removeById(id).count == 1L
+            // At least one: on Monko a remove also takes the record's legacy copies (ULTRA-00376)
+            return authRecordStorage.removeById(id).count >= 1L
         }
     }
 

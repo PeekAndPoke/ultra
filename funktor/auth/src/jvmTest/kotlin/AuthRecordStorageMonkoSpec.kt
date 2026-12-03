@@ -2,10 +2,12 @@ package io.peekandpoke.funktor.auth
 
 import com.mongodb.client.model.Filters
 import com.mongodb.client.model.Updates
+import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.peekandpoke.funktor.auth.domain.AuthRecord
 import io.peekandpoke.funktor.auth.model.RealmId
+import io.peekandpoke.funktor.auth.provider.EmailAndPasswordAuth
 import io.peekandpoke.monko.MongoDbConfig
 import io.peekandpoke.monko.MonkoDriver
 import io.peekandpoke.monko.monko
@@ -97,14 +99,74 @@ class AuthRecordStorageMonkoSpec : AuthRecordStorageBaseSpec() {
             claimedBy(ObjectId(key)) shouldBe AuthRecord.PendingActivation.CLAIMED_BY_SSO
             claimedBy(key) shouldBe null
 
-            // Another pair, both unclaimed: the remove takes the ObjectId copy
+            // Another pair, both unclaimed: the remove judges the ObjectId copy, and takes the String copy with it
             val other = "5f2b8c1e9d3a4b6c7e8f9b03"
             raw.insertOne(Document(written).append("_id", ObjectId(other)))
             raw.insertOne(Document(written).append("_id", other))
 
             authRecords.removeIfClaimedBy("system_auth_records/$other", expected = null) shouldBe true
             raw.countDocuments(Filters.eq("_id", ObjectId(other))) shouldBe 0L
-            raw.countDocuments(Filters.eq("_id", other)) shouldBe 1L
+            raw.countDocuments(Filters.eq("_id", other)) shouldBe 0L
+        }
+    }
+
+    init {
+        "a pair whose ObjectId copy is claimed and String copy is not: the conditional writes judge the ObjectId copy" {
+            val kontainer = createKontainer()
+            val authRecords = kontainer.funktorAuth.deps.storage.authRecords
+            authRecords.adapter.removeAll()
+            val driver = kontainer.get(MonkoDriver::class)
+            val raw = driver.database.getCollection<Document>("system_auth_records")
+            val key = "5f2b8c1e9d3a4b6c7e8f9b04"
+
+            suspend fun seed(claimedBy: String?, id: Any) {
+                @Suppress("UNCHECKED_CAST")
+                val written = driver.codec.slumber(
+                    kType<AuthRecord>().type,
+                    AuthRecord.PendingActivation(RealmId("realm"), UserId("owner1"), claimedBy = claimedBy),
+                ) as Map<String, Any?>
+                raw.insertOne(Document(written).append("_id", id))
+            }
+
+            seed(AuthRecord.PendingActivation.CLAIMED_BY_SSO, ObjectId(key))
+            seed(null, key)
+
+            val stored = Stored(
+                value = AuthRecord.PendingActivation(RealmId("realm"), UserId("owner1")),
+                _id = "system_auth_records/$key", _key = key, _rev = "",
+            )
+
+            // The record (the ObjectId copy) is claimed: a claim expecting it unclaimed loses
+            authRecords.replaceIfClaimedBy(
+                stored.modify { it.copy(claimedBy = AuthRecord.PendingActivation.CLAIMED_BY_RETIRE) }, expected = null,
+            ).shouldBeNull()
+            authRecords.removeIfClaimedBy(stored._id, expected = null) shouldBe false
+            raw.countDocuments() shouldBe 2L
+
+            // Removed as claimed: no copy of the record is left to be read
+            authRecords.removeIfClaimedBy(stored._id, expected = AuthRecord.PendingActivation.CLAIMED_BY_SSO)
+                .shouldBe(true)
+            raw.countDocuments() shouldBe 0L
+        }
+
+        "removeAuthRecord of a record stored in both forms reports it removed" {
+            val kontainer = createKontainer()
+            val authRecords = kontainer.funktorAuth.deps.storage.authRecords
+            authRecords.adapter.removeAll()
+            val driver = kontainer.get(MonkoDriver::class)
+            val raw = driver.database.getCollection<Document>("system_auth_records")
+            val key = "5f2b8c1e9d3a4b6c7e8f9b05"
+
+            @Suppress("UNCHECKED_CAST")
+            val written = driver.codec.slumber(
+                kType<AuthRecord>().type, AuthRecord.PendingActivation(RealmId("realm"), UserId("owner1")),
+            ) as Map<String, Any?>
+            raw.insertOne(Document(written).append("_id", ObjectId(key)))
+            raw.insertOne(Document(written).append("_id", key))
+
+            EmailAndPasswordAuth.Services(kontainer.funktorAuth.deps).removeAuthRecord("system_auth_records/$key")
+                .shouldBe(true)
+            raw.countDocuments() shouldBe 0L
         }
     }
 
