@@ -94,7 +94,7 @@ val saved2: Stored<Person> = repo.save(stored) { person ->
     person.copy(age = 31)
 }
 
-// Save only if modified — avoids unnecessary writes
+// Save only if modified — avoids unnecessary writes (a New is always inserted)
 val saved3: Stored<Person> = repo.saveIfModified(stored) { person ->
     person.copy(age = 31)
 }`} lang="kotlin" theme="vitesse-dark"/>
@@ -158,7 +158,8 @@ repo.removeAll()`} lang="kotlin" theme="vitesse-dark"/>
         scope. Funktor binds it at app start, so in a Funktor app they run in the background, and a read right
         after a save may not yet see what a hook writes. In the background the hooks of one write still run in
         order, but those of different writes, including the entities of one batch insert, may run in any order.
-        Hook failures are logged, never thrown.</p>
+        Hook failures are logged, never thrown. Each hook is contained on its own: one that throws does not stop the
+        later ones, and the log names its class.</p>
 
     <p>Hooks that trigger hooks are bounded in depth, in both scopes. A hook fired from inside another hook (an
         after-save hook that saves into its own repository, or two repositories whose hooks save into each other)

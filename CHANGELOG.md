@@ -82,6 +82,10 @@
   `NullEntityCache` do). `Cursor` has a new abstract member `writeMark`; a custom cursor must provide it (0 when it has
   no entity cache). `KarangoCursor.create` takes a required `writeMark`, and so does the `MonkoCursor` constructor
   (ULTRA-00372).
+- `funktor/cluster`: an app no longer starts when its repositories cannot be ensured (an unreachable database, a
+  collection that cannot be created, an index build interrupted by a primary election): `EnsureRepositoriesOnAppStarting`
+  logs each failing repository, tries all, then throws `AppStartException`. A refused index (a conflict, duplicate
+  values, a bad option, missing rights) is still only logged (ULTRA-00373).
 
 ### New
 
@@ -96,6 +100,11 @@
   `Repository.getHooks()` exposes a repository's hooks; Karango and Monko repositories implement it. Apps with the
   funktor cluster module run the check at start, before the repositories are ensured; a check that cannot run stops
   the start as well (ULTRA-00103).
+- `monko/core`: `MonkoDriver.insertMany()` and protected `MonkoRepository.insertMany()` insert a batch in one round
+  trip, ordered; a write error stops the batch, and the entities written before it are cached and get their after-save
+  hooks. On any other failure what was written is unknown (ULTRA-00373).
+- `monko/core`: protected `MonkoRepository.modifyCollectionCreationOptions()` sets the options of a collection Monko
+  creates (capped, time-series, validator, collation); an existing collection is never changed (ULTRA-00373).
 
 ### Changed
 
@@ -122,6 +131,12 @@
   missing prefix or an unknown collection gave "No repository with name ...", and an empty key or a key with a slash
   was looked up and reported as "Referenced entity not found: <id>", quoting the key. These messages never contain the
   key; a well-formed id without a document still gives "Referenced entity not found: <id>" (ULTRA-00374).
+- `ultra/vault`: `TimestampedHook` and `TimestampedMillisHook` refuse a `withTimestamps()` that returns another class
+  with an `IllegalStateException`. `QueryProfiler.StopWatch.Impl.entriesNs` is a `List` copy, no longer a
+  `MutableList` (ULTRA-00373).
+- `monko/core`: `ensureRepository()` creates a missing collection (an existing one is left alone, so a read-only user
+  starts on existing collections) and fails when the database cannot be reached; a timeout, socket, authentication,
+  not-primary or client-side error during an index build is thrown instead of logged (ULTRA-00373).
 
 ### Fixes
 
@@ -171,6 +186,23 @@
   after it. A read that raced a remove or save (a Karango cursor collected later included) no longer puts its older
   result over the write, nor over a newer read (a `Ref` that found nothing included); `Cursor.cache()` no longer puts
   back an entity removed after the cursor's query was sent (ULTRA-00372).
+- `ultra/vault`: a throwing after-save / after-delete hook no longer stops the later hooks of the same write; the log
+  names the failing hook's class. A hook failure followed by cancellation of the caller is carried by the cancellation
+  warning instead of being lost (ULTRA-00373).
+- `ultra/vault`: `saveIfModified()` inserts a `New` even when `modify` changes nothing; it returned an unsaved
+  `Stored` with an empty id (ULTRA-00373).
+- `ultra/vault`: a deferred hook whose application scope is cancelled just as it is launched is logged instead of
+  dropped silently; the query profiler can be read while a deferred hook still records into it (ULTRA-00373).
+- `ultra/vault`: `Database.ensureRepositories()`, `ensureIndexes()` and `recreateIndexes()` go through every
+  repository when one fails, then throw a `VaultException` naming those that failed; an optional `onFailure` callback
+  hears of each, and the `vault:repositories:ensure` / `vault:indexes:*` commands print them (ULTRA-00373).
+- `karango/core`: two instances creating the same new collection at once both succeed (1207 tolerated)
+  (ULTRA-00373).
+- `monko/core`: a `MonkoQueryException` from a bulk write carries the code of the failed write (11000 for a duplicate
+  key) or of the write concern error; an index that was dropped and could not be put back is named in the error,
+  without driver text (ULTRA-00373).
+- `funktor/core`: fixtures fail when a batch insert answers with another number of results instead of inserting the
+  rest a second time; the Monko worker history writes a batch in one round trip (ULTRA-00373).
 
 ### Docs
 

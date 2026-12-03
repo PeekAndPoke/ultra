@@ -30,14 +30,18 @@ class TimestampedMillisHook(
         private val kronos: Kronos by kronos
 
         override fun <X : T> onBeforeSave(repo: Repository<T>, storable: Storable<T>): Storable<X> {
-            // X is chosen by the caller and erased at runtime, so this only holds as long as
-            // withTimestamps() returns the receiver's own type.
+            val value = storable.valueInternal
+            val stamped = value.withTimestamps(kronos.millisNow())
+
+            // X is chosen by the caller and erased at runtime, so the cast below cannot fail here: a value of
+            // another class would only fail later, far from its cause.
+            check(value::class.java.isInstance(stamped)) {
+                "${value::class.java.name}.withTimestamps() returned a ${stamped::class.java.name}; " +
+                        "it must return the receiver's own class"
+            }
+
             @Suppress("UNCHECKED_CAST")
-            return storable.withValue(
-                storable.valueInternal.withTimestamps(
-                    kronos.millisNow()
-                ) as X
-            )
+            return storable.withValue(stamped as X)
         }
     }
 

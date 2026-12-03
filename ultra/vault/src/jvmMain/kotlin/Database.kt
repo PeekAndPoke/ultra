@@ -6,6 +6,9 @@ import io.peekandpoke.ultra.vault.hooks.HookCheck
 import io.peekandpoke.ultra.vault.hooks.HookCheckReport
 import io.peekandpoke.ultra.vault.hooks.HookMarkers
 import io.peekandpoke.ultra.vault.hooks.VaultHookMarkers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlin.reflect.KClass
 
 /**
@@ -23,6 +26,9 @@ class Database(
     private val hookMarkers: Lazy<List<HookMarkers>>,
 ) {
     companion object {
+        /** The default of `onFailure`: failures are only collected into the final [VaultException]. */
+        private val NO_REPORT: (Repository<*>, Throwable) -> Unit = { _, _ -> }
+
         /** A database without any repositories, e.g. as a placeholder in tests. */
         val withNoRepos = Database(
             repositories = SimpleLookup { emptyList() },
@@ -51,9 +57,14 @@ class Database(
         return repositories.all()
     }
 
-    /** Creates every repository in the database and sets up its indexes. */
-    suspend fun ensureRepositories() {
-        repositories.all().forEach { repo ->
+    /**
+     * Creates every repository in the database and sets up its indexes.
+     *
+     * One failing repository does not stop the others: [onFailure] hears of each failure as it happens, and afterwards
+     * a [VaultException] names every one that failed.
+     */
+    suspend fun ensureRepositories(onFailure: (Repository<*>, Throwable) -> Unit = NO_REPORT) {
+        forEachRepository("ensureRepositories", onFailure) { repo ->
             repo.ensure()
         }
     }
@@ -87,22 +98,65 @@ class Database(
      * missing and excess in the result; [recreateIndexes] rebuilds it). Indexes that are not defined at
      * all are left untouched, so `excessIndexes` in the result is informational here; only
      * [recreateIndexes] clears those.
+     *
+     * One failing repository does not stop the others: [onFailure] hears of each failure as it happens, and afterwards
+     * a [VaultException] names every one that failed.
      */
-    suspend fun ensureIndexes(): List<VaultModels.IndexesInfo> {
-        repositories.all().forEach { repo ->
+    suspend fun ensureIndexes(onFailure: (Repository<*>, Throwable) -> Unit = NO_REPORT): List<VaultModels.IndexesInfo> {
+        forEachRepository("ensureIndexes", onFailure) { repo ->
             repo.ensureIndexes()
         }
 
         return validateIndexes()
     }
 
-    /** Drops and re-creates all indexes and reports the resulting state, as [validateIndexes] would. */
-    suspend fun recreateIndexes(): List<VaultModels.IndexesInfo> {
-        repositories.all().forEach { repo ->
+    /**
+     * Drops and re-creates all indexes and reports the resulting state, as [validateIndexes] would.
+     *
+     * One failing repository does not stop the others: [onFailure] hears of each failure as it happens, and afterwards
+     * a [VaultException] names every one that failed.
+     */
+    suspend fun recreateIndexes(onFailure: (Repository<*>, Throwable) -> Unit = NO_REPORT): List<VaultModels.IndexesInfo> {
+        forEachRepository("recreateIndexes", onFailure) { repo ->
             repo.recreateIndexes()
         }
 
         return validateIndexes()
+    }
+
+    /**
+     * Runs [block] for every repository, telling [onFailure] of each failure as it happens, then throws a
+     * [VaultException] naming those that failed: the first error is its cause, the others are suppressed in it.
+     * Cancellation of the caller is rethrown at once.
+     */
+    private suspend fun forEachRepository(
+        operation: String,
+        onFailure: (Repository<*>, Throwable) -> Unit,
+        block: suspend (Repository<*>) -> Unit,
+    ) {
+        val all = repositories.all()
+        val failures = mutableListOf<Pair<Repository<*>, Throwable>>()
+
+        all.forEach { repo ->
+            try {
+                block(repo)
+            } catch (e: Throwable) {
+                if (e is CancellationException && !currentCoroutineContext().isActive) throw e
+
+                failures.add(repo to e)
+                onFailure(repo, e)
+            }
+        }
+
+        if (failures.isEmpty()) return
+
+        throw VaultException(
+            "$operation failed for ${failures.size} of ${all.size} repositories: " +
+                    failures.joinToString(", ") { "'${it.first.name}'" } + ". The others completed.",
+            failures.first().second,
+        ).apply {
+            failures.drop(1).forEach { addSuppressed(it.second) }
+        }
     }
 
     /** Checks whether any repository stores the given [type]. */

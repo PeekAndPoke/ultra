@@ -30,6 +30,11 @@ import {Code} from 'astro:components';
         <code>OnAppStopping</code>, <code>OnAppStopped</code>. Each supports <code>ExecutionOrder</code> for
         priority control (ExtremelyEarly through ExtremelyLate).</p>
 
+    <p>Only an <code>AppStartException</code> from an <code>OnAppStarting</code> hook stops the start; any other
+        failure of a hook is logged. With the cluster module, two of them do: the repository hook check, and
+        <code>EnsureRepositoriesOnAppStarting</code> when a repository cannot be set up (an unreachable database, a
+        collection that cannot be created). An index the server refuses is logged and does not stop the start.</p>
+
     <h2>Type-safe routing</h2>
 
     <p>Routes carry their parameter types at compile time. No stringly-typed path extraction.</p>

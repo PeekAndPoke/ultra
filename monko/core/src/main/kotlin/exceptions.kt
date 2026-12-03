@@ -1,6 +1,7 @@
 package io.peekandpoke.monko
 
 import com.mongodb.ErrorCategory
+import com.mongodb.MongoBulkWriteException
 import com.mongodb.MongoException
 import org.bson.BSONException
 
@@ -36,6 +37,10 @@ class MonkoQueryException(
          */
         fun of(collection: String, operation: String, error: RuntimeException): MonkoQueryException {
             val code = when (error) {
+                // A bulk write (insertMany) carries -3 itself; the code of what failed is in its first write error,
+                // or in its write concern error when every write went through
+                is MongoBulkWriteException ->
+                    error.writeErrors.firstOrNull()?.code ?: error.writeConcernError?.code ?: error.code
                 is MongoException -> error.code
                 is BSONException -> error.errorCode ?: NO_CODE
                 else -> NO_CODE

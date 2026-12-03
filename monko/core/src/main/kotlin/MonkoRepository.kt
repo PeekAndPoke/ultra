@@ -1,6 +1,8 @@
 package io.peekandpoke.monko
 
+import com.mongodb.MongoCommandException
 import com.mongodb.MongoException
+import com.mongodb.client.model.CreateCollectionOptions
 import com.mongodb.client.model.Filters.eq
 import io.peekandpoke.monko.MonkoIndexBuilder.TtlIndexBuilder
 import io.peekandpoke.monko.lang.MongoExpression
@@ -23,6 +25,9 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withContext
 import org.bson.Document
 import java.util.Date
+
+/** MongoDB: a collection of that name exists already. */
+private const val NAMESPACE_EXISTS = 48
 
 /** See [MonkoRepository.withTtlDate]. */
 internal fun withTtlDate(document: Document, epochSecondsField: String?): Document {
@@ -81,6 +86,36 @@ abstract class MonkoRepository<T : Any>(
     /** Extracts a dot-notation field path string from a KSP-generated property path. */
     fun <R> field(block: (MongoIterableExpr<T>) -> MongoPropertyPath<R, *>): String {
         return block(repoExpr).toFieldPath()
+    }
+
+    /**
+     * Gives the chance to modify the options used for creating the collection, e.g. capped, time-series, clustered,
+     * a validator or a collation. Used only when [ensureRepository] creates a missing collection: an existing one is
+     * never changed, so a collection that needs other options than it has must be recreated by hand.
+     */
+    protected open fun modifyCollectionCreationOptions(options: CreateCollectionOptions): CreateCollectionOptions {
+        return options
+    }
+
+    /**
+     * Creates the collection only when it is missing (maintainer decision for ULTRA-00373), with the options of
+     * [modifyCollectionCreationOptions]. The existence check needs only the read role, so a least-privilege user with
+     * existing collections starts. A collection created by someone else in between (NamespaceExists, 48) is fine.
+     * Talks to the server even for a repository without indexes, so an unreachable database fails the ensure.
+     */
+    override suspend fun ensureRepository() {
+        val exists = driver.database.listCollectionNames()
+            .filter(eq("name", name))
+            .authorizedCollections(true)
+            .firstOrNull() != null
+
+        if (exists) return
+
+        try {
+            driver.database.createCollection(name, modifyCollectionCreationOptions(CreateCollectionOptions()))
+        } catch (e: MongoCommandException) {
+            if (e.errorCode != NAMESPACE_EXISTS) throw e
+        }
     }
 
     override suspend fun validateIndexes(): VaultModels.IndexesInfo {
@@ -224,6 +259,33 @@ abstract class MonkoRepository<T : Any>(
 
         // Apply after save hooks
         return fireOnAfterSaveHooks(storedInDb)
+    }
+
+    /**
+     * Inserts [values] with one round trip ([MonkoDriver.insertMany]), as [insert] does each: ids checked first,
+     * before-save hooks, the TTL date copy, after-save hooks. For a `BatchInsertRepository.batchInsert`.
+     *
+     * Ordered: a write error stops the batch; the entities before it stay written, are cached and get their
+     * after-save hooks, then the error is thrown. The rest are neither written nor hooked. On any other failure (a
+     * timeout, a lost connection) what was written is unknown, and no hooks run. A write concern error alone still
+     * throws, after the whole batch was written, cached and hooked.
+     */
+    protected suspend fun <X : T> insertMany(values: List<New<X>>): List<Stored<X>> {
+        values.forEach { it.requireValidIds(name) }
+
+        val beforeHookApplied = values.map { hooks.applyOnBeforeSaveHooks(this, it) }
+
+        val storedInDb = driver.insertMany(
+            collection = name,
+            values = values.zip(beforeHookApplied) { new, applied ->
+                new._key.takeIf { it.isNotBlank() } to applied.resolve()
+            },
+            beforeWrite = { withTtlDate(it) },
+            // Ordered: what was written before a failure gets its after-save hooks too, then the error is thrown
+            onPartialWrite = { written -> written.forEach { fireOnAfterSaveHooks(it) } },
+        )
+
+        return storedInDb.map { fireOnAfterSaveHooks(it) }
     }
 
     /**
