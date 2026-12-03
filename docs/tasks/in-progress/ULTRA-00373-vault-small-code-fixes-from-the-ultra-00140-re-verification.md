@@ -156,6 +156,44 @@ Suites after these fixes, counts from the XML, 0 failures / 0 errors: vault 388,
 output deleted first, `--no-build-cache`), monko 345, funktor core 777 (2 skipped), funktor cluster 171, funktor all
 473, funktor-demo server 57. Docs build green, 119 pages.
 
+## Second delta review: CLEAN, 4 MINOR (2026-12-03)
+
+Maintainer decision on m-A, verbatim: "Create only if missing (Recommended)".
+
+- m-A `MonkoRepository.ensureRepository`: checks existence with `listCollectionNames().filter(eq("name", name))
+  .authorizedCollections(true)` (the read role suffices) and creates only a missing collection, still accepting 48
+  for the race. A read-only user with existing collections and indexes starts (the index it may not create is a
+  logged 13 Unauthorized); a missing collection that cannot be created fails the ensure; unreachable still fails.
+- m-B chose the Karango mirror: `protected open fun modifyCollectionCreationOptions(options: CreateCollectionOptions)`
+  on `MonkoRepository`, used only when a missing collection is created. KDoc and monko docs (indexes-and-hooks page,
+  mirror): a collection that needs options (capped, time-series, clustered, validator, collation) must exist before
+  the first start or its repository overrides the hook; an existing collection is never changed.
+- m-C `MonkoIndexBuilder.afterFailedReCreate` (extracted from `reCreate` so the failures can be given on cue): a
+  refused new index whose restore then fails with a non-refusal throws a `MonkoException` "index X on Y was dropped
+  and could not be put back" (cause: the restore error, the refusal suppressed). Both branches tested, which closes
+  the coverage gap noted above.
+- m-D `refusalOrThrow` also throws `MongoNotPrimaryException`, `MongoNodeIsRecoveringException` (91
+  ShutdownInProgress included) and errors labelled `RetryableWriteError`; 13 Unauthorized stays a logged refusal. KDoc
+  says exactly what is split, including client-side errors such as `CodecConfigurationException`. Docs and KDoc: a
+  write concern error alone still throws, after the whole batch was written, cached and hooked.
+
+RED before the fixes (with the extracted seam and the unused hook in place): monko 356 tests, 5 failed (existing
+collection got a `create`; capped option missing; read-only user got 13 Unauthorized on `create`; `refusalOrThrow`
+kept `MongoNotPrimaryException`; the restore failure threw the socket error instead of the naming `MonkoException`).
+
+| ID | Mutation | Killed by |
+|---|---|---|
+| E1 | existence check dropped | "an existing collection is not created again", "a read-only user starts" |
+| E2 | creation options ignored | "a missing collection is created, with the options of modifyCollectionCreationOptions" |
+| E3 | restore failure thrown without the naming exception | "refused, and putting the old one back failed otherwise" |
+| E4 | not-primary / recovering kept | "throws a failure that is not about the index" (at the not-primary case) |
+| E5 | RetryableWriteError kept | same test (at the labelled case) |
+| E6 | non-refusal thrown before the restore attempt | both "not a refusal" cases |
+
+Suites, counts from the XML, 0 failures / 0 errors: vault 388, cache 295, karango 1709 (KSP test output deleted
+first, `--no-build-cache`), monko 356, funktor core 777 (2 skipped), funktor cluster 171, funktor all 473,
+funktor-demo server 57. Docs build green, 119 pages.
+
 ## Merge gate: wt/hex-ids (ULTRA-00376)
 
 ULTRA-00376 changes how Monko writes `_id`: a 24-hex key (any case) is stored as ObjectId (lower-case hex) via
@@ -279,6 +317,9 @@ Fixes
 - funktor: the Monko worker history writes a batch with one round trip (ULTRA-00373)
 - monko: a database that cannot be reached fails ensureRepository() / ensureIndexes() instead of being logged as an
   index result; ensureRepository() creates the collection. A refused index is still only logged (ULTRA-00373)
+- monko: ensureRepository() creates a collection only when it is missing (a read-only user starts on existing
+  collections); new protected MonkoRepository.modifyCollectionCreationOptions() for the options of a new collection
+  (ULTRA-00373)
 - karango: two instances creating the same new collection at once both succeed (1207 tolerated) (ULTRA-00373)
 - monko: a MonkoQueryException from a bulk write carries the code of the failed write (11000 for a duplicate key),
   or of the write concern error (ULTRA-00373)
@@ -303,3 +344,5 @@ Changed
   decision "Fail the start (Recommended)" for EnsureRepositoriesOnAppStarting, with an e2e. Merge gate recorded:
   insertMany follows wt/hex-ids once that is on master.
 - 2026-12-03: delta review of the MINOR batch: M-1, m-1, m-2, m-3 fixed (see the delta review section).
+- 2026-12-03: second delta review CLEAN (4 MINOR); maintainer decision on m-A "Create only if missing
+  (Recommended)"; m-A to m-D applied.
