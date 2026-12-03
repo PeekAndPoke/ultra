@@ -94,7 +94,7 @@ class SharedRepoClassLookupSpec : StringSpec({
         callCount shouldBe 1
     }
 
-    "getOrPut by name caches a null provider result without NPE" {
+    "getOrPut by name does not cache a miss: the provider answers each time (ULTRA-00377)" {
         val lookup = SharedRepoClassLookup()
         var callCount = 0
 
@@ -109,7 +109,24 @@ class SharedRepoClassLookupSpec : StringSpec({
 
         first shouldBe null
         second shouldBe null
-        callCount shouldBe 1
+        callCount shouldBe 2
+        lookup.cachedNameCount shouldBe 0
+    }
+
+    "many distinct unknown names leave the name cache at its size, known names still resolve (ULTRA-00377)" {
+        val lookup = SharedRepoClassLookup()
+
+        lookup.getOrPut("stub") { StubRepo::class } shouldBe StubRepo::class
+        lookup.cachedNameCount shouldBe 1
+        lookup.isNameCached("stub") shouldBe true
+
+        (1..1000).forEach { i ->
+            lookup.getOrPut("unknown-$i") { null } shouldBe null
+        }
+
+        lookup.cachedNameCount shouldBe 1
+        lookup.isNameCached("unknown-1") shouldBe false
+        lookup.getOrPut("stub") { error("a cached name must not be computed again") } shouldBe StubRepo::class
     }
 })
 

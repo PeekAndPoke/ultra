@@ -1,6 +1,7 @@
 package io.peekandpoke.ultra.vault
 
 import io.peekandpoke.ultra.cache.NullableCache
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.reflect.KClass
 
 /**
@@ -96,21 +97,29 @@ class DefaultEntityCache : EntityCache {
  * never repository instances — that is what makes sharing across requests safe; each caller turns
  * the class back into an instance through its own [Database].
  *
- * Misses are cached as well: [NullableCache] tells "cached as null" apart from "not cached", so a
- * type or name that resolved to nothing keeps resolving to nothing for the lifetime of this
- * instance. The two overloads of [getOrPut] use independent maps.
+ * The two overloads of [getOrPut] use independent maps. A type that resolved to nothing is cached
+ * as such ([NullableCache] tells "cached as null" apart from "not cached"); types come from code.
+ * A name is cached only when it resolved: names come from ref ids, i.e. from stored or client-sent
+ * data, and caching every unknown one would grow this process-wide map without bound (ULTRA-00377).
+ * The registered names are fixed at start, so the map holds at most one entry per repository.
  */
 class SharedRepoClassLookup {
 
     private val typeLookup = NullableCache<KClass<*>, KClass<out Repository<*>>>()
 
-    private val nameLookup = NullableCache<String, KClass<out Repository<*>>>()
+    private val nameLookup = ConcurrentHashMap<String, KClass<out Repository<*>>>()
 
     /** Gets or computes the class of the repository storing the entity [type]. */
     fun getOrPut(type: KClass<*>, defaultValue: () -> KClass<out Repository<*>>?): KClass<out Repository<*>>? =
         typeLookup.getOrPut(type, defaultValue)
 
-    /** Gets or computes the class of the repository with the given [Repository.name]. */
+    /** Gets or computes the class of the repository with the given [Repository.name]; a null result is not cached. */
     fun getOrPut(name: String, defaultValue: () -> KClass<out Repository<*>>?): KClass<out Repository<*>>? =
-        nameLookup.getOrPut(name, defaultValue)
+        nameLookup[name] ?: defaultValue()?.let { nameLookup.putIfAbsent(name, it) ?: it }
+
+    /** How many repository names are cached. */
+    internal val cachedNameCount: Int get() = nameLookup.size
+
+    /** True when [name] is cached. */
+    internal fun isNameCached(name: String): Boolean = nameLookup.containsKey(name)
 }

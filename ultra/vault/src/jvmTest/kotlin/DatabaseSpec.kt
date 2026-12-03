@@ -9,6 +9,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
+import io.peekandpoke.ultra.common.SimpleLookup
 import io.peekandpoke.ultra.datetime.Kronos
 import io.peekandpoke.ultra.kontainer.kontainer
 import io.peekandpoke.ultra.log.ultraLogging
@@ -83,12 +84,39 @@ class DatabaseSpec : StringSpec() {
             }
         }
 
-        "getRepository by name caches negative lookups without NPE" {
+        "getRepository by name throws cleanly for a missing name on every call" {
             val db = Database.of { listOf(TestStringRepo()) }
 
             // Two consecutive lookups for a missing name must both throw cleanly.
             shouldThrow<VaultException> { db.getRepository("missing") }
             shouldThrow<VaultException> { db.getRepository("missing") }
+        }
+
+        "many distinct unknown names leave the name cache at the registered names (ULTRA-00377)" {
+            val lookup = SharedRepoClassLookup()
+            val db = Database(
+                repositories = SimpleLookup { listOf(TestStringRepo(), TestIntRepo()) },
+                repoClassLookup = lookup,
+                hookMarkers = lazy { emptyList() },
+            )
+
+            db.getRepository("test_strings").shouldBeInstanceOf<TestStringRepo>()
+            lookup.cachedNameCount shouldBe 1
+
+            (1..1000).forEach { i ->
+                db.getRepositoryOrNull("unknown-$i") shouldBe null
+            }
+
+            val ex = shouldThrow<VaultException> { db.getRepository("unknown-1") }
+            ex.message shouldBe "No repository with name 'unknown-1' was found"
+
+            lookup.cachedNameCount shouldBe 1
+            lookup.isNameCached("unknown-1") shouldBe false
+
+            // Known names still resolve, the one cached before the unknown ones and one cached after them
+            db.getRepository("test_strings").shouldBeInstanceOf<TestStringRepo>()
+            db.getRepository("test_ints").shouldBeInstanceOf<TestIntRepo>()
+            lookup.cachedNameCount shouldBe 2
         }
 
         // getRepository by class //////////////////////////////////////////////////////////////////

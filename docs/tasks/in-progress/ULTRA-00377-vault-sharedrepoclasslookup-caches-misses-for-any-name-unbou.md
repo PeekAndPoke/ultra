@@ -22,11 +22,106 @@ The maintainer (2026-12-02): "File a ticket (Recommended)".
 
 ## Acceptance
 
-- [ ] A test: resolving many distinct unknown names leaves the lookup's cache at its fixed size; known names still
+- [x] A test: resolving many distinct unknown names leaves the lookup's cache at its fixed size; known names still
       resolve. RED first.
+- [ ] The e2e (`RefPrefixLookupE2eSpec`) ran green on both backends. NOT RUN YET: see Test evidence.
+
+## Implementation notes
+
+**Choice: cache only names that resolved** (not a map precomputed at start). `SharedRepoClassLookup` is a kontainer
+singleton with no constructor dependencies, by design (`vault_module.kt:28-31`): the repositories reach it only through
+the dynamic `Database` of each request. Precomputing would need the repository list in the singleton, i.e. a new
+constructor dependency (which makes the kontainer downgrade it to one instance per request, losing the cache) or a
+new public method. Caching only hits keeps every signature and gives the same bound: the registered names are fixed
+at start, so the map holds at most one entry per repository. An unknown name scans `repositories.all()` each time,
+in memory and without I/O, the same cost as the first miss of a name today.
+
+- `ultra/vault/src/jvmMain/kotlin/caching.kt:110`: the name map is a `ConcurrentHashMap` (it never holds a null now).
+- `ultra/vault/src/jvmMain/kotlin/caching.kt:118`: `getOrPut(name)` returns a cached hit, else computes; only a
+  non-null result is put (`putIfAbsent`, so a racing caller gets the same class).
+- `ultra/vault/src/jvmMain/kotlin/caching.kt:121,124`: `internal` `cachedNameCount` and `isNameCached(name)` for
+  the tests. No public API change.
+- `ultra/vault/src/jvmMain/kotlin/caching.kt:99-104`: class KDoc says which map caches misses and why names do not.
+- Unchanged: the type map (`caching.kt:108`) still caches misses; `RefCodec`'s answer and message
+  (`slumber/RefCodec.kt:56-57`) and `Database.getRepository(name)`'s message (`Database.kt:208-210`).
+
+### Other caches checked (keyed by something a caller can influence)
+
+| Cache | Key | Verdict |
+|---|---|---|
+| `SharedRepoClassLookup` names, `ultra/vault/.../caching.kt:110` | ref id prefix (stored or client data) | FIXED here |
+| `SharedRepoClassLookup` types, `ultra/vault/.../caching.kt:108` | `KClass` from code: route param types (`funktor/core/.../broker/vault/vault.kt:26`), `Ref<T>` type args (`tools/DatabaseGraphBuilder.kt:80`) | bounded by loaded classes, no input reaches it; kept |
+| `DefaultEntityCache`, `ultra/vault/.../caching.kt:63` | ref ids, misses included (`RefCodec.kt:74`) | per kontainer (dynamic, `vault_module.kt:45`), dropped with the request; bounded by what one request reads; kept. See "For the review gate" |
+| `DatabaseGraphBuilder.visitedTypes`, `ultra/vault/.../tools/DatabaseGraphBuilder.kt:47` | `KType` of code | per builder, from code; kept |
+| slumber `PolymorphicAwaker.map`, `ultra/slumber/.../polymorphism/PolymorphicAwaker.kt:38` | discriminator | fixed allow-list built at construction, read only; bounded |
+| slumber `SlumberConfig.Lookup`, `ultra/slumber/.../SlumberConfig.kt:41-42` | `KType` | declared types and polymorphic targets only; bounded |
+| slumber `Codec.class2typeCache`, `ultra/slumber/.../Codec.kt:30` | `KClass` | bounded by loaded classes |
+| slumber `SlumberCache`, `funktor/rest/.../index_jvm.kt:67` | slumbered values (responses) | `FastCache` capped at a tenth of the heap; slumber side only; bounded |
+| slumber `EnumCodec.lookUp`, `ultra/slumber/.../objects/EnumCodec.kt:27` | enum name | fixed at construction; bounded |
+| funktor `IncomingConverter`/`OutgoingConverter`/`IncomingConverterLookup`, `value_class.kt:45,84` | `KType` of routes | from code; bounded |
+| karango/monko `dbCache` (`karango/core/.../index.kt:57`, `monko/core/.../index.kt:44`), `MonkoDriver.versions:73` | config, client | from config; bounded |
+
+No other cache keyed by request input was found, inside or outside ultra/vault. (The slumber TODO(scan) notes on
+unsynchronized maps are concurrency, not growth, and not this ticket's.)
+
+## Test evidence
+
+**RED before the fix** (`console/wt-gradle.sh :ultra:vault:jvmTest`, XML: 394 tests, 4 failures, 0 errors):
+
+- `SharedRepoClassLookupSpec` "getOrPut by name does not cache a miss": callCount expected 2, was 1.
+- `SharedRepoClassLookupSpec` "many distinct unknown names leave the name cache at its size": expected 1, was 1001.
+- `DatabaseSpec` "many distinct unknown names leave the name cache at the registered names": expected 1, was 1001.
+- `RefCodecSpec` "refs naming many distinct unknown collections leave the name cache at its size" (refs awoken from a
+  document, as a JSON body gives it, resolved through `RefCodec`): expected 1, was 1001.
+
+**GREEN after the fix**, final tree: `:ultra:vault:jvmTest` XML 29 suites, 394 tests, 0 failures, 0 errors, 0
+skipped. `:funktor:all:compileTestKotlinJvm` compiles the e2e.
+
+**e2e NOT RUN.** `funktor/all/src/jvmTest/kotlin/RefPrefixLookupE2eSpec.kt` boots an app via `AppSpec`, posts 5
+requests of 100 distinct unknown ref prefixes each to a test route that awakes `List<Ref<Any>>` from the JSON body and
+resolves them, and asserts: every answer is exactly "A ref id names the collection '<prefix>', which has no
+repository"; the process-wide lookup's size is unchanged and holds none of the prefixes; a seeded document under a
+known prefix resolves before or after the flood, and its name is then in the lookup (proof the spec reads the same
+singleton the requests use); the lookup never holds more names than there are repositories. `MatrixTest2d`: backend
+(Karango, Monko) x order (known first, unknown first). On 2026-12-03 Arango (8529) and Mongo (27017) refused
+connections and docker was not reachable for this agent, so its one run failed in `beforeSpec` (ensureRepositories,
+16 of 16 failed); it has been neither RED nor GREEN for a real reason. To run once the DBs are up:
+`console/wt-gradle.sh :funktor:all:jvmTest --tests "io.peekandpoke.funktor.RefPrefixLookupE2eSpec"` (expect 4 cases;
+check the XML). For RED, apply mutant M1b below.
+
+### Mutants (each: `cp` backup, mutate, `:ultra:vault:jvmTest`, restore with `cp`, `cmp` OK)
+
+| # | Mutation | Result | Killed by |
+|---|---|---|---|
+| M1 | name map back to a `NullableCache` that caches misses (in a second map) | red, 4 | callCount (`SharedRepoClassLookupSpec:112`); the other three fail at the known-name count (0, not 1): wrong reason, so M1b |
+| M1b | misses cached in the same map under a marker class | red, 4 | the count after the flood: `SharedRepoClassLookupSpec:112,127`, `DatabaseSpec:113`, `RefCodecSpec:162` |
+| M2 | hits not cached | red, 4 | "caches the first value", the three count tests |
+| M3 | the cache is never read | red, 2 | "caches the first value", "must not be computed again" (`SharedRepoClassLookupSpec:129`) |
+| M4 | the first put returns null | red, 14 | known names resolve (`DatabaseSpec`, `RefCodecSpec`, `SharedRepoClassLookupSpec`) |
+| M5 | `isNameCached` always false | red, 1 | `SharedRepoClassLookupSpec:121` |
+| M6 | `cachedNameCount` capped at 1 | red, 1 | `DatabaseSpec:119` (count 2 after both known names) |
+| M7 | `RefCodec` miss message changed | red, 4 | the new `RefCodecSpec` test and three existing ones |
+| M8 | `Database.getRepository(name)` miss message changed | red, 1 | the new `DatabaseSpec` test (only it pins that message) |
+
+Not mutation-checked: the e2e (DBs down).
+
+### For the review gate
+
+- `DefaultEntityCache` still caches ref-id misses, per kontainer. Bounded per request; a kontainer that lives long
+  (if any job or websocket keeps one) would grow with every distinct id it resolves. Not changed here.
+- An unknown name now scans the repository list on every resolve (in memory, no I/O) instead of once.
+
+## Changelog text
+
+- **Vault:** `SharedRepoClassLookup` no longer caches repository names that resolve to nothing. A ref id's collection
+  prefix comes from stored or client-sent data, so refs with many distinct unknown prefixes grew this process-wide
+  cache without bound. Only registered names are cached now; the answer and message for an unknown name are
+  unchanged (ULTRA-00377).
 
 ## History
 
 - 2026-12-02: created.
 - 2026-12-02: filed at the maintainer's request (from the ULTRA-00374 review).
 - 2026-12-03: IN PROGRESS.
+- 2026-12-03: implemented (cache only resolved names), unit RED then GREEN, 9 mutants all red; e2e written, not run
+  (local Arango and Mongo down).
