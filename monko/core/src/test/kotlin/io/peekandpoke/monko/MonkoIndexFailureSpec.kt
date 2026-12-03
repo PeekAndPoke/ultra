@@ -8,9 +8,11 @@ import com.mongodb.MongoSocketException
 import com.mongodb.ServerAddress
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FreeSpec
+import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.kotest.matchers.types.shouldBeSameInstanceAs
 import io.peekandpoke.monko.lang.property
@@ -95,6 +97,86 @@ class MonkoIndexFailureSpec : FreeSpec() {
             }
         }
 
+        "a create the server answered with a command error" - {
+
+            "not about the index (not primary, recovering, retryable): thrown before any already-exists logic" {
+                val failures = listOf(
+                    MongoNotPrimaryException(commandError(10107).response, address),
+                    MongoNodeIsRecoveringException(commandError(91).response, address),
+                    commandError(11602).apply { addLabel("RetryableWriteError") },
+                )
+
+                failures.forEach { failure ->
+                    var listed = false
+
+                    shouldThrow<MongoCommandException> {
+                        definition().createWith(
+                            createIndex = { throw failure },
+                            listIndexes = { listed = true; emptyList() },
+                            reCreate = { error("no re-create") },
+                        )
+                    } shouldBeSameInstanceAs failure
+
+                    listed shouldBe false
+                }
+            }
+
+            "a refusal of a new index: a logged result" {
+                val refusal = commandError(11000)
+
+                definition().createWith(
+                    createIndex = { throw refusal },
+                    listIndexes = { emptyList() },
+                    reCreate = { error("no re-create") },
+                ).shouldBeInstanceOf<MonkoIndexBuilder.EnsureResult.Error>().error shouldBeSameInstanceAs refusal
+            }
+        }
+
+        "a drop of the stale index the server answered with a command error" - {
+
+            "already gone (27): fine" {
+                definition().afterFailedDrop(commandError(27)).shouldBeNull()
+            }
+
+            "refused: a logged result" {
+                definition().afterFailedDrop(commandError(13))
+                    .shouldBeInstanceOf<MonkoIndexBuilder.EnsureResult.Error>()
+            }
+
+            "not about the index: thrown" {
+                shouldThrow<MongoNotPrimaryException> {
+                    definition().afterFailedDrop(MongoNotPrimaryException(commandError(10107).response, address))
+                }
+            }
+        }
+
+        "what a failed re-create throws quotes no driver text (ULTRA-00300)" - {
+            val secret = "monko-secret-value"
+            val duplicate = MongoCommandException(
+                BsonDocument("ok", BsonInt32(0)).append("code", BsonInt32(11000))
+                    .append("errmsg", BsonString("E11000 duplicate key error dup key: { name: \"$secret\" }")),
+                address,
+            )
+
+            "refused, the restore lost: the suppressed refusal is a stand-in with its code" {
+                val error = shouldThrow<MonkoException> {
+                    definition().afterFailedReCreate(existing, duplicate) { throw socketError }
+                }
+
+                error.stackTraceToString() shouldNotContain secret
+                error.suppressed.single().shouldBeInstanceOf<MonkoQueryException>().code shouldBe 11000
+            }
+
+            "lost, the restore refused: the suppressed restore error is a stand-in with its code" {
+                val error = shouldThrow<MongoSocketException> {
+                    definition().afterFailedReCreate(existing, socketError) { throw duplicate }
+                }
+
+                error.stackTraceToString() shouldNotContain secret
+                error.suppressed.single().shouldBeInstanceOf<MonkoQueryException>().code shouldBe 11000
+            }
+        }
+
         "a re-create whose new index failed" - {
 
             "refused, the old index put back: a logged result" {
@@ -119,7 +201,7 @@ class MonkoIndexFailureSpec : FreeSpec() {
 
                 error.message.shouldNotBeNull() shouldContain "index unique-name on monko_index_failure was dropped"
                 error.cause.shouldBeInstanceOf<MongoSocketException>()
-                error.suppressed.single() shouldBeSameInstanceAs refusal
+                error.suppressed.single().shouldBeInstanceOf<MonkoQueryException>().code shouldBe 11000
             }
 
             "not a refusal, the old index put back: thrown" {
@@ -143,7 +225,8 @@ class MonkoIndexFailureSpec : FreeSpec() {
                     definition().afterFailedReCreate(existing, lost) { throw restoreError }
                 }
 
-                error.suppressed.single() shouldBeSameInstanceAs restoreError
+                // A stand-in with the code only (ULTRA-00300)
+                error.suppressed.single().shouldBeInstanceOf<MonkoQueryException>().code shouldBe restoreError.code
             }
         }
     }
