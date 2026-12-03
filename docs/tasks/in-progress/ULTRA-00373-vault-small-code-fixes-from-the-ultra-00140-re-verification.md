@@ -194,6 +194,32 @@ Suites, counts from the XML, 0 failures / 0 errors: vault 388, cache 295, karang
 first, `--no-build-cache`), monko 356, funktor core 777 (2 skipped), funktor cluster 171, funktor all 473,
 funktor-demo server 57. Docs build green, 119 pages.
 
+## Third delta review: CLEAN, 3 MINOR (2026-12-03)
+
+- n-1 m-D did not reach the main path: not-primary, recovering and RetryableWriteError-labelled errors are
+  `MongoCommandException`s, so `create` took them as "already exists". `create` now calls `refusalOrThrow` first in
+  that branch, and the failed drop in `reCreate` goes through `afterFailedDrop` (27 fine, else `refusalOrThrow`).
+  `create`'s decisions were extracted into `createWith(createIndex, listIndexes, reCreate)` to be tested on cue.
+- n-2 the `MonkoException` of m-C and the restore error suppressed into a lost create carried raw driver text (an
+  E11000 quotes the duplicate value). Both now suppress a stand-in, `MonkoQueryException.of(repo, "createIndexes",
+  e)` (class and code only, ULTRA-00300); the tests assert the full stack trace text holds no errmsg value.
+- n-3 `authorizedCollections(true)` tested with a custom role that may only `find` on the collection (no
+  `listCollections`): the collection is found and no `create` is sent.
+
+RED before the fixes (seams extracted first, behaviour unchanged): monko 364 tests, 6 failed (not-primary and the
+others ran the already-exists logic and returned a result; the drop kept not-primary; both stack traces quoted the
+secret; the two m-C tests that now expect the stand-in). n-3 is guarded by mutant G4 (the flag was already set).
+
+| ID | Mutation | Killed by |
+|---|---|---|
+| G1 | `refusalOrThrow` dropped from the command-error branch of `create` | "not about the index (not primary, recovering, retryable): thrown before any already-exists logic" |
+| G2 | `afterFailedDrop` keeps every error | "a drop ... not about the index: thrown" |
+| G3 | the stand-in is the raw error | both ULTRA-00300 tests, both m-C suppression tests |
+| G4 | `authorizedCollections(true)` dropped | "a user who may only find in the collection ... does not create it" |
+
+Suites, counts from the XML, 0 failures / 0 errors: monko 364, funktor core 777 (2 skipped), funktor cluster 171,
+funktor all 473, funktor-demo server 57. Vault, karango and the docs are untouched in this batch.
+
 ## Merge gate: wt/hex-ids (ULTRA-00376)
 
 ULTRA-00376 changes how Monko writes `_id`: a 24-hex key (any case) is stored as ObjectId (lower-case hex) via
@@ -346,3 +372,4 @@ Changed
 - 2026-12-03: delta review of the MINOR batch: M-1, m-1, m-2, m-3 fixed (see the delta review section).
 - 2026-12-03: second delta review CLEAN (4 MINOR); maintainer decision on m-A "Create only if missing
   (Recommended)"; m-A to m-D applied.
+- 2026-12-03: third delta review CLEAN (3 MINOR); n-1 to n-3 applied.
