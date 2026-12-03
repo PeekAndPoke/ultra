@@ -429,6 +429,35 @@ Suite after the merge (`console/wt-gradle.sh --continue`, XML counts, 0 failures
 `:funktor:auth:jvmTest` 333, `:funktor:logging:jvmTest` 14, `:funktor-demo:server:test` 57, `:karango:core:test` 1709,
 `:funktor:core:jvmTest` 777 (2 skipped, not from this track). Docs build: 119 pages, no errors.
 
+## ULTRA-00136 merged; sessions adapted (2026-12-03)
+
+- `3c9ba3f4`: master merged (ULTRA-00136, merge `e2532d04`). One conflict, `MonkoAuthRecordsRepo.kt`: this track's
+  two-form writes kept (`idNotIn`, ObjectId-first conditional writes, `recordIdOf`), `bsonIdOf` removed (none left
+  in the repo). The new `updateSession` goes through the same helper, renamed `onWinningCopy` (was
+  `whereClaimedBy`): the ObjectId of a 24-hex key first, then the copy findById reads, by plain `_id` equality, with
+  `_type == Session` inside the update statement; `updateOne` without upsert; true only when one row matched; the TTL
+  date copy still moves with `expiresAt`.
+- `2ce6bace`: `SessionStore.Vault.revokeOwned` accepts a remove count of at least one (a remove also takes a row's
+  legacy copies), like `removeAuthRecord` and `selectOrg`.
+- Checked the other `_id` uses ULTRA-00136 added: `bumpSessionVersions` and `removeAllOfOwner` filter by owner and
+  type, not `_id`; `revokeAllForUser` excepts through `removeAllByOwner` (`idNotIn`, every form); the session reads go
+  through `findAllByOwner` / `findByTokenHash` / `findById` (two-form); the `(ownerId, _type)` index does not involve
+  `_id`; `SessionStore` compares `_id` / `_key` strings of rows it read (stored spelling). The test helper
+  `SessionStoreVaultMonkoSpec.checkTtlCopy` reads ObjectIds for hex keys, as sessions are generated.
+- Tests (`AuthRecordStorageMonkoSpec`): `updateSession` on a legacy String session (moved, TTL date moved), on a pair
+  (only the ObjectId copy moves), on another record type under the id (untouched, false), on a missing id (false,
+  nothing written); `revokeOwned` of a pair (true, no copy left). RED: the merged code did not compile against this
+  track (`bsonIdOf` gone), so RED is shown by mutants.
+- Mutants (cp backup, cmp after each; all KILLED): update over every copy (`idFilter` in `updateOne`); `_type`
+  condition removed; TTL date not moved (also `SessionStoreVaultMonkoSpec`); no fallback after the ObjectId attempt;
+  `revokeOwned` back to `== 1L`.
+
+Suite after the merge (`console/wt-gradle.sh --continue`, XML counts, 0 failures and 0 errors each):
+`:monko:core:test` 428, `:ultra:vault:jvmTest` 391, `:funktor:all:jvmTest` 640, `:funktor:cluster:jvmTest` 174,
+`:funktor:auth:jvmTest` 405, `:funktor:logging:jvmTest` 14, `:funktor-demo:server:test` 57, `:karango:core:test` 1709,
+`:funktor:core:jvmTest` 777 (2 skipped, not from this track), `:funktor:saas:jvmTest` 60, `:ultra:codegen:test` 331.
+Docs build: 119 pages, no errors.
+
 ## Changelog text
 
 ```
@@ -489,3 +518,4 @@ Suite after the merge (`console/wt-gradle.sh --continue`, XML counts, 0 failures
 - 2026-12-03: delta look CLEAN; its 6 MINORs fixed. insertMany waits for ULTRA-00373, updateSession for
   ULTRA-00136.
 - 2026-12-03: master merged (ULTRA-00373); insertMany adapted. updateSession waits for ULTRA-00136.
+- 2026-12-03: master merged (ULTRA-00136); updateSession and revokeOwned adapted to the two-form rules.
