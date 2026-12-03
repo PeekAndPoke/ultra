@@ -69,6 +69,13 @@ Verbatim: "Keep stored spelling (Recommended)": legacy String `_id`s read back E
 any case); only the entity cache keys them canonically and keeps the value's `_id` / `_key` as read; new writes stay
 ObjectId and read back lower case.
 
+## Decided (maintainer, 2026-12-03, after gate round 2)
+
+Two rounds without a clean one; asked the maintainer. Verbatim: "Fix and round 3 (Recommended)". On the mixed-case
+trade-off, verbatim: "No cache for mixed case (Recommended)": a Ref with a mixed-case 24-hex id is never served from
+the cache (RefCodec looks it up each time), and the driver never caches under a mixed-case key either. With it, the
+round-2 MAJOR's fix: reads never cache a legacy hex-String document.
+
 ## The work
 
 - The chosen round-trip for findById, save, remove(entity), deleteOne, the ULTRA-00111 legacy path
@@ -267,18 +274,76 @@ each): `:monko:core:test` 383, `:ultra:vault:jvmTest` 362, `:funktor:all:jvmTest
 `:funktor:cluster:jvmTest` 171, `:funktor:auth:jvmTest` 329, `:funktor:logging:jvmTest` 14,
 `:funktor-demo:server:test` 57. Docs build: 119 pages, no errors.
 
+## Gate round 2 (2026-12-03): fixes
+
+Domain and security CLEAN (3 MINOR); implementation NOT clean (1 MAJOR, 5 MINOR). Fixed in `459ef2ac`:
+
+- MAJOR (impl M1), a multi-document read cached the stale String: `findAll`, `find` and `Cursor.cache()` over both
+  copies of an old duplicate put both under one id with one write mark, the last one winning; a later Ref got the
+  String copy and a save through it overwrote the ObjectId one. Now reads never cache a document whose `_id` is a
+  legacy hex String (`MonkoDriver.isLegacyHexString`): `findStored` skips `rememberRead` for it, and hands the
+  `MonkoCursor` a `SkippingEntityCache` (`MonkoCursor.kt`) that skips those entries in `putIfUnwritten`, by identity
+  (an entry and its ObjectId copy share the id string, so only the instance tells them apart). `Cursor.cache()` in
+  ultra/vault is unchanged. A Ref to such a document does its own sorted `findById`.
+- **Deviation from the decided fix, to be confirmed:** `findById` still caches a legacy hex String
+  (`MonkoDriver.findStoredByKey`, `33c24ae5`). With "reads never cache it", the coherence e2e failed 3 cases
+  (`LEGACY_STRING*` / `READ_AFTER_OUTSIDE_WRITE`): RefCodec's `getOrPutAsync` caches what the Ref's `findById` found
+  anyway, and a later `findById` after a write outside the cache no longer refreshed that entry, so the second Ref
+  read the stale value (an ULTRA-00372 guarantee lost). `findById` reads one copy, sorted and limited to one, the copy
+  every lookup reads, so it cannot put a losing copy in the entry; queries (`findAll`, `find`) and `Cursor.cache()`
+  still never cache one. Mutants: `findById` not caching legacy (2 monko:core tests, 3 e2e cases), queries caching
+  legacy again (3 tests).
+- Decision "No cache for mixed case": `MonkoDriver.canonicalKey` returns null for a mixed-case 24-hex key; the driver
+  never caches under it (`cacheable` returns null), `forget` clears only the lower-case entry for it.
+  `Repository.canonicalId` returns `String?`: null means "no shared entry", and RefCodec then calls `findById` on every
+  resolve and caches nothing. Monko's override returns null for a mixed-case 24-hex key.
+- sec 2: of String-only copies differing in case, the lower-case one wins: `idSort` (descending) orders it first,
+  since lower-case letters sort after upper-case ones. Documented and tested ("Of String copies of one key in
+  different case, the lower-case one wins").
+- sec 3: verified (webq, mongodb.com findAndModify page): "Starting in version 7.1, you do not need to provide the
+  shard key or _id field in the query specification." The docs say a save of a 24-hex key on a sharded collection
+  needs MongoDB 7.1 or later.
+- impl m2: `MonkoAuthRecordsRepo.replaceIfClaimedBy` and `removeIfClaimedBy` use `findOneAndReplace` /
+  `findOneAndDelete` with `MonkoDriver.idSort`; test with a seeded pair in `AuthRecordStorageMonkoSpec`.
+- impl m3, m4: KDocs of `idSort`, `findIdFormDuplicates`, `canonicalKey`, `MonkoRepository.canonicalId` and
+  `Repository.canonicalId` state the rules; docs likewise. impl m5: import order fixed; a mixed-case value in the
+  `canonicalKey` unit test.
+
+RED (against `d04a013d`): `:monko:core:test` 7 failures (the duplicate read: the Ref got "old"; the mixed Ref was
+served "seeded" after a save; legacy reads cached; `canonicalKey` and `canonicalId` not null for mixed case). The auth
+pair test against the previous `MonkoAuthRecordsRepo`: 1 failure. The lower-case-String test was green before (the
+order already held); it pins it.
+
+Mutants (cp backup, cmp after each; all KILLED):
+
+| Mutant | Killed by |
+|---|---|
+| reads cache legacy hex Strings again | 3 tests (legacy forms' read-cache test, the duplicate read) |
+| `Cursor.cache()` guard off (`MonkoCursor` gets the plain cache) | the duplicate read, `find then cache()` variant |
+| mixed-case key cached (`canonicalKey` returns the key) | 3 (mixed Ref current, `canonicalKey`, `canonicalId`) |
+| RefCodec caches a null canonical id under the id | `RefCodecSpec` null case; mixed Ref always current |
+| auth `findOneAndReplace` without `idSort` | auth pair test |
+| auth `findOneAndDelete` without `idSort` | auth pair test |
+
+Suite after the fixes (`console/wt-gradle.sh --continue`, XML counts, 0 failures and 0 errors each):
+`:monko:core:test` 390 (`MonkoHexIdSpec` 65), `:ultra:vault:jvmTest` 363, `:funktor:all:jvmTest` 588 (coherence e2e
+157), `:funktor:cluster:jvmTest` 171, `:funktor:auth:jvmTest` 330, `:funktor:logging:jvmTest` 14,
+`:funktor-demo:server:test` 57. Docs build: 119 pages, no errors. insertMany (round-1 MINOR 9) still waits for
+ULTRA-00373 on master.
+
 ## Changelog text
 
 ```
 ### Fixes
 - Monko: a key of 24 hex characters names one document. findById, save, remove, modifyById and Refs match its _id
   as the ObjectId or as a legacy String (as given, lower or upper case); saving a Stored that a query returned no
-  longer writes a second document. Where both copies exist, lookups and saves reach the ObjectId one. (ULTRA-00376)
+  longer writes a second document. Where several copies exist, lookups and saves reach the ObjectId one, else the
+  lower-case String; queries never cache a legacy String copy. (ULTRA-00376)
 - Monko: MonkoRepository.findIdFormDuplicates() lists keys stored in more than one form, for a clean-up by hand; the
   Monko docs show the same query for mongosh. (ULTRA-00376)
 - Vault: a Ref spelled differently from the id its repository caches under (Monko: an upper-case hex key) sees a
-  write of the same request, and keeps its own spelling. RefCodec keys the entity cache by Repository.canonicalId.
-  (ULTRA-00376)
+  write of the same request, and keeps its own spelling. RefCodec keys the entity cache by Repository.canonicalId; an
+  id without a shared entry (Monko: a mixed-case hex key) is looked up on every resolve. (ULTRA-00376)
 - funktor cluster: the Monko worker history kept none of the newest successful runs in
   removeAllButLastSuccessful (it compared ObjectId _ids with hex Strings); it keeps them now. (ULTRA-00376)
 
@@ -292,8 +357,10 @@ each): `:monko:core:test` 383, `:ultra:vault:jvmTest` 362, `:funktor:all:jvmTest
 - Monko: inserting a 24-hex key that exists as an ObjectId or as a legacy String fails as a duplicate
   (MonkoQueryException, code 11000).
 - Monko: remove by key removes the document in every _id form, so the count can be 2 for a duplicate.
-- Vault: Repository.canonicalId(id) is new (identity by default); a repository whose ids have several spellings
-  overrides it. Monko's MonkoDriver.toBsonId (internal) is replaced by the public storedId, idForms, idFilter, idSort,
+- Vault: Repository.canonicalId(id): String? is new (identity by default; null: no shared cache entry); a
+  repository whose ids have several spellings overrides it.
+- Monko: on a sharded collection, a save of a 24-hex key needs MongoDB 7.1 or later (findOneAndReplace with
+  _id $in). Monko's MonkoDriver.toBsonId (internal) is replaced by the public storedId, idForms, idFilter, idSort,
   idNotIn, keyOf and canonicalKey.
 ```
 
@@ -311,3 +378,5 @@ each): `:monko:core:test` 383, `:ultra:vault:jvmTest` 362, `:funktor:all:jvmTest
   Repository.canonicalId) recorded and implemented; master merged; RED, mutants and counts recorded. Review gate next.
 - 2026-12-02: gate round 1 fixed (MAJOR: the ObjectId copy wins; maintainer: keep stored spelling; MINORs 1-8);
   insertMany (MINOR 9) waits for ULTRA-00373 on master.
+- 2026-12-03: gate round 2 fixed (MAJOR: reads never cache a legacy hex String; maintainer: "Fix and round 3",
+  "No cache for mixed case"; MINORs). insertMany still waits for ULTRA-00373 on master.
