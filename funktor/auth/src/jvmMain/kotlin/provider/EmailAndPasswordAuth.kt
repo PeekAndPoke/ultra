@@ -698,14 +698,10 @@ class EmailAndPasswordAuth(
         // 3. Write the new password and 4. end every other session of the user (the one that changed it stays),
         // together and not cancellable: a cancelled request cannot leave the new password with the old sessions alive
         val keep = AuthCallContext.current()?.sessionId
-        withContext(NonCancellable) {
-            // Bounded, see RealmTokenConfig.sessionWriteTimeout
-            withTimeoutOrNull(realm.tokenConfig.sessionWriteTimeout) {
-                services.createAuthRecord {
-                    createPasswordRecord(realmId = realm.id, ownerId = UserId(user._id), password = request.newPassword)
-                }
-                realm.endSessionsOf(UserId(user._id), keep = keep)
-            } ?: error("Changing the password of ${user._id} took longer than ${realm.tokenConfig.sessionWriteTimeout}")
+        writePasswordAndEndSessions(realm, UserId(user._id), keep = keep, what = "Changing") {
+            services.createAuthRecord {
+                createPasswordRecord(realmId = realm.id, ownerId = UserId(user._id), password = request.newPassword)
+            }
         }
 
         val emailResult = realm.messaging.sendPasswordChangedEmail(user)
@@ -833,13 +829,10 @@ class EmailAndPasswordAuth(
 
         // Write the new password and end every session of the account, together and not cancellable: a reset is what a
         // user does after losing control of it, and a cancelled request cannot leave the old sessions alive
-        val newPassword = withContext(NonCancellable) {
-            // Bounded, see RealmTokenConfig.sessionWriteTimeout
-            withTimeoutOrNull(realm.tokenConfig.sessionWriteTimeout) {
-                services.createAuthRecord {
-                    createPasswordRecord(realmId = realm.id, ownerId = owner, password = request.password)
-                }.also { realm.endSessionsOf(owner, keep = null) }
-            } ?: error("Resetting the password of $owner took longer than ${realm.tokenConfig.sessionWriteTimeout}")
+        val newPassword = writePasswordAndEndSessions(realm, owner, keep = null, what = "Resetting") {
+            services.createAuthRecord {
+                createPasswordRecord(realmId = realm.id, ownerId = owner, password = request.password)
+            }
         }
 
         // Following a link mailed to the address proves what the activation link proves, so a completed reset
@@ -869,6 +862,46 @@ class EmailAndPasswordAuth(
         return AuthRecoverAccountResponse.SetPasswordWithToken(
             success = true,
         )
+    }
+
+    /**
+     * Writes a password ([write]) and ends the sessions of [owner] but [keep], not cancellable: a cancelled request
+     * cannot leave the new password with the old sessions alive. Each step has its own
+     * `RealmTokenConfig.sessionWriteTimeout` (the session end bounds itself), so a slow success is never reported as a
+     * failure. A write that takes longer fails, but may still land: the sessions are ended anyway, and a `SECURITY:` line
+     * says whether that worked.
+     */
+    private suspend fun <USER : AuthUser, T : Any> writePasswordAndEndSessions(
+        realm: AuthRealm<USER>,
+        owner: UserId,
+        keep: String?,
+        what: String,
+        write: suspend () -> T,
+    ): T = withContext(NonCancellable) {
+        val timeout = realm.tokenConfig.sessionWriteTimeout
+
+        val written = withTimeoutOrNull(timeout) { write() }
+
+        if (written == null) {
+            val ended = try {
+                realm.endSessionsOf(owner, keep = keep)
+                true
+            } catch (_: Throwable) {
+                false
+            }
+
+            log.error(
+                "SECURITY: $what the password of $owner in realm ${realm.id} took longer than $timeout; the password " +
+                        "may be written, and the user's sessions " +
+                        if (ended) "were ended" else "were NOT ended (operator action: end them)"
+            )
+
+            error("$what the password of $owner took longer than $timeout")
+        }
+
+        realm.endSessionsOf(owner, keep = keep)
+
+        written
     }
 
     /** True when [owner]'s row exists and carries a retired key. */

@@ -8,18 +8,20 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.peekandpoke.funktor.auth.AccountRetirement
 import io.peekandpoke.funktor.auth.AuthError
+import io.peekandpoke.funktor.auth.AuthSystem
 import io.peekandpoke.funktor.auth.MinimalTestDeps
 import io.peekandpoke.funktor.auth.MinimalTestRealm
 import io.peekandpoke.funktor.auth.MinimalTestUser
 import io.peekandpoke.funktor.auth.NullStorageTestDeps
 import io.peekandpoke.funktor.auth.RealmTokenConfig
+import io.peekandpoke.funktor.auth.SessionStore
 import io.peekandpoke.funktor.auth.TestMessaging
 import io.peekandpoke.funktor.auth.domain.AuthRecord
 import io.peekandpoke.funktor.auth.domain.TokenHash
 import io.peekandpoke.funktor.auth.model.AuthActivateAccountRequest
 import io.peekandpoke.funktor.auth.model.AuthActivateAccountResponse
-import io.peekandpoke.funktor.auth.model.AuthDisplayName
 import io.peekandpoke.funktor.auth.model.AuthCancelSignUpRequest
+import io.peekandpoke.funktor.auth.model.AuthDisplayName
 import io.peekandpoke.funktor.auth.model.AuthProviderModel
 import io.peekandpoke.funktor.auth.model.AuthRecoverAccountRequest
 import io.peekandpoke.funktor.auth.model.AuthSetPasswordRequest
@@ -38,7 +40,9 @@ import io.peekandpoke.ultra.vault.Stored
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.delay
 
 class EmailAndPasswordAuthSpec : FreeSpec() {
 
@@ -1703,6 +1707,96 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                     subject.setPassword(realm, request)
                 }
                 error.message shouldBe "Invalid credentials"
+            }
+
+            "a slow password write and a slow session end, each within the bound, are a success, not a failure" {
+                val storedUser = Stored(_id = "user-id", value = MinimalTestUser())
+                val cutOffs = mutableListOf<UserId>()
+                val slowSessions = object : SessionStore by SessionStore.Null {
+                    override val isEnabled = true
+                    override suspend fun cutOff(
+                        realm: RealmId, ownerId: UserId, at: MpInstant, keep: String?, lifetime: Duration,
+                    ) {
+                        delay(700)
+                        cutOffs += ownerId
+                    }
+                }
+                val subject = EmailAndPasswordAuth(
+                    frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c"),
+                    log = NullLog,
+                    services = lazy {
+                        TestServices(
+                            onFindLatestPasswordRecord = { realm, owner ->
+                                Stored(_id = "password-record", value = AuthRecord.Password(realm, owner, token = "h"))
+                            },
+                            onCheckPassword = { _, _ -> true },
+                            onHashPassword = { "hashed" },
+                            onCreateAuthRecord = { create ->
+                                delay(700)
+                                Stored(_id = "new-password-record", value = create())
+                            },
+                        )
+                    },
+                )
+                val realm = MinimalTestRealm(
+                    onLoadUserById = { storedUser },
+                    getMessaging = { TestMessaging(onSendPasswordChangedEmail = { EmailResult.ofMessageId("m") }) },
+                    getDeps = { object : AuthSystem.Deps by NullStorageTestDeps() { override val sessions = slowSessions } },
+                    tokenConfig = RealmTokenConfig(sessionWriteTimeout = 1.seconds),
+                )
+
+                subject.setPassword(
+                    realm,
+                    AuthSetPasswordRequest(subject.id, UserId(storedUser._id), "Current-password-1!", "Strong-password-123!"),
+                ) shouldBe AuthSetPasswordResponse(success = true)
+
+                cutOffs shouldBe listOf(UserId(storedUser._id))
+            }
+
+            "a hung password write cannot hold the request: it fails within the bound, and the sessions still end" {
+                val storedUser = Stored(_id = "user-id", value = MinimalTestUser())
+                val cutOffs = mutableListOf<UserId>()
+                val sessions = object : SessionStore by SessionStore.Null {
+                    override val isEnabled = true
+                    override suspend fun cutOff(
+                        realm: RealmId, ownerId: UserId, at: MpInstant, keep: String?, lifetime: Duration,
+                    ) {
+                        cutOffs += ownerId
+                    }
+                }
+                val subject = EmailAndPasswordAuth(
+                    frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c"),
+                    log = NullLog,
+                    services = lazy {
+                        TestServices(
+                            onFindLatestPasswordRecord = { realm, owner ->
+                                Stored(_id = "password-record", value = AuthRecord.Password(realm, owner, token = "h"))
+                            },
+                            onCheckPassword = { _, _ -> true },
+                            onHashPassword = { "hashed" },
+                            onCreateAuthRecord = { create ->
+                                delay(60_000)
+                                Stored(_id = "new-password-record", value = create())
+                            },
+                        )
+                    },
+                )
+                val realm = MinimalTestRealm(
+                    onLoadUserById = { storedUser },
+                    getDeps = { object : AuthSystem.Deps by NullStorageTestDeps() { override val sessions = sessions } },
+                    tokenConfig = RealmTokenConfig(sessionWriteTimeout = 200.milliseconds),
+                )
+
+                val started = System.currentTimeMillis()
+                shouldThrow<IllegalStateException> {
+                    subject.setPassword(
+                        realm,
+                        AuthSetPasswordRequest(subject.id, UserId(storedUser._id), "Current-password-1!", "Strong-password-123!"),
+                    )
+                }
+
+                (System.currentTimeMillis() - started < 10_000) shouldBe true
+                withClue("The write may still land: the sessions end anyway") { cutOffs shouldBe listOf(UserId(storedUser._id)) }
             }
 
             "should set the password successfully when current password is correct" {

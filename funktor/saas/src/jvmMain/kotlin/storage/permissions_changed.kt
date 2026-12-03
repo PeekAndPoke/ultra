@@ -9,9 +9,11 @@ import kotlin.time.Duration.Companion.seconds
 
 /**
  * How long one listener may take: the storages call them not cancellable, so a hung database would otherwise hold the
- * write for ever. Past it the listener fails as an ordinary error.
+ * write for ever. Past it the listener fails as an ordinary error. Fixed, not configurable: a bump that needs longer
+ * (very many members on a slow database) fails part-way, and is repaired with `authSystem.permissionsChanged(null,
+ * memberIds)`.
  */
-val PERMISSIONS_CHANGED_TIMEOUT: Duration = 30.seconds
+internal val PERMISSIONS_CHANGED_TIMEOUT: Duration = 30.seconds
 
 /**
  * Tells every listener about the [userIds], each within [timeout]; one failing listener does not keep the others from

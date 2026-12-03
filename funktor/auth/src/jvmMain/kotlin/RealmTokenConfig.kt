@@ -92,6 +92,7 @@ data class RealmTokenConfig(
         require(sessionLifetime.isPositive()) { "sessionLifetime must be positive" }
         require(sessionMaxLifetime == null || sessionMaxLifetime.isPositive()) { "sessionMaxLifetime must be positive" }
         require(maxSessionsPerUser == null || maxSessionsPerUser >= 1) { "maxSessionsPerUser must be at least 1" }
+        require(sessionWriteTimeout.isPositive()) { "sessionWriteTimeout must be positive" }
     }
 
     /** The wait before the re-sent mail that follows [resends] earlier ones. */
