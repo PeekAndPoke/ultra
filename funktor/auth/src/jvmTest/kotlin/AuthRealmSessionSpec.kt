@@ -468,6 +468,11 @@ class AuthRealmSessionSpec : StringSpec({
                 SessionStore.Unconfigured.MESSAGE
     }
 
+    "the session write bound must be positive" {
+        shouldThrow<IllegalArgumentException> { RealmTokenConfig(sessionWriteTimeout = Duration.ZERO) }
+        shouldThrow<IllegalArgumentException> { RealmTokenConfig(sessionWriteTimeout = (-1).seconds) }
+    }
+
     "a failed read of the stamp leaves no session row behind" {
         val f = Fixture()
         f.store.failCutoffRead = true

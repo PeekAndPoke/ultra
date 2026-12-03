@@ -423,6 +423,17 @@ V2b listeners stop at the first failure; V3 no forget after a failed bump; V4 th
 (XML, clean runs): funktor/auth jvm 388/0/0; funktor/saas 60/0/0 (PermissionsChangedNotifySpec 2); funktor/all 521/0/0;
 funktor-demo/server 57/0/0.
 
+## Short check of aec078e0 (2026-12-03): CLEAN, 3 MINOR on the timeouts, fixed
+
+| # | Finding | Fix | Test / mutant |
+|---|---|---|---|
+| E1 | set and reset had two budgets (outer around write + end, inner in `endSessionsOf`): up to twice the bound, and a slow success reported as "took longer" | one budget per step: `writePasswordAndEndSessions` bounds the password write alone, `endSessionsOf` keeps its own bound; a slow success is a success | unit: write 700 ms + end 700 ms with a 1 s bound succeeds (RED first; W1) |
+| E2 | the bound on the password write untested | a hung write fails within the bound; the sessions are ended anyway (the write may still land), and a `SECURITY:` line says whether that worked ("NOT ended (operator action: end them)" otherwise), no secrets | unit: hung write (RED first; W2, W3) |
+| E3 | validation and visibility | `sessionWriteTimeout` must be positive (init); `PERMISSIONS_CHANGED_TIMEOUT` internal and fixed (30 s, not configurable), its KDoc: a bump that needs longer fails part-way and is repaired with `permissionsChanged` | unit (validation) |
+
+Counts (XML, clean runs): funktor/auth jvm 391/0/0; funktor/saas 60/0/0; funktor/all 521/0/0; funktor-demo/server
+57/0/0.
+
 ## Proposed red-team scenarios (for the auth red-team ticket)
 
 1. Forge with a stolen signing key: a token without `funktor:sid`, with a guessed sid, with a sid of another realm.
@@ -525,3 +536,4 @@ mirrored as the row's `_key`. When sessions are issued, decide whether the id is
 - 2026-12-02: gate round 3 CLEAN on both charters; maintainer: start check for every app. Last batch done, master
   merged; delta review next.
 - 2026-12-03: delta review CLEAN (4 MINOR), fixed; the duplicate-realm start check moves to ULTRA-00379.
+- 2026-12-03: short check CLEAN with 3 MINOR on the timeouts, fixed (one budget per step).
