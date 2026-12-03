@@ -86,6 +86,18 @@
   collection that cannot be created, an index build interrupted by a primary election): `EnsureRepositoriesOnAppStarting`
   logs each failing repository, tries all, then throws `AppStartException`. A refused index (a conflict, duplicate
   values, a bad option, missing rights) is still only logged (ULTRA-00373).
+- `funktor/auth`: sessions are revocable. Every sign-in creates a session row, and the JWT carries `funktor:sid`,
+  `funktor:sv` and `funktor:realm`. A token without a session id is refused (401 `session_ended`): every user signs in
+  once after the upgrade, and tokens an app mints itself with `createJwt` are refused (use a sign-in, or
+  `withoutSessions()`) (ULTRA-00136).
+- `funktor/auth`: an app with funktor auth and no session store (no `useKarango()` / `useMonko()`, or a custom
+  `AuthSystem.Deps` without one) does not start; `withoutSessions()` opts out (ULTRA-00136).
+- `funktor/auth`: `AuthRecord.Session` stores `tokenHash` only and has no `deviceFingerprint`. The `SessionStore` API
+  is reshaped (`create` returns `Created`, `touch(session, now, interval)`, `extend`, `revokeOwned`,
+  `bumpPermissionVersion`, `getFresh`). `AuthSystem.Deps` gains `sessions` and `sessionCache` (with defaults);
+  `refreshToken` takes the session id; `issueSignIn` requires the credential check time. A new index on the auth
+  records (`ownerId`, `_type`) is created at start (ULTRA-00136).
+- `funktor/core`: `PermissionsChangedListener.permissionsChanged` takes a set of user ids (ULTRA-00136).
 
 ### New
 
@@ -105,6 +117,18 @@
   hooks. On any other failure what was written is unknown (ULTRA-00373).
 - `monko/core`: protected `MonkoRepository.modifyCollectionCreationOptions()` sets the options of a collection Monko
   creates (capped, time-series, validator, collation); an existing collection is never changed (ULTRA-00373).
+- `ultra/security`: `JwtGenerator.addClaims(token, claims)` (ULTRA-00136).
+- `funktor/rest`: `JwtSessionCheck` runs in `jwtCaller` after `validate`; a 401 names `session_ended` or
+  `session_stale` in the envelope and in `WWW-Authenticate` (ULTRA-00136).
+- `funktor/auth`: `AuthSystem.permissionsChanged(realm, userIds)`: a token minted before a permission change is
+  stale. Saas membership changes and org saves call it (ULTRA-00136).
+- `funktor/auth`: a password change ends the user's other sessions, a reset all of them, and retirement all of them;
+  a sign-in whose credential was checked before that creates no session. Endpoints to sign out, sign out everywhere
+  else, list one's own sessions and end one of them (ULTRA-00136).
+- `funktor/auth`: `RealmTokenConfig.maxSessionsPerUser` (default 50; a sign-in beyond it ends the least recently used
+  session), `sessionMaxLifetime` (off by default), `sessionWriteTimeout` (30 s) (ULTRA-00136).
+- Kraft: the `FunktorAuthSession` ktor client plugin; `AuthState.signOut()` ends the server session. TypeScript SDK:
+  `authTransport(inner, session, { refresh, onSessionEnded })` and `sessionRefusal` (ULTRA-00136).
 
 ### Changed
 
@@ -137,6 +161,9 @@
 - `monko/core`: `ensureRepository()` creates a missing collection (an existing one is left alone, so a read-only user
   starts on existing collections) and fails when the database cannot be reached; a timeout, socket, authentication,
   not-primary or client-side error during an index build is thrown instead of logged (ULTRA-00373).
+- `funktor/auth`: a refresh needs a live session, slides it by `sessionLifetime` and mints the session's current
+  permission version. A session row is checked per request, cached per instance for `sessionCacheTtl` (a revoke
+  reaches other instances within that window) (ULTRA-00136).
 
 ### Fixes
 

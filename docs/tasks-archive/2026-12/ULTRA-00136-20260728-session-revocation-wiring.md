@@ -1,8 +1,6 @@
 # ULTRA-00136: Session revocation — wire the JWT half
 
-> **Status (2026-12-02): IN PROGRESS.** Gate round 3 CLEAN on both charters; the last batch (start check for every
-> app, N1 to N6, security minors) done, master merged. Next: the delta review, then the merge. The setPassword race is
-> ULTRA-00378 (password writes race a reset), not fixed here.
+> **Status (2026-12-03): DONE.** Gate CLEAN (round 3, strict gate); the batches after it checked by delta looks (all clean); merged into master (e2532d04). Red team: ULTRA-00380. The password write races go to ULTRA-00378.
 >
 > **Earlier status (2026-11-30): IN PROGRESS.** All open questions decided by the maintainer on 2026-11-30 (section below); built after wt/vault-small and ULTRA-00371. Decided 2026-11-06: session ids are stored hashed. The storage half exists; the JWT integration does not.
 >
@@ -581,3 +579,10 @@ mirrored as the row's `_key`. When sessions are issued, decide whether the id is
 - 2026-12-03: delta look CLEAN with 2 MINOR (G1 hash before the write, G2 wording), fixed.
 - 2026-12-03: full suite on 695660cf: TsRuntimeSpec found an undeclared Auth to Login import; the sign-in wire types
   move to auth.ts, `:ultra:codegen:test` joins the track's test runs.
+- 2026-12-03: G1/G2 and the codegen fix checked by the coordinator; full suite on 695660cf 20 681 tests,
+  1 failure (the codegen one, fixed in d65c7081: codegen 331 and tsVerify green); master merged into the
+  branch, then funktor core / cluster / auth / saas / all, demo, codegen and monko green on the result
+  (2 skipped); merged into master (e2532d04). CHANGELOG written. Red team: ULTRA-00380. Docs changed in the
+  same branch (funktor auth and rest pages): no DOCS follow-up; ULTRA-00378 will change the cut-off
+  internals, not the public API. DONE.
+- 2026-12-03: DONE.
