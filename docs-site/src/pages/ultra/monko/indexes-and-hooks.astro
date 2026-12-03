@@ -136,9 +136,16 @@ repo.recreateIndexes()
 // Validate without creating; an index counts as healthy only with its name AND that shape
 val info = repo.validateIndexes()`} lang="kotlin" theme="vitesse-dark"/>
 
-    <Aside>On application startup, Funktor calls <code>ensureIndexes()</code> automatically via the
-        <code>EnsureRepositoriesOnAppStarting</code> lifecycle hook. You don't need to manage this manually.
+    <Aside>On application startup, Funktor creates each collection and ensures its indexes via the
+        <code>EnsureRepositoriesOnAppStarting</code> lifecycle hook. You don't need to manage this manually. A
+        repository that cannot be set up (an unreachable database, a collection that cannot be created) stops the
+        start; an index the server refuses is logged and does not.
     </Aside>
+
+    <p>A collection is created only when it is missing, so a user with the read role starts on existing collections
+        (an index it may not create is logged). A collection that needs options (capped, time-series, clustered, a
+        validator, a collation) must exist before the first start, or its repository overrides
+        <code>modifyCollectionCreationOptions</code>; an existing collection is never changed.</p>
 
     <h2>Lifecycle hooks</h2>
 

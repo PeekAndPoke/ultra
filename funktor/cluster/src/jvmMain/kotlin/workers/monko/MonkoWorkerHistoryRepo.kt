@@ -93,9 +93,8 @@ class MonkoWorkerHistoryRepo(
         return result.count.toInt()
     }
 
+    /** One round trip for all [values] ([MonkoRepository.insertMany]). */
     override suspend fun <X : VaultWorkerRun> batchInsert(values: List<New<X>>): List<Stored<X>> {
-        return values.map { new ->
-            insert(new)
-        }
+        return insertMany(values)
     }
 }

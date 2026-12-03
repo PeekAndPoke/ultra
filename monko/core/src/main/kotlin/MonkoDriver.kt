@@ -2,6 +2,7 @@ package io.peekandpoke.monko
 
 import com.mongodb.ErrorCategory
 import com.mongodb.ExplainVerbosity
+import com.mongodb.MongoBulkWriteException
 import com.mongodb.MongoException
 import com.mongodb.client.model.Accumulators
 import com.mongodb.client.model.Aggregates
@@ -497,6 +498,77 @@ class MonkoDriver(
                 value = value,
             ),
         )
+    }
+
+    /**
+     * Inserts [values], each under its key (null: a new ObjectId), with one round trip, and returns them in the same
+     * order. [beforeWrite] may add to each document. An empty list sends nothing.
+     *
+     * Ordered: a write error stops the batch, and the documents before it stay written. Those are put into the entity
+     * cache and handed to [onPartialWrite] before the error is thrown. On any other failure (a timeout, a lost
+     * connection) what was written is unknown, and nothing is cached or handed on. A write concern error alone hands
+     * on the whole batch before it is thrown.
+     */
+    suspend fun <T : Any> insertMany(
+        collection: String,
+        values: List<Pair<String?, T>>,
+        beforeWrite: (Document) -> Unit = {},
+        onPartialWrite: suspend (written: List<Stored<T>>) -> Unit = {},
+    ): List<Stored<T>> {
+        if (values.isEmpty()) return emptyList()
+
+        val documents = values.map { (key, value) ->
+            @Suppress("UNCHECKED_CAST")
+            val slumbered = codec.slumber(value) as Map<String, Any?>
+
+            Document(slumbered).also { document ->
+                key?.let { document["_id"] = it }
+                beforeWrite(document)
+            }
+        }
+
+        /** The written [value] under [insertedId], remembered in the entity cache. */
+        fun written(insertedId: BsonValue, value: T): Stored<T> {
+            val stringId: String = when {
+                insertedId.isString -> insertedId.asString().value
+                insertedId.isObjectId -> insertedId.asObjectId().value.toHexString()
+                else -> insertedId.toString()
+            }
+
+            return remember(
+                collection = collection,
+                stored = Stored(
+                    _id = "$collection/$stringId",
+                    _key = stringId,
+                    _rev = "",
+                    value = value,
+                ),
+            )
+        }
+
+        val coll = database.getCollection<Document>(collection)
+
+        val result = sanitisingErrors(collection, "insertMany") {
+            try {
+                coll.insertMany(documents)
+            } catch (e: MongoBulkWriteException) {
+                // Ordered: every document before the first failed one is written
+                val failedAt = e.writeErrors.minOfOrNull { it.index } ?: values.size
+                val insertedIds = e.writeResult.inserts.associate { it.index to it.id }
+
+                val prefix = (0 until failedAt).mapNotNull { idx ->
+                    insertedIds[idx]?.let { written(it, values[idx].second) }
+                }
+
+                onPartialWrite(prefix)
+
+                throw e
+            }
+        }
+
+        return values.mapIndexed { idx, (_, value) ->
+            written(result.insertedIds[idx] ?: throw IllegalStateException("Insert failed"), value)
+        }
     }
 
     /** Replaces (upserts) the document of [stored]; [beforeWrite] may add to the document. */

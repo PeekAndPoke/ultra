@@ -7,6 +7,13 @@
 A modular server framework built on Ktor for Kotlin/JVM. Provides auth, REST APIs, clustering, messaging, and
 observability as composable modules wired through Kontainer (DI).
 
+### App start
+
+Only an `AppStartException` from an `OnAppStarting` lifecycle hook stops the start; any other failure of a hook is
+logged. With the cluster module, two of them do: the repository hook check, and `EnsureRepositoriesOnAppStarting` when
+a repository cannot be set up (an unreachable database, a collection that cannot be created). An index the server
+refuses is logged and does not stop the start.
+
 ## REST Module
 
 Type-safe API routes with compile-time parameter, body, and response types.

@@ -29,15 +29,22 @@ interface QueryProfiler {
             }
         }
 
-        /** Stop watch that records the duration of every measured block. */
+        /**
+         * Stop watch that records the duration of every measured block.
+         *
+         * Thread-safe: a deferred hook may still record while insights reads it, so every read takes the lock.
+         */
         class Impl : StopWatch {
 
             private val sync = Any()
-            override val entriesNs = mutableListOf<Long>()
+            private val recorded = mutableListOf<Long>()
 
-            override val totalNs get() = entriesNs.sum()
+            /** A copy, taken under the lock. */
+            override val entriesNs: List<Long> get() = synchronized(sync) { recorded.toList() }
 
-            override val count get() = entriesNs.size
+            override val totalNs: Long get() = synchronized(sync) { recorded.sum() }
+
+            override val count: Int get() = synchronized(sync) { recorded.size }
 
             override operator fun <T> invoke(block: () -> T): T {
                 val start = System.nanoTime()
@@ -47,7 +54,7 @@ interface QueryProfiler {
                     return block()
                 } finally {
                     synchronized(sync) {
-                        entriesNs.add(System.nanoTime() - start)
+                        recorded.add(System.nanoTime() - start)
                     }
                 }
             }
@@ -59,7 +66,7 @@ interface QueryProfiler {
                     return block()
                 } finally {
                     synchronized(sync) {
-                        entriesNs.add(System.nanoTime() - start)
+                        recorded.add(System.nanoTime() - start)
                     }
                 }
             }

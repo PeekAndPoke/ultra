@@ -43,6 +43,11 @@ class KarangoDriver(
     val log: Log = NullLog,
     val hookScope: VaultHookScope = VaultHookScope.Inline(),
 ) {
+    private companion object {
+        /** ArangoDB: a collection of that name exists already. */
+        const val DUPLICATE_NAME = 1207
+    }
+
     val codec: KarangoCodec by lazyCodec
     val arangoDb: ArangoDatabaseAsync by lazyArangoDb
     val utils = ArangoDbRequestUtils(arangoDb)
@@ -94,7 +99,12 @@ class KarangoDriver(
             // IMPORTANT: await the creation future — otherwise ensureIndexes() runs before the
             // collection exists on the server and fails with 404 (collection or view not found) on
             // the first run of a brand-new collection.
-            arangoDb.createCollection(name, options).await()
+            try {
+                arangoDb.createCollection(name, options).await()
+            } catch (e: ArangoDBException) {
+                // Another instance created it since exists() (1207, duplicate name): that is what was wanted
+                if (e.errorNum != DUPLICATE_NAME || !arangoColl.exists().await()) throw e
+            }
         }
     }
 

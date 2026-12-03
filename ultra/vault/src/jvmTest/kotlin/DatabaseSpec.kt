@@ -6,12 +6,20 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.peekandpoke.ultra.datetime.Kronos
 import io.peekandpoke.ultra.kontainer.kontainer
 import io.peekandpoke.ultra.log.ultraLogging
 import io.peekandpoke.ultra.reflection.TypeRef
 import io.peekandpoke.ultra.reflection.kType
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 
 class DatabaseSpec : StringSpec() {
 
@@ -188,6 +196,86 @@ class DatabaseSpec : StringSpec() {
             result.healthyIndexes.shouldBeEmpty()
         }
 
+        // one failing repository does not leave the others untouched //////////////////////////////
+
+        "ensureRepositories tries every repository when one fails, then throws naming the failed one" {
+            val log = mutableListOf<String>()
+            val db = Database.of { listOf(RecordingRepoA(log, failing = true), RecordingRepoB(log)) }
+
+            val error = shouldThrow<VaultException> { db.ensureRepositories() }
+
+            log shouldBe listOf("a:create", "b:create", "b:ensure")
+            error.message shouldContain "1 of 2"
+            error.message shouldContain "'a'"
+            error.message shouldNotContain "'b'"
+            error.cause!!.message shouldBe "a:create failed"
+        }
+
+        "ensureIndexes tries every repository when one fails, then throws naming the failed one" {
+            val log = mutableListOf<String>()
+            val db = Database.of { listOf(RecordingRepoA(log, failing = true), RecordingRepoB(log)) }
+
+            val error = shouldThrow<VaultException> { db.ensureIndexes() }
+
+            log shouldBe listOf("a:ensure", "b:ensure")
+            error.message shouldContain "1 of 2"
+            error.message shouldContain "'a'"
+            error.cause!!.message shouldBe "a:ensure failed"
+        }
+
+        "recreateIndexes tries every repository when one fails, then throws naming the failed one" {
+            val log = mutableListOf<String>()
+            val db = Database.of { listOf(RecordingRepoA(log, failing = true), RecordingRepoB(log)) }
+
+            val error = shouldThrow<VaultException> { db.recreateIndexes() }
+
+            log shouldBe listOf("a:recreate", "b:recreate")
+            error.message shouldContain "1 of 2"
+            error.message shouldContain "'a'"
+            error.cause!!.message shouldBe "a:recreate failed"
+        }
+
+        "recreateIndexes reports every failed repository, each cause attached" {
+            val log = mutableListOf<String>()
+            val db = Database.of { listOf(RecordingRepoA(log, failing = true), RecordingRepoB(log, failing = true)) }
+
+            val error = shouldThrow<VaultException> { db.recreateIndexes() }
+
+            error.message shouldContain "2 of 2"
+            error.message shouldContain "'a', 'b'"
+            error.cause!!.message shouldBe "a:recreate failed"
+            error.suppressed.map { it.message } shouldBe listOf("b:recreate failed")
+        }
+
+        "each failure is reported as it happens, before the next repository is tried" {
+            val log = mutableListOf<String>()
+            val db = Database.of { listOf(RecordingRepoA(log, failing = true), RecordingRepoB(log, failing = true)) }
+            val report: (Repository<*>, Throwable) -> Unit = { repo, e -> log.add("reported ${repo.name}: ${e.message}") }
+
+            shouldThrow<VaultException> { db.ensureRepositories(onFailure = report) }
+            shouldThrow<VaultException> { db.ensureIndexes(onFailure = report) }
+            shouldThrow<VaultException> { db.recreateIndexes(onFailure = report) }
+
+            log shouldBe listOf(
+                "a:create", "reported a: a:create failed", "b:create", "reported b: b:create failed",
+                "a:ensure", "reported a: a:ensure failed", "b:ensure", "reported b: b:ensure failed",
+                "a:recreate", "reported a: a:recreate failed", "b:recreate", "reported b: b:recreate failed",
+            )
+        }
+
+        "a cancelled caller stops recreateIndexes at once, unwrapped" {
+            val log = mutableListOf<String>()
+            val db = Database.of { listOf(RecordingRepoA(log, cancelling = true), RecordingRepoB(log)) }
+
+            shouldThrow<CancellationException> {
+                coroutineScope {
+                    async { db.recreateIndexes() }.await()
+                }
+            }
+
+            log shouldBe listOf("a:recreate")
+        }
+
         // ensureId ////////////////////////////////////////////////////////////////////////////////
 
         "Repository.ensureId returns idOrKey unchanged if it contains a slash" {
@@ -235,16 +323,34 @@ private open class RecordingRepo(
     override val name: String,
     private val log: MutableList<String>,
     private val missing: Boolean,
+    private val failing: Boolean,
+    private val cancelling: Boolean,
 ) : Repository<String> {
     override val connection: String = "default"
     override val storedType: TypeRef<String> = kType()
 
+    /** Records [op], then fails or cancels the caller when asked to. */
+    private suspend fun record(op: String) {
+        log.add("$name:$op")
+
+        if (failing) error("$name:$op failed")
+
+        if (cancelling) {
+            currentCoroutineContext().cancel()
+            awaitCancellation()
+        }
+    }
+
+    override suspend fun ensureRepository() {
+        record("create")
+    }
+
     override suspend fun ensureIndexes() {
-        log.add("$name:ensure")
+        record("ensure")
     }
 
     override suspend fun recreateIndexes() {
-        log.add("$name:recreate")
+        record("recreate")
     }
 
     override suspend fun validateIndexes(): VaultModels.IndexesInfo {
@@ -266,11 +372,19 @@ private open class RecordingRepo(
     override suspend fun removeAll(): RemoveResult = RemoveResult.empty
 }
 
-private class RecordingRepoA(log: MutableList<String>, missing: Boolean = false) :
-    RecordingRepo(name = "a", log = log, missing = missing)
+private class RecordingRepoA(
+    log: MutableList<String>,
+    missing: Boolean = false,
+    failing: Boolean = false,
+    cancelling: Boolean = false,
+) : RecordingRepo(name = "a", log = log, missing = missing, failing = failing, cancelling = cancelling)
 
-private class RecordingRepoB(log: MutableList<String>, missing: Boolean = false) :
-    RecordingRepo(name = "b", log = log, missing = missing)
+private class RecordingRepoB(
+    log: MutableList<String>,
+    missing: Boolean = false,
+    failing: Boolean = false,
+    cancelling: Boolean = false,
+) : RecordingRepo(name = "b", log = log, missing = missing, failing = failing, cancelling = cancelling)
 
 private class TestIntRepo : Repository<Int> {
     override val name: String = "test_ints"
