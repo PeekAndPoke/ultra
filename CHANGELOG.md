@@ -258,6 +258,10 @@
   key) is looked up on every resolve (ULTRA-00376).
 - `funktor/cluster`: the Monko worker history kept none of the newest successful runs in
   `removeAllButLastSuccessful` (it compared ObjectId `_id`s with hex Strings); it keeps them now (ULTRA-00376).
+- `ultra/vault`, security: `SharedRepoClassLookup` no longer caches repository names that resolve to nothing. A Ref's
+  collection prefix comes from stored or client-sent data, so Refs with many distinct unknown prefixes grew this
+  process-wide cache without bound. Only registered names are cached now; the answer and message for an unknown name
+  are unchanged (ULTRA-00377).
 
 ### Docs
 

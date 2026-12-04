@@ -1,6 +1,6 @@
 # ULTRA-00377: Vault: SharedRepoClassLookup caches misses for any name, unbounded
 
-> **Status (2026-12-03): IN PROGRESS.**
+> **Status (2026-12-04): DONE.**
 >
 > **Part of:** ULTRA-00254 (Epic: Persistence (vault, Karango, Monko))
 
@@ -162,3 +162,10 @@ CLEAN on both charters: 0 CRITICAL, 0 MAJOR. MINORs (wording only, no behaviour 
   reason, as in vault); `:funktor:all:jvmTest` and `:funktor-demo:server:test` green. Acceptance item ticked.
 - 2026-12-04: gate round 1 CLEAN (0 CRITICAL, 0 MAJOR); wording MINORs applied, stress smoke test added;
   `:ultra:vault:jvmTest` XML 29 suites, 395 tests, 0 failures, 0 errors.
+- 2026-12-04: DONE.
+
+## Archive (2026-12-04)
+
+Merged to master as c63b8737. Gate: round 1 CLEAN on both charters (rung 1); the MINORs fixed in 33b82666 and
+checked by the coordinator (comments and KDoc only). Full suite green on the final tree: 20955 tests, 0 failures,
+0 errors, 4 skipped. No public API change, so no DOCS follow-up.
