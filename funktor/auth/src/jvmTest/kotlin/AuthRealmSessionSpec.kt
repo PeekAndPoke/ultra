@@ -211,7 +211,7 @@ class AuthRealmSessionSpec : StringSpec({
         }
 
         val bobRowId = f.realm.listSessions(UserId(f.bob._id), bob.sessionId).single().id
-        f.realm.endSession(UserId(f.alice._id), bobRowId) shouldBe false
+        f.realm.endSession(UserId(f.alice._id), bobRowId, callerSessionId = a.sessionId) shouldBe false
         f.store.getById(f.realm.id, bob.sessionId).shouldNotBeNull()
 
         f.realm.signOutOthers(UserId(f.alice._id), a.sessionId)

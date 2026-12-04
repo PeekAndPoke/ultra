@@ -227,7 +227,7 @@ class AuthSystem(
     }
 
     /** Ends the session with the public id [id] when [userId] owns it; false otherwise. [callerSessionId] must be live. */
-    suspend fun endSession(realm: RealmId, userId: UserId, id: String, callerSessionId: String? = null): Boolean {
+    suspend fun endSession(realm: RealmId, userId: UserId, id: String, callerSessionId: String): Boolean {
         return getRealm(realm).endSession(userId, id, callerSessionId)
     }
 

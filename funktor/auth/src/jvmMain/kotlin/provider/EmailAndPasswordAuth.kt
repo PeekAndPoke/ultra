@@ -5,6 +5,7 @@ import io.peekandpoke.funktor.auth.AuthCallContext
 import io.peekandpoke.funktor.auth.AuthError
 import io.peekandpoke.funktor.auth.AuthFrontendRoutes
 import io.peekandpoke.funktor.auth.AuthRandom
+import io.peekandpoke.funktor.auth.endSessionsAfterFailedSwitch
 import io.peekandpoke.funktor.auth.AuthRealm
 import io.peekandpoke.funktor.auth.AuthRecordStorage
 import io.peekandpoke.funktor.auth.AuthSystem
@@ -141,11 +142,18 @@ class EmailAndPasswordAuth(
         /** Remove every password record of [realm] / [owner], except [exceptId] */
         suspend fun removePasswordRecords(realm: RealmId, owner: UserId, exceptId: String? = null)
 
+        /** The ids of the password records of [realm] / [owner]: read before a write, for [removePasswordRecordsAmong]. */
+        suspend fun findPasswordRecordIds(realm: RealmId, owner: UserId): List<String>
+
         /**
-         * Remove the password records of [realm] / [owner] created before [own], never the one the user's auth
-         * generation names now: the clean-up after a pending account was won, which must not take a later winner's.
+         * Remove the password records [earlier] of [realm] / [owner] (listed before the own record was written), never
+         * the one the user's auth generation names now: the clean-up after a pending account was won, which must not
+         * take a later winner's. Clock-free: a record written after the listing is not among [earlier].
+         *
+         * A read, then the deletes: a step landing in between that names one of [earlier] leaves the user without a
+         * password (fails safe: a reset sets one).
          */
-        suspend fun removePasswordRecordsBefore(realm: RealmId, owner: UserId, own: Stored<AuthRecord.Password>)
+        suspend fun removePasswordRecordsAmong(realm: RealmId, owner: UserId, earlier: Collection<String>)
 
         /** Find the pending-activation marker for [realm] / [owner], or null when activated */
         suspend fun findPendingActivation(realm: RealmId, owner: UserId): Stored<AuthRecord.PendingActivation>?
@@ -270,14 +278,16 @@ class EmailAndPasswordAuth(
         }
 
         /** @{inheritDoc} */
-        override suspend fun removePasswordRecordsBefore(
-            realm: RealmId, owner: UserId, own: Stored<AuthRecord.Password>,
-        ) {
-            // Read AFTER the own step: a later winner is named here, or was created after [own]
+        override suspend fun findPasswordRecordIds(realm: RealmId, owner: UserId): List<String> =
+            authRecordStorage.findAllByOwner(type = AuthRecord.Password, realm = realm, owner = owner).map { it._id }
+
+        /** @{inheritDoc} */
+        override suspend fun removePasswordRecordsAmong(realm: RealmId, owner: UserId, earlier: Collection<String>) {
+            // Read AFTER the own step: a later winner's record is named here, or was written after the listing
             val current = authRecordStorage.generationOf(realm = realm, owner = owner)?.password
 
             authRecordStorage.findAllByOwner(type = AuthRecord.Password, realm = realm, owner = owner)
-                .filter { it._id != own._id && it._key != current && it.value.createdAt < own.value.createdAt }
+                .filter { it._id in earlier && it._key != current }
                 .forEach { authRecordStorage.removeById(it._id) }
         }
 
@@ -685,6 +695,9 @@ class EmailAndPasswordAuth(
         // Each write bounded by `sessionWriteTimeout`: not cancellable, so a hung database must not hold it for ever
         val doing = "Activating the account $owner in realm ${realm.id}"
         val generation = withContext(NonCancellable) {
+            // Listed before the own write: only these may go in the clean-up below
+            val earlier = within(realm, doing) { services.findPasswordRecordIds(realm = realm.id, owner = owner) }
+
             // Written inert while the marker decides; made current by the step below once this activation won
             val password = within(realm, doing) { services.createAuthRecord { record } }
 
@@ -703,9 +716,11 @@ class EmailAndPasswordAuth(
 
             // Only now the older passwords go. An account signed up before email first still holds its sign-up
             // password, possibly a pre-registering attacker's, already dead: sign-in validates only the current
-            // record. Never a later winner's (a reset after this one): only records older than this one, never the
-            // one the generation names now.
-            within(realm, doing) { services.removePasswordRecordsBefore(realm = realm.id, owner = owner, own = password) }
+            // record. Never a later winner's (a reset after this one): only records listed before the own write,
+            // never the one the generation names now.
+            within(realm, doing) {
+                services.removePasswordRecordsAmong(realm = realm.id, owner = owner, earlier = earlier)
+            }
 
             reached
         } ?: return null
@@ -906,7 +921,9 @@ class EmailAndPasswordAuth(
         // the switch: if a retire (or an activation) claimed it meanwhile, exactly the password this reset wrote is
         // taken back, never made current, and the claimant finishes.
         val record = createPasswordRecord(realmId = realm.id, ownerId = owner, password = request.password)
-        val newPassword = switchPassword(
+        // A reset that activates removes the older passwords after it won: only those listed before its write
+        val earlier = if (marker != null) services.findPasswordRecordIds(realm = realm.id, owner = owner) else emptyList()
+        switchPassword(
             realm, owner, record, keep = null, what = "Resetting",
             // A pending account is not adopted: an activation winning it makes its own password current
             adopt = marker == null,
@@ -918,8 +935,8 @@ class EmailAndPasswordAuth(
         // A reset that activated: the account's other passwords go, as activation and SSO remove them — one signed
         // up before email first may be a pre-registering attacker's.
         if (marker != null) {
-            // Only older records, never the one the generation names now: a later reset's password stays
-            services.removePasswordRecordsBefore(realm = realm.id, owner = owner, own = newPassword)
+            // Only the records listed before its write, never the one the generation names now: a later one stays
+            services.removePasswordRecordsAmong(realm = realm.id, owner = owner, earlier = earlier)
             // The sign-up's links are dead weight now, as after an activation.
             services.removeEmailVerificationTokens(realm = realm.id, owner = owner)
             services.removeSignUpCancelTokens(realm = realm.id, owner = owner)

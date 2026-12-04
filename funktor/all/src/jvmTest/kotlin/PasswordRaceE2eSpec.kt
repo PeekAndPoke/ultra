@@ -537,6 +537,50 @@ abstract class PasswordRaceE2eSpec(app: App.Definition<FunktorAllTestConfig>) : 
             withClue("it did not land here: the old password is still current: $answer") { answer.token.shouldNotBeNull() }
         }
 
+        "A password change whose step fails does not carry its session past the next reset" {
+            val user = newUser("failed-step-then-reset")
+            val session = signIn(user, oldPassword).shouldNotBeNull()
+
+            PasswordGate(fail = true).also { it.release.complete(Unit) }.also { PasswordGate.beforeGenerationStep = it }
+
+            withClue("the change fails: its step never landed") {
+                setPassword(session, user, current = oldPassword, new = attackerPassword).status shouldNotBe HttpStatusCode.OK
+            }
+
+            reset(user, resetPassword)
+
+            withClue("the reset ends the caller's session: the failed change did not re-stamp it") {
+                isLive(session) shouldBe false
+            }
+        }
+
+        "A password change failing after a reset's step, before its session end, does not save its session" {
+            val user = newUser("failed-step-in-reset")
+            val session = signIn(user, oldPassword).shouldNotBeNull()
+
+            val failing = PasswordGate(fail = true).also { PasswordGate.beforeGenerationStep = it }
+
+            coroutineScope {
+                val change = async { setPassword(session, user, current = oldPassword, new = attackerPassword) }
+                withTimeout(30.seconds) { failing.reached.await() }
+
+                // The reset steps, then pauses before it ends the sessions: the caller's row still exists
+                val stepped = PasswordGate().also { PasswordGate.afterGenerationStep = it }
+                val resetting = async { reset(user, resetPassword) }
+                withTimeout(30.seconds) { stepped.reached.await() }
+
+                // The change's step fails now; its handler ends sessions while the row is still there
+                failing.release.complete(Unit)
+                change.await().status shouldNotBe HttpStatusCode.OK
+
+                stepped.release.complete(Unit)
+                resetting.await()
+            }
+
+            withClue("the reset ends the caller's session") { isLive(session) shouldBe false }
+            withClue("the reset's password is current") { signIn(user, resetPassword).shouldNotBeNull() }
+        }
+
         "A password change whose record was written before a reset loses too: the reset wins" {
             val user = newUser("race-write")
             val attacker = signIn(user, oldPassword).shouldNotBeNull()
