@@ -533,6 +533,42 @@ class AuthRealmSessionSpec : StringSpec({
         f.realm.listSessions(alice, c).map { it.current } shouldBe listOf(true)
     }
 
+    "a failed password switch ends the sessions on this instance at once, past its session cache" {
+        val f = Fixture()
+        val alice = UserId(f.alice._id)
+        val token = f.signIn(f.alice)
+        val payload = f.payloadOf(token)
+
+        withClue("This instance caches the row") { f.system.checkSession(payload) shouldBe JwtSessionCheck.Verdict.Live }
+
+        f.realm.endSessionsAfterFailedSwitch(alice, keep = null, from = 0)
+
+        f.system.checkSession(payload) shouldBe JwtSessionCheck.Verdict.Ended
+    }
+
+    "sign out others ends only the generation it checked: a step and a sign-in meanwhile survive" {
+        val f = Fixture()
+        val alice = UserId(f.alice._id)
+        val a = f.claimsOf(f.signIn(f.alice)).sessionId
+        val b = f.claimsOf(f.signIn(f.alice)).sessionId
+        var c: String? = null
+
+        // After the check read generation 0: a reset elsewhere steps to 1, and the user signs in at 1
+        f.store.afterGenerationRead = {
+            f.generations[AuthRecord.AuthGeneration.keyOf(f.realm.id, alice)] =
+                AuthRecord.AuthGeneration(realm = f.realm.id, ownerId = alice, generation = 1)
+            c = f.store.create(f.realm.id, alice, null, null, 1.days, generation = 1).sessionId
+        }
+
+        f.realm.signOutOthers(alice, a)
+
+        f.store.getById(f.realm.id, a).shouldNotBeNull()
+        f.store.getById(f.realm.id, b).shouldBeNull()
+        withClue("the session signed in after the step is not the caller's to end") {
+            f.store.getById(f.realm.id, c.shouldNotBeNull()).shouldNotBeNull()
+        }
+    }
+
     "setPasswordOf refuses a blank or an over-long password before hashing it" {
         val f = Fixture()
         val alice = UserId(f.alice._id)
@@ -890,6 +926,9 @@ private class InMemorySessions(
     var failExtend = false
     var failRestamp = false
     var hangRevoke = false
+
+    /** Runs once, right after the next generation read returned: lets a spec land a step and a sign-in in between. */
+    var afterGenerationRead: (suspend () -> Unit)? = null
     var failBumpAfterWrite = false
     private var counter = 0
 
@@ -962,8 +1001,12 @@ private class InMemorySessions(
         return true
     }
 
-    override suspend fun generationOf(realm: RealmId, ownerId: UserId): AuthRecord.AuthGeneration? =
-        if (failGenerationRead) error("the database is gone") else generations(realm, ownerId)
+    override suspend fun generationOf(realm: RealmId, ownerId: UserId): AuthRecord.AuthGeneration? {
+        if (failGenerationRead) error("the database is gone")
+        val read = generations(realm, ownerId)
+        afterGenerationRead?.also { afterGenerationRead = null }?.invoke()
+        return read
+    }
 
     override suspend fun bumpPermissionVersion(realm: RealmId?, ownerIds: Set<UserId>) {
         rows.replaceAll { _, row ->

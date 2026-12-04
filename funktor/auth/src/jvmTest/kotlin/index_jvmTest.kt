@@ -166,7 +166,13 @@ class NullStorageTestDeps(
     override val kronos: Kronos = Kronos.systemUtc,
     /** Runs when the adoption looks for the user's newest password record (finding none). */
     private val onAdoptionRead: suspend () -> Unit = {},
+    /** Every user starts at this generation, naming a password; null: no generation record. */
+    private val initialGeneration: Long? = null,
 ) : AuthSystem.Deps {
+    /** Runs on every read of an auth generation; a spec may make it fail or hang. */
+    @Volatile
+    var onGenerationRead: suspend () -> Unit = {}
+
     override val config: AppConfig get() = error("Not needed for test")
 
     override val messaging: MessagingServices get() = error("Not needed for test")
@@ -177,11 +183,19 @@ class NullStorageTestDeps(
     private val adapter = object : AuthRecordStorage.Adapter by AuthRecordStorage.Adapter.Null {
         private val generations = mutableMapOf<String, AuthRecord.AuthGeneration>()
 
+        private fun current(realm: RealmId, owner: UserId): AuthRecord.AuthGeneration? =
+            generations[AuthRecord.AuthGeneration.keyOf(realm, owner)]
+                ?: initialGeneration?.let {
+                    AuthRecord.AuthGeneration(realm = realm, ownerId = owner, generation = it, password = "current-password")
+                }
+
         override suspend fun findLatest(realm: RealmId, type: String, owner: UserId): Stored<AuthRecord>? {
             if (type == AuthRecord.Password.identifier) onAdoptionRead()
+            if (type != AuthRecord.AuthGeneration.identifier) return null
 
-            return generations[AuthRecord.AuthGeneration.keyOf(realm, owner)]
-                ?.takeIf { type == AuthRecord.AuthGeneration.identifier }
+            onGenerationRead()
+
+            return current(realm, owner)
                 ?.let { Stored(_id = "records/generation", _key = "generation", _rev = "", value = it) }
         }
 
@@ -189,10 +203,11 @@ class NullStorageTestDeps(
             realm: RealmId, owner: UserId, expected: Long, password: String?, keep: TokenHash?,
         ): Boolean {
             val key = AuthRecord.AuthGeneration.keyOf(realm, owner)
-            if ((generations[key]?.generation ?: 0L) != expected) return false
+            val now = current(realm, owner)
+            if ((now?.generation ?: 0L) != expected) return false
             generations[key] = AuthRecord.AuthGeneration(
                 realm = realm, ownerId = owner, generation = expected + 1,
-                password = password ?: generations[key]?.password, keep = keep,
+                password = password ?: now?.password, keep = keep,
             )
             return true
         }

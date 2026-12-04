@@ -67,9 +67,10 @@ data class RealmTokenConfig(
     val emailChangeTokenLifetime: Duration = 24.hours,
     /**
      * The bound on the writes of a password switch, which must not be cancelled: without a bound a hung database would
-     * hold them for ever. Past it they fail as an ordinary error. It applies to EACH write: the generation adoption, the
-     * password record, the generation step and the session end, so a password change or reset can take up to four
-     * times this value, and one whose write failed ends the sessions within one more.
+     * hold them for ever. Past it they fail as an ordinary error. It applies to EACH wait: adopting and reading the
+     * generation, the password record, the claim of a pending account (a reset), the generation step and the session
+     * end, so a password change or reset can take up to five times this value (taking back a losing record is one
+     * more). One whose write failed then reads the generation and ends the sessions, within two more.
      */
     val sessionWriteTimeout: Duration = 30.seconds,
     /** A session's `lastSeenAt` is written at most once per this interval per instance, not on every request. */

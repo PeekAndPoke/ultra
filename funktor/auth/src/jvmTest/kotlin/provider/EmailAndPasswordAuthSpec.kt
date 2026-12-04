@@ -119,6 +119,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
         override suspend fun capEmailVerificationTokens(realm: RealmId, owner: UserId, exceptId: String, notAfter: MpInstant) =
             onCapEmailVerificationTokens(realm, owner, exceptId, notAfter)
 
+        @Deprecated("It may remove the current password; use removePasswordRecordsAmong")
         override suspend fun removePasswordRecords(realm: RealmId, owner: UserId, exceptId: String?) =
             onRemovePasswordRecords(realm, owner, exceptId)
 
@@ -1835,10 +1836,51 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
             }
 
             "a failed password write never re-stamps the caller's session: its step may never land" {
-                val fixture = PasswordWriteFixture(write = { error("database down") }, caller = "the-callers-session-id")
+                val fixture = PasswordWriteFixture(
+                    write = { error("database down") }, caller = "the-callers-session-id", initialGeneration = 3,
+                )
 
                 shouldThrow<IllegalStateException> { fixture.setPassword() }
 
+                withClue("below the generation a landing step would reach, the caller spared, never re-stamped") {
+                    fixture.ends shouldBe listOf("below(4)")
+                    fixture.excepts shouldBe listOf("the-callers-session-id")
+                }
+            }
+
+            "a failed password write whose generation read then fails ends every session but the caller's" {
+                lateinit var fixture: PasswordWriteFixture
+                fixture = PasswordWriteFixture(
+                    write = {
+                        fixture.deps.onGenerationRead = { error("read down") }
+                        error("database down")
+                    },
+                    caller = "the-callers-session-id",
+                    initialGeneration = 3,
+                )
+
+                shouldThrow<IllegalStateException> { fixture.setPassword() }.message shouldBe "database down"
+
+                fixture.ends shouldBe listOf("all")
+                fixture.excepts shouldBe listOf("the-callers-session-id")
+            }
+
+            "a failed password write whose generation read then hangs ends every session but the caller's, in time" {
+                lateinit var fixture: PasswordWriteFixture
+                fixture = PasswordWriteFixture(
+                    write = {
+                        fixture.deps.onGenerationRead = { delay(60_000) }
+                        error("database down")
+                    },
+                    caller = "the-callers-session-id",
+                    initialGeneration = 3,
+                    bound = 200.milliseconds,
+                )
+
+                val started = System.currentTimeMillis()
+                shouldThrow<IllegalStateException> { fixture.setPassword() }.message shouldBe "database down"
+
+                (System.currentTimeMillis() - started < 10_000) shouldBe true
                 fixture.ends shouldBe listOf("all")
             }
 
@@ -2015,6 +2057,8 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
         adoption: suspend () -> Unit = {},
         /** The caller's own session id, kept by the change. */
         private val caller: String? = null,
+        /** The user's generation before the change, naming a password; null: none. */
+        initialGeneration: Long? = null,
     ) {
         val log = ErrorLog()
         val owner = UserId("user-id")
@@ -2022,6 +2066,12 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
 
         /** How the sessions were ended: "restamp(<generation>)", "below(<generation>)" or "all". */
         val ends = mutableListOf<String>()
+
+        /** The session each revoke spared. */
+        val excepts = mutableListOf<String?>()
+
+        val deps = NullStorageTestDeps(onAdoptionRead = adoption, initialGeneration = initialGeneration)
+
         var writes = 0
 
         private val storedUser = Stored(_id = owner.value, value = MinimalTestUser())
@@ -2032,12 +2082,14 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
             override suspend fun revokeBelow(realm: RealmId, ownerId: UserId, generation: Long, except: String?) {
                 cutOffs += ownerId
                 ends += "below($generation)"
+                excepts += except
                 cutOff()
             }
 
             override suspend fun revokeAllForUser(realm: RealmId, ownerId: UserId, except: String?) {
                 cutOffs += ownerId
                 ends += "all"
+                excepts += except
                 cutOff()
             }
 
@@ -2070,7 +2122,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
             onLoadUserById = { storedUser },
             getMessaging = { TestMessaging(onSendPasswordChangedEmail = { EmailResult.ofMessageId("m") }) },
             getDeps = {
-                object : AuthSystem.Deps by NullStorageTestDeps(onAdoptionRead = adoption) {
+                object : AuthSystem.Deps by this@PasswordWriteFixture.deps {
                     override val sessions = this@PasswordWriteFixture.sessions
                 }
             },

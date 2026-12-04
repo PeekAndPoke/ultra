@@ -547,6 +547,8 @@ abstract class PasswordRaceE2eSpec(app: App.Definition<FunktorAllTestConfig>) : 
                 setPassword(session, user, current = oldPassword, new = attackerPassword).status shouldNotBe HttpStatusCode.OK
             }
 
+            withClue("the failed change spares the caller's own session") { isLive(session) shouldBe true }
+
             reset(user, resetPassword)
 
             withClue("the reset ends the caller's session: the failed change did not re-stamp it") {
@@ -579,6 +581,47 @@ abstract class PasswordRaceE2eSpec(app: App.Definition<FunktorAllTestConfig>) : 
 
             withClue("the reset ends the caller's session") { isLive(session) shouldBe false }
             withClue("the reset's password is current") { signIn(user, resetPassword).shouldNotBeNull() }
+        }
+
+        "A password change failing after a reset that landed past its check ends no session of the reset" {
+            val user = newUser("failed-write-after-reset")
+            val attacker = signIn(user, oldPassword).shouldNotBeNull()
+
+            val checked = PasswordGate().also { PasswordGate.afterPasswordRead = it }
+
+            coroutineScope {
+                // The change read the generation and the old password; a reset lands and the victim signs in
+                val change = async { setPassword(attacker, user, current = oldPassword, new = attackerPassword) }
+                withTimeout(30.seconds) { checked.reached.await() }
+
+                reset(user, resetPassword)
+                val victim = signIn(user, resetPassword).shouldNotBeNull()
+
+                // Then the change's record write fails
+                PasswordGate(fail = true).also { it.release.complete(Unit) }.also { PasswordGate.afterPasswordWrite = it }
+                checked.release.complete(Unit)
+                change.await().status shouldNotBe HttpStatusCode.OK
+
+                expectTheResetWon(user, attacker, victim)
+            }
+        }
+
+        "A password change whose step landed but answered a failure spares its session for exactly that step" {
+            val user = newUser("landed-step-fails")
+            val session = signIn(user, oldPassword).shouldNotBeNull()
+
+            PasswordGate(fail = true).also { it.release.complete(Unit) }.also { PasswordGate.afterGenerationStep = it }
+
+            withClue("the caller sees a failure, though the step landed") {
+                setPassword(session, user, current = oldPassword, new = attackerPassword).status shouldNotBe HttpStatusCode.OK
+                authSystem.getRealm(realm).authGenerationOf(UserId(user._id)) shouldBe 1L
+            }
+
+            withClue("the generation record's keep spares the caller for that one step") { isLive(session) shouldBe true }
+
+            reset(user, resetPassword)
+
+            withClue("and the next step ends it") { isLive(session) shouldBe false }
         }
 
         "A password change whose record was written before a reset loses too: the reset wins" {
