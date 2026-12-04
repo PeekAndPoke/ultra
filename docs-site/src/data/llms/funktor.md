@@ -9,10 +9,35 @@ observability as composable modules wired through Kontainer (DI).
 
 ### App start
 
-Only an `AppStartException` from an `OnAppStarting` lifecycle hook stops the start; any other failure of a hook is
-logged. With the cluster module, two of them do: the repository hook check, and `EnsureRepositoriesOnAppStarting` when
-a repository cannot be set up (an unreachable database, a collection that cannot be created). An index the server
-refuses is logged and does not stop the start.
+Start-up checks report into `AppStartFindings` (`error(source, message)`, `warning(source, message)`) instead of
+throwing. After the last `OnAppStarting` hook, and before any server, worker or `OnAppStarted` hook, the start stops
+with one `AppStartException` listing every error; warnings are logged once. Every check runs, and a check that throws
+is a finding too (no try/catch needed); once an error exists, no hook after the checks runs (repairs, migrations,
+ensured data). Funktor's checks: repository hooks, the
+session store and duplicate realms (auth), insights environment and collector keys, route validation.
+`EnsureRepositoriesOnAppStarting` runs after them, writes nothing when an error exists, and reports each repository it
+cannot set up; a refused index is only logged. Below the checks, a hook that throws `AppStartException` stops the start
+(no later hook runs); any other failure of such a hook is only logged.
+
+An app adds its own check as a kontainer hook at `ExecutionOrder.StartChecks` (a `lifeCycle { onAppStarting { } }`
+handler runs after the gate); messages name things, never stored values:
+
+```kotlin
+class MyConfigCheck(
+    private val config: MyConfig,
+    private val findings: AppStartFindings,
+) : AppLifeCycleHooks.OnAppStarting {
+    // Before every hook with side effects
+    override val executionOrder = ExecutionOrder.StartChecks
+
+    override suspend fun onAppStarting(application: Application) {
+        if (config.apiKeyName.isBlank()) findings.error("MyConfigCheck", "my.apiKeyName is not set")
+    }
+}
+
+// register it
+singleton(MyConfigCheck::class)
+```
 
 ## REST Module
 

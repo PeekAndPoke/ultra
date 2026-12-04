@@ -23,7 +23,7 @@ import io.peekandpoke.funktor.auth.model.PasswordPolicy
 import io.peekandpoke.funktor.auth.model.RealmId
 import io.peekandpoke.funktor.auth.provider.AuthProvider
 import io.peekandpoke.funktor.core.config.AppConfig
-import io.peekandpoke.funktor.core.lifecycle.AppStartException
+import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.funktor.messaging.MessagingServices
 import io.peekandpoke.funktor.rest.auth.JwtSessionCheck
 import io.peekandpoke.ultra.datetime.Kronos
@@ -49,6 +49,7 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
+import org.slf4j.helpers.NOPLogger
 
 /**
  * The realm's share of revocable sessions (ULTRA-00136) without a database: issuing a session with a sign-in, the
@@ -638,7 +639,7 @@ class AuthRealmSessionSpec : StringSpec({
         f.system.checkSession(f.payloadOf(token)) shouldBe JwtSessionCheck.Verdict.Stale
     }
 
-    "the session start check runs first: duplicate realms cannot hide it" {
+    "the session start check and the duplicate realm check both report, neither hides the other" {
         val f = Fixture()
         val unconfigured = object : AuthSystem.Deps {
             override val config: AppConfig get() = testAppConfig
@@ -652,8 +653,43 @@ class AuthRealmSessionSpec : StringSpec({
         }
         val system = AuthSystem(realms = lazy { listOf(f.realm, f.realm) }, deps = lazy { unconfigured })
 
-        shouldThrow<AppStartException> { AuthSystemAppHooks(lazy { system }).check() }.message shouldBe
-                SessionStore.Unconfigured.MESSAGE
+        val findings = AppStartFindings()
+        AuthSystemAppHooks(lazy { system }, findings).check(NOPLogger.NOP_LOGGER)
+
+        findings.errors shouldBe listOf(
+            AppStartFindings.Finding(AuthSystemAppHooks.SOURCE, SessionStore.Unconfigured.MESSAGE),
+            AppStartFindings.Finding(AuthSystemAppHooks.SOURCE, "Found duplicated authentication realms: [${f.realm.id}]"),
+        )
+    }
+
+    "a realm check that cannot run is ONE error (fail closed)" {
+        val f = Fixture()
+        val system = AuthSystem(realms = lazy { error("x") }, deps = lazy { f.system.deps })
+
+        val findings = AppStartFindings()
+        AuthSystemAppHooks(lazy { system }, findings).check(NOPLogger.NOP_LOGGER)
+
+        findings.errors shouldBe listOf(
+            AppStartFindings.Finding(
+                AuthSystemAppHooks.SOURCE,
+                "The realm check could not run (IllegalStateException), see the log",
+            ),
+        )
+    }
+
+    "a session store check that cannot run is ONE error (fail closed)" {
+        val f = Fixture()
+        val system = AuthSystem(realms = lazy { listOf(f.realm) }, deps = lazy { error("x") })
+
+        val findings = AppStartFindings()
+        AuthSystemAppHooks(lazy { system }, findings).check(NOPLogger.NOP_LOGGER)
+
+        findings.errors shouldBe listOf(
+            AppStartFindings.Finding(
+                AuthSystemAppHooks.SOURCE,
+                "The session store check could not run (IllegalStateException), see the log",
+            ),
+        )
     }
 
     "the session write bound must be positive" {
@@ -719,19 +755,25 @@ class AuthRealmSessionSpec : StringSpec({
 
         val realm = Fixture().realm
 
-        shouldThrow<IllegalStateException> {
-            AuthSystem(realms = lazy { listOf(realm) }, deps = lazy { unconfigured }).requireSessionsConfigured()
+        /** The errors the start hook reports for [realms] on [deps]. */
+        fun errorsOf(realms: List<AuthRealm<*>>, deps: AuthSystem.Deps): List<AppStartFindings.Finding> {
+            val findings = AppStartFindings()
+            val system = AuthSystem(realms = lazy { realms }, deps = lazy { deps })
+            AuthSystemAppHooks(lazy { system }, findings).check(NOPLogger.NOP_LOGGER)
+            return findings.errors
         }
+
+        val refused = listOf(AppStartFindings.Finding(AuthSystemAppHooks.SOURCE, SessionStore.Unconfigured.MESSAGE))
+
+        errorsOf(listOf(realm), unconfigured) shouldBe refused
 
         val optedOut = object : AuthSystem.Deps by unconfigured {
             override val sessions: SessionStore = SessionStore.Null
         }
-        AuthSystem(realms = lazy { listOf(realm) }, deps = lazy { optedOut }).requireSessionsConfigured()
+        errorsOf(listOf(realm), optedOut) shouldBe emptyList()
 
         withClue("Realms or not: an app without realms is refused as well") {
-            shouldThrow<IllegalStateException> {
-                AuthSystem(realms = lazy { emptyList() }, deps = lazy { unconfigured }).requireSessionsConfigured()
-            }
+            errorsOf(emptyList(), unconfigured) shouldBe refused
         }
     }
 })

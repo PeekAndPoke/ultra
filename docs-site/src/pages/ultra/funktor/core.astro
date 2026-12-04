@@ -28,12 +28,40 @@ import {Code} from 'astro:components';
 
     <p>Available hooks: <code>OnAppStarting</code>, <code>OnAppStarted</code>, <code>OnAppStopPreparing</code>,
         <code>OnAppStopping</code>, <code>OnAppStopped</code>. Each supports <code>ExecutionOrder</code> for
-        priority control (ExtremelyEarly through ExtremelyLate).</p>
+        priority control (StartChecks, then ExtremelyEarly through ExtremelyLate).</p>
 
-    <p>Only an <code>AppStartException</code> from an <code>OnAppStarting</code> hook stops the start; any other
-        failure of a hook is logged. With the cluster module, two of them do: the repository hook check, and
-        <code>EnsureRepositoriesOnAppStarting</code> when a repository cannot be set up (an unreachable database, a
-        collection that cannot be created). An index the server refuses is logged and does not stop the start.</p>
+    <h3>Start-up checks</h3>
+
+    <p>Start-up checks report into <code>AppStartFindings</code> instead of throwing. After the last
+        <code>OnAppStarting</code> hook, and before any server, worker or <code>OnAppStarted</code> hook, the start
+        stops with one <code>AppStartException</code> listing every error; warnings are logged once. Every check runs,
+        and a check that throws is a finding too, so a check needs no try/catch. Once an error exists, no hook after
+        the checks runs (repairs, migrations, ensured data). Funktor's own
+        checks: the repository hook check, the session store and duplicate realm checks of auth, the insights
+        environment and collector key checks, and route validation. <code>EnsureRepositoriesOnAppStarting</code> runs
+        after them, writes nothing when an error exists, and reports each repository it cannot set up. Below the
+        checks, a hook that throws <code>AppStartException</code> stops the start (no later hook runs); any other
+        failure of such a hook is only logged.</p>
+
+    <p>An app adds its own check as a kontainer hook at <code>ExecutionOrder.StartChecks</code> (a
+        <code>lifeCycle {'{'} onAppStarting {'{'} {'}'} {'}'}</code> handler runs after the gate). Name things in
+        messages, never stored values.</p>
+
+    <Code code={`class MyConfigCheck(
+    private val config: MyConfig,
+    private val findings: AppStartFindings,
+) : AppLifeCycleHooks.OnAppStarting {
+    // Before every hook with side effects
+    override val executionOrder = ExecutionOrder.StartChecks
+
+    override suspend fun onAppStarting(application: Application) {
+        if (config.apiKeyName.isBlank()) findings.error("MyConfigCheck", "my.apiKeyName is not set")
+        if (config.retries == 0) findings.warning("MyConfigCheck", "my.retries is 0, nothing is retried")
+    }
+}
+
+// register it
+singleton(MyConfigCheck::class)`} lang="kotlin" theme="vitesse-dark"/>
 
     <h2>Type-safe routing</h2>
 

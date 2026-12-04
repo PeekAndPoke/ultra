@@ -206,9 +206,8 @@ val hooks = Repository.Hooks.of(
         or a check that cannot run, stops the start with an <code>AppStartException</code>; an error names the
         repository, the stored type and the missing hook:</p>
 
-    <Code code={`Repository hook check failed, the app cannot start until each item below is fixed:
-  - Repository 'events' (com.example.EventsRepo) stores com.example.Event, which implements Timestamped,
-    but TimestampedHook is not mounted, so it never runs. Mount TimestampedHook in the repository's hooks.`}
+    <Code code={`The app cannot start, 1 error(s) found at start:
+  - [Repository hook check] Repository 'events' (com.example.EventsRepo) stores com.example.Event, which implements Timestamped, but TimestampedHook is not mounted, so it never runs. Mount TimestampedHook in the repository's hooks.`}
           lang="text" theme="vitesse-dark"/>
 
     <p>Warnings are logged. Your own marker joins the check through a <code>HookMarkers</code> registered in the

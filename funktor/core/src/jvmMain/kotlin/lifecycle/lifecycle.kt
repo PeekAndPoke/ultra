@@ -12,8 +12,8 @@ private val appRegistry = mutableMapOf<Application, AppLifeCycle>()
  * [io.peekandpoke.funktor.core.App.Definition.module]; do not call from user code.
  *
  * Fires all [AppLifeCycleHooks.OnAppStarting] inline (Ktor's `ApplicationStarting` event has
- * already passed by the time module functions run) and subscribes handlers for the remaining
- * four phases to the app monitor. Banner log lines are emitted once here.
+ * already passed by the time module functions run), then the gate of [AppStartFindings], and subscribes
+ * handlers for the remaining four phases to the app monitor. Banner log lines are emitted once here.
  */
 internal fun Application.setupLifecycle(kontainer: Kontainer) {
     runBlocking(coroutineContext) {

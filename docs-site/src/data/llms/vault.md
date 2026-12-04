@@ -292,9 +292,8 @@ check that cannot run, stops the start with an `AppStartException`; an error nam
 and the missing hook:
 
 ```text
-Repository hook check failed, the app cannot start until each item below is fixed:
-  - Repository 'events' (com.example.EventsRepo) stores com.example.Event, which implements Timestamped,
-    but TimestampedHook is not mounted, so it never runs. Mount TimestampedHook in the repository's hooks.
+The app cannot start, 1 error(s) found at start:
+  - [Repository hook check] Repository 'events' (com.example.EventsRepo) stores com.example.Event, which implements Timestamped, but TimestampedHook is not mounted, so it never runs. Mount TimestampedHook in the repository's hooks.
 ```
 
 Warnings are logged. Your own marker joins the check through a `HookMarkers` registered in the Kontainer, as a

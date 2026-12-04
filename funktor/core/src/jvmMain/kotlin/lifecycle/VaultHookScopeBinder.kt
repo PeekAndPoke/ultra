@@ -13,6 +13,8 @@ import io.peekandpoke.ultra.vault.DeferredVaultHookScope
  *
  * Binding to the [Application] means in-flight hooks are cancelled when the app shuts down,
  * instead of surviving in a detached scope.
+ *
+ * Reports no start finding on purpose: binding a scope cannot find a problem.
  */
 class VaultHookScopeBinder(
     private val hookScope: DeferredVaultHookScope,

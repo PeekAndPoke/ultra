@@ -164,7 +164,8 @@ class FunktorSaasBuilder internal constructor(private val kontainer: KontainerBu
 /**
  * Startup hook that idempotently ensures a default organisation exists (see
  * [FunktorSaasBuilder.ensureOrganisation]). Runs at [AppLifeCycleHooks.ExecutionOrder.Normal], i.e.
- * after the repositories have been ensured.
+ * after the repositories have been ensured. It does not run when a start check found an error. Log-only on purpose:
+ * a failure is logged by the lifecycle and reports no start finding.
  */
 class EnsureOrganisationOnAppStarting(
     private val orgs: OrgsStorage,

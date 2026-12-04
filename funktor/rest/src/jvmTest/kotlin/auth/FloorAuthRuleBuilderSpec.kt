@@ -6,6 +6,7 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.peekandpoke.funktor.core.broker.OutgoingConverter
+import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.funktor.rest.ApiFeature
 import io.peekandpoke.funktor.rest.ApiRoutes
 import io.peekandpoke.funktor.rest.AuthChainBootCheck
@@ -134,7 +135,8 @@ class FloorAuthRuleBuilderSpec : StringSpec({
         ValidateRoutesOnAppStarting(
             checks = lazy { listOf(ConverterCompatBootCheck(OutgoingConverter(emptyList())), AuthChainBootCheck()) },
             features = lazy { listOf(feature) },
-        ).validateOrThrow()
+            findings = AppStartFindings(),
+        ).validate() shouldBe emptyList()
     }
 
     "a constant inside a floor forAny{} aborts group construction" {

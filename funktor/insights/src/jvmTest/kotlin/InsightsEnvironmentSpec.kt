@@ -5,6 +5,7 @@ import impl.InsightsFull
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain as shouldContainElement
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -18,6 +19,7 @@ import io.peekandpoke.funktor.core.config.funktor.FunktorConfig
 import io.peekandpoke.funktor.core.config.ktor.KtorConfig
 import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks
 import io.peekandpoke.funktor.core.lifecycle.AppStartException
+import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.funktor.core.model.InsightsConfig
 import io.peekandpoke.funktor.insights.collectors.RuntimeCollector
 import io.peekandpoke.ultra.kontainer.kontainer
@@ -92,6 +94,7 @@ class InsightsEnvironmentSpec : StringSpec({
             // What funktor core and auth provide in a real app
             instance(QueryProfiler::class, NullQueryProfiler)
             instance(UserProvider::class, UserProvider.anonymous)
+            singleton(AppStartFindings::class)
         }.create().get(Insights::class)
 
         // The API asks `isActive` too, so this also decides its 404
@@ -109,12 +112,16 @@ class InsightsEnvironmentSpec : StringSpec({
         }
     }
 
-    "the app-wide check refuses the start with the switch on outside development, instrumented routes or not" {
-        shouldThrow<AppStartException> { InsightsEnvironmentCheck(app("prod", enabled = true)).check() }
-            .message shouldContain "'prod'"
+    "the app-wide check reports an error with the switch on outside development, instrumented routes or not" {
+        fun errorsOf(config: AppConfig) = AppStartFindings().also { InsightsEnvironmentCheck(config, it).check() }.errors
 
-        InsightsEnvironmentCheck(app("prod", enabled = false)).check()
-        InsightsEnvironmentCheck(app("dev", enabled = true)).check()
+        errorsOf(app("prod", enabled = true)).single().let {
+            it.source shouldBe InsightsEnvironmentCheck.SOURCE
+            it.message shouldContain "'prod'"
+        }
+
+        errorsOf(app("prod", enabled = false)).shouldBeEmpty()
+        errorsOf(app("dev", enabled = true)).shouldBeEmpty()
     }
 
     "the app-wide check runs at start: the insights module registers it" {
@@ -123,6 +130,7 @@ class InsightsEnvironmentSpec : StringSpec({
             instance(AppConfig::class, app("dev", enabled = false))
             instance(QueryProfiler::class, NullQueryProfiler)
             instance(UserProvider::class, UserProvider.anonymous)
+            singleton(AppStartFindings::class)
         }.create().getAll(AppLifeCycleHooks.OnAppStarting::class).map { it::class } shouldContainElement InsightsEnvironmentCheck::class
     }
 

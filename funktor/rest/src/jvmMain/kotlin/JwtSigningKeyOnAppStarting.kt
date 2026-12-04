@@ -11,7 +11,7 @@ import io.peekandpoke.ultra.security.jwt.JwtConfig
  * check could refuse it: the two-phase rotation keeps the older key first on purpose while the new one spreads.
  *
  * Names the key id, the algorithm and `issued`; never any part of the secret, not even its length. Silent where the
- * kontainer has no [Log].
+ * kontainer has no [Log]. Log-only on purpose: it reports no start finding.
  */
 class JwtSigningKeyOnAppStarting(
     private val config: JwtConfig,
