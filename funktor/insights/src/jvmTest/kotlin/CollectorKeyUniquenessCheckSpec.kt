@@ -17,6 +17,7 @@ import io.peekandpoke.funktor.insights.collectors.RuntimeCollector
 import io.peekandpoke.funktor.insights.collectors.UserCollector
 import io.peekandpoke.funktor.insights.collectors.VaultCollector
 import io.peekandpoke.ultra.common.SimpleLookup
+import org.slf4j.helpers.NOPLogger
 
 /** The duplicate-key check reports an error to [AppStartFindings]; the lifecycle's gate then stops the start. */
 class CollectorKeyUniquenessCheckSpec : StringSpec({
@@ -36,7 +37,7 @@ class CollectorKeyUniquenessCheckSpec : StringSpec({
     }
 
     fun findingsOver(vararg collectors: InsightsCollector) = AppStartFindings().also {
-        CollectorKeyUniquenessCheck(SimpleLookup { collectors.toList() }, it).check()
+        CollectorKeyUniquenessCheck(SimpleLookup { collectors.toList() }, it).check(NOPLogger.NOP_LOGGER)
     }
 
     "a duplicate key is an error naming both offenders" {
@@ -50,6 +51,19 @@ class CollectorKeyUniquenessCheckSpec : StringSpec({
         error.message shouldContain "Gamma"
         // and does not drag in the innocent one
         error.message shouldNotContain "Beta"
+    }
+
+    "a check that cannot run is ONE error (fail closed)" {
+        val findings = AppStartFindings()
+
+        CollectorKeyUniquenessCheck(SimpleLookup<InsightsCollector> { error("x") }, findings).check(NOPLogger.NOP_LOGGER)
+
+        findings.errors shouldBe listOf(
+            AppStartFindings.Finding(
+                CollectorKeyUniquenessCheck.SOURCE,
+                "The collector key check could not run (IllegalStateException), see the log",
+            ),
+        )
     }
 
     "distinct keys report nothing" {

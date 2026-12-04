@@ -1,9 +1,12 @@
 package io.peekandpoke.funktor.rest
 
 import io.ktor.server.application.Application
+import io.ktor.server.application.log
 import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks
 import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks.ExecutionOrder
 import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
+import org.slf4j.Logger
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Runs every registered [RouteBootCheck] over every route at app-start and reports each failure as an error to
@@ -27,8 +30,23 @@ class ValidateRoutesOnAppStarting(
     override val executionOrder: ExecutionOrder = ExecutionOrder.StartChecks
 
     override suspend fun onAppStarting(application: Application) {
-        // The Application is not needed — validation is over the feature route registry.
-        validate().forEach { findings.error(SOURCE, it) }
+        report(application.log)
+    }
+
+    /** Reports each message of [validate] as an error; a validation that throws is logged to [log] and is an error. */
+    @Suppress("TooGenericExceptionCaught")
+    fun report(log: Logger) {
+        val errors = try {
+            validate()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            log.error("$SOURCE could not run", e)
+            findings.error(SOURCE, "$SOURCE could not run (${e::class.simpleName}), see the log")
+            return
+        }
+
+        errors.forEach { findings.error(SOURCE, it) }
     }
 
     /**

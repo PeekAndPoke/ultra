@@ -8,12 +8,14 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldStartWith
 import io.ktor.http.HttpMethod
+import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
 import io.peekandpoke.funktor.auth.AuthSystemAppHooks
 import io.peekandpoke.funktor.cluster.vault.ValidateRepositoryHooksOnAppStarting
 import io.peekandpoke.funktor.core.AppKontainers
 import io.peekandpoke.funktor.core.config.ktor.KtorConfig
 import io.peekandpoke.funktor.core.funktorApp
+import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks
 import io.peekandpoke.funktor.core.lifecycle.AppStartException
 import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.funktor.core.model.InsightsConfig
@@ -34,6 +36,7 @@ import io.peekandpoke.ultra.remote.ApiResponse
 import io.peekandpoke.ultra.vault.Repository
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.hooks.TimestampedHook
+import java.util.concurrent.atomic.AtomicInteger
 
 //  ULTRA-00379: each start check reports into AppStartFindings; an error stops the start, a warning does not  ///////
 
@@ -211,6 +214,43 @@ class StartCheckWarningOnlyE2eSpec : AppSpec<FunktorAllTestConfig>(sf5WarningApp
                             it.message.contains("'start_checks_e2e_over_hooked'")
                 } shouldBe true
             }
+        }
+    }
+}
+
+//  No writer runs after a failed check  //////////////////////////////////////////////////////////////////////////////
+
+/** Stands in for a hook with side effects after the checks (a repair, a migration, an ensured organisation). */
+class Sf6WriterProbe : AppLifeCycleHooks.OnAppStarting {
+    companion object {
+        val runs = AtomicInteger(0)
+    }
+
+    override suspend fun onAppStarting(application: Application) {
+        runs.incrementAndGet()
+    }
+}
+
+private val sf6MissingHookApp = funktorApp<FunktorAllTestConfig>(
+    kontainers = { config ->
+        AppKontainers(
+            createBlueprint(config).extend {
+                dynamic(Sf0UnstampedRepo::class)
+                singleton(Sf6WriterProbe::class)
+            }
+        )
+    },
+)
+
+/** A check found an error: no hook after the checks runs, so nothing writes on a start that stops. */
+class StartCheckSkipsWritersE2eSpec : AppSpec<FunktorAllTestConfig>(sf6MissingHookApp) {
+    init {
+        "an app whose repository misses its hook runs no hook after the checks" {
+            Sf6WriterProbe.runs.set(0)
+
+            failedStartMessage().shouldNameOneErrorFrom(ValidateRepositoryHooksOnAppStarting.SOURCE)
+
+            withClue("the hook at Normal did not run") { Sf6WriterProbe.runs.get() shouldBe 0 }
         }
     }
 }

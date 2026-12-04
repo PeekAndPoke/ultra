@@ -97,11 +97,15 @@ class AuthSystem(
     }
 
     /** The realm ids used by more than one realm; empty when every id is unique. */
-    fun findDuplicatedRealmIds(): List<RealmId> = realms.groupBy { it.id }
+    internal fun findDuplicatedRealmIds(): List<RealmId> = realms.groupBy { it.id }
         .filter { (_, realms) -> realms.size > 1 }
         .map { (id, _) -> id }
 
     /** Throws an [AuthError] when realm ids are not unique (see [findDuplicatedRealmIds]). */
+    @Deprecated(
+        "Duplicate realm ids are reported at start by AuthSystemAppHooks into AppStartFindings, which stops the " +
+                "start; an AuthError thrown from a start hook is only logged."
+    )
     fun validateRealms() {
         val duplicatedRealms = findDuplicatedRealmIds()
 

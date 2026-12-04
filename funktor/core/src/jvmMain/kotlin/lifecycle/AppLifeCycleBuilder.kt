@@ -41,7 +41,7 @@ class AppLifeCycleBuilder internal constructor(private val app: Application) {
     /**
      * Registers all [hooks] given, gating the start on [findings] (see [AppStartFindings]).
      */
-    suspend fun register(hooks: AppLifeCycleHooks, findings: AppStartFindings = AppStartFindings()) {
+    suspend fun register(hooks: AppLifeCycleHooks, findings: AppStartFindings) {
         // onAppStarting fires inline during lifeCycle(), so suspend hooks run directly. Then the gate, before anything
         // below is subscribed and before the app's module code installs servers or workers.
         runStartingHooks(hooks.onAppStarting, findings)
@@ -83,12 +83,22 @@ class AppLifeCycleBuilder internal constructor(private val app: Application) {
     }
 
     /**
-     * Runs the [hooks], then the gate of [findings]. A hook that throws [AppStartException] itself ends the run at
-     * once: its message joins the findings reported so far, and the gate throws with it as the cause.
+     * Runs the [hooks], then the gate of [findings].
+     *
+     * Every hook at [ExecutionOrder.StartChecks] or above runs. Below it, once [findings] holds an error, the remaining
+     * hooks are skipped: they may write (repairs, migrations, ensured data), and the start stops anyway. A hook that
+     * throws [AppStartException] itself ends the run at once: its message joins the findings reported so far, and the
+     * gate throws with it as the cause.
      */
     private suspend fun runStartingHooks(hooks: List<AppLifeCycleHooks.OnAppStarting>, findings: AppStartFindings) {
         try {
-            runHooks(hooks, "OnAppStarting", { it.executionOrder }, rethrow = { it is AppStartException }) { hook ->
+            runHooks(
+                hooks = hooks,
+                phase = "OnAppStarting",
+                order = { it.executionOrder },
+                rethrow = { it is AppStartException },
+                skip = { it.executionOrder < ExecutionOrder.StartChecks && findings.hasErrors() },
+            ) { hook ->
                 try {
                     hook.onAppStarting(app)
                 } catch (e: AppStartException) {
@@ -108,10 +118,16 @@ class AppLifeCycleBuilder internal constructor(private val app: Application) {
         phase: String,
         order: (T) -> ExecutionOrder,
         rethrow: (Throwable) -> Boolean = { false },
+        skip: (T) -> Boolean = { false },
         invoke: suspend (T) -> Unit,
     ) {
         hooks.sortedByDescending(order).forEach { hook ->
             val name = hook::class.qualifiedName
+
+            if (skip(hook)) {
+                app.log.warn("Skipping $phase hook $name: the start has errors and stops")
+                return@forEach
+            }
 
             app.log.info("Running $phase hook $name with priority ${order(hook).priority}")
 
@@ -126,6 +142,9 @@ class AppLifeCycleBuilder internal constructor(private val app: Application) {
 
     /**
      * Registers a hook that is run immediately, before the app is started.
+     *
+     * Runs after the gate of [AppStartFindings]; a start check is a kontainer [AppLifeCycleHooks.OnAppStarting] hook
+     * at [ExecutionOrder.StartChecks].
      */
     suspend fun onAppStarting(handler: suspend (Application) -> Unit) {
         handler(app)

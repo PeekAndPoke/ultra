@@ -15,6 +15,7 @@ import io.peekandpoke.funktor.rest.auth.OrAuthRule
 import io.peekandpoke.funktor.rest.auth.PublicRule
 import io.peekandpoke.ultra.reflection.kType
 import kotlinx.coroutines.runBlocking
+import org.slf4j.helpers.NOPLogger
 
 /**
  * [ValidateRoutesOnAppStarting] is a thin runner: it feeds every route to every injected
@@ -113,6 +114,23 @@ class ValidateRoutesOnAppStartingSpec : StringSpec({
             it.source shouldBe ValidateRoutesOnAppStarting.SOURCE
             it.message shouldContain "UnhandledParam"
         }
+    }
+
+    "a route validation that cannot run is ONE error (fail closed)" {
+        val findings = AppStartFindings()
+
+        ValidateRoutesOnAppStarting(
+            checks = lazy { listOf(AuthChainBootCheck()) },
+            features = lazy { error("x") },
+            findings = findings,
+        ).report(NOPLogger.NOP_LOGGER)
+
+        findings.errors shouldBe listOf(
+            AppStartFindings.Finding(
+                ValidateRoutesOnAppStarting.SOURCE,
+                "Route validation could not run (IllegalStateException), see the log",
+            ),
+        )
     }
 
     //  The checks in isolation  ///////////////////////////////////////////////////////////////////

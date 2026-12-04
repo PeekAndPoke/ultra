@@ -5,9 +5,11 @@ import org.slf4j.Logger
 /**
  * Collects what the start-up checks find, so an operator sees every problem of a start at once (ULTRA-00379).
  *
- * A check reports with [error] or [warning] and does not throw. Once every [AppLifeCycleHooks.OnAppStarting] hook has
- * run, the lifecycle stops the start with one [AppStartException] listing every error, and logs the warnings once,
- * before any server, worker or [AppLifeCycleHooks.OnAppStarted] hook. A hook with side effects asks [hasErrors] first.
+ * A check is a kontainer [AppLifeCycleHooks.OnAppStarting] hook at [AppLifeCycleHooks.ExecutionOrder.StartChecks]; it
+ * reports with [error] or [warning] and does not throw. Every check runs; once an error exists, no hook below
+ * `StartChecks` runs any more. Then the lifecycle stops the start with one [AppStartException] listing every error,
+ * and logs the warnings once, before any server, worker or [AppLifeCycleHooks.OnAppStarted] hook. `lifeCycle { }`
+ * handlers run after this gate.
  *
  * Messages name things (repositories, realms, classes, config keys), never stored values. A kontainer singleton.
  */

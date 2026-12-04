@@ -8,8 +8,8 @@ import org.slf4j.Logger
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
- * At start, reports to [AppStartFindings]: no session store chosen ([AuthSystem.requireSessionsConfigured], in every
- * app with funktor auth), and realm ids used twice ([AuthSystem.findDuplicatedRealmIds]). Both fail closed: a check
+ * At start, reports to [AppStartFindings]: no session store chosen ([SessionStore.Unconfigured], in every app with
+ * funktor auth), and realm ids used twice ([AuthSystem.findDuplicatedRealmIds]). Both fail closed: a check
  * that throws is an error too.
  *
  * At boot rather than lazily, because two realms sharing an id is not a per-request problem: every
@@ -36,11 +36,14 @@ class AuthSystemAppHooks(
     @Suppress("TooGenericExceptionCaught")
     internal fun check(log: Logger) {
         try {
-            authSystem.requireSessionsConfigured()
+            if (authSystem.deps.sessions === SessionStore.Unconfigured) {
+                findings.error(SOURCE, SessionStore.Unconfigured.MESSAGE)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            findings.error(SOURCE, e.message ?: SessionStore.Unconfigured.MESSAGE)
+            log.error("The session store check could not run", e)
+            findings.error(SOURCE, "The session store check could not run (${e::class.simpleName}), see the log")
         }
 
         try {

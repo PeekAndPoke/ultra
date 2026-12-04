@@ -662,6 +662,36 @@ class AuthRealmSessionSpec : StringSpec({
         )
     }
 
+    "a realm check that cannot run is ONE error (fail closed)" {
+        val f = Fixture()
+        val system = AuthSystem(realms = lazy { error("x") }, deps = lazy { f.system.deps })
+
+        val findings = AppStartFindings()
+        AuthSystemAppHooks(lazy { system }, findings).check(NOPLogger.NOP_LOGGER)
+
+        findings.errors shouldBe listOf(
+            AppStartFindings.Finding(
+                AuthSystemAppHooks.SOURCE,
+                "The realm check could not run (IllegalStateException), see the log",
+            ),
+        )
+    }
+
+    "a session store check that cannot run is ONE error (fail closed)" {
+        val f = Fixture()
+        val system = AuthSystem(realms = lazy { listOf(f.realm) }, deps = lazy { error("x") })
+
+        val findings = AppStartFindings()
+        AuthSystemAppHooks(lazy { system }, findings).check(NOPLogger.NOP_LOGGER)
+
+        findings.errors shouldBe listOf(
+            AppStartFindings.Finding(
+                AuthSystemAppHooks.SOURCE,
+                "The session store check could not run (IllegalStateException), see the log",
+            ),
+        )
+    }
+
     "the session write bound must be positive" {
         shouldThrow<IllegalArgumentException> { RealmTokenConfig(sessionWriteTimeout = Duration.ZERO) }
         shouldThrow<IllegalArgumentException> { RealmTokenConfig(sessionWriteTimeout = (-1).seconds) }

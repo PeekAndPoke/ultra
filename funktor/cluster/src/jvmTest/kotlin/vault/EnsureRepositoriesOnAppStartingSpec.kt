@@ -61,6 +61,22 @@ class EnsureRepositoriesOnAppStartingSpec : StringSpec({
         findings.warnings.single().source shouldBe EnsureRepositoriesOnAppStarting.SOURCE
     }
 
+    "a failure outside the repositories is ONE error" {
+        val events = mutableListOf<String>()
+        val findings = AppStartFindings()
+        val database = Database.of { error("x") }
+
+        EnsureRepositoriesOnAppStarting(database, findings).ensure { message, _ -> events.add(message) }
+
+        events shouldBe listOf("Repositories could not be set up")
+        findings.errors shouldBe listOf(
+            AppStartFindings.Finding(
+                source = EnsureRepositoriesOnAppStarting.SOURCE,
+                message = "Repositories could not be set up (IllegalStateException), see the log",
+            )
+        )
+    }
+
     "runs after the start checks" {
         val ensure = EnsureRepositoriesOnAppStarting(Database.withNoRepos, AppStartFindings())
         val hookCheck = ValidateRepositoryHooksOnAppStarting(Database.withNoRepos, AppStartFindings())
