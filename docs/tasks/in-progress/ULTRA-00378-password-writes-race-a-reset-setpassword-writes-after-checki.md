@@ -1,6 +1,6 @@
 # ULTRA-00378: Password writes race a reset: setPassword writes after checking without re-checking
 
-> **Status (2026-12-02): DESIGNED.**
+> **Status (2026-12-04): IN PROGRESS.**
 >
 > **Part of:** ULTRA-00248 (Epic: Auth and sessions)
 
@@ -41,6 +41,17 @@ Decided: "Counter in ULTRA-00378 (Recommended)": lock-free, ordered by the datab
   conditional write cannot express (e.g. the B2B last-owner check's per-org lock).
 ULTRA-00136 lands first with the timestamp cut-off; this ticket replaces it.
 
+## Re-confirmed (maintainer, 2026-12-04): "Build as described (Recommended)"
+
+- Stored shape: a new auth record type holds the per-user generation; the session row gets a `generation` field.
+  Sessions stored before count as generation 0 (valid until the next password change, then ended).
+- `SessionCutoff` stays readable but unused for one release (its stored `session-cutoff` records still decode and
+  expire by TTL); it is removed in a later release.
+- A losing `setPassword` answers a clean "the password was changed meanwhile, try again" error. A losing reset
+  re-reads the generation and writes again (bounded retries): the reset always wins.
+- The session that changed the password is re-stamped with the new generation (as `keep` today).
+- Strict gate (levels 2, 3, 3). The attack scenario goes into ULTRA-00380.
+
 ## The work
 
 - setPassword and reset (and any other password-writing path) write only when the record they checked is still the
@@ -59,3 +70,5 @@ ULTRA-00136 lands first with the timestamp cut-off; this ticket replaces it.
 - 2026-12-02: filed at the maintainer's request (from the ULTRA-00136 security review).
 - 2026-12-02: approach decided by the maintainer (per-user auth generation, conditional writes, no locks).
 - 2026-12-02: DESIGNED.
+- 2026-12-04: plan re-confirmed by the maintainer; IN PROGRESS on wt/auth-generation.
+- 2026-12-04: IN PROGRESS.
