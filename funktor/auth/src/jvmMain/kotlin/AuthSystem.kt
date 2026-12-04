@@ -96,20 +96,23 @@ class AuthSystem(
         if (deps.sessions === SessionStore.Unconfigured) error(SessionStore.Unconfigured.MESSAGE)
     }
 
-    /** Validate that all realms
-     *
-     * Check that all realms are configured properly.
-     * And that there are no duplicated realms by their id.
-     */
+    /** The realm ids used by more than one realm; empty when every id is unique. */
+    fun findDuplicatedRealmIds(): List<RealmId> = realms.groupBy { it.id }
+        .filter { (_, realms) -> realms.size > 1 }
+        .map { (id, _) -> id }
+
+    /** Throws an [AuthError] when realm ids are not unique (see [findDuplicatedRealmIds]). */
     fun validateRealms() {
-        val duplicatedRealms = realms.groupBy { it.id }
-            .filter { (_, realms) -> realms.size > 1 }
-            .map { (id, _) -> id }
+        val duplicatedRealms = findDuplicatedRealmIds()
 
         if (duplicatedRealms.isNotEmpty()) {
-            throw AuthError("Found duplicated authentication realms: $duplicatedRealms")
+            throw AuthError(duplicatedRealmsMessage(duplicatedRealms))
         }
     }
+
+    /** The message naming the [duplicated] realm ids. */
+    internal fun duplicatedRealmsMessage(duplicated: List<RealmId>) =
+        "Found duplicated authentication realms: $duplicated"
 
     /** Get realm by [realm] or null if not present */
     fun getRealmOrNull(realm: RealmId): AuthRealm<*>? {

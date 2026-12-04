@@ -6,6 +6,7 @@ import io.peekandpoke.funktor.cluster.locks.GlobalServerId
 import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks
 import io.peekandpoke.ultra.log.Log
 
+/** Releases the locks this server held before a restart. Log-only on purpose: housekeeping, not a start check. */
 class GlobalLocksCleanupOnAppStarting(
     private val globalLocksProvider: GlobalLocksProvider,
     private val serverId: GlobalServerId,

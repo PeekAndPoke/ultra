@@ -17,6 +17,7 @@ import io.peekandpoke.funktor.core.broker.funktorBroker
 import io.peekandpoke.funktor.core.config.AppConfig
 import io.peekandpoke.funktor.core.config.ktor.KtorConfig
 import io.peekandpoke.funktor.core.config.funktor.FunktorConfig
+import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.funktor.messaging.MessagingServices
 import io.peekandpoke.funktor.messaging.api.EmailResult
 import io.peekandpoke.funktor.messaging.funktorMessaging
@@ -90,6 +91,9 @@ suspend fun createAuthTestContainer(
     val kontainer = kontainer {
         instance(testAppConfig)
         instance(Kronos.systemUtc)
+
+        // What funktor core provides in a real app: the start checks report here
+        singleton(AppStartFindings::class)
 
         ultraLogging()
         ultraVault(VaultConfig.default)

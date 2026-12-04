@@ -33,18 +33,18 @@ class AppLifeCycleBuilder internal constructor(private val app: Application) {
      * Registers all hooks by getting the [AppLifeCycleHooks] service from the given [kontainer].
      */
     suspend fun register(kontainer: Kontainer) {
-        kontainer.getOrNull(AppLifeCycleHooks::class)?.let { register(it) }
+        val hooks = kontainer.getOrNull(AppLifeCycleHooks::class) ?: return
+
+        register(hooks, kontainer.getOrNull(AppStartFindings::class) ?: AppStartFindings())
     }
 
     /**
-     * Registers all [hooks] given.
+     * Registers all [hooks] given, gating the start on [findings] (see [AppStartFindings]).
      */
-    suspend fun register(hooks: AppLifeCycleHooks) {
-        // onAppStarting fires inline during lifeCycle() — suspend hooks run directly.
-        // AppStartException is a fatal signal and must abort startup.
-        runHooks(hooks.onAppStarting, "OnAppStarting", { it.executionOrder }, rethrow = { it is AppStartException }) {
-            it.onAppStarting(app)
-        }
+    suspend fun register(hooks: AppLifeCycleHooks, findings: AppStartFindings = AppStartFindings()) {
+        // onAppStarting fires inline during lifeCycle(), so suspend hooks run directly. Then the gate, before anything
+        // below is subscribed and before the app's module code installs servers or workers.
+        runStartingHooks(hooks.onAppStarting, findings)
 
         // onAppStarted / StopPreparing / Stopping / Stopped fire via Ktor's non-suspend
         // EventHandler. We bridge to suspend via runBlocking rooted in the Application's
@@ -80,6 +80,27 @@ class AppLifeCycleBuilder internal constructor(private val app: Application) {
                 }
             }
         }
+    }
+
+    /**
+     * Runs the [hooks], then the gate of [findings]. A hook that throws [AppStartException] itself ends the run at
+     * once: its message joins the findings reported so far, and the gate throws with it as the cause.
+     */
+    private suspend fun runStartingHooks(hooks: List<AppLifeCycleHooks.OnAppStarting>, findings: AppStartFindings) {
+        try {
+            runHooks(hooks, "OnAppStarting", { it.executionOrder }, rethrow = { it is AppStartException }) { hook ->
+                try {
+                    hook.onAppStarting(app)
+                } catch (e: AppStartException) {
+                    findings.error(hook::class.simpleName ?: "OnAppStarting", e.message ?: "AppStartException")
+                    throw e
+                }
+            }
+        } catch (e: AppStartException) {
+            findings.gate(log = app.log, cause = e)
+        }
+
+        findings.gate(log = app.log)
     }
 
     private suspend fun <T : Any> runHooks(

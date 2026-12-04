@@ -1,10 +1,10 @@
 package io.peekandpoke.funktor.cluster.vault
 
-import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
-import io.peekandpoke.funktor.core.lifecycle.AppStartException
+import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.ultra.reflection.TypeRef
 import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.vault.Database
@@ -19,29 +19,32 @@ import org.slf4j.helpers.NOPLogger
 
 class ValidateRepositoryHooksOnAppStartingSpec : StringSpec({
 
-    "a check that cannot run stops the start (fail closed)" {
-        val database = Database.of(hookMarkers = listOf(ThrowingHookMarkers())) { listOf(VrhThingsRepo()) }
-
-        val thrown = shouldThrow<AppStartException> {
-            ValidateRepositoryHooksOnAppStarting(database).validateOrThrow(NOPLogger.NOP_LOGGER)
-        }
-
-        thrown.message shouldBe "Repository hook check could not run"
-        (thrown.cause is IllegalStateException) shouldBe true
+    fun findingsOf(database: Database) = AppStartFindings().also {
+        ValidateRepositoryHooksOnAppStarting(database, it).validate(NOPLogger.NOP_LOGGER)
     }
 
-    "an error found by the check stops the start" {
-        val database = Database.of(hookMarkers = listOf(VrhMarkers())) { listOf(VrhThingsRepo()) }
+    "a check that cannot run is an error (fail closed)" {
+        val findings = findingsOf(Database.of(hookMarkers = listOf(ThrowingHookMarkers())) { listOf(VrhThingsRepo()) })
 
-        shouldThrow<AppStartException> {
-            ValidateRepositoryHooksOnAppStarting(database).validateOrThrow(NOPLogger.NOP_LOGGER)
-        }.message shouldContain "VrhHook"
+        findings.errors shouldBe listOf(
+            AppStartFindings.Finding(
+                source = ValidateRepositoryHooksOnAppStarting.SOURCE,
+                message = "The check could not run (IllegalStateException), see the log",
+            )
+        )
     }
 
-    "a clean check lets the start continue" {
-        val database = Database.of(hookMarkers = listOf(VrhMarkers())) { listOf(VrhPlainRepo()) }
+    "an error found by the check is reported" {
+        val findings = findingsOf(Database.of(hookMarkers = listOf(VrhMarkers())) { listOf(VrhThingsRepo()) })
 
-        ValidateRepositoryHooksOnAppStarting(database).validateOrThrow(NOPLogger.NOP_LOGGER)
+        findings.errors.single().message shouldContain "VrhHook"
+    }
+
+    "a clean check reports nothing" {
+        val findings = findingsOf(Database.of(hookMarkers = listOf(VrhMarkers())) { listOf(VrhPlainRepo()) })
+
+        findings.errors.shouldBeEmpty()
+        findings.warnings.shouldBeEmpty()
     }
 })
 

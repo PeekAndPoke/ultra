@@ -1,9 +1,10 @@
 package io.peekandpoke.funktor.core.lifecycle
 
 /**
- * Exception that signals a fatal error during app startup.
+ * Stops the app start.
  *
- * When an [AppLifeCycleHooks.OnAppStarting] hook throws this exception,
- * it will NOT be caught by the lifecycle builder — it propagates up and prevents the app from starting.
+ * The lifecycle throws one after the [AppLifeCycleHooks.OnAppStarting] hooks, listing every error reported to
+ * [AppStartFindings]. A hook that throws one itself stops the start at once; any other throwable of a hook is logged
+ * and the start goes on. Checks report to [AppStartFindings] instead of throwing.
  */
 class AppStartException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)

@@ -3,16 +3,27 @@ package io.peekandpoke.funktor.insights
 import io.ktor.server.application.Application
 import io.peekandpoke.funktor.core.config.AppConfig
 import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks
+import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 
 /**
- * Aborts the boot when the app's one insights switch is on outside a development environment (ULTRA-00225,
+ * Reports an error when the app's one insights switch is on outside a development environment (ULTRA-00225,
  * ULTRA-00301), whether or not any route calls `instrumentWithInsights`.
- *
- * Throws `AppStartException`, the one throwable an `OnAppStarting` hook rethrows (see [CollectorKeyUniquenessCheck]).
  */
-class InsightsEnvironmentCheck(private val appConfig: AppConfig) : AppLifeCycleHooks.OnAppStarting {
+class InsightsEnvironmentCheck(
+    private val appConfig: AppConfig,
+    private val findings: AppStartFindings,
+) : AppLifeCycleHooks.OnAppStarting {
+
+    companion object {
+        /** The source of the findings. */
+        const val SOURCE = "Insights"
+    }
+
+    override val executionOrder = AppLifeCycleHooks.ExecutionOrder.StartChecks
 
     override suspend fun onAppStarting(application: Application) = check()
 
-    internal fun check() = refuseInsightsOutsideDevelopment(appConfig.funktor.insights, appConfig.ktor)
+    internal fun check() {
+        insightsRefusalOrNull(appConfig.funktor.insights, appConfig.ktor)?.let { findings.error(SOURCE, it) }
+    }
 }

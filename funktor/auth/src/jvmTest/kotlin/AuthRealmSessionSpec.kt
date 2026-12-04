@@ -23,7 +23,7 @@ import io.peekandpoke.funktor.auth.model.PasswordPolicy
 import io.peekandpoke.funktor.auth.model.RealmId
 import io.peekandpoke.funktor.auth.provider.AuthProvider
 import io.peekandpoke.funktor.core.config.AppConfig
-import io.peekandpoke.funktor.core.lifecycle.AppStartException
+import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.funktor.messaging.MessagingServices
 import io.peekandpoke.funktor.rest.auth.JwtSessionCheck
 import io.peekandpoke.ultra.datetime.Kronos
@@ -49,6 +49,7 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
+import org.slf4j.helpers.NOPLogger
 
 /**
  * The realm's share of revocable sessions (ULTRA-00136) without a database: issuing a session with a sign-in, the
@@ -638,7 +639,7 @@ class AuthRealmSessionSpec : StringSpec({
         f.system.checkSession(f.payloadOf(token)) shouldBe JwtSessionCheck.Verdict.Stale
     }
 
-    "the session start check runs first: duplicate realms cannot hide it" {
+    "the session start check and the duplicate realm check both report, neither hides the other" {
         val f = Fixture()
         val unconfigured = object : AuthSystem.Deps {
             override val config: AppConfig get() = testAppConfig
@@ -652,8 +653,13 @@ class AuthRealmSessionSpec : StringSpec({
         }
         val system = AuthSystem(realms = lazy { listOf(f.realm, f.realm) }, deps = lazy { unconfigured })
 
-        shouldThrow<AppStartException> { AuthSystemAppHooks(lazy { system }).check() }.message shouldBe
-                SessionStore.Unconfigured.MESSAGE
+        val findings = AppStartFindings()
+        AuthSystemAppHooks(lazy { system }, findings).check(NOPLogger.NOP_LOGGER)
+
+        findings.errors shouldBe listOf(
+            AppStartFindings.Finding(AuthSystemAppHooks.SOURCE, SessionStore.Unconfigured.MESSAGE),
+            AppStartFindings.Finding(AuthSystemAppHooks.SOURCE, "Found duplicated authentication realms: [${f.realm.id}]"),
+        )
     }
 
     "the session write bound must be positive" {

@@ -1,13 +1,12 @@
 package io.peekandpoke.funktor.saas.isolation
 
-import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.ktor.http.HttpMethod
 import io.peekandpoke.funktor.core.broker.TypedRoute
 import io.peekandpoke.funktor.core.broker.UriPattern
-import io.peekandpoke.funktor.core.lifecycle.AppStartException
+import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.funktor.rest.ApiFeature
 import io.peekandpoke.funktor.rest.ApiRoute
 import io.peekandpoke.funktor.rest.ApiRoutes
@@ -70,9 +69,9 @@ class OrgIsolationSpec : StringSpec({
         OrgIsolationBootCheck().validate(paramRoute(kType<PlainParams>(), "/p/{id}")) shouldBe emptyList()
     }
 
-    "boot: the runner + OrgIsolationBootCheck ABORTS app start on an unbound OrgAware route" {
+    "boot: the runner + OrgIsolationBootCheck reports an unbound OrgAware route" {
         // End-to-end composition: a real ValidateRoutesOnAppStarting runner fed the boot check plus a
-        // feature whose route resolves an OrgAware entity without OrgAwareParam → aggregated AppStartException.
+        // feature whose route resolves an OrgAware entity without OrgAwareParam → a start-up error.
         val group = object : ApiRoutes("bad", authFloor = { authenticated() }) {
             val r = route {
                 get<UnboundParams, ApiResponse<String>>("/o/{orgRef}/{thing}").handle { ApiResponse.ok("x") }
@@ -86,9 +85,10 @@ class OrgIsolationSpec : StringSpec({
         val runner = ValidateRoutesOnAppStarting(
             checks = lazy { listOf(OrgIsolationBootCheck()) },
             features = lazy { listOf(feature) },
+            findings = AppStartFindings(),
         )
 
-        shouldThrow<AppStartException> { runner.validateOrThrow() }.message shouldContain "OrgAwareParam"
+        runner.validate().joinToString("\n") shouldContain "OrgAwareParam"
     }
 
     //  OrgIsolationGuard  /////////////////////////////////////////////////////////////////////////

@@ -17,15 +17,22 @@ internal val KtorConfig.allowsInsights: Boolean get() = isDevelopment
 internal fun InsightsConfig?.isActiveIn(ktor: KtorConfig): Boolean = this?.enabled == true && ktor.allowsInsights
 
 /**
- * Refuses to boot when [config] turns insights on in an environment that does not allow it. Loud on purpose:
- * quietly switching it off would hide a production config that asks for it.
+ * Why [config] may not run in [ktor]'s environment, or null when it may. Loud on purpose: quietly switching it off
+ * would hide a production config that asks for it.
+ */
+internal fun insightsRefusalOrNull(config: InsightsConfig?, ktor: KtorConfig): String? {
+    if (config?.enabled != true || ktor.allowsInsights) return null
+
+    return "Insights is enabled, but the environment '${ktor.deployment.environment}' is not a development one " +
+            "(dev, test, qa, qa-<name>, qa<digits>). Insights records headers, users, config and queries, so it " +
+            "never runs in production. Set funktor.insights.enabled = false in this environment's config."
+}
+
+/**
+ * Refuses to boot when [config] turns insights on in an environment that does not allow it
+ * (see [insightsRefusalOrNull]).
+ * For route set-up, which runs after the start checks; at start [InsightsEnvironmentCheck] reports the same.
  */
 internal fun refuseInsightsOutsideDevelopment(config: InsightsConfig?, ktor: KtorConfig) {
-    if (config?.enabled != true || ktor.allowsInsights) return
-
-    throw AppStartException(
-        "Insights is enabled, but the environment '${ktor.deployment.environment}' is not a development one " +
-                "(dev, test, qa, qa-<name>, qa<digits>). Insights records headers, users, config and queries, so it never runs in " +
-                "production. Set funktor.insights.enabled = false in this environment's config."
-    )
+    insightsRefusalOrNull(config, ktor)?.let { throw AppStartException(it) }
 }

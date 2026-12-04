@@ -120,7 +120,7 @@ class RepositoryHookCheckE2eSpec : AppSpec<FunktorAllTestConfig>(hc0Misconfigure
             }
 
             startError!!.message.shouldNotBeNull().let { message ->
-                message shouldContain "Repository hook check failed"
+                message shouldContain "[Repository hook check]"
                 message shouldContain "'hook_check_e2e_unstamped'"
                 message shouldContain Hc0Stamped::class.qualifiedName!!
                 message shouldContain "TimestampedHook"

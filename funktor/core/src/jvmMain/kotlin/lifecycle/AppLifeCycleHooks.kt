@@ -16,6 +16,9 @@ class AppLifeCycleHooks(
         val priority: Int,
     ) : Comparable<ExecutionOrder> {
         companion object {
+            /** For checks that only report into [AppStartFindings]: they run before every hook with side effects. */
+            val StartChecks = ExecutionOrder(50000)
+
             @Suppress("unused")
             val ExtremelyEarly = ExecutionOrder(40000)
 
