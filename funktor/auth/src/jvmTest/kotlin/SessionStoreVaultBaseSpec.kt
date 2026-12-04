@@ -253,6 +253,20 @@ abstract class SessionStoreVaultBaseSpec : FreeSpec() {
             }
         }
 
+        "a step without a password leaves the named password as it is" {
+            val f = fixture()
+            val r = RealmId("r")
+            val u1 = UserId("u1")
+
+            f.storage.advanceGeneration(r, u1, expected = 0, password = "p1", keep = null) shouldBe true
+            f.storage.advanceGeneration(r, u1, expected = 1, password = null, keep = null) shouldBe true
+
+            f.storage.generationOf(r, u1).shouldNotBeNull().apply {
+                generation shouldBe 2L
+                password shouldBe "p1"
+            }
+        }
+
         "steps racing from the same generation: exactly one wins, the first step and a later one alike" {
             val f = fixture()
             val r = RealmId("r")
@@ -318,14 +332,21 @@ abstract class SessionStoreVaultBaseSpec : FreeSpec() {
 
             f.store.bumpPermissionVersion(null, setOf(UserId("u1")))
 
-            f.store.restamp(RealmId("r"), created.sessionId, generation = 5) shouldBe true
+            f.store.restamp(RealmId("r"), UserId("u1"), created.sessionId, generation = 5) shouldBe true
 
             f.raw(created.session).apply {
                 generation shouldBe 5L
                 permissionVersion shouldBe 1L
             }
 
-            f.store.restamp(RealmId("r"), "an-unknown-session-id-000", generation = 5) shouldBe false
+            f.store.restamp(RealmId("r"), UserId("u1"), "an-unknown-session-id-000", generation = 5) shouldBe false
+
+            withClue("Never another user's session, never down, never sideways") {
+                f.store.restamp(RealmId("r"), UserId("u2"), created.sessionId, generation = 9) shouldBe false
+                f.store.restamp(RealmId("r"), UserId("u1"), created.sessionId, generation = 4) shouldBe false
+                f.store.restamp(RealmId("r"), UserId("u1"), created.sessionId, generation = 5) shouldBe false
+                f.raw(created.session).generation shouldBe 5L
+            }
         }
 
         "removing all of a user's records leaves the generation: it never goes back" {
@@ -356,6 +377,17 @@ abstract class SessionStoreVaultBaseSpec : FreeSpec() {
 
             f.storage.removeById(first._id)
             f.storage.findCurrentPassword(r, u1).shouldBeNull()
+
+            withClue("A pointer naming another user's or another realm's record names nothing") {
+                val theirs = f.storage.create(AuthRecord.Password(realm = r, ownerId = UserId("u2"), token = "theirs"))
+                val elsewhere = f.storage.create(AuthRecord.Password(realm = RealmId("r2"), ownerId = u1, token = "r2"))
+
+                f.storage.advanceGeneration(r, u1, expected = 1, password = theirs._key, keep = null) shouldBe true
+                f.storage.findCurrentPassword(r, u1).shouldBeNull()
+
+                f.storage.advanceGeneration(r, u1, expected = 2, password = elsewhere._key, keep = null) shouldBe true
+                f.storage.findCurrentPassword(r, u1).shouldBeNull()
+            }
         }
 
         "a user stored before generations is adopted at 0 naming the newest password; a later record stays inert" {
@@ -450,7 +482,7 @@ abstract class SessionStoreVaultBaseSpec : FreeSpec() {
             f.store.bumpPermissionVersion(null, setOf(UserId("u1")))
             f.store.touch(read, read.value.lastSeenAt.plus(5.minutes), interval = 1.minutes)
             f.store.extend(read, kronos.instantNow().plus(60.days).toEpochSeconds())
-            f.store.restamp(RealmId("r"), created.sessionId, generation = 3)
+            f.store.restamp(RealmId("r"), UserId("u1"), created.sessionId, generation = 3)
             f.storage.advanceGeneration(RealmId("r"), UserId("u1"), expected = 0, password = null, keep = null)
             f.storage.advanceGeneration(RealmId("r"), UserId("u1"), expected = 1, password = null, keep = null)
 

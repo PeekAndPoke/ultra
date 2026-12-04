@@ -364,17 +364,28 @@ class AuthState<USER>(
         streamSource(Data.empty())
     }
 
-    suspend fun requestSetPassword(request: AuthSetPasswordRequest): Boolean {
-        val auth = streamSource()
+    /** The outcome of [requestSetPasswordResult]: [message] is the server's first message, when it sent one. */
+    data class SetPasswordResult(val success: Boolean, val message: String?)
 
-        if (auth.isNotLoggedIn) return false
+    /** Changes the password; true when the server did. See [requestSetPasswordResult] for the server's message. */
+    suspend fun requestSetPassword(request: AuthSetPasswordRequest): Boolean =
+        requestSetPasswordResult(request).success
 
-        val result = api.setPassword(request)
-            .map { it.data!! }
+    /**
+     * Changes the password, with the server's message on a refusal (a wrong current password, or "Password changed
+     * meanwhile, try again"); no message when the server could not be asked.
+     */
+    suspend fun requestSetPasswordResult(request: AuthSetPasswordRequest): SetPasswordResult {
+        if (streamSource().isNotLoggedIn) return SetPasswordResult(success = false, message = null)
+
+        val response = api.setPassword(request)
             .catch { /* noop */ }
             .firstOrNull()
 
-        return result?.success == true
+        return SetPasswordResult(
+            success = response?.data?.success == true,
+            message = response?.messages?.firstOrNull()?.text,
+        )
     }
 
     // Session lifecycle ////////////////////////////////////////////////////////////////////////////

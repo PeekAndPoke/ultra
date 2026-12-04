@@ -1,7 +1,6 @@
 package io.peekandpoke.funktor.demo.server.b2b2c
 
-import io.peekandpoke.funktor.auth.AuthRecordStorage
-import io.peekandpoke.funktor.auth.domain.AuthRecord
+import io.peekandpoke.funktor.auth.AuthSystem
 import io.peekandpoke.funktor.core.fixtures.RepoFixtureLoader
 import io.peekandpoke.funktor.demo.common.B2b2cUserModel
 import io.peekandpoke.funktor.saas.storage.OrgMembersStorage
@@ -13,7 +12,6 @@ import io.peekandpoke.karango.vault.EntityRepository
 import io.peekandpoke.karango.vault.KarangoDriver
 import io.peekandpoke.karango.vault.KarangoIndexBuilder
 import io.peekandpoke.ultra.reflection.kType
-import io.peekandpoke.ultra.security.password.PasswordHasher
 import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.vault.Repository
@@ -48,22 +46,16 @@ class B2b2cUsersRepo(
     @Suppress("unused")
     class Fixtures(
         repo: B2b2cUsersRepo,
-        private val authRecordStorage: AuthRecordStorage,
-        private val passwordHasher: PasswordHasher,
+        private val authSystem: AuthSystem,
         private val orgs: OrgsStorage,
         private val orgMembers: OrgMembersStorage,
     ) : RepoFixtureLoader<B2b2cUser>(repo = repo) {
 
         private val commonPassword = "S3cret123!"
 
+        /** Through the realm: the auth generation names the current password, a bare record would stay inert. */
         private suspend fun Stored<B2b2cUser>.createPassword(password: String = commonPassword) {
-            authRecordStorage.create {
-                AuthRecord.Password(
-                    realm = B2b2cRealm.REALM,
-                    ownerId = UserId(_id),
-                    token = passwordHasher.hashAsString(password)
-                )
-            }
+            authSystem.getRealm(B2b2cRealm.REALM).setPasswordOf(UserId(_id), password)
         }
 
         // 0 orgs → "no organisation access" on login

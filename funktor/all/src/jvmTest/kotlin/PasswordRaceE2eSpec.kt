@@ -85,8 +85,14 @@ abstract class PasswordRaceE2eSpec(app: App.Definition<FunktorAllTestConfig>) : 
     }
 
     /** Signs [user] in with [password]: the token, or null when the sign-in is refused. */
-    private suspend fun signIn(user: Stored<TestUser>, password: String): String? {
-        var token: String? = null
+    private suspend fun signIn(user: Stored<TestUser>, password: String): String? =
+        signInAnswer(user, password).token
+
+    /** A sign-in's answer: status, messages, and the token when it succeeded. */
+    data class SignInAnswer(val status: HttpStatusCode, val messages: List<Message>, val token: String?)
+
+    private suspend fun signInAnswer(user: Stored<TestUser>, password: String): SignInAnswer {
+        var answer: SignInAnswer? = null
 
         with(app()) {
             anonymous {
@@ -96,15 +102,62 @@ abstract class PasswordRaceE2eSpec(app: App.Definition<FunktorAllTestConfig>) : 
                         provider = provider, email = user.value.email.value, password = password,
                     ),
                 ) {
-                    if (status == HttpStatusCode.OK) {
-                        token = apiResponseData<AuthSignInResponse>().shouldBeInstanceOf<AuthSignInResponse.Success>()
-                            .bearerToken
+                    val token = if (status == HttpStatusCode.OK) {
+                        apiResponseData<AuthSignInResponse>().shouldBeInstanceOf<AuthSignInResponse.Success>().bearerToken
+                    } else {
+                        null
                     }
+                    answer = SignInAnswer(status, app().run { apiResponse<Any?>() }.messages.orEmpty(), token)
                 }
             }
         }
 
-        return token
+        return answer.shouldNotBeNull()
+    }
+
+    /** The session rows of [user] in the realm, read from the database. */
+    private suspend fun sessionRowsOf(user: Stored<TestUser>) =
+        records.adapter.findAllByOwner(realm, AuthRecord.Session.identifier, UserId(user._id))
+
+    /** A pending account holding a sign-up password ([oldPassword]) and an activation link; the link's raw token. */
+    private suspend fun pendingUser(tag: String): Pair<Stored<TestUser>, String> {
+        val email = "$tag-${System.currentTimeMillis()}-${++counter}@race.test"
+        val user = users.create(TestUser(name = tag, email = EmailAddress.of(email)))
+        val owner = UserId(user._id)
+        val link = "a-race-activation-token-${System.nanoTime()}-${++counter}"
+        records.create(AuthRecord.PendingActivation(realm = realm, ownerId = owner))
+        // A password left by a sign-up before email first: the account holds one while pending
+        records.create(
+            AuthRecord.Password(realm = realm, ownerId = owner, token = authSystem.deps.passwordHasher.hashAsString(oldPassword))
+        )
+        records.create(
+            AuthRecord.EmailVerificationToken(
+                realm = realm, ownerId = owner,
+                expiresAt = kronos.instantNow().plus(1.days).toEpochSeconds(), tokenHash = TokenHash.of(link),
+            )
+        )
+
+        return user to link
+    }
+
+    /** Activates through the link [token] with [password]; the answer. */
+    private suspend fun activate(token: String, password: String): AuthActivateAccountResponse {
+        var answer: AuthActivateAccountResponse? = null
+
+        with(app()) {
+            anonymous {
+                api.authLogin.activateAccount(
+                    RealmParam(realm),
+                    body = AuthActivateAccountRequest(
+                        provider = provider, token = token, password = password, displayName = "Activated",
+                    ),
+                ) {
+                    answer = apiResponseData<AuthActivateAccountResponse>()
+                }
+            }
+        }
+
+        return answer.shouldNotBeNull()
     }
 
     /** The answer to a password change through [token]: status and the envelope's message texts. */
@@ -178,7 +231,10 @@ abstract class PasswordRaceE2eSpec(app: App.Definition<FunktorAllTestConfig>) : 
     }
 
     init {
-        afterEach { PasswordGate.reset() }
+        afterEach {
+            PasswordGate.reset()
+            SessionGate.onActivated = {}
+        }
 
         "A reset overtaken by a password change between its read and its write re-reads and wins all the same" {
             val user = newUser("race-reverse")
@@ -209,21 +265,7 @@ abstract class PasswordRaceE2eSpec(app: App.Definition<FunktorAllTestConfig>) : 
         }
 
         "A reset losing a pending account to its activation takes nothing: the activation's password is current" {
-            val email = "race-activate-${System.currentTimeMillis()}-${++counter}@race.test"
-            val user = users.create(TestUser(name = "race-activate", email = EmailAddress.of(email)))
-            val owner = UserId(user._id)
-            val link = "a-race-activation-token-${System.nanoTime()}-${++counter}"
-            records.create(AuthRecord.PendingActivation(realm = realm, ownerId = owner))
-            // A password left by a sign-up before email first: the account holds one while pending
-            records.create(
-                AuthRecord.Password(realm = realm, ownerId = owner, token = authSystem.deps.passwordHasher.hashAsString(oldPassword))
-            )
-            records.create(
-                AuthRecord.EmailVerificationToken(
-                    realm = realm, ownerId = owner,
-                    expiresAt = kronos.instantNow().plus(1.days).toEpochSeconds(), tokenHash = TokenHash.of(link),
-                )
-            )
+            val (user, link) = pendingUser("race-activate")
 
             val gate = PasswordGate().also { PasswordGate.afterPasswordWrite = it }
 
@@ -232,18 +274,11 @@ abstract class PasswordRaceE2eSpec(app: App.Definition<FunktorAllTestConfig>) : 
                 val resetting = async { reset(user, resetPassword, succeeds = false) }
                 withTimeout(30.seconds) { gate.reached.await() }
 
-                with(app()) {
-                    anonymous {
-                        api.authLogin.activateAccount(
-                            RealmParam(realm),
-                            body = AuthActivateAccountRequest(
-                                provider = provider, token = link, password = attackerPassword, displayName = "Activated",
-                            ),
-                        ) {
-                            apiResponseData<AuthActivateAccountResponse>().shouldNotBeNull().success shouldBe true
-                        }
-                    }
+                withClue("a pending account is not adopted: the reset names nothing before it claimed the account") {
+                    records.generationOf(realm, UserId(user._id)) shouldBe null
                 }
+
+                activate(link, attackerPassword).success shouldBe true
 
                 gate.release.complete(Unit)
                 resetting.await()
@@ -252,6 +287,92 @@ abstract class PasswordRaceE2eSpec(app: App.Definition<FunktorAllTestConfig>) : 
             withClue("the activation's password is the current one") { signIn(user, attackerPassword).shouldNotBeNull() }
             withClue("the sign-up password is gone") { signIn(user, oldPassword) shouldBe null }
             withClue("the losing reset's is not usable") { signIn(user, resetPassword) shouldBe null }
+        }
+
+        "An activation's session carries the generation its own step reached: a reset right after it ends it" {
+            val (user, link) = pendingUser("race-activate-session")
+
+            // After the provider activated (and stepped), before the realm signs the user in: a reset elsewhere
+            SessionGate.onActivated = { userId ->
+                if (userId == UserId(user._id)) {
+                    SessionGate.onActivated = {}
+                    val plain = authSystem.getRealm(realm)
+                    val generation = plain.bumpAuthGeneration(userId, password = null)
+                    plain.endSessionsOf(userId, keep = null, generation = generation)
+                }
+            }
+
+            val answer = activate(link, resetPassword)
+
+            answer.success shouldBe true
+            withClue("no session survives the reset that came after the activation's step") {
+                answer.signIn shouldBe null
+                sessionRowsOf(user) shouldBe emptyList()
+            }
+        }
+
+        "A sign-in that read the generation before its check, overtaken by a reset after the check, gets no session" {
+            val user = newUser("race-signin")
+
+            // The second read of the current password is the sign-in's re-check: it pauses after it, check passed
+            val gate = PasswordGate().also {
+                PasswordGate.passwordReadsToSkip = 1
+                PasswordGate.afterPasswordRead = it
+            }
+
+            coroutineScope {
+                val signingIn = async { signInAnswer(user, oldPassword) }
+                withTimeout(30.seconds) { gate.reached.await() }
+
+                reset(user, resetPassword)
+
+                gate.release.complete(Unit)
+                val answer = signingIn.await()
+
+                withClue("the late sign-in is refused") {
+                    answer.token shouldBe null
+                    answer.status shouldBe HttpStatusCode.Forbidden
+                    answer.messages.map { it.text } shouldBe listOf("Session ended")
+                }
+                withClue("and leaves no session row") { sessionRowsOf(user) shouldBe emptyList() }
+            }
+        }
+
+        "setPasswordOf makes the password current and ends every session; a Password record created directly does not" {
+            val user = newUser("set-by-code")
+            val owner = UserId(user._id)
+            val setByCode = "Set-by-code-1234!"
+
+            reset(user, resetPassword)
+            val session = signIn(user, resetPassword).shouldNotBeNull()
+
+            withClue("A password record created directly stays inert: the generation names the current one") {
+                records.create(
+                    AuthRecord.Password(
+                        realm = realm, ownerId = owner, token = authSystem.deps.passwordHasher.hashAsString(attackerPassword),
+                    )
+                )
+                signIn(user, attackerPassword) shouldBe null
+                signIn(user, resetPassword).shouldNotBeNull()
+            }
+
+            authSystem.getRealm(realm).setPasswordOf(owner, setByCode) shouldBe 2L
+
+            signIn(user, setByCode).shouldNotBeNull()
+            signIn(user, resetPassword) shouldBe null
+            signIn(user, attackerPassword) shouldBe null
+            withClue("every session of the user ended, as by a reset") { isLive(session) shouldBe false }
+        }
+
+        "setPasswordOf on a user stored before generations: the new password is current, the old one and its sessions end" {
+            val user = newUser("set-by-code-legacy")
+            val session = signIn(user, oldPassword).shouldNotBeNull()
+
+            authSystem.getRealm(realm).setPasswordOf(UserId(user._id), resetPassword) shouldBe 1L
+
+            signIn(user, resetPassword).shouldNotBeNull()
+            signIn(user, oldPassword) shouldBe null
+            isLive(session) shouldBe false
         }
 
         "A session from before any generation (generation 0) works, and the first reset ends it" {

@@ -186,7 +186,8 @@ class NullStorageTestDeps(
             val key = AuthRecord.AuthGeneration.keyOf(realm, owner)
             if ((generations[key]?.generation ?: 0L) != expected) return false
             generations[key] = AuthRecord.AuthGeneration(
-                realm = realm, ownerId = owner, generation = expected + 1, password = password, keep = keep,
+                realm = realm, ownerId = owner, generation = expected + 1,
+                password = password ?: generations[key]?.password, keep = keep,
             )
             return true
         }

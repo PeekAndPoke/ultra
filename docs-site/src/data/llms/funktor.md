@@ -383,6 +383,12 @@ The code is the first error message text in the `ApiResponse` envelope and the `
   too) that read the generation before its credential check and was overtaken creates no session. SSO, sign-up and
   activation read it after the provider. Password change and reset are conditional writes: a reset always wins; a
   losing change answers 400 "Password changed meanwhile, try again".
+- **Current password:** the record the user's auth generation names, not the newest. Set one from code with
+  `realm.setPasswordOf(userId, password)` (ends the user's sessions, like a reset); never create an
+  `AuthRecord.Password`, it stays inert. A custom password provider overrides `signInChecked` (reads
+  `realm.authGenerationOf` before its check) and validates against `AuthRecordStorage.findCurrentPassword`.
+- **Upgrading:** no rolling deploy and no rollback across this release: an older instance checks the newest record and
+  ignores the generation. Stop every instance, then start the new one.
 - **Cap:** `maxSessionsPerUser` (default 50, null = off) per user and realm; a sign-in beyond it ends the least
   recently used session (`lastSeenAt`).
 - **Lifetimes:** `sessionLifetime` (30 days) from sign-in, slid to now + 30 days by each refresh;

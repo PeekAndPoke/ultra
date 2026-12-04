@@ -357,9 +357,12 @@ class MonkoAuthRecordsRepo(
                 Filters.eq(GENERATION, expected),
             )
             val update = Updates.combine(
-                Updates.inc(GENERATION, 1L),
-                Updates.set(PASSWORD, password),
-                Updates.set(KEEP, keep?.value),
+                listOfNotNull(
+                    Updates.inc(GENERATION, 1L),
+                    // No password: the named one stays (a retirement or a bare step changes no password)
+                    password?.let { Updates.set(PASSWORD, it) },
+                    Updates.set(KEEP, keep?.value),
+                )
             )
 
             driver.sanitisingErrors(name, "updateOne") { coll.updateOne(filter, update).matchedCount }

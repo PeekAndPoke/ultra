@@ -1,7 +1,6 @@
 package io.peekandpoke.funktor.demo.server.operator
 
-import io.peekandpoke.funktor.auth.AuthRecordStorage
-import io.peekandpoke.funktor.auth.domain.AuthRecord
+import io.peekandpoke.funktor.auth.AuthSystem
 import io.peekandpoke.funktor.core.fixtures.RepoFixtureLoader
 import io.peekandpoke.funktor.demo.common.OperatorUserModel
 import io.peekandpoke.karango.aql.EQ
@@ -11,7 +10,6 @@ import io.peekandpoke.karango.vault.EntityRepository
 import io.peekandpoke.karango.vault.KarangoDriver
 import io.peekandpoke.karango.vault.KarangoIndexBuilder
 import io.peekandpoke.ultra.reflection.kType
-import io.peekandpoke.ultra.security.password.PasswordHasher
 import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.vault.Repository
@@ -47,20 +45,14 @@ class OperatorUsersRepo(
     @Suppress("unused")
     class Fixtures(
         repo: OperatorUsersRepo,
-        private val authRecordStorage: AuthRecordStorage,
-        private val passwordHasher: PasswordHasher,
+        private val authSystem: AuthSystem,
     ) : RepoFixtureLoader<OperatorUser>(repo = repo) {
 
         private val commonPassword = "S3cret123!"
 
+        /** Through the realm: the auth generation names the current password, a bare record would stay inert. */
         private suspend fun Stored<OperatorUser>.createPassword(password: String = commonPassword) {
-            authRecordStorage.create {
-                AuthRecord.Password(
-                    realm = OperatorRealm.REALM,
-                    ownerId = UserId(_id),
-                    token = passwordHasher.hashAsString(password)
-                )
-            }
+            authSystem.getRealm(OperatorRealm.REALM).setPasswordOf(UserId(_id), password)
         }
 
         val karsten = singleFix {

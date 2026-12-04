@@ -59,6 +59,10 @@ object SessionGate {
     /** Runs whenever the org realm reads a user's memberships. */
     @Volatile
     var onMemberships: suspend (UserId) -> Unit = {}
+
+    /** Runs when the realm writes an activated user's display name: after the provider's activation, before the sign-in. */
+    @Volatile
+    var onActivated: suspend (UserId) -> Unit = {}
 }
 
 /** A pause inside a request: [reached] completes when the request gets there, which then waits for [release]. */
@@ -76,6 +80,10 @@ class PasswordGate {
         @Volatile
         var afterPasswordRead: PasswordGate? = null
 
+        /** Reads of the current password record that pass [afterPasswordRead] before it pauses one. */
+        @Volatile
+        var passwordReadsToSkip: Int = 0
+
         /** Armed: the next password record written pauses AFTER the insert returned (one-shot). */
         @Volatile
         var afterPasswordWrite: PasswordGate? = null
@@ -86,6 +94,7 @@ class PasswordGate {
 
         fun reset() {
             afterPasswordRead = null
+            passwordReadsToSkip = 0
             afterPasswordWrite = null
             beforeGenerationStep = null
         }
@@ -95,7 +104,13 @@ class PasswordGate {
     class Services(private val inner: EmailAndPasswordAuth.Services) : EmailAndPasswordAuth.Services by inner {
         override suspend fun findLatestPasswordRecord(realm: RealmId, owner: UserId): Stored<AuthRecord.Password>? {
             val found = inner.findLatestPasswordRecord(realm, owner)
-            synchronized(Companion) { afterPasswordRead.also { afterPasswordRead = null } }?.pass()
+            synchronized(Companion) {
+                when {
+                    afterPasswordRead == null -> null
+                    passwordReadsToSkip > 0 -> null.also { passwordReadsToSkip-- }
+                    else -> afterPasswordRead.also { afterPasswordRead = null }
+                }
+            }?.pass()
             return found
         }
 
@@ -190,8 +205,11 @@ open class SessionE2eRealm(
         override suspend fun createForSignup(params: AuthUserAdapter.CreateUserForSignupParams) =
             store.create(TestUser(name = params.displayName, email = params.email))
 
-        override suspend fun activate(user: Stored<TestUser>, params: AuthUserAdapter.ActivateUserParams) =
-            store.update(user.modify { it.copy(name = params.displayName) })
+        override suspend fun activate(user: Stored<TestUser>, params: AuthUserAdapter.ActivateUserParams): Stored<TestUser> {
+            SessionGate.onActivated(UserId(user._id))
+
+            return store.update(user.modify { it.copy(name = params.displayName) })
+        }
 
         override suspend fun retire(user: Stored<TestUser>, retirement: AccountRetirement): Stored<TestUser> =
             store.update(user.modify { it.copy(email = retirement.rename(it.email), name = "retired") })

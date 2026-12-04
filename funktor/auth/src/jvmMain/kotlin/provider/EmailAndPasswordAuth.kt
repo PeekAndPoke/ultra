@@ -623,7 +623,16 @@ class EmailAndPasswordAuth(
      */
     override suspend fun <USER : AuthUser> activateAccount(
         realm: AuthRealm<USER>, request: AuthActivateAccountRequest,
-    ): Stored<USER>? {
+    ): Stored<USER>? = activateAccountChecked(realm, request)?.user
+
+    /**
+     * {@inheritDoc}
+     *
+     * The generation is the one the activation's own step reached.
+     */
+    override suspend fun <USER : AuthUser> activateAccountChecked(
+        realm: AuthRealm<USER>, request: AuthActivateAccountRequest,
+    ): AuthProvider.CheckedSignIn<USER>? {
         // `AuthRealm.activate` checked the input and gave the reason; checked again here, before the token is touched,
         // for a realm that calls the provider directly. No oracle: the token was not looked at yet.
         if (!realm.passwordPolicy.matches(request.password)) return null
@@ -650,32 +659,40 @@ class EmailAndPasswordAuth(
             return null
         }
 
-        // Written inert while the marker decides; made current by the step below once this activation won
-        val password = services.createAuthRecord {
-            createPasswordRecord(realmId = realm.id, ownerId = owner, password = request.password)
-        }
+        // The hash first: a failing hasher writes nothing
+        val record = createPasswordRecord(realmId = realm.id, ownerId = owner, password = request.password)
 
-        // Dropping the marker IS the activation — atomically, and only while unclaimed: if a retire, an SSO
-        // activation or a reset got there first, that one won, and exactly the password written here is taken back.
-        if (!services.removePendingActivationIfUnclaimed(marker._id)) {
-            services.removeAuthRecord(password._id)
-            return null
-        }
+        // From the write to the step, not cancellable: a cancelled request must not leave the marker gone and the
+        // sign-up password (or none) current
+        val generation = withContext(NonCancellable) {
+            // Written inert while the marker decides; made current by the step below once this activation won
+            val password = services.createAuthRecord { record }
 
-        // Having won: this password becomes current by a generation step (it always lands, as a reset's does). A reset
-        // that lost the marker may have adopted the user's generation naming a sign-up password, removed just below.
-        realm.bumpAuthGeneration(owner, password = password._key)
+            // Dropping the marker IS the activation, atomically and only while unclaimed: if a retire, an SSO
+            // activation or a reset got there first, that one won, and exactly the password written here goes again.
+            if (!services.removePendingActivationIfUnclaimed(marker._id)) {
+                services.removeAuthRecord(password._id)
+                return@withContext null
+            }
 
-        // Only now any other password goes. An account signed up before email first still holds its sign-up password,
-        // possibly a pre-registering attacker's, already dead: sign-in validates only the current record. Removed
-        // before winning, it would take a concurrent reset's password with it.
-        services.removePasswordRecords(realm = realm.id, owner = owner, exceptId = password._id)
+            // Having won: this password becomes current by a generation step (it always lands, as a reset's does)
+            val reached = realm.bumpAuthGeneration(owner, password = password._key)
+
+            // Only now any other password goes. An account signed up before email first still holds its sign-up
+            // password, possibly a pre-registering attacker's, already dead: sign-in validates only the current
+            // record. Removed before winning, it would take a concurrent reset's password with it.
+            services.removePasswordRecords(realm = realm.id, owner = owner, exceptId = password._id)
+
+            reached
+        } ?: return null
 
         // The sign-up's other links are dead weight now.
         services.removeEmailVerificationTokens(realm = realm.id, owner = owner)
         services.removeSignUpCancelTokens(realm = realm.id, owner = owner)
 
-        return realm.users.loadById(owner)?.takeIf { it._id == owner.value }
+        val user = realm.users.loadById(owner)?.takeIf { it._id == owner.value } ?: return null
+
+        return AuthProvider.CheckedSignIn(user = user, generation = generation)
     }
 
     /**
@@ -867,6 +884,8 @@ class EmailAndPasswordAuth(
         val record = createPasswordRecord(realmId = realm.id, ownerId = owner, password = request.password)
         val newPassword = switchPassword(
             realm, owner, record, keep = null, what = "Resetting",
+            // A pending account is not adopted: an activation winning it makes its own password current
+            adopt = marker == null,
             claim = { marker == null || services.removePendingActivationIfUnclaimed(marker._id) },
         ) { key ->
             realm.bumpAuthGeneration(owner, password = key)
@@ -896,7 +915,10 @@ class EmailAndPasswordAuth(
      * with the old sessions alive.
      *
      * 1. The record is written, inert: a user whose auth generation names a password keeps that one (a user without a
-     *    generation record gets one first, naming the newest password: `AuthRecordStorage.adoptGeneration`).
+     *    generation record gets one first when [adopt], naming the newest password: `AuthRecordStorage.adoptGeneration`).
+     *    A user without a pointer AND without any password (SSO only, or pending) adopts nothing: there an inert record
+     *    is the newest at once, and stays valid if the switch dies before step 3. It is the mailbox owner's own (a
+     *    reset's) password, so nobody else gains by it.
      * 2. [claim] decides whether this caller may go on (a reset claiming a pending account); false: the record goes.
      * 3. [step] makes it current by the generation step (`AuthRealm.advanceAuthGeneration` with the record's key) and
      *    answers the generation reached; null: the step lost to another, the record goes, nothing changed.
@@ -914,13 +936,15 @@ class EmailAndPasswordAuth(
         record: AuthRecord.Password,
         keep: String?,
         what: String,
+        adopt: Boolean = true,
         claim: suspend () -> Boolean = { true },
         step: suspend (passwordKey: String) -> Long?,
     ): Stored<AuthRecord.Password>? = withContext(NonCancellable) {
         val doing = "$what the password of $owner in realm ${realm.id}"
 
-        // A user stored before generations existed: the newest password is named first, so this record stays inert
-        bounded(realm, owner, keep, what, doing) { realm.deps.storage.authRecords.adoptGeneration(realm.id, owner) }
+        // A user stored before generations existed: the newest password is named first, so this record stays inert.
+        // Bounded, but nothing is written yet: a failure ends no session and is rethrown as it is.
+        if (adopt) adoptGeneration(realm, owner, doing)
 
         val written = bounded(realm, owner, keep, what, doing) { services.createAuthRecord { record } }
 
@@ -947,6 +971,23 @@ class EmailAndPasswordAuth(
         }
 
         written
+    }
+
+    /** [AuthRecordStorage.adoptGeneration] for [owner], within `RealmTokenConfig.sessionWriteTimeout`. */
+    private suspend fun <USER : AuthUser> adoptGeneration(realm: AuthRealm<USER>, owner: UserId, doing: String) {
+        val timeout = realm.tokenConfig.sessionWriteTimeout
+
+        val done = try {
+            withTimeoutOrNull(timeout) { realm.deps.storage.authRecords.adoptGeneration(realm.id, owner) }
+        } catch (e: Throwable) {
+            log.error("$doing: adopting the auth generation failed; no password was written, no session ended", e)
+            throw e
+        }
+
+        if (done == null) {
+            log.error("$doing: adopting the auth generation took longer than $timeout; no password was written")
+            error("$doing: adopting the auth generation took longer than $timeout")
+        }
     }
 
     /** A value that may be null, told apart from the null of a timeout. */

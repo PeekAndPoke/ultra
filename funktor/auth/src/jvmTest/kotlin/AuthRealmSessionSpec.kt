@@ -337,6 +337,55 @@ class AuthRealmSessionSpec : StringSpec({
         f.system.checkSession(f.payloadOf(kept)) shouldBe JwtSessionCheck.Verdict.Live
     }
 
+    "a kept session that changed the password twice is live on an instance that cached its row before" {
+        val a = Fixture()
+        val token = a.signIn(a.alice)
+        val sid = a.claimsOf(token).sessionId
+        val alice = UserId(a.alice._id)
+
+        // Instance B holds the row at generation 0 in its cache
+        val b = Fixture(shared = a)
+        b.realm.sessions.getById(b.realm.id, sid).shouldNotBeNull().value.generation shouldBe 0L
+
+        listOf(0L, 1L).forEach { generation ->
+            a.realm.advanceAuthGeneration(alice, expected = generation, password = null, keep = sid) shouldBe true
+            a.realm.endSessionsOf(alice, keep = sid, generation = generation + 1)
+        }
+
+        withClue("B re-reads the row before ending it: it was re-stamped to 2") {
+            b.system.checkSession(b.payloadOf(token)) shouldBe JwtSessionCheck.Verdict.Live
+        }
+
+        withClue("A row really behind stays ended after the re-read") {
+            a.realm.advanceAuthGeneration(alice, expected = 2, password = null, keep = null) shouldBe true
+            Fixture(shared = a).system.checkSession(a.payloadOf(token)) shouldBe JwtSessionCheck.Verdict.Ended
+        }
+    }
+
+    "the re-stamp and the keep exemption are the user's own, and only ever move a row up" {
+        val f = Fixture()
+        val alice = UserId(f.alice._id)
+        val bobs = f.claimsOf(f.signIn(f.bob)).sessionId
+        val ahead = f.claimsOf(f.signIn(f.alice, generation = 3)).sessionId
+
+        withClue("Alice's step keeping Bob's session re-stamps nothing of Bob's") {
+            f.realm.endSessionsOf(alice, keep = bobs, generation = 1)
+            f.store.getById(f.realm.id, bobs).shouldNotBeNull().value.generation shouldBe 0L
+        }
+
+        withClue("A row ahead of the generation is never stamped down") {
+            f.realm.endSessionsOf(alice, keep = ahead, generation = 1)
+            f.store.getById(f.realm.id, ahead).shouldNotBeNull().value.generation shouldBe 3L
+        }
+
+        withClue("A generation keeping another user's session does not keep it") {
+            val bobsRow = f.store.getById(f.realm.id, bobs).shouldNotBeNull().value
+            AuthRecord.AuthGeneration(
+                realm = f.realm.id, ownerId = alice, generation = 1, keep = TokenHash.of(bobs),
+            ).ends(bobsRow) shouldBe true
+        }
+    }
+
     "of two steps from the same generation exactly one wins" {
         val f = Fixture()
         val alice = UserId(f.alice._id)
@@ -672,7 +721,8 @@ private class Fixture(
             val key = AuthRecord.AuthGeneration.keyOf(realm, owner)
             if ((generations[key]?.generation ?: 0L) != expected) return false
             generations[key] = AuthRecord.AuthGeneration(
-                realm = realm, ownerId = owner, generation = expected + 1, password = password, keep = keep,
+                realm = realm, ownerId = owner, generation = expected + 1,
+                password = password ?: generations[key]?.password, keep = keep,
             )
             return true
         }
@@ -872,9 +922,10 @@ private class InMemorySessions(
         }
     }
 
-    override suspend fun restamp(realm: RealmId, sessionId: String, generation: Long): Boolean {
+    override suspend fun restamp(realm: RealmId, ownerId: UserId, sessionId: String, generation: Long): Boolean {
         if (failRestamp) error("the database is gone")
         val row = getById(realm, sessionId) ?: return false
+        if (row.value.ownerId != ownerId || row.value.generation >= generation) return false
         rows[row._id] = row.modify { it.copy(generation = generation) }
         return true
     }

@@ -391,6 +391,14 @@ val blueprint = kontainer {
         <li>A password change and a reset are one conditional write each, so they cannot interleave: a reset always
             wins (it re-reads and writes again), and a password change that lost to another one answers
             <code>400 "Password changed meanwhile, try again"</code>.</li>
+        <li>The <strong>current password</strong> is the record the user's auth generation names, not the newest one.
+            Set a password from code (fixtures, admin tools) with <code>realm.setPasswordOf(userId, password)</code>,
+            which also ends the user's sessions, as a reset does; never by creating an <code>AuthRecord.Password</code>,
+            which stays inert. A custom password provider overrides <code>signInChecked</code> (reading
+            <code>realm.authGenerationOf(userId)</code> before its check) and validates against
+            <code>AuthRecordStorage.findCurrentPassword</code>.</li>
+        <li><strong>Upgrading:</strong> no rolling deploy and no rollback across this release. An older instance checks
+            the newest password record and ignores the generation; stop every instance, then start the new one.</li>
         <li>A user keeps at most <code>maxSessionsPerUser</code> sessions per realm (default 50, <code>null</code>:
             no cap); a sign-in beyond it ends the least recently used one (by <code>lastSeenAt</code>).</li>
     </ul>

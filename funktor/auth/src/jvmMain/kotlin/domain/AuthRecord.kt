@@ -13,6 +13,11 @@ import java.util.Base64
 @Vault
 sealed interface AuthRecord : Timestamped {
 
+    /**
+     * A password hash. Which record is the user's CURRENT password is decided by the [AuthGeneration] naming it, not by
+     * which is newest: set a password with `AuthRealm.setPasswordOf`, never by creating a [Password] (it stays inert);
+     * read the current one with `AuthRecordStorage.findCurrentPassword` (ULTRA-00378).
+     */
     data class Password(
         override val realm: RealmId,
         override val ownerId: UserId,
@@ -314,9 +319,15 @@ sealed interface AuthRecord : Timestamped {
         override fun withCreatedAt(instant: MpInstant) = copy(createdAt = instant)
         override fun withUpdatedAt(instant: MpInstant) = copy(updatedAt = instant)
 
-        /** True when the session [row] is ended by this generation. */
+        /**
+         * True when the session [row] is ended by this generation: it is behind, and not the user's own kept session
+         * one step behind (between the step and its re-stamp).
+         */
         fun ends(row: Session): Boolean =
-            row.generation < generation && !(row.tokenHash == keep && row.generation == generation - 1)
+            row.generation < generation && !keeps(row)
+
+        private fun keeps(row: Session): Boolean =
+            row.tokenHash == keep && row.ownerId == ownerId && row.realm == realm && row.generation == generation - 1
     }
 
     /**

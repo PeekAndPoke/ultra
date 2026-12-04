@@ -319,8 +319,23 @@ interface AuthRealm<USER : AuthUser> {
         }
 
         // Cached like the row: a step on another instance is seen here within sessionCacheTtl
-        if (sessions.generationOf(id, session.value.ownerId)?.ends(session.value) == true) {
-            return JwtSessionCheck.Verdict.Ended
+        val generation = sessions.generationOf(id, session.value.ownerId)
+
+        if (generation?.ends(session.value) == true) {
+            // The row may be the stale one (re-stamped on another instance since): judged again on a fresh read
+            val fresh = sessions.getFresh(id, claims.sessionId) ?: return JwtSessionCheck.Verdict.Ended
+
+            if (fresh.value.ownerId != session.value.ownerId || generation.ends(fresh.value)) {
+                return JwtSessionCheck.Verdict.Ended
+            }
+
+            // The fresh row judges the token's permission version too
+            when {
+                fresh.value.permissionVersion > claims.version -> return JwtSessionCheck.Verdict.Stale
+                fresh.value.permissionVersion < claims.version -> return JwtSessionCheck.Verdict.Ended
+            }
+
+            session = fresh
         }
 
         try {
@@ -391,7 +406,7 @@ interface AuthRealm<USER : AuthUser> {
 
             if (keep != null) {
                 try {
-                    sessions.restamp(id, keep, generation)
+                    sessions.restamp(id, userId, keep, generation)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
@@ -402,6 +417,44 @@ interface AuthRealm<USER : AuthUser> {
 
             sessions.revokeBelow(id, userId, generation, except = keep)
         } ?: error("Ending the sessions of $userId in realm $id took longer than ${tokenConfig.sessionWriteTimeout}")
+    }
+
+    /**
+     * Sets [password] (plain, hashed here) as the current password of [userId] in this realm, and ends every session of
+     * the user, as a password reset does. The way to set a password from code (fixtures, admin tools): never create an
+     * `AuthRecord.Password` directly, the auth generation names the current one and a new record stays inert.
+     *
+     * No password policy check. The record is written inert, then made current by a generation step that always lands
+     * ([bumpAuthGeneration]); answers the generation reached. A step that fails or takes longer than
+     * [RealmTokenConfig.sessionWriteTimeout] may still have landed: the user's sessions are ended anyway, and it rethrows.
+     */
+    suspend fun setPasswordOf(userId: UserId, password: String): Long {
+        val storage = deps.storage.authRecords
+        val hash = deps.passwordHasher.hashAsString(password)
+
+        // A user stored before generations: the newest password is named first, so the new record stays inert until
+        // the step. A pending account is not adopted, as in a reset.
+        if (storage.findLatestRecordBy(type = AuthRecord.PendingActivation, realm = id, owner = userId) == null) {
+            storage.adoptGeneration(realm = id, owner = userId)
+        }
+
+        val written = storage.create(AuthRecord.Password(realm = id, ownerId = userId, token = hash))
+
+        // From the step on, not cancellable: a switched password never leaves the old sessions alive
+        return withContext(NonCancellable) {
+            val generation = try {
+                withTimeoutOrNull(tokenConfig.sessionWriteTimeout) { bumpAuthGeneration(userId, password = written._key) }
+                    ?: error("Setting the password of $userId in realm $id took longer than ${tokenConfig.sessionWriteTimeout}")
+            } catch (e: Throwable) {
+                // The step may still have landed: the sessions end anyway, the record stays (it may be current)
+                runCatching { endSessionsOf(userId, keep = null, generation = null) }
+                throw e
+            }
+
+            endSessionsOf(userId, keep = null, generation = generation)
+
+            generation
+        }
     }
 
     /** Ends the caller's own session [sessionId]. */
@@ -615,8 +668,9 @@ interface AuthRealm<USER : AuthUser> {
         val params = AuthUserAdapter.ActivateUserParams.of(request.displayName)
             ?: return AuthActivateAccountResponse(success = false, failure = Failure.InvalidDisplayName)
 
-        val activated = provider.activateAccount(realm = this, request = request)
+        val checked = provider.activateAccountChecked(realm = this, request = request)
             ?: return AuthActivateAccountResponse(success = false)
+        val activated = checked.user
 
         val user = try {
             users.activate(activated, params)
@@ -631,8 +685,8 @@ interface AuthRealm<USER : AuthUser> {
         if (!provider.supportsSignIn()) return AuthActivateAccountResponse(success = true, signIn = null)
 
         val signInResponse = try {
-            // Read after the activation: the link's holder just chose the first password of a pending account
-            issueSignIn(user, generation = authGenerationOf(UserId(user._id)))
+            // The generation the activation reached (its own step): a reset after it ends this session as well
+            issueSignIn(user, generation = checked.generation)
         } catch (e: AuthError) {
             deps.log.error("Failed to sign in after activation", e)
             null

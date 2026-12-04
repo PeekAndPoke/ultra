@@ -108,6 +108,19 @@ interface AuthProvider {
     }
 
     /**
+     * [activateAccount], with the auth generation the activated account's session is to carry. The default reads it
+     * AFTER [activateAccount]; a provider whose activation steps the generation (it makes a password current) answers
+     * the generation its own step reached, so a reset right after the activation ends the session too (ULTRA-00378).
+     */
+    suspend fun <USER : AuthUser> activateAccountChecked(
+        realm: AuthRealm<USER>, request: AuthActivateAccountRequest,
+    ): CheckedSignIn<USER>? {
+        val user = activateAccount(realm, request) ?: return null
+
+        return CheckedSignIn(user = user, generation = realm.authGenerationOf(UserId(user._id)))
+    }
+
+    /**
      * Retires a never-activated account, authorized by the cancel token mailed at sign-up (or by the
      * activation token, from the activation page's own cancel button).
      *

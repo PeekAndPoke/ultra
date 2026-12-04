@@ -74,8 +74,11 @@ interface SessionStore {
      */
     suspend fun revokeBelow(realm: RealmId, ownerId: UserId, generation: Long, except: String?)
 
-    /** Sets the generation of the session [sessionId] (the raw id) to [generation]; false when it is gone. */
-    suspend fun restamp(realm: RealmId, sessionId: String, generation: Long): Boolean
+    /**
+     * Raises the generation of the session [sessionId] (the raw id) to [generation], only when [ownerId] owns it and it
+     * is below [generation]; true when it did.
+     */
+    suspend fun restamp(realm: RealmId, ownerId: UserId, sessionId: String, generation: Long): Boolean
 
     /** Bumps the permission version of every session of the [ownerIds] (in [realm], or in all realms when null). */
     suspend fun bumpPermissionVersion(realm: RealmId?, ownerIds: Set<UserId>)
@@ -123,7 +126,8 @@ interface SessionStore {
         override suspend fun revokeOwned(realm: RealmId, ownerId: UserId, id: String): Boolean = false
         override suspend fun revokeAllForUser(realm: RealmId, ownerId: UserId, except: String?) = Unit
         override suspend fun revokeBelow(realm: RealmId, ownerId: UserId, generation: Long, except: String?) = Unit
-        override suspend fun restamp(realm: RealmId, sessionId: String, generation: Long): Boolean = false
+        override suspend fun restamp(realm: RealmId, ownerId: UserId, sessionId: String, generation: Long): Boolean =
+            false
         override suspend fun bumpPermissionVersion(realm: RealmId?, ownerIds: Set<UserId>) = Unit
         override suspend fun generationOf(realm: RealmId, ownerId: UserId): AuthRecord.AuthGeneration? = null
     }
@@ -205,8 +209,11 @@ interface SessionStore {
             storage.removeSessionsBelow(realm = realm, owner = ownerId, below = generation, exceptId = exceptRowId)
         }
 
-        override suspend fun restamp(realm: RealmId, sessionId: String, generation: Long): Boolean {
+        override suspend fun restamp(realm: RealmId, ownerId: UserId, sessionId: String, generation: Long): Boolean {
             val found = getById(realm, sessionId) ?: return false
+
+            // Another user's session is never stamped, and a row is never moved down
+            if (found.value.ownerId != ownerId || found.value.generation >= generation) return false
 
             return storage.restampSession(id = found._id, generation = generation)
         }
@@ -359,8 +366,9 @@ interface SessionStore {
             cache.forget(setOf(ownerId))
         }
 
-        override suspend fun restamp(realm: RealmId, sessionId: String, generation: Long): Boolean {
-            return inner.restamp(realm, sessionId, generation).also { cache.forgetKey(cache.key(realm, sessionId)) }
+        override suspend fun restamp(realm: RealmId, ownerId: UserId, sessionId: String, generation: Long): Boolean {
+            return inner.restamp(realm, ownerId, sessionId, generation)
+                .also { cache.forgetKey(cache.key(realm, sessionId)) }
         }
 
         override suspend fun revokeOwned(realm: RealmId, ownerId: UserId, id: String): Boolean {

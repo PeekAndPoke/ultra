@@ -46,6 +46,10 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
                 return emptyList()
             }
 
+            override suspend fun findByKey(key: String): Stored<AuthRecord>? {
+                return null
+            }
+
             override suspend fun removeAllByOwner(
                 realm: RealmId, type: String, owner: UserId, exceptId: String?,
             ): RemoveResult {
@@ -167,6 +171,10 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
                 return inner.findAllByOwner(realm, type, owner)
             }
 
+            override suspend fun findByKey(key: String): Stored<AuthRecord>? {
+                return inner.findById(key)
+            }
+
             override suspend fun removeAllByOwner(
                 realm: RealmId, type: String, owner: UserId, exceptId: String?,
             ): RemoveResult {
@@ -237,6 +245,9 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
         /** Returns all records of [type] in [realm] owned by [owner], unsorted. */
         suspend fun findAllByOwner(realm: RealmId, type: String, owner: UserId): List<Stored<AuthRecord>>
 
+        /** The record with the `_key` [key], of any type, realm and owner; null when there is none. */
+        suspend fun findByKey(key: String): Stored<AuthRecord>?
+
         /** Removes all records of [type] in [realm] owned by [owner], optionally excluding [exceptId]. */
         suspend fun removeAllByOwner(
             realm: RealmId, type: String, owner: UserId, exceptId: String? = null,
@@ -288,8 +299,9 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
 
         /**
          * One atomic conditional write: while the [AuthRecord.AuthGeneration] of [owner] in [realm] is at [expected]
-         * (0: there is none, or one adopted at 0), steps it to [expected] + 1 with [password] and [keep]; true when THIS
-         * call did. Of two calls with the same [expected], exactly one wins. Never inserts over an existing record.
+         * (0: there is none, or one adopted at 0), steps it to [expected] + 1 with [password] (null: the named password
+         * stays) and [keep]; true when THIS call did. Of two calls with the same [expected], exactly one wins. Never
+         * inserts over an existing record.
          */
         suspend fun advanceGeneration(
             realm: RealmId, owner: UserId, expected: Long, password: String?, keep: TokenHash?,
@@ -320,7 +332,10 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
         return adapter.removeById(id)
     }
 
-    /** Find the latest auth record of type [type], [realm] and [owner] */
+    /**
+     * Find the latest auth record of type [type], [realm] and [owner]. For [AuthRecord.Password] the newest is NOT the
+     * current password: use [findCurrentPassword].
+     */
     suspend inline fun <reified T : AuthRecord> findLatestRecordBy(
         type: Polymorphic.TypedChild<T>, realm: RealmId, owner: UserId,
     ): Stored<T>? {
@@ -505,7 +520,14 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
         val named = generationOf(realm, owner)?.password
             ?: return findLatestRecordBy(type = AuthRecord.Password, realm = realm, owner = owner)
 
-        return findAllByOwner(type = AuthRecord.Password, realm = realm, owner = owner).firstOrNull { it._key == named }
+        val found = adapter.findByKey(named) ?: return null
+        val password = found.value as? AuthRecord.Password ?: return null
+
+        // The key is the user's own record, or nothing: never another realm's or user's
+        if (password.realm != realm || password.ownerId != owner) return null
+
+        @Suppress("UNCHECKED_CAST")
+        return found as Stored<AuthRecord.Password>
     }
 
     /** Checks if the given record has not yet expired */

@@ -363,9 +363,10 @@ class KarangoAuthRecordsRepo(
                         .append(" && r._type == ").value("type", AuthRecord.AuthGeneration.identifier)
                         .append(" && r.generation == ").value("expected", expected).appendLine()
                     p.indent {
-                        append("UPDATE r WITH { generation: r.generation + 1, password: ").value("password", password)
-                            .append(", keep: ").value("keep", keep?.value)
-                            .append(" } IN ").append(repo).appendLine()
+                        append("UPDATE r WITH { generation: r.generation + 1, keep: ").value("keep", keep?.value)
+                        // No password: the named one stays (a retirement or a bare step changes no password)
+                        if (password != null) append(", password: ").value("password", password)
+                        append(" } IN ").append(repo).appendLine()
                         append("COLLECT WITH COUNT INTO n").appendLine()
                         append("RETURN n").appendLine()
                     }

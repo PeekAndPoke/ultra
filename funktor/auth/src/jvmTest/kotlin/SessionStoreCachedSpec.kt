@@ -455,7 +455,7 @@ private class CountingInnerStore : SessionStore {
         revokeAllCalls.incrementAndGet()
     }
 
-    override suspend fun restamp(realm: RealmId, sessionId: String, generation: Long): Boolean {
+    override suspend fun restamp(realm: RealmId, ownerId: UserId, sessionId: String, generation: Long): Boolean {
         val key = Key(realm, sessionId)
         val row = sessions[key] ?: return false
         sessions[key] = row.modify { it.copy(generation = generation) }
