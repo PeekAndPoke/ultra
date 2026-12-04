@@ -107,8 +107,22 @@ Not mutation-checked: the e2e (DBs down).
 
 ### For the review gate
 
-- `DefaultEntityCache` still caches ref-id misses, per kontainer. Bounded per request; a kontainer that lives long
-  (if any job or websocket keeps one) would grow with every distinct id it resolves. Not changed here.
+- `DefaultEntityCache` still caches ref-id misses, per kontainer. Not changed here. Long-lived kontainers checked
+  (2026-12-04), none keeps one entity cache across unbounded input:
+  - Requests: one kontainer per call (`funktor/core/src/jvmMain/kotlin/ktor_call.kt:27-30`, demo
+    `funktor-demo/server/src/main/kotlin/kontainer.kt:23-35`).
+  - Workers: a fresh kontainer per tick (`funktor-demo/server/src/main/kotlin/server.kt:31`, `init.clone()`), and one
+    per worker within it (`funktor/cluster/src/jvmMain/kotlin/workers/WorkersFacade.kt:54-56`).
+  - Background jobs: one tick drains every due job in one kontainer
+    (`funktor/cluster/src/jvmMain/kotlin/backgroundjobs/BackgroundJobs.kt:475-535`), but the entity cache is cleared
+    before each job (`BackgroundJobs.kt:486`), so it is bounded per job. Job data awakes through `DataCodec`
+    (`BackgroundJobs.kt:42`, `SlumberConfig.default`, no vault module), so job data never reaches `RefCodec`.
+  - SSE: the session keeps the call's kontainer for its life (`funktor/rest/src/jvmMain/kotlin/routing.kt:324-345`).
+    The only SSE routes are the demo showcase
+    (`funktor-demo/server/src/main/kotlin/api/showcase/SseShowcaseApi.kt:18,36`), which resolve no refs. A future SSE handler that resolves client-chosen refs in a loop would grow that cache.
+  - Websockets: no server-side websocket in funktor or the demo (only the test client, `AppUnderTest.kt:226`).
+  - The `init` kontainer (`funktor/core/src/jvmMain/kotlin/app.kt:138`) lives for the app, used for lifecycle setup;
+    nothing found that resolves refs through it.
 - An unknown name now scans the repository list on every resolve (in memory, no I/O) instead of once.
 
 ## Changelog text
@@ -125,3 +139,6 @@ Not mutation-checked: the e2e (DBs down).
 - 2026-12-03: IN PROGRESS.
 - 2026-12-03: implemented (cache only resolved names), unit RED then GREEN, 9 mutants all red; e2e written, not run
   (local Arango and Mongo down).
+- 2026-12-04: DBs restarted; the e2e still cannot run: the worktree's Arango database `ultra_wt_miss_cache` is gone
+  (1228 database not found, 15 of 16 repositories failed in beforeSpec; Mongo fine). `:ultra:vault:jvmTest` again: 29
+  suites, 394 tests, 0 failures, 0 errors. Long-lived kontainer check for `DefaultEntityCache` added above.
