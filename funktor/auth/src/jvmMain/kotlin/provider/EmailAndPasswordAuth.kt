@@ -1005,7 +1005,9 @@ class EmailAndPasswordAuth(
 
         val written = bounded(realm, owner, keep, from, what, doing) { services.createAuthRecord { record } }
 
-        if (!within(realm, doing) { claim() }) {
+        // A claim that fails or times out may still land (the pending account then activated): sessions end, as after a
+        // failed write
+        if (!bounded(realm, owner, keep, from, what, doing) { claim() }) {
             within(realm, doing) { services.removeAuthRecord(written._id) }
             return@withContext null
         }

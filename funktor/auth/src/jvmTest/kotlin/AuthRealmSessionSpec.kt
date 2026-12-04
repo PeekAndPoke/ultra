@@ -569,6 +569,19 @@ class AuthRealmSessionSpec : StringSpec({
         }
     }
 
+    "sign out others ends up to the caller's own row's generation, though the generation read answers none" {
+        val f = Fixture()
+        val alice = UserId(f.alice._id)
+        // Rows at 2 while the generation read answers null (a store that answers none): the caller's row bounds it
+        val a = f.store.create(f.realm.id, alice, null, null, 1.days, generation = 2).sessionId
+        val b = f.store.create(f.realm.id, alice, null, null, 1.days, generation = 2).sessionId
+
+        f.realm.signOutOthers(alice, a)
+
+        f.store.getById(f.realm.id, a).shouldNotBeNull()
+        f.store.getById(f.realm.id, b).shouldBeNull()
+    }
+
     "setPasswordOf refuses a blank or an over-long password before hashing it" {
         val f = Fixture()
         val alice = UserId(f.alice._id)

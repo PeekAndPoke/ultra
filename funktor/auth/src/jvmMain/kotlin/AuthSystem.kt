@@ -216,7 +216,10 @@ class AuthSystem(
         getRealm(realm).signOut(userId, sessionId)
     }
 
-    /** Ends every session of [userId] in [realm] except [sessionId] ("sign out everywhere else"). */
+    /**
+     * Ends every session of [userId] in [realm] except [sessionId] and sessions of a newer auth generation (a step
+     * meanwhile): "sign out everywhere else".
+     */
     suspend fun signOutOthers(realm: RealmId, userId: UserId, sessionId: String) {
         getRealm(realm).signOutOthers(userId, sessionId)
     }

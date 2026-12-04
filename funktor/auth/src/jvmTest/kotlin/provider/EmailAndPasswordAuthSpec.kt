@@ -982,6 +982,41 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 markerLookedUpFor shouldBe (realm.id to ownerId)
             }
 
+            "a session end failing after the activation's step is best effort: it still succeeds and cleans up" {
+                val events = mutableListOf<String>()
+                val failing = object : SessionStore by SessionStore.Null {
+                    override val isEnabled = true
+                    override suspend fun revokeBelow(realm: RealmId, ownerId: UserId, generation: Long, except: String?) =
+                        error("sessions down")
+                }
+                val services = lazy {
+                    TestServices(
+                        onFindEmailVerificationToken = { realm, token -> linkRecord(realm, token) },
+                        onFindPendingActivation = { realm, _ -> pendingMarker(realm) },
+                        onRemoveAuthRecord = { true },
+                        onRemovePasswordRecords = { _, _, ids -> events += "remove-passwords:$ids" },
+                        onHashPassword = { "hash" },
+                        onCreateAuthRecord = { create -> Stored(_id = "new-password", value = create()) },
+                        onRemovePendingActivationIfUnclaimed = { true },
+                        onRemoveEmailVerificationTokens = { _, _, _ -> events += "remove-links" },
+                        onRemoveSignUpCancelTokens = { _, _ -> events += "remove-cancel-links" },
+                    )
+                }
+                val realm = MinimalTestRealm(
+                    onLoadUserById = { storedUser },
+                    getDeps = { object : AuthSystem.Deps by NullStorageTestDeps() { override val sessions = failing } },
+                )
+
+                subjectWith(services).activateAccount(
+                    realm,
+                    AuthActivateAccountRequest(
+                        provider = EmailAndPasswordAuth.ID, token = "t", password = "New-1234!", displayName = "Ada",
+                    ),
+                ) shouldBe storedUser
+
+                events shouldBe listOf("remove-passwords:earlier-password", "remove-links", "remove-cancel-links")
+            }
+
             "a leftover link of an ACTIVE account sets NO password and answers null" {
                 // Since the link chooses the password, a leftover one would be a password reset nobody asked for.
                 // `onCreateAuthRecord` and `onRemovePasswordRecords` keep their exploding defaults.
@@ -1623,6 +1658,52 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 }
 
                 subjectWith(services).recoverAccountSetPasswordWithToken(MinimalTestRealm(), request).success shouldBe false
+            }
+
+            "a claim that fails may still have landed: the sessions end, SECURITY is logged, the error is rethrown" {
+                val ends = mutableListOf<String>()
+                val recording = object : SessionStore by SessionStore.Null {
+                    override val isEnabled = true
+                    override suspend fun revokeAllForUser(realm: RealmId, ownerId: UserId, except: String?) {
+                        ends += "all"
+                    }
+                    override suspend fun revokeBelow(realm: RealmId, ownerId: UserId, generation: Long, except: String?) {
+                        ends += "below($generation)"
+                    }
+                }
+                val log = ErrorLog()
+                val services = lazy {
+                    TestServices(
+                        onHashPassword = { "hash" },
+                        onFindPasswordRecoveryToken = { realm, _ -> recoveryToken(realm) },
+                        onCreateAuthRecord = { create -> Stored(_id = "new-password", value = create()) },
+                        onFindPendingActivation = { realm, owner ->
+                            Stored(
+                                _id = "pending-activation",
+                                value = AuthRecord.PendingActivation(
+                                    realm = realm, ownerId = owner, createdAt = Kronos.systemUtc.instantNow(),
+                                ),
+                            )
+                        },
+                        onRemoveAuthRecord = { true },
+                        onRemovePendingActivationIfUnclaimed = { error("claim down") },
+                    )
+                }
+                val subject = EmailAndPasswordAuth(
+                    frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c/auth"),
+                    log = log,
+                    services = services,
+                )
+                val realm = MinimalTestRealm(
+                    getDeps = { object : AuthSystem.Deps by NullStorageTestDeps() { override val sessions = recording } },
+                )
+
+                shouldThrow<IllegalStateException> {
+                    subject.recoverAccountSetPasswordWithToken(realm, request)
+                }.message shouldBe "claim down"
+
+                ends shouldBe listOf("all")
+                log.errors.single() shouldContain "SECURITY:"
             }
 
             "a retire that claimed the marker meanwhile takes back exactly the password this reset wrote" {

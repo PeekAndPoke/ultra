@@ -511,27 +511,32 @@ interface AuthRealm<USER : AuthUser> {
 
     /**
      * Checks that the caller's own row of [sessionId] (read fresh) is not behind the user's auth generation (read fresh
-     * too, as refresh does); else [AuthError.sessionEnded]. Answers the generation read, 0 when there is none.
+     * too, as refresh does); else [AuthError.sessionEnded]. Answers the row and the generation read (0 when none).
      */
-    private suspend fun liveOwnSession(userId: UserId, sessionId: String): Long {
+    private suspend fun liveOwnSession(userId: UserId, sessionId: String): Pair<Stored<AuthRecord.Session>, Long> {
         val row = ownSession(userId, sessionId)
         val generation = sessions.generationOfFresh(id, userId)
 
         if (generation?.ends(row.value) == true) throw AuthError.sessionEnded()
 
-        return generation?.generation ?: 0L
+        return row to (generation?.generation ?: 0L)
     }
 
     /** The caller's own row of [sessionId], read fresh; else [AuthError.sessionEnded]. */
     private suspend fun ownSession(userId: UserId, sessionId: String): Stored<AuthRecord.Session> =
         sessions.getFresh(id, sessionId)?.takeIf { it.value.ownerId == userId } ?: throw AuthError.sessionEnded()
 
-    /** Ends every session of [userId] except [sessionId], which must be the user's own live one. */
+    /**
+     * Ends every session of [userId] except [sessionId], which must be the user's own live one, and sessions of a newer
+     * auth generation (a step meanwhile).
+     */
     suspend fun signOutOthers(userId: UserId, sessionId: String) {
-        val generation = liveOwnSession(userId, sessionId)
+        val (row, generation) = liveOwnSession(userId, sessionId)
 
-        // Only the sessions of the generation checked: a step meanwhile (a reset) and its new sessions are not ours
-        sessions.revokeBelow(id, userId, generation + 1, except = sessionId)
+        // Only up to the generation checked, or the caller's own row's (one its caller reached), whichever is higher: a
+        // step meanwhile (a reset) and its new sessions are not ours. Known limit: another change's kept session can be
+        // ended here before its re-stamp; that fails safe (it signs in again), as the earlier revoke-all did.
+        sessions.revokeBelow(id, userId, maxOf(generation, row.value.generation) + 1, except = sessionId)
     }
 
     /**
