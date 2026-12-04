@@ -27,11 +27,32 @@ Karango does; Karango wraps its bind-variable serialization in `measureSerialize
 
 ## Acceptance
 
-- [ ] Tests with controlled timings (a fake clock or stopwatch) on both drivers: no double counting, explain apart,
+- [x] Tests with controlled timings (a fake clock or stopwatch) on both drivers: no double counting, explain apart,
       Monko `timeMs` filled. RED first.
+
+## Done (2026-12-04)
+
+- `Entry.totalNs` leaves out `measureExplain` (KDoc states the rule). The clock seam (`nanoTime`) is an internal
+  constructor of `StopWatch.Impl`, `Entry.Impl` and `DefaultQueryProfiler`; the public constructors are unchanged.
+- Karango: bind-variable serialization in `measureSerializer`; each later batch (`nextBatch`) in `measureIterator`.
+- Monko: documents fetched under `measureQuery`, then deserialized apart; `countDocuments` of a filtered find is a
+  second `measureQuery` entry; `MonkoCursor.timeMs` reads the profiler entry's total. Public API change:
+  `MonkoCursor`'s `_timeMs: Double` parameter is now `profiler: QueryProfiler.Entry` (CHANGELOG, on master).
+- Insights (Kraft and Vue): every Explain cell carries the hint "not in the total".
+- Docs: `cursor.timeMs` in `vault/cursor.astro` and the `vault.md` mirror.
+- Tests, RED first for the right reason, then GREEN: `QueryProfilerSpec` (fake clock), `E2E-QueryProfiling-Spec`
+  (Karango, with a later-batch test), `MonkoQueryProfilingSpec`, `MonkoCursorSpec` (timeMs), `InsightsVaultBindValuesSpec`
+  (both backends end to end), `InsightsPagesSpec` (jsTest), `tabs.spec.ts` (vueVerify). The driver specs use a
+  test-only `TickingQueryProfiler`; its total is the `Entry` interface's own getter.
+- Mutants on the final code, each killed, then restored and rerun green: Monko `timeMs` adding the explain
+  (`MonkoCursorSpec`, `MonkoQueryProfilingSpec`); Karango's later batches in `measureQuery` (later-batch test); Monko's
+  count in `measureIterator` (count test). The RED runs before the fix are the mutants for the other parts.
+- Green: vault 394, Karango 1714, Monko 434, funktor:all 642 (EntityCacheCoherenceE2eSpec 157), inspect jsTest 20,
+  vueVerify 112; docs build.
 
 ## History
 
 - 2026-11-30: created.
 - 2026-11-30: filed from the ULTRA-00140 re-verification (maintainer: "Close both, 4 tickets").
 - 2026-12-03: IN PROGRESS.
+- 2026-12-04: implemented on wt/profiling; awaiting `/feature-review`.
