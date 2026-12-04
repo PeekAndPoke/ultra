@@ -195,20 +195,133 @@ GREEN (XML counts, wt/auth-generation, 2026-12-04):
 | M14 | Karango revoke `<` to `<=` | SessionStoreVaultKarangoSpec | killed, 1 of 23 |
 | M15 | Monko revoke `$not $gte` to `$not $gt` | SessionStoreVaultMonkoSpec | killed, 1 of 23 |
 
+## Gate round 1 (strict, level 1): NOT CLEAN, 2 MAJOR; fixed in 8affd2c1
+
+Paths are under `funktor/auth/src/jvmMain/kotlin/` unless named; lines as of 8affd2c1.
+
+- MAJOR 1 (implementation, domain, security): only a fake provider pinned that the real sign-in reads the generation
+  BEFORE its check. Done: e2e "A sign-in that read the generation before its check, overtaken by a reset after the
+  check, gets no session" (PasswordRaceE2eSpec, both backends). A new gate setting (`PasswordGate.passwordReadsToSkip`)
+  pauses the real sign-in after its re-check, a full reset runs through the API, then the sign-in answers 403 "Session
+  ended" and leaves no session row. It is GREEN on the code (it pins existing behaviour); mutants N1 (read moved after
+  the re-check) and N2 (override dropped, default read-after) are killed by it. Select-org through the real API is
+  already pinned by SessionRevocationE2eSpec "A password reset between the sign-in's check and the org selection
+  refuses the selection"; no new test for it.
+- MAJOR 2 (domain), maintainer decision 2026-12-04 "Keep it, add API + docs (Recommended)": the pointer stays.
+  - (a) `AuthRealm.setPasswordOf(userId, password): Long` (`AuthRealm.kt:431`): adopts (not a pending account),
+    hashes, writes the record inert, steps with the pointer (`bumpAuthGeneration`, always lands, bounded), then ends
+    EVERY session of the user, as a reset does (decided: code that sets a password is a reset; nobody's session is
+    the "changing" one). No policy check. A step that fails or times out still ends the sessions and rethrows. E2e on
+    both backends: a user with a generation (a directly created `Password` stays inert; `setPasswordOf` is current, the
+    old password and the session end) and a user stored before generations.
+  - (b) The four demo fixtures (`funktor-demo/server/src/main/kotlin/admin/AdminUsersRepo.kt`, `b2b/B2bUsersRepo.kt`,
+    `b2b2c/B2b2cUsersRepo.kt`, `operator/OperatorUsersRepo.kt`) take `AuthSystem` and call
+    `authSystem.getRealm(REALM).setPasswordOf(...)`; the demo tests that load all fixtures and sign in with the fixture
+    password stay green.
+  - (c) Docs page and LLM mirror: the current password is the one the generation names; set it with `setPasswordOf`,
+    never by creating an `AuthRecord.Password`; a custom password provider overrides `signInChecked` and validates
+    against `findCurrentPassword`; no rolling deploy or rollback across this release. KDoc on `AuthRecord.Password`
+    and `AuthRecordStorage.findLatestRecordBy` points at the rule.
+  - (d) The CHANGELOG proposal below has a "Breaking changes / stored shape" entry, including the new abstract adapter
+    methods.
+- MINOR 1: a reset of a pending account does not adopt (`adopt = marker == null`, `provider/EmailAndPasswordAuth.kt:888`;
+  `setPasswordOf` likewise). Activation's write, claim, step and password clean-up run `NonCancellable`
+  (`:667`), so a cancelled request cannot leave the marker gone with the sign-up password current. Not tested (no way
+  to cancel deterministically in between); the adopt-skip is pinned (N14).
+- MINOR 2: `AuthProvider.activateAccountChecked` (new, default reads after); `EmailAndPasswordAuth` answers its own
+  step's generation (`:633`), `AuthRealm.activate` issues the session at it (`AuthRealm.kt:689`). E2e "An
+  activation's session carries the generation its own step reached" RED before (a session survived the reset).
+- MINOR 3: `SessionStore.restamp(realm, ownerId, sessionId, generation)` raises only the user's own row and only upward
+  (`SessionStore.kt:216`); `AuthGeneration.ends` keeps a row only when owner and realm match (`domain/AuthRecord.kt:329`).
+  RED before in AuthRealmSessionSpec (Bob's row was re-stamped to 1).
+- MINOR 4: a cached row the generation judges ended is re-read fresh and judged again, permission version included
+  (`AuthRealm.kt:326`). RED before: a kept session that changed the password twice was Ended on an instance holding
+  its old row.
+- MINOR 5: a step with `password = null` leaves the pointer (Karango `KarangoAuthRecordsRepo.kt:368`, Monko
+  `MonkoAuthRecordsRepo.kt:363`). Retirement does not clear it: it removes every password record, and a pointer naming
+  a removed record already means no password. RED before on both backends (the pointer became null).
+- MINOR 6: adoption runs outside `bounded`, under its own `sessionWriteTimeout`; a failure or timeout rethrows (a
+  timeout as an ordinary error), ends nothing, and logs that no password was written (`EmailAndPasswordAuth.kt:977`).
+- MINOR 7: `findCurrentPassword` loads the named record by key (`Adapter.findByKey`, new) and answers it only when it
+  is a `Password` of that realm and user (`AuthRecordStorage.kt:519`); storage test on both backends.
+- MINOR 8: `RealmTokenConfig.sessionWriteTimeout` KDoc: each of adopt, write, step, session end, so up to four times,
+  plus one for the session end after a failed write.
+- MINOR 9: `switchPassword` KDoc names the orphan inert record of a user without pointer and without password.
+- MINOR 10: `AuthState.requestSetPasswordResult` (new; `requestSetPassword` delegates) carries the envelope's first
+  message; `ChangePasswordWidget` shows it on a refusal and keeps the form. jsTest `ChangePasswordWidgetSpec` (both
+  messages, and success); RED by mutant N20.
+- MINOR 11: mutated now, see the table.
+
+Round 1 mutants (cp backup, mutate, run, restore, cmp; 23 mutants in 24 runs, all restored, cmp same):
+
+| # | Mutant | Run | Result |
+|---|--------|-----|--------|
+| N1 | sign-in reads the generation after the re-check | PasswordRace e2e | killed, 2 of 18 |
+| N2 | `signInChecked` override dropped (default read-after) | PasswordRace e2e | killed, 2 of 18 |
+| N3 | `findCurrentPassword` ignores the pointer (newest) | SessionStoreVault K+M | killed, 4 of 48 |
+| N4 | `findCurrentPassword` without the realm/owner check | SessionStoreVault K+M | killed, 2 of 48 |
+| N5 | `Cached.generationOf` never serves the cached arm | SessionStoreCachedSpec | killed, 2 of 20 |
+| N6 | `readGeneration` never caches | SessionStoreCachedSpec | killed, 2 of 20 |
+| N7a | `readGeneration` caches without the epoch check | SessionStoreCachedSpec | SURVIVED (the take-back catches the tested forget) |
+| N7b | take-back after the put removed | SessionStoreCachedSpec | SURVIVED (the first check catches the tested forget) |
+| N7c | both removed | SessionStoreCachedSpec | killed, 1 of 20 |
+| N8 | `createSession` ends check off | AuthRealmSessionSpec | killed, 3 of 40 |
+| N9 | refresh ends check off | AuthRealmSessionSpec | killed, 1 of 40 |
+| N10 | Karango `removeAllOfOwner` takes the generation too | SessionStoreVaultKarangoSpec | killed, 1 of 24 |
+| N11 | Monko `removeAllOfOwner` takes the generation too | SessionStoreVaultMonkoSpec | killed, 1 of 24 |
+| N12 | restamp without the owner check | SessionStoreVault K+M | killed, 2 of 48 |
+| N13 | restamp without the upward check | SessionStoreVault K+M | killed, 2 of 48 |
+| N14 | a pending account is adopted | PasswordRace e2e | killed, 2 of 18 |
+| N15 | check re-reads the cached row instead of a fresh one | AuthRealmSessionSpec | killed, 1 of 40 |
+| N16 | keep exemption without the owner check | AuthRealmSessionSpec | killed, 1 of 40 |
+| N17a | Karango step writes a null password | SessionStoreVaultKarangoSpec | killed, 1 of 24 |
+| N17b | Monko step writes a null password | SessionStoreVaultMonkoSpec | killed, 1 of 24 |
+| N18 | activation's session re-reads the generation | PasswordRace e2e | killed, 2 of 18 |
+| N19 | `setPasswordOf` without its step | PasswordRace e2e | killed, 4 of 18 |
+| N20 | widget drops the server's message | `:funktor:auth:jsTest` | killed, 2 of 53 |
+
+N7a / N7b: the window between the first epoch check and the put cannot be reached from a test without a hook in
+`SessionCache`; each guard alone covers the tested interleaving, both removed are caught. Left as is. (A first N3
+form, `val named: String? = null`, did not compile and is not counted.)
+
+RED for the new tests, on the code of 9c614b8c (XML): AuthRealmSessionSpec 40 tests, 2 failures (MINOR 3, MINOR 4);
+SessionStoreVaultKarangoSpec and ...MonkoSpec 24 tests, 1 failure each (MINOR 5); PasswordRace e2e 2 failures per
+backend for the right reason (MINOR 1 adopt-skip, MINOR 2 activation generation). The sign-in e2e (MAJOR 1) failed
+only on the expected status (401 assumed, the API answers 403) and was corrected; its RED is N1 / N2.
+
+GREEN after 8affd2c1 (XML): `:funktor:auth:jvmTest` 429/0/0 (28 classes); `:funktor:all:jvmTest` 664/0/0 (45 classes,
+PasswordRace 9 per backend); `:funktor:auth:jsTest` (jsBrowserTest) 53/0/0 (10 classes, ChangePasswordWidgetSpec 3);
+`:funktor-demo:server:test` 57/0/0 (9 classes); docs-site `pnpm build` OK.
+
 ## Proposed CHANGELOG text (for the coordinator)
 
 Under Unreleased, funktor auth (replaces the ULTRA-00136 cut-off wording):
 
-- Password change, reset and account retirement step a per-user auth generation stored in the database
+- Password change, reset, activation and account retirement step a per-user auth generation stored in the database
   (`AuthRecord.AuthGeneration`), one atomic conditional write per backend. A session row carries the generation read
   before its credential check; one behind the user's generation is ended. No clocks are compared any more.
 - A reset racing a password change always wins. A password change that lost to another change or a reset answers
-  400 "Password changed meanwhile, try again" (`AuthError.passwordChangedMeanwhile`).
-- New: `AuthProvider.signInChecked` (default: `signIn`, generation read after it), `AuthRealm.authGenerationOf`,
-  `advanceAuthGeneration`, `bumpAuthGeneration`; `SessionStore.revokeBelow`, `restamp`, `generationOf`.
+  400 "Password changed meanwhile, try again" (`AuthError.passwordChangedMeanwhile`); `ChangePasswordWidget` shows the
+  server's message on a refused change (`AuthState.requestSetPasswordResult`).
+- New: `AuthRealm.setPasswordOf(userId, password)` (sets the current password, ends the user's sessions as a reset
+  does), `AuthRealm.authGenerationOf`, `advanceAuthGeneration`, `bumpAuthGeneration`; `AuthProvider.signInChecked` and
+  `activateAccountChecked`; `AuthRecordStorage.findCurrentPassword`, `adoptGeneration`; `SessionStore.revokeBelow`,
+  `restamp`, `generationOf`.
+
+Breaking changes / stored shape:
+
+- The current password is the `AuthRecord.Password` the user's `AuthGeneration` names, not the newest record. Set a
+  password with `AuthRealm.setPasswordOf`; a `Password` record created directly stays inert (a user without a
+  generation record, stored before this release, is adopted on the first password write, naming the newest record).
+- A custom password provider must override `AuthProvider.signInChecked` (read `AuthRealm.authGenerationOf` before its
+  check) and validate against `AuthRecordStorage.findCurrentPassword`.
+- No rolling deploy and no rollback across this release: an older instance validates the newest record and ignores
+  the generation. Stop every instance, then start the new one.
+- Custom storage adapters: `AuthRecordStorage.Adapter` and `Adapter.Vault.Repo` gain abstract `adoptGeneration`,
+  `advanceGeneration` and `removeSessionsBelow`; `Adapter` also `findByKey`; `updateSession` takes a `generation`.
 - Changed (unreleased API of ULTRA-00136): `AuthRealm.issueSignIn(user, generation)` and `endSessionsOf(userId, keep,
-  generation)`; `SessionStore.create(..., generation)`; `cutoffOf` / `cutOff` removed;
-  `OrgSelectionToken.credentialCheckedAt` replaced by `generation`.
+  generation)`; `SessionStore.create(..., generation)` and `restamp(realm, ownerId, sessionId, generation)`;
+  `cutoffOf` / `cutOff` removed; `OrgSelectionToken.credentialCheckedAt` replaced by `generation`.
 - Deprecated: `AuthRecord.SessionCutoff` is no longer written or read; stored ones still decode and expire by TTL.
   Removed in a later release.
 
@@ -224,3 +337,6 @@ Under Unreleased, funktor auth (replaces the ULTRA-00136 cut-off wording):
 - 2026-12-04: RED recorded (4 of 4 race tests on the old code); implemented (9c614b8c); adoption and the activation
   step added after the reverse-order e2e went RED; GREEN funktor auth 425/0/0, funktor/all 656/0/0; 16 of 16 mutants
   killed. Attack scenario 15 added to ULTRA-00380. Awaiting /feature-review and the coordinator's full suite.
+- 2026-12-04: gate round 1 (strict, level 1) NOT CLEAN, 2 MAJOR + 12 MINOR; maintainer decided to keep the pointer
+  and add `AuthRealm.setPasswordOf` with docs. All fixed in 8affd2c1; 21 of 23 mutants killed (N7a / N7b survive
+  alone, killed together). Awaiting round 2.
