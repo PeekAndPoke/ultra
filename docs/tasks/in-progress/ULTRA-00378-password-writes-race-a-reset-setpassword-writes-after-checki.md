@@ -361,6 +361,40 @@ PasswordRace 14 per backend); `:funktor-demo:server:test` 57/0/0 (9 classes); do
 Each mutant failed exactly the test written for it. Activation's new `endSessionsOf` after its step has no test and no
 mutant (see MINOR 4).
 
+## Delta review (after the round-2 batch): NOT CLEAN, 1 MAJOR
+
+- MAJOR (all three charters): the failed-write path re-stamped the kept session to max(now, from + 1), a generation
+  its step never reached, so the next reset spared it (both comparisons are `<`). Fixed: the failed path never
+  re-stamps. `endSessionsAfterFailedSwitch` is now an internal extension in `AuthRealm.kt`, calling `revokeBelow` /
+  `revokeAllForUser` directly (NonCancellable, bounded). If the step lands late, the generation record's own `keep`
+  spares the session for that one step. RED on the committed tree (f1c37b63), both backends, 2 of 16 each, failing
+  on "the reset ends the caller's session". Two e2e tests: a failed change and then a reset; a change failing between a
+  reset's step and its session end. Unit fakes record re-stamps (`restamp(n)`). Mutant Q1.
+- MINOR 1: the generation read in the failed path is bounded by `sessionWriteTimeout`; a timeout ends every session.
+- MINOR 2: `setPasswordOf` logs the SECURITY line on a failed write (sessions ended or not), as the provider does.
+- MINOR 3: clean-up is clock-free: `Services.findPasswordRecordIds` lists the owner's records before the own write,
+  `removePasswordRecordsAmong` removes only those, never the one the generation names at clean-up time. The
+  read-then-delete window is in its KDoc (fails safe: no password). Mutants Q2a (ignore the listing) and Q2b (no
+  current guard) replace P2a / P2b.
+- MINOR 4: `endSession(userId, sessionRowId, callerSessionId)` on `AuthRealm` and `AuthSystem`: required.
+- MINOR 5: `listSessions` reads the caller's row, then the generation once. Mutant Q3 drops its filter.
+- MINOR 6: CHANGELOG proposal extended (endSession parameter, self-service refusal and filtering, generationOfFresh;
+  raiseSessionGeneration was already in the adapter entry).
+
+Delta mutants (one at a time in the foreground, restored, files compared equal to the snapshot):
+
+| # | Mutant | Run | Result |
+|---|--------|-----|--------|
+| Q1 | failed path re-stamps again (calls `endSessionsOf`) | PasswordRace e2e K+M | killed, 4 of 32 |
+| Q2a | clean-up ignores the listing | PasswordRace e2e K+M | killed, 2 of 32 |
+| Q2b | clean-up without the currently-named guard | PasswordRace e2e K+M | killed, 2 of 32 |
+| Q3 | `listSessions` without its generation filter | AuthRealmSessionSpec | killed, 1 of 42 |
+| Q4 | failed write ends every session (as P1, on the new code) | PasswordRace e2e K+M | killed, 2 of 32 |
+
+GREEN of record after the delta fix, each run once, alone in the worktree, on the tree verified against the snapshot,
+with an emptied test-results dir (XML): `:funktor:auth:jvmTest` 435/0/0 (28 classes); `:funktor:all:jvmTest` 678/0/0
+(45 classes, PasswordRace 16 per backend); `:funktor-demo:server:test` 57/0/0 (9 classes); docs-site `pnpm build` OK.
+
 ## Proposed CHANGELOG text (for the coordinator)
 
 Under Unreleased, funktor auth (replaces the ULTRA-00136 cut-off wording):
@@ -372,10 +406,12 @@ Under Unreleased, funktor auth (replaces the ULTRA-00136 cut-off wording):
   400 "Password changed meanwhile, try again" (`AuthError.passwordChangedMeanwhile`); `ChangePasswordWidget` shows the
   server's message on a refused change (`AuthState.requestSetPasswordResult`).
 - New: `AuthRealm.setPasswordOf(userId, password)` (sets the current password, ends the user's sessions as a reset
-  does), `AuthRealm.authGenerationOf`, `advanceAuthGeneration`, `bumpAuthGeneration`,
-  `endSessionsAfterFailedSwitch`; `AuthProvider.signInChecked` and
-  `activateAccountChecked`; `AuthRecordStorage.findCurrentPassword`, `adoptGeneration`; `SessionStore.revokeBelow`,
-  `restamp`, `generationOf`.
+  does), `AuthRealm.authGenerationOf`, `advanceAuthGeneration`, `bumpAuthGeneration`; `AuthProvider.signInChecked`
+  and `activateAccountChecked`; `AuthRecordStorage.findCurrentPassword`, `adoptGeneration`; `SessionStore.revokeBelow`,
+  `restamp`, `generationOf`, `generationOfFresh`.
+- Self-service sessions: `signOutOthers`, `listSessions` and `endSession` refuse a caller whose session is behind the
+  user's auth generation with `AuthError.sessionEnded` (the API answers 403), read fresh; `listSessions` omits rows
+  behind it.
 
 Breaking changes / stored shape:
 
@@ -392,13 +428,15 @@ Breaking changes / stored shape:
 - A custom adapter's `removeAllOfOwner` must spare the `AuthGeneration` record; `AuthRecordStorage.removeAllOfOwner`
   leaves it, `removeById(AuthGeneration.keyOf(...))` removes it.
 - A custom `EmailAndPasswordAuth.Services` must answer, in `findLatestPasswordRecord`, the record the generation names
-  (`AuthRecordStorage.findCurrentPassword`), and implements `removePasswordRecordsBefore` (new).
+  (`AuthRecordStorage.findCurrentPassword`), and implements `findPasswordRecordIds` and `removePasswordRecordsAmong`
+  (new).
 - A custom `SessionStore.generationOf` must read from the auth record storage; answering null switches the generation
   check off.
 - `AuthRealm.setPasswordOf` refuses a blank password or one longer than `PasswordPolicy.MAX_LENGTH`.
 - Note for the maintainer, no change: each retired sign-up leaves one permanent auth-generation record.
 - Changed (unreleased API of ULTRA-00136): `AuthRealm.issueSignIn(user, generation)` and `endSessionsOf(userId, keep,
-  generation)`; `SessionStore.create(..., generation)` and `restamp(realm, ownerId, sessionId, generation)`;
+  generation)`; `AuthRealm.endSession` and `AuthSystem.endSession` take a required `callerSessionId`, which must be
+  live; `SessionStore.create(..., generation)` and `restamp(realm, ownerId, sessionId, generation)`;
   `cutoffOf` / `cutOff` removed; `OrgSelectionToken.credentialCheckedAt` replaced by `generation`.
 - Deprecated: `AuthRecord.SessionCutoff` is no longer written or read; stored ones still decode and expire by TTL.
   Removed in a later release.
@@ -426,3 +464,6 @@ Breaking changes / stored shape:
   mutant (P2a, the created-before guard of the password clean-up) was left in the source until I found and reverted
   it. Those results were discarded. The pristine e2e was re-checked alone (28/0/0), every mutant was rerun one at a
   time alone, and GREEN was taken again sequentially; only those runs are recorded above.
+- 2026-12-04: delta review NOT CLEAN, 1 MAJOR (the failed path re-stamped the kept session) + 7 MINOR; all fixed (section
+  "Delta review"); RED recorded on the committed tree, 5 delta mutants killed, GREEN of record retaken. Awaiting the
+  next delta review.
