@@ -77,8 +77,8 @@ unsynchronized maps are concurrency, not growth, and not this ticket's.)
 **GREEN after the fix**, final tree: `:ultra:vault:jvmTest` XML 29 suites, 394 tests, 0 failures, 0 errors, 0
 skipped. `:funktor:all:compileTestKotlinJvm` compiles the e2e.
 
-**e2e GREEN** (2026-12-04, `console/wt-gradle.sh :funktor:all:jvmTest --tests "io.peekandpoke.funktor.RefPrefixLookupE2eSpec"`,
-XML: 4 tests, 0 failures, 0 errors: KARANGO and MONKO x KNOWN_FIRST and UNKNOWN_FIRST).
+**e2e GREEN** (2026-12-04,
+`console/wt-gradle.sh :funktor:all:jvmTest --tests "io.peekandpoke.funktor.RefPrefixLookupE2eSpec"`, XML: 4 tests, 0 failures, 0 errors: KARANGO and MONKO x KNOWN_FIRST and UNKNOWN_FIRST).
 `funktor/all/src/jvmTest/kotlin/RefPrefixLookupE2eSpec.kt` boots an app via `AppSpec`, posts 5 requests of 100
 distinct unknown ref prefixes each to a test route that awakes `List<Ref<Any>>` from the JSON body and resolves them,
 and asserts: every answer is exactly "A ref id names the collection '<prefix>', which has no repository"; the
@@ -86,8 +86,8 @@ process-wide lookup's size is unchanged and holds none of the prefixes; a seeded
 resolves before or after the flood, and its name is then in the lookup (proof the spec reads the same singleton the
 requests use); the lookup never holds more names than there are repositories.
 
-Whole suites on the final tree: `:funktor:all:jvmTest` XML 43 suites, 644 tests, 0 failures, 0 errors; `:funktor-demo:server:test` XML 9 suites, 57
-tests, 0 failures, 0 errors. `:ultra:vault:jvmTest` 29 suites, 394 tests, 0 failures, 0 errors.
+Whole suites on the final tree: `:funktor:all:jvmTest` XML 43 suites, 644 tests, 0 failures, 0 errors;
+`:funktor-demo:server:test` XML 9 suites, 57 tests, 0 failures, 0 errors. `:ultra:vault:jvmTest` 29 suites, 394 tests, 0 failures, 0 errors.
 
 ### Mutants (each: `cp` backup, mutate, `:ultra:vault:jvmTest`, restore with `cp`, `cmp` OK)
 
@@ -119,7 +119,8 @@ The e2e was run against M1 and M1b only (each: `cp` backup, mutate, run the spec
     (`BackgroundJobs.kt:42`, `SlumberConfig.default`, no vault module), so job data never reaches `RefCodec`.
   - SSE: the session keeps the call's kontainer for its life (`funktor/rest/src/jvmMain/kotlin/routing.kt:324-345`).
     The only SSE routes are the demo showcase
-    (`funktor-demo/server/src/main/kotlin/api/showcase/SseShowcaseApi.kt:18,36`), which resolve no refs. A future SSE handler that resolves client-chosen refs in a loop would grow that cache.
+    (`funktor-demo/server/src/main/kotlin/api/showcase/SseShowcaseApi.kt:18,36`), which resolve no refs.
+    A future SSE handler that resolves client-chosen refs in a loop would grow that cache.
   - Websockets: no server-side websocket in funktor or the demo (only the test client, `AppUnderTest.kt:226`).
   - The `init` kontainer (`funktor/core/src/jvmMain/kotlin/app.kt:138`) lives for the app, used for lifecycle setup;
     nothing found that resolves refs through it.
