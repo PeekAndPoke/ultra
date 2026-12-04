@@ -4,6 +4,7 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.ktor.server.application.Application
@@ -13,8 +14,12 @@ import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks.OnAppStarted
 import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks.OnAppStarting
 import io.peekandpoke.ultra.kontainer.Kontainer
 import io.peekandpoke.ultra.kontainer.kontainer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.slf4j.Logger
 import java.lang.reflect.Proxy
 import java.util.concurrent.atomic.AtomicInteger
@@ -229,41 +234,92 @@ class AppStartFindingsSpec : StringSpec({
         laterCheckRan.get() shouldBe 1
     }
 
-    "below the checks, a hook that throws AppStartException ends the run at once" {
+    "below the checks, a hook that throws AppStartException is recorded, and every later hook is skipped and logged" {
         val findings = AppStartFindings()
-        val laterRan = AtomicInteger(0)
+        val logged = mutableListOf<Pair<String, String>>()
         val own = AppStartException("the hook's own reason")
+        val later = LaterWriter()
 
         val k = kontainerWith(
             findings = findings,
-            starting = listOf(
-                hook(ExecutionOrder.Early) { throw own },
-                hook(ExecutionOrder.Normal) { laterRan.incrementAndGet() },
-            ),
+            starting = listOf(hook(ExecutionOrder.Early) { throw own }, later),
         )
 
         shouldThrow<AppStartException> {
             testApplication {
+                environment { log = capturingLogger(logged) }
                 application { setupLifecycle(k) }
                 startApplication()
             }
         }.message shouldContain "the hook's own reason"
 
-        laterRan.get() shouldBe 0
+        later.runs.get() shouldBe 0
+        logged.filter { it.first == "warn" }.map { it.second } shouldContain
+                "Skipping OnAppStarting hook ${LaterWriter::class.qualifiedName}: the start has errors and stops"
+    }
+
+    "below the checks, any other throwable is only logged: the later hooks run and the app starts" {
+        val findings = AppStartFindings()
+        val later = LaterWriter()
+
+        val k = kontainerWith(
+            findings = findings,
+            starting = listOf(hook(ExecutionOrder.Normal) { error("not fatal") }, later),
+        )
+
+        testApplication {
+            application { setupLifecycle(k) }
+            startApplication()
+        }
+
+        later.runs.get() shouldBe 1
+        findings.errors shouldBe emptyList()
+    }
+
+    "of several AppStartExceptions in the band, the first is the cause and the later ones are suppressed in it" {
+        val findings = AppStartFindings()
+        val first = AppStartException("the first reason")
+        val second = AppStartException("the second reason")
+
+        val k = kontainerWith(
+            findings = findings,
+            starting = listOf(ThrowingHook(first), ThrowingHook(second, ExecutionOrder.StartChecks)),
+        )
+
+        val thrown = shouldThrow<AppStartException> {
+            testApplication {
+                application { setupLifecycle(k) }
+                startApplication()
+            }
+        }
+
+        thrown.message shouldContain "[ThrowingHook] the first reason"
+        thrown.message shouldContain "[ThrowingHook] the second reason"
+
+        val causes = generateSequence(thrown.cause) { it.cause }.toList()
+        causes.any { it === first } shouldBe true
+        causes.any { it === second } shouldBe false
+        first.suppressed.toList() shouldBe listOf(second)
+    }
+
+    "a check that cancels the start itself ends it with the cancellation, no gate" {
+        val findings = AppStartFindings()
+
+        val k = kontainerWith(findings = findings, starting = listOf(CancellingCheck()))
+
+        shouldThrow<CancellationException> {
+            testApplication {
+                application { setupLifecycle(k) }
+                startApplication()
+            }
+        }
+
+        findings.errors shouldBe emptyList()
     }
 
     "the warnings are logged once, in one WARN line naming every warning" {
         val logged = mutableListOf<Pair<String, String>>()
-        val log = Proxy.newProxyInstance(Logger::class.java.classLoader, arrayOf(Logger::class.java)) { _, method, args ->
-            when {
-                method.returnType == Boolean::class.javaPrimitiveType -> true
-                method.returnType == String::class.java -> "capturing"
-                else -> {
-                    args?.firstOrNull()?.let { logged.add(method.name to it.toString()) }
-                    null
-                }
-            }
-        } as Logger
+        val log = capturingLogger(logged)
 
         AppStartFindings().apply {
             warning("Alpha", "the first warning")
@@ -283,10 +339,45 @@ class AppStartFindingsSpec : StringSpec({
     }
 })
 
-/** A check that throws [error] as its own [AppStartException]. */
-private class ThrowingHook(private val error: AppStartException) : OnAppStarting {
-    override val executionOrder get() = ExecutionOrder.StartChecks + 1
+/** A logger that records each call as (method name, first argument) into [into]. */
+private fun capturingLogger(into: MutableList<Pair<String, String>>): Logger =
+    Proxy.newProxyInstance(Logger::class.java.classLoader, arrayOf(Logger::class.java)) { _, method, args ->
+        when {
+            method.returnType == Boolean::class.javaPrimitiveType -> true
+            method.returnType == String::class.java -> "capturing"
+            else -> {
+                args?.firstOrNull()?.let { synchronized(into) { into.add(method.name to it.toString()) } }
+                null
+            }
+        }
+    } as Logger
 
+/** A hook below the checks that counts its runs. */
+private class LaterWriter : OnAppStarting {
+    val runs = AtomicInteger(0)
+
+    override val executionOrder get() = ExecutionOrder.Late
+
+    override suspend fun onAppStarting(application: Application) {
+        runs.incrementAndGet()
+    }
+}
+
+/** A check that cancels the start's own job, then suspends. */
+private class CancellingCheck : OnAppStarting {
+    override val executionOrder get() = ExecutionOrder.StartChecks
+
+    override suspend fun onAppStarting(application: Application) {
+        currentCoroutineContext().job.cancel()
+        yield()
+    }
+}
+
+/** A check that throws [error] as its own [AppStartException]. */
+private class ThrowingHook(
+    private val error: AppStartException,
+    override val executionOrder: ExecutionOrder = ExecutionOrder.StartChecks + 1,
+) : OnAppStarting {
     override suspend fun onAppStarting(application: Application) = throw error
 }
 

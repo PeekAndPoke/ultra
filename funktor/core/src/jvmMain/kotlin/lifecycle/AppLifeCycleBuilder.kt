@@ -91,9 +91,9 @@ class AppLifeCycleBuilder internal constructor(private val app: Application) {
      * The band, every hook at [ExecutionOrder.StartChecks] or above, always runs to its end: a hook that throws is a
      * finding (an [AppStartException] with its message, anything else as "could not run", logged with its stack), so
      * a check needs no try/catch. Below the band, once [findings] holds an error, the remaining hooks are skipped:
-     * they may write (repairs, migrations, ensured data), and the start stops anyway. There an [AppStartException]
-     * ends the run at once (recorded); any other throwable is only logged. The first [AppStartException] thrown is the
-     * cause of the gate's.
+     * they may write (repairs, migrations, ensured data), and the start stops anyway; each skipped hook is logged. There
+     * an [AppStartException] is recorded (so the rest is skipped); any other throwable is only logged. The first
+     * [AppStartException] thrown is the cause of the gate's, each later one suppressed in it.
      */
     @Suppress("TooGenericExceptionCaught")
     private suspend fun runStartingHooks(hooks: List<AppLifeCycleHooks.OnAppStarting>, findings: AppStartFindings) {
@@ -115,8 +115,14 @@ class AppLifeCycleBuilder internal constructor(private val app: Application) {
                 hook.onAppStarting(app)
             } catch (e: AppStartException) {
                 findings.error(source, e.message ?: "AppStartException")
-                if (cause == null) cause = e
-                if (!inBand) break
+
+                when (val first = cause) {
+                    null -> cause = e
+                    else -> {
+                        app.log.error("OnAppStarting hook $name stops the start too", e)
+                        first.addSuppressed(e)
+                    }
+                }
             } catch (e: Throwable) {
                 if (!inBand) {
                     app.log.error("OnAppStarting hook $name failed!", e)

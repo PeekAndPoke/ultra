@@ -89,18 +89,9 @@ class AuthSystem(
     val deps by deps
 
     /**
-     * Refuses to run with no session store chosen ([SessionStore.Unconfigured]), realms or not: revocation is on by
-     * default, and a silently disabled security control is what this check exists to prevent.
+     * True when no session store was chosen ([SessionStore.Unconfigured]). The start hook refuses that, realms or not:
+     * revocation is on by default, and a silently disabled security control is what the check exists to prevent.
      */
-    @Deprecated(
-        "No session store chosen is reported at start by AuthSystemAppHooks into AppStartFindings, which stops the " +
-                "start; an exception thrown from a start hook below the checks is only logged."
-    )
-    fun requireSessionsConfigured() {
-        if (sessionsUnconfigured()) error(SessionStore.Unconfigured.MESSAGE)
-    }
-
-    /** True when no session store was chosen ([SessionStore.Unconfigured]). */
     internal fun sessionsUnconfigured(): Boolean = deps.sessions === SessionStore.Unconfigured
 
     /** The realm ids used by more than one realm; empty when every id is unique. */
@@ -111,7 +102,7 @@ class AuthSystem(
     /** Throws an [AuthError] when realm ids are not unique (see [findDuplicatedRealmIds]). */
     @Deprecated(
         "Duplicate realm ids are reported at start by AuthSystemAppHooks into AppStartFindings, which stops the " +
-                "start; an AuthError thrown from a start hook is only logged."
+                "start; an AuthError thrown from a start hook below the checks is only logged."
     )
     fun validateRealms() {
         val duplicatedRealms = findDuplicatedRealmIds()
