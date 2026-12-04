@@ -92,9 +92,16 @@ class AuthSystem(
      * Refuses to run with no session store chosen ([SessionStore.Unconfigured]), realms or not: revocation is on by
      * default, and a silently disabled security control is what this check exists to prevent.
      */
+    @Deprecated(
+        "No session store chosen is reported at start by AuthSystemAppHooks into AppStartFindings, which stops the " +
+                "start; an exception thrown from a start hook below the checks is only logged."
+    )
     fun requireSessionsConfigured() {
-        if (deps.sessions === SessionStore.Unconfigured) error(SessionStore.Unconfigured.MESSAGE)
+        if (sessionsUnconfigured()) error(SessionStore.Unconfigured.MESSAGE)
     }
+
+    /** True when no session store was chosen ([SessionStore.Unconfigured]). */
+    internal fun sessionsUnconfigured(): Boolean = deps.sessions === SessionStore.Unconfigured
 
     /** The realm ids used by more than one realm; empty when every id is unique. */
     internal fun findDuplicatedRealmIds(): List<RealmId> = realms.groupBy { it.id }

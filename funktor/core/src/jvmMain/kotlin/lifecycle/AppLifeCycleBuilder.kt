@@ -11,6 +11,9 @@ import io.ktor.server.application.ApplicationStopping
 import io.ktor.server.application.log
 import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks.ExecutionOrder
 import io.peekandpoke.ultra.kontainer.Kontainer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
 
 class AppLifeCycleBuilder internal constructor(private val app: Application) {
@@ -85,56 +88,65 @@ class AppLifeCycleBuilder internal constructor(private val app: Application) {
     /**
      * Runs the [hooks], then the gate of [findings].
      *
-     * Every hook at [ExecutionOrder.StartChecks] or above runs. Below it, once [findings] holds an error, the remaining
-     * hooks are skipped: they may write (repairs, migrations, ensured data), and the start stops anyway. A hook that
-     * throws [AppStartException] itself ends the run at once: its message joins the findings reported so far, and the
-     * gate throws with it as the cause.
+     * The band, every hook at [ExecutionOrder.StartChecks] or above, always runs to its end: a hook that throws is a
+     * finding (an [AppStartException] with its message, anything else as "could not run", logged with its stack), so
+     * a check needs no try/catch. Below the band, once [findings] holds an error, the remaining hooks are skipped:
+     * they may write (repairs, migrations, ensured data), and the start stops anyway. There an [AppStartException]
+     * ends the run at once (recorded); any other throwable is only logged. The first [AppStartException] thrown is the
+     * cause of the gate's.
      */
+    @Suppress("TooGenericExceptionCaught")
     private suspend fun runStartingHooks(hooks: List<AppLifeCycleHooks.OnAppStarting>, findings: AppStartFindings) {
-        try {
-            runHooks(
-                hooks = hooks,
-                phase = "OnAppStarting",
-                order = { it.executionOrder },
-                rethrow = { it is AppStartException },
-                skip = { it.executionOrder < ExecutionOrder.StartChecks && findings.hasErrors() },
-            ) { hook ->
-                try {
-                    hook.onAppStarting(app)
-                } catch (e: AppStartException) {
-                    findings.error(hook::class.simpleName ?: "OnAppStarting", e.message ?: "AppStartException")
-                    throw e
-                }
+        var cause: AppStartException? = null
+
+        for (hook in hooks.sortedByDescending { it.executionOrder }) {
+            val name = hook::class.qualifiedName
+            val source = hook::class.simpleName ?: "OnAppStarting"
+            val inBand = hook.executionOrder >= ExecutionOrder.StartChecks
+
+            if (!inBand && findings.hasErrors()) {
+                app.log.warn("Skipping OnAppStarting hook $name: the start has errors and stops")
+                continue
             }
-        } catch (e: AppStartException) {
-            findings.gate(log = app.log, cause = e)
+
+            app.log.info("Running OnAppStarting hook $name with priority ${hook.executionOrder.priority}")
+
+            try {
+                hook.onAppStarting(app)
+            } catch (e: AppStartException) {
+                findings.error(source, e.message ?: "AppStartException")
+                if (cause == null) cause = e
+                if (!inBand) break
+            } catch (e: Throwable) {
+                if (!inBand) {
+                    app.log.error("OnAppStarting hook $name failed!", e)
+                    continue
+                }
+                // A cancellation of this start is not a finding; a timeout inside the hook is
+                if (e is CancellationException && !currentCoroutineContext().isActive) throw e
+
+                app.log.error("OnAppStarting hook $name could not run", e)
+                findings.error(source, "The hook could not run (${e::class.simpleName}), see the log")
+            }
         }
 
-        findings.gate(log = app.log)
+        findings.gate(log = app.log, cause = cause)
     }
 
     private suspend fun <T : Any> runHooks(
         hooks: List<T>,
         phase: String,
         order: (T) -> ExecutionOrder,
-        rethrow: (Throwable) -> Boolean = { false },
-        skip: (T) -> Boolean = { false },
         invoke: suspend (T) -> Unit,
     ) {
         hooks.sortedByDescending(order).forEach { hook ->
             val name = hook::class.qualifiedName
-
-            if (skip(hook)) {
-                app.log.warn("Skipping $phase hook $name: the start has errors and stops")
-                return@forEach
-            }
 
             app.log.info("Running $phase hook $name with priority ${order(hook).priority}")
 
             try {
                 invoke(hook)
             } catch (e: Throwable) {
-                if (rethrow(e)) throw e
                 app.log.error("$phase hook $name failed!", e)
             }
         }

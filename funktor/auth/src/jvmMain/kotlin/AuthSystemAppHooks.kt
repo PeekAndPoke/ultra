@@ -36,7 +36,7 @@ class AuthSystemAppHooks(
     @Suppress("TooGenericExceptionCaught")
     internal fun check(log: Logger) {
         try {
-            if (authSystem.deps.sessions === SessionStore.Unconfigured) {
+            if (authSystem.sessionsUnconfigured()) {
                 findings.error(SOURCE, SessionStore.Unconfigured.MESSAGE)
             }
         } catch (e: CancellationException) {

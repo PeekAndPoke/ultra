@@ -13,9 +13,13 @@ import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks.OnAppStarted
 import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks.OnAppStarting
 import io.peekandpoke.ultra.kontainer.Kontainer
 import io.peekandpoke.ultra.kontainer.kontainer
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import org.slf4j.Logger
 import java.lang.reflect.Proxy
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 /** ULTRA-00379: start-up checks report into [AppStartFindings]; one gate after every OnAppStarting hook stops the start. */
 class AppStartFindingsSpec : StringSpec({
@@ -68,7 +72,10 @@ class AppStartFindingsSpec : StringSpec({
                     lastCheckRan.incrementAndGet()
                     findings.warning("Gamma", "only a warning")
                 },
-                // A hook with side effects after the checks: repairs, migrations, an ensured organisation
+                // Hooks with side effects after the checks: repairs, migrations, an ensured organisation. The first
+                // two sit right below the band
+                hook(ExecutionOrder.StartChecks - 1) { writerRan.incrementAndGet() },
+                hook(ExecutionOrder.ExtremelyEarly) { writerRan.incrementAndGet() },
                 hook(ExecutionOrder.Normal) { writerRan.incrementAndGet() },
             ),
             started = listOf(countingStarted(started)),
@@ -166,20 +173,18 @@ class AppStartFindingsSpec : StringSpec({
         seen shouldBe listOf(false, true)
     }
 
-    "a hook that throws AppStartException stops the start at once, its message joining the errors reported before it" {
+    "a check that throws AppStartException is a finding, the other checks still run, the first is the cause" {
         val findings = AppStartFindings()
-        val afterRan = AtomicInteger(0)
+        val writerRan = AtomicInteger(0)
         val own = AppStartException("the hook's own reason")
 
         val k = kontainerWith(
             findings = findings,
             starting = listOf(
-                hook(ExecutionOrder.StartChecks + 1) { findings.error("Alpha", "reported before") },
+                hook(ExecutionOrder.StartChecks + 2) { findings.error("Alpha", "reported before") },
                 ThrowingHook(own),
-                hook(ExecutionOrder.StartChecks - 1) {
-                    afterRan.incrementAndGet()
-                    findings.error("Beta", "reported after")
-                },
+                hook(ExecutionOrder.StartChecks) { findings.error("Beta", "reported after") },
+                hook(ExecutionOrder.StartChecks - 1) { writerRan.incrementAndGet() },
             ),
         )
 
@@ -190,13 +195,61 @@ class AppStartFindingsSpec : StringSpec({
             }
         }
 
-        thrown.message shouldContain "2 error(s)"
-        thrown.message shouldContain "[Alpha] reported before"
-        thrown.message shouldContain "[ThrowingHook] the hook's own reason"
-        thrown.message shouldNotContain "reported after"
+        thrown.message shouldBe "The app cannot start, 3 error(s) found at start:\n" +
+                "  - [Alpha] reported before\n" +
+                "  - [ThrowingHook] the hook's own reason\n" +
+                "  - [Beta] reported after"
         // The hook's exception is the cause; coroutine stack-trace recovery may put a copy of it in between
         generateSequence(thrown.cause) { it.cause }.any { it === own } shouldBe true
-        afterRan.get() shouldBe 0
+        writerRan.get() shouldBe 0
+    }
+
+    "a check that throws anything else is a finding too, a timeout inside it as well" {
+        val findings = AppStartFindings()
+        val laterCheckRan = AtomicInteger(0)
+
+        val k = kontainerWith(
+            findings = findings,
+            starting = listOf(
+                IllegalStateCheck(),
+                TimingOutCheck(),
+                hook(ExecutionOrder.StartChecks) { laterCheckRan.incrementAndGet() },
+            ),
+        )
+
+        shouldThrow<AppStartException> {
+            testApplication {
+                application { setupLifecycle(k) }
+                startApplication()
+            }
+        }.message shouldBe "The app cannot start, 2 error(s) found at start:\n" +
+                "  - [IllegalStateCheck] The hook could not run (IllegalStateException), see the log\n" +
+                "  - [TimingOutCheck] The hook could not run (TimeoutCancellationException), see the log"
+
+        laterCheckRan.get() shouldBe 1
+    }
+
+    "below the checks, a hook that throws AppStartException ends the run at once" {
+        val findings = AppStartFindings()
+        val laterRan = AtomicInteger(0)
+        val own = AppStartException("the hook's own reason")
+
+        val k = kontainerWith(
+            findings = findings,
+            starting = listOf(
+                hook(ExecutionOrder.Early) { throw own },
+                hook(ExecutionOrder.Normal) { laterRan.incrementAndGet() },
+            ),
+        )
+
+        shouldThrow<AppStartException> {
+            testApplication {
+                application { setupLifecycle(k) }
+                startApplication()
+            }
+        }.message shouldContain "the hook's own reason"
+
+        laterRan.get() shouldBe 0
     }
 
     "the warnings are logged once, in one WARN line naming every warning" {
@@ -232,7 +285,23 @@ class AppStartFindingsSpec : StringSpec({
 
 /** A check that throws [error] as its own [AppStartException]. */
 private class ThrowingHook(private val error: AppStartException) : OnAppStarting {
-    override val executionOrder get() = ExecutionOrder.StartChecks
+    override val executionOrder get() = ExecutionOrder.StartChecks + 1
 
     override suspend fun onAppStarting(application: Application) = throw error
+}
+
+/** A check that fails with an [IllegalStateException]. */
+private class IllegalStateCheck : OnAppStarting {
+    override val executionOrder get() = ExecutionOrder.StartChecks + 1
+
+    override suspend fun onAppStarting(application: Application) = error("broken")
+}
+
+/** A check whose own timeout fires, in a coroutine that is still active. */
+private class TimingOutCheck : OnAppStarting {
+    override val executionOrder get() = ExecutionOrder.StartChecks + 1
+
+    override suspend fun onAppStarting(application: Application) {
+        withTimeout(10.milliseconds) { delay(10.seconds) }
+    }
 }

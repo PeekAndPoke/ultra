@@ -755,19 +755,25 @@ class AuthRealmSessionSpec : StringSpec({
 
         val realm = Fixture().realm
 
-        shouldThrow<IllegalStateException> {
-            AuthSystem(realms = lazy { listOf(realm) }, deps = lazy { unconfigured }).requireSessionsConfigured()
+        /** The errors the start hook reports for [realms] on [deps]. */
+        fun errorsOf(realms: List<AuthRealm<*>>, deps: AuthSystem.Deps): List<AppStartFindings.Finding> {
+            val findings = AppStartFindings()
+            val system = AuthSystem(realms = lazy { realms }, deps = lazy { deps })
+            AuthSystemAppHooks(lazy { system }, findings).check(NOPLogger.NOP_LOGGER)
+            return findings.errors
         }
+
+        val refused = listOf(AppStartFindings.Finding(AuthSystemAppHooks.SOURCE, SessionStore.Unconfigured.MESSAGE))
+
+        errorsOf(listOf(realm), unconfigured) shouldBe refused
 
         val optedOut = object : AuthSystem.Deps by unconfigured {
             override val sessions: SessionStore = SessionStore.Null
         }
-        AuthSystem(realms = lazy { listOf(realm) }, deps = lazy { optedOut }).requireSessionsConfigured()
+        errorsOf(listOf(realm), optedOut) shouldBe emptyList()
 
         withClue("Realms or not: an app without realms is refused as well") {
-            shouldThrow<IllegalStateException> {
-                AuthSystem(realms = lazy { emptyList() }, deps = lazy { unconfigured }).requireSessionsConfigured()
-            }
+            errorsOf(emptyList(), unconfigured) shouldBe refused
         }
     }
 })

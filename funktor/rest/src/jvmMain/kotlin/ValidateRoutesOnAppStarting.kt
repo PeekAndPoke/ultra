@@ -35,7 +35,7 @@ class ValidateRoutesOnAppStarting(
 
     /** Reports each message of [validate] as an error; a validation that throws is logged to [log] and is an error. */
     @Suppress("TooGenericExceptionCaught")
-    fun report(log: Logger) {
+    internal fun report(log: Logger) {
         val errors = try {
             validate()
         } catch (e: CancellationException) {
