@@ -93,7 +93,7 @@ Moved onto the findings (none throws for a finding any more):
 API changes (public): `ValidateRepositoryHooksOnAppStarting.validateOrThrow(log)` is now `validate(log)`;
 `EnsureRepositoriesOnAppStarting.ensureOrThrow(log)` is now `ensure(log)`; `ValidateRoutesOnAppStarting.validateOrThrow()`
 is now `validate(): List<String>`; the constructors of the moved checks take `AppStartFindings`;
-`AuthSystem.findDuplicatedRealmIds()` is new (`validateRealms()` kept).
+`AuthSystem.findDuplicatedRealmIds()` is new and internal; `validateRealms()` is deprecated (gate round 1).
 
 ### Audit of every other `OnAppStarting` hook in the repo
 
@@ -156,16 +156,13 @@ Docs: `docs-site/src/pages/ultra/funktor/core.astro` (Start-up checks) and `docs
 
 ### Open questions
 
-1. **The acceptance and item 5 conflict.** With a duplicate realm, no session store and a repo missing its hook, errors
-   exist before `EnsureRepositoriesOnAppStarting` runs, so it skips (item 5) and never meets the unreachable
-   repository: the one exception names three problems, not four. Built: item 5 as binding; the acceptance e2e asserts
-   the three, and that neither a Karango nor a Monko collection was created; the unreachable repository alone is named
-   by `EnsureRepositoriesOnAppStartE2eSpec`. Alternative if the maintainer wants all four: on errors, ensure runs a
-   read-only probe per repository instead of skipping (`validateIndexes()` reads; but Karango answers 404 for a
-   collection not created yet, so it needs care). Not built.
-2. **Other writers at start.** `EnsureOrganisationOnAppStarting`, `GlobalLocksCleanupOnAppStarting` and `RepairMan`
-   still write when errors exist (they run after ensure and before the gate). Should they also skip on
-   `hasErrors()`? Not in this ticket's scope; kept as before.
+1. **The acceptance and item 5.** Decided by the coordinator in gate round 1: the ensure skip wins, the acceptance
+   names three problems; kept as built. (With errors before ensure, it skips and never meets the unreachable
+   repository; that one alone is named by `EnsureRepositoriesOnAppStartE2eSpec`.)
+2. **Other writers at start.** The round-0 text said they were "kept as before"; that was wrong: with the checks moved
+   to `StartChecks` and no longer throwing, `RepairMan`, `GlobalLocksCleanupOnAppStarting`,
+   `EnsureOrganisationOnAppStarting` and app hooks ran before the gate on un-ensured repositories. Fixed in gate
+   round 1 (MAJOR 1): hooks below `StartChecks` do not run once an error exists.
 3. A non-`AppStartException` throwable of a hook is still only logged (unchanged by design). A check that wants to
    fail closed catches and reports, as the moved checks do.
 
@@ -178,15 +175,77 @@ Docs: `docs-site/src/pages/ultra/funktor/core.astro` (Start-up checks) and `docs
   to `validate()` (returns the messages). The constructors of the moved checks take `AppStartFindings`. A kontainer
   built without `funktorCore` must register `singleton(AppStartFindings::class)`.
 
+- The repository hook check, the auth checks, the two insights checks and route validation now run at
+  `ExecutionOrder.StartChecks` (they ran at `ExtremelyEarly + 1`, `Normal` and `VeryEarly`).
+- Hooks below `StartChecks` (repairs, lock clean-up, `ensureOrganisation`, an app's own) no longer run when a start
+  check found an error; the start stops after the checks.
+- A hook that throws `AppStartException` no longer propagates it as is: the gate's `AppStartException` lists it with
+  the earlier findings (new message) and carries it as the cause.
+- `AppLifeCycleBuilder.register(hooks)` is now `register(hooks, findings)`, `findings` required.
+- `AuthSystem.validateRealms()` is deprecated: duplicate realm ids are reported at start into `AppStartFindings`.
+
 **New**
 - `AppStartFindings` (`error`, `warning`, `hasErrors`) and `ExecutionOrder.StartChecks`: an app adds its own start
   check and sees every start-up problem at once.
-- `AuthSystem.findDuplicatedRealmIds()`.
 
 **Fixes**
 - A duplicate auth realm id now stops the start (it was an `AuthError`, which the lifecycle only logged).
+- The session store, realm, collector key and route checks fail closed: a check that throws is logged and is an error.
 - `EnsureRepositoriesOnAppStarting` writes nothing when a start-up check found an error, and runs after every check by
   declared order.
+
+## Gate round 1 (level 1, 2026-12-04): NOT CLEAN, one MAJOR; the batch
+
+Coordinator ledger, each finding and what was done:
+
+| # | Sev | Finding | Done |
+|---|---|---|---|
+| 1 | MAJOR | Writers (RepairMan, GlobalLocksCleanup, EnsureOrganisation, app hooks) ran before the gate on un-ensured repositories when a check had found an error (on master the throwing hook check had stopped them) | FIXED in the runner: every hook at `StartChecks` or above runs; below it, once `findings.hasErrors()`, each remaining hook is skipped (one WARN line per skipped hook, by class name) and the gate throws. The ensure skip stays as a second line. RED first (below). KDoc of `AppStartFindings`, `EnsureOrganisationOnAppStarting`, the docs and open question 2 corrected |
+| 2 | MINOR | `register(hooks, findings = AppStartFindings())` default | FIXED: `findings` required |
+| 3 | MINOR | DSL `lifeCycle { onAppStarting {} }` runs after the gate, undocumented | FIXED: KDoc on the DSL `onAppStarting` and in `AppStartFindings`; docs say so too |
+| 4 | MINOR | Realm check's fail-closed catch untested | FIXED: unit case `realms = lazy { error("x") }` gives ONE `[Auth]` error; mutant R4 |
+| 5 | MINOR | Ensure's "failure outside the repositories" arm untested | FIXED: unit case `Database.of { error("x") }`; mutant R5 |
+| 6 | MINOR | Warning summary log untested | FIXED: a capturing `Logger` (a `java.lang.reflect.Proxy`) asserts one WARN line naming every warning; mutant R6 |
+| 7 | MINOR | Session store check lost the throwable | FIXED: the check reads `deps.sessions` directly; a throw is logged with the exception and reported "(<class>), see the log"; unit case; mutant R7 |
+| 8 | MINOR | Route validation and collector key check fail open on a throwable | FIXED: both catch, log, report "could not run (<class>), see the log"; unit case each; mutant R8 (routes). `ValidateRoutesOnAppStarting.report(log)` is the new public entry of the hook |
+| 9 | MINOR | `AuthSystem.validateRealms()` has no caller and throws an `AuthError` the lifecycle swallows | Released API (since before v0.99.0): DEPRECATED, pointing to the findings route. `findDuplicatedRealmIds` made internal |
+| 10 | MINOR | Docs quote the old message; order range | FIXED: `vault/repository.astro` and llms `vault.md` show the real text; `core.astro` "(StartChecks, then ExtremelyEarly through ExtremelyLate)". Repo-wide grep for the old texts: none left outside archived tickets |
+| 11 | MINOR | CHANGELOG proposal incomplete | FIXED: (a) to (e) added under Breaking |
+| 12 | MINOR | ULTRA-00092 names `validateOrThrow` | FIXED: names `validate`, and where the formatting lives now |
+
+Decision on open question 1: the ensure skip wins, the acceptance names three (coordinator); kept as built.
+
+**RED of MAJOR 1** (tests written first, run on dfbfcd29 + the new tests): `AppStartFindingsSpec` 2 of 7 failed ("no
+hook after the checks ran: expected 0, was 1"; "an error reported after the checks skips every hook after it":
+`[check, ensure, repairs, organisation]`), `StartCheckSkipsWritersE2eSpec` 1 of 1 failed ("the hook at Normal did not
+run: expected 0, was 1"). The core spec's older cases were reworded to the new rule (checks at `StartChecks + n`).
+
+**Mutants of the batch** (foreground, `cp` + `cmp`, counts from the XML), all killed:
+
+| # | Mutant | Killed by |
+|---|---|---|
+| R1 | drop the skip (`skip = { false }`) | `AppStartFindingsSpec` 2/7, `StartCheckSkipsWritersE2eSpec` 1/1 |
+| R4 | realm check's catch reports nothing | `AuthRealmSessionSpec` 1/47 ("a realm check that cannot run is ONE error") |
+| R5 | ensure's outer arm body dropped | `EnsureRepositoriesOnAppStartingSpec` 1/5 |
+| R6 | the warning summary not logged | `AppStartFindingsSpec` 1/7 ("the warnings are logged once") |
+| R7 | session store check's catch reports nothing | `AuthRealmSessionSpec` 1/47 |
+| R8 | route validation's catch reports nothing | `ValidateRoutesOnAppStartingSpec` 1/7 |
+
+**GREEN of record after the batch** (each module task once, sequentially, results dir emptied, verified tree):
+
+JVM compile sweep: no `e:`.
+
+| Task | Suites | Tests | Skipped | Failures | Errors |
+|---|---|---|---|---|---|
+| `:funktor:core:jvmTest` | 11 | 784 | 2 | 0 | 0 |
+| `:funktor:cluster:jvmTest` | 15 | 177 | 0 | 0 | 0 |
+| `:funktor:auth:jvmTest` | 28 | 444 | 0 | 0 | 0 |
+| `:funktor:insights:jvmTest` | 17 | 120 | 0 | 0 | 0 |
+| `:funktor:rest:jvmTest` | 17 | 134 | 0 | 0 | 0 |
+| `:funktor:saas:jvmTest` | 8 | 60 | 0 | 0 | 0 |
+| `:funktor:all:jvmTest` | 52 | 689 | 0 | 0 | 0 |
+
+Docs: `pnpm build` in docs-site, 119 pages, complete.
 
 ## History
 
@@ -194,3 +253,4 @@ Docs: `docs-site/src/pages/ultra/funktor/core.astro` (Start-up checks) and `docs
 - 2026-12-04: plan re-confirmed by the maintainer; IN PROGRESS on wt/start-findings.
 - 2026-12-04: IN PROGRESS.
 - 2026-12-04: implemented on wt/start-findings: service, gate, seven checks moved, audit, RED, 13 mutants killed, GREEN of record per module. Review gate pending.
+- 2026-12-04: gate round 1 NOT CLEAN (one MAJOR, eleven MINOR); batch applied: writers skipped after a failed check, MINORs 2 to 12; RED, 6 mutants killed, GREEN of record. Round 2 pending.

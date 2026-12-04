@@ -24,7 +24,8 @@ actionable in `f7fe3386`; the rest of the framework's startup checks should get 
 
 ## Formatting bug to fix (ValidateRoutesOnAppStarting aggregation)
 
-`ValidateRoutesOnAppStarting.validateOrThrow` joins errors with
+`ValidateRoutesOnAppStarting.validate` (was `validateOrThrow`; since ULTRA-00379 each message is a start finding,
+rendered by `AppStartFindings`, which indents continuation lines) used to join errors with
 `errors.joinToString("\n") { "  - $it" }`. This prefixes only the FIRST line of each entry with
 `"  - "`; if any individual error message contains a `\n`, its continuation lines start at column 0,
 breaking the bulleted grouping. Latent today (current messages are single-line), but a real bug once

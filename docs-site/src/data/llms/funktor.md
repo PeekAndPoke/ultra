@@ -11,13 +11,15 @@ observability as composable modules wired through Kontainer (DI).
 
 Start-up checks report into `AppStartFindings` (`error(source, message)`, `warning(source, message)`) instead of
 throwing. After the last `OnAppStarting` hook, and before any server, worker or `OnAppStarted` hook, the start stops
-with one `AppStartException` listing every error; warnings are logged once. Funktor's checks: repository hooks, the
+with one `AppStartException` listing every error; warnings are logged once. Every check runs; once an error exists, no
+hook after the checks runs (repairs, migrations, ensured data). Funktor's checks: repository hooks, the
 session store and duplicate realms (auth), insights environment and collector keys, route validation.
 `EnsureRepositoriesOnAppStarting` runs after them, writes nothing when an error exists, and reports each repository it
 cannot set up; a refused index is only logged. A hook that throws `AppStartException` itself still stops the start at
 once; any other failure of a hook is only logged.
 
-An app adds its own check; messages name things, never stored values:
+An app adds its own check as a kontainer hook at `ExecutionOrder.StartChecks` (a `lifeCycle { onAppStarting { } }`
+handler runs after the gate); messages name things, never stored values:
 
 ```kotlin
 class MyConfigCheck(
@@ -35,8 +37,6 @@ class MyConfigCheck(
 // register it
 singleton(MyConfigCheck::class)
 ```
-
-A hook with side effects asks `findings.hasErrors()` first and skips its work.
 
 ## REST Module
 

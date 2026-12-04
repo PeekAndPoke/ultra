@@ -28,20 +28,23 @@ import {Code} from 'astro:components';
 
     <p>Available hooks: <code>OnAppStarting</code>, <code>OnAppStarted</code>, <code>OnAppStopPreparing</code>,
         <code>OnAppStopping</code>, <code>OnAppStopped</code>. Each supports <code>ExecutionOrder</code> for
-        priority control (ExtremelyEarly through ExtremelyLate).</p>
+        priority control (StartChecks, then ExtremelyEarly through ExtremelyLate).</p>
 
     <h3>Start-up checks</h3>
 
     <p>Start-up checks report into <code>AppStartFindings</code> instead of throwing. After the last
         <code>OnAppStarting</code> hook, and before any server, worker or <code>OnAppStarted</code> hook, the start
-        stops with one <code>AppStartException</code> listing every error; warnings are logged once. Funktor's own
+        stops with one <code>AppStartException</code> listing every error; warnings are logged once. Every check runs;
+        once an error exists, no hook after the checks runs (repairs, migrations, ensured data). Funktor's own
         checks: the repository hook check, the session store and duplicate realm checks of auth, the insights
         environment and collector key checks, and route validation. <code>EnsureRepositoriesOnAppStarting</code> runs
         after them, writes nothing when an error exists, and reports each repository it cannot set up. A hook that
         throws <code>AppStartException</code> itself still stops the start at once; any other failure of a hook is
         only logged.</p>
 
-    <p>An app adds its own check as a hook. Name things in messages, never stored values.</p>
+    <p>An app adds its own check as a kontainer hook at <code>ExecutionOrder.StartChecks</code> (a
+        <code>lifeCycle {'{'} onAppStarting {'{'} {'}'} {'}'}</code> handler runs after the gate). Name things in
+        messages, never stored values.</p>
 
     <Code code={`class MyConfigCheck(
     private val config: MyConfig,
@@ -58,8 +61,6 @@ import {Code} from 'astro:components';
 
 // register it
 singleton(MyConfigCheck::class)`} lang="kotlin" theme="vitesse-dark"/>
-
-    <p>A hook with side effects asks <code>findings.hasErrors()</code> first and skips its work.</p>
 
     <h2>Type-safe routing</h2>
 
