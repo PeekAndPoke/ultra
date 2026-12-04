@@ -7,14 +7,32 @@ import io.peekandpoke.ultra.vault.profiling.QueryProfiler
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
 
-class MonkoCursor<T>(
+class MonkoCursor<T> internal constructor(
     val entries: List<T>,
     override val query: TypedQuery<T>,
     override val entityCache: EntityCache,
     override val writeMark: Long,
-    private val _fullCount: Long? = null,
-    private val profiler: QueryProfiler.Entry = QueryProfiler.Entry.Null,
+    private val _fullCount: Long?,
+    private val _timeMs: Double,
+    private val profiler: QueryProfiler.Entry?,
 ) : Cursor<T> {
+
+    constructor(
+        entries: List<T>,
+        query: TypedQuery<T>,
+        entityCache: EntityCache,
+        writeMark: Long,
+        _fullCount: Long? = null,
+        _timeMs: Double = 0.0,
+    ) : this(
+        entries = entries,
+        query = query,
+        entityCache = entityCache,
+        writeMark = writeMark,
+        _fullCount = _fullCount,
+        _timeMs = _timeMs,
+        profiler = null,
+    )
 
     override fun asFlow(): Flow<T> = entries.asFlow()
 
@@ -24,9 +42,9 @@ class MonkoCursor<T>(
     override val fullCount: Long?
         get() = _fullCount
 
-    /** The [profiler] entry's total, read when asked: as Karango's, without the explain. */
+    /** The [profiler] entry's total when there is one, read when asked: as Karango's, without the explain. */
     override val timeMs: Double
-        get() = profiler.totalNs / 1_000_000.0
+        get() = profiler?.let { it.totalNs / 1_000_000.0 } ?: _timeMs
 }
 
 /**

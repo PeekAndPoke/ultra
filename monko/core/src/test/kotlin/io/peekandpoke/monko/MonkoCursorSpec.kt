@@ -112,6 +112,15 @@ class MonkoCursorSpec : FreeSpec() {
                     cursor.timeMs shouldBe 0.0
                 }
 
+                "should return provided value" {
+                    val cursor = createCursor<Stored<TestEntity>>(
+                        emptyList(),
+                        timeMs = 42.5,
+                    )
+
+                    cursor.timeMs shouldBe 42.5
+                }
+
                 "should return the profiler entry's total, read when asked, the explain left out" {
                     val now = AtomicLong(0)
                     val entry = TickingQueryProfiler.Entry { now.getAndAdd(42_500_000) }
@@ -194,13 +203,15 @@ class MonkoCursorSpec : FreeSpec() {
         private fun <T> createCursor(
             entries: List<T>,
             fullCount: Long? = null,
-            profiler: QueryProfiler.Entry = QueryProfiler.Entry.Null,
+            timeMs: Double = 0.0,
+            profiler: QueryProfiler.Entry? = null,
         ): MonkoCursor<T> = MonkoCursor(
             entries = entries,
             query = MongoTypedQuery.of(type = kType<Any>()) as TypedQuery<T>,
             entityCache = NullEntityCache,
             writeMark = 0L,
             _fullCount = fullCount,
+            _timeMs = timeMs,
             profiler = profiler,
         )
     }

@@ -956,6 +956,7 @@ class MonkoDriver(
             entityCache = SkippingEntityCache(inner = codec.entityCache, skipped = uncached),
             writeMark = writeMark,
             _fullCount = fullCount,
+            _timeMs = 0.0,
             profiler = profile,
         )
 

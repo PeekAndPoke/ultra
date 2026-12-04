@@ -36,8 +36,8 @@ Karango does; Karango wraps its bind-variable serialization in `measureSerialize
   constructor of `StopWatch.Impl`, `Entry.Impl` and `DefaultQueryProfiler`; the public constructors are unchanged.
 - Karango: bind-variable serialization in `measureSerializer`; each later batch (`nextBatch`) in `measureIterator`.
 - Monko: documents fetched under `measureQuery`, then deserialized apart; `countDocuments` of a filtered find is a
-  second `measureQuery` entry; `MonkoCursor.timeMs` reads the profiler entry's total. Public API change:
-  `MonkoCursor`'s `_timeMs: Double` parameter is now `profiler: QueryProfiler.Entry` (CHANGELOG, on master).
+  second `measureQuery` entry; `MonkoCursor.timeMs` reads the profiler entry's total. The driver hands the entry in
+  through an internal constructor; the public constructor, `_timeMs` included, is unchanged. No public API changes.
 - Insights (Kraft and Vue): every Explain cell carries the hint "not in the total".
 - Docs: `cursor.timeMs` in `vault/cursor.astro` and the `vault.md` mirror.
 - Tests, RED first for the right reason, then GREEN: `QueryProfilerSpec` (fake clock), `E2E-QueryProfiling-Spec`
@@ -56,3 +56,4 @@ Karango does; Karango wraps its bind-variable serialization in `measureSerialize
 - 2026-11-30: filed from the ULTRA-00140 re-verification (maintainer: "Close both, 4 tickets").
 - 2026-12-03: IN PROGRESS.
 - 2026-12-04: implemented on wt/profiling; awaiting `/feature-review`.
+- 2026-12-04: `MonkoCursor`'s public constructor restored (`_timeMs`); the profiler entry goes in through an internal one.
