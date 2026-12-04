@@ -24,7 +24,7 @@ The maintainer (2026-12-02): "File a ticket (Recommended)".
 
 - [x] A test: resolving many distinct unknown names leaves the lookup's cache at its fixed size; known names still
       resolve. RED first.
-- [ ] The e2e (`RefPrefixLookupE2eSpec`) ran green on both backends. NOT RUN YET: see Test evidence.
+- [x] The e2e (`RefPrefixLookupE2eSpec`) ran green on both backends (2026-12-04, see Test evidence).
 
 ## Implementation notes
 
@@ -77,33 +77,33 @@ unsynchronized maps are concurrency, not growth, and not this ticket's.)
 **GREEN after the fix**, final tree: `:ultra:vault:jvmTest` XML 29 suites, 394 tests, 0 failures, 0 errors, 0
 skipped. `:funktor:all:compileTestKotlinJvm` compiles the e2e.
 
-**e2e NOT RUN.** `funktor/all/src/jvmTest/kotlin/RefPrefixLookupE2eSpec.kt` boots an app via `AppSpec`, posts 5
-requests of 100 distinct unknown ref prefixes each to a test route that awakes `List<Ref<Any>>` from the JSON body and
-resolves them, and asserts: every answer is exactly "A ref id names the collection '<prefix>', which has no
-repository"; the process-wide lookup's size is unchanged and holds none of the prefixes; a seeded document under a
-known prefix resolves before or after the flood, and its name is then in the lookup (proof the spec reads the same
-singleton the requests use); the lookup never holds more names than there are repositories. `MatrixTest2d`: backend
-(Karango, Monko) x order (known first, unknown first). On 2026-12-03 Arango (8529) and Mongo (27017) refused
-connections and docker was not reachable for this agent, so its one run failed in `beforeSpec` (ensureRepositories,
-16 of 16 failed); it has been neither RED nor GREEN for a real reason. To run once the DBs are up:
-`console/wt-gradle.sh :funktor:all:jvmTest --tests "io.peekandpoke.funktor.RefPrefixLookupE2eSpec"` (expect 4 cases;
-check the XML). For RED, apply mutant M1b below.
+**e2e GREEN** (2026-12-04, `console/wt-gradle.sh :funktor:all:jvmTest --tests "io.peekandpoke.funktor.RefPrefixLookupE2eSpec"`,
+XML: 4 tests, 0 failures, 0 errors: KARANGO and MONKO x KNOWN_FIRST and UNKNOWN_FIRST).
+`funktor/all/src/jvmTest/kotlin/RefPrefixLookupE2eSpec.kt` boots an app via `AppSpec`, posts 5 requests of 100
+distinct unknown ref prefixes each to a test route that awakes `List<Ref<Any>>` from the JSON body and resolves them,
+and asserts: every answer is exactly "A ref id names the collection '<prefix>', which has no repository"; the
+process-wide lookup's size is unchanged and holds none of the prefixes; a seeded document under a known prefix
+resolves before or after the flood, and its name is then in the lookup (proof the spec reads the same singleton the
+requests use); the lookup never holds more names than there are repositories.
+
+Whole suites on the final tree: `:funktor:all:jvmTest` XML 43 suites, 644 tests, 0 failures, 0 errors; `:funktor-demo:server:test` XML 9 suites, 57
+tests, 0 failures, 0 errors. `:ultra:vault:jvmTest` 29 suites, 394 tests, 0 failures, 0 errors.
 
 ### Mutants (each: `cp` backup, mutate, `:ultra:vault:jvmTest`, restore with `cp`, `cmp` OK)
 
-| # | Mutation | Result | Killed by |
-|---|---|---|---|
-| M1 | name map back to a `NullableCache` that caches misses (in a second map) | red, 4 | callCount (`SharedRepoClassLookupSpec:112`); the other three fail at the known-name count (0, not 1): wrong reason, so M1b |
-| M1b | misses cached in the same map under a marker class | red, 4 | the count after the flood: `SharedRepoClassLookupSpec:112,127`, `DatabaseSpec:113`, `RefCodecSpec:162` |
-| M2 | hits not cached | red, 4 | "caches the first value", the three count tests |
-| M3 | the cache is never read | red, 2 | "caches the first value", "must not be computed again" (`SharedRepoClassLookupSpec:129`) |
-| M4 | the first put returns null | red, 14 | known names resolve (`DatabaseSpec`, `RefCodecSpec`, `SharedRepoClassLookupSpec`) |
-| M5 | `isNameCached` always false | red, 1 | `SharedRepoClassLookupSpec:121` |
-| M6 | `cachedNameCount` capped at 1 | red, 1 | `DatabaseSpec:119` (count 2 after both known names) |
-| M7 | `RefCodec` miss message changed | red, 4 | the new `RefCodecSpec` test and three existing ones |
-| M8 | `Database.getRepository(name)` miss message changed | red, 1 | the new `DatabaseSpec` test (only it pins that message) |
+| # | Mutation | Result | Killed by | e2e |
+|---|---|---|---|---|
+| M1 | name map back to a `NullableCache` that caches misses (in a second map) | red, 4 | callCount (`SharedRepoClassLookupSpec:112`); the other three fail at the known-name count (0, not 1): wrong reason, so M1b | red, 4: known name not in the lookup (`RefPrefixLookupE2eSpec:193`), wrong reason as in vault; M1b covers it |
+| M1b | misses cached in the same map under a marker class | red, 4 | the count after the flood: `SharedRepoClassLookupSpec:112,127`, `DatabaseSpec:113`, `RefCodecSpec:162` | red, 4: no unknown prefix is cached (`RefPrefixLookupE2eSpec:210`), e.g. expected 1 but was 501 |
+| M2 | hits not cached | red, 4 | "caches the first value", the three count tests | not run |
+| M3 | the cache is never read | red, 2 | "caches the first value", "must not be computed again" (`SharedRepoClassLookupSpec:129`) | not run |
+| M4 | the first put returns null | red, 14 | known names resolve (`DatabaseSpec`, `RefCodecSpec`, `SharedRepoClassLookupSpec`) | not run |
+| M5 | `isNameCached` always false | red, 1 | `SharedRepoClassLookupSpec:121` | not run |
+| M6 | `cachedNameCount` capped at 1 | red, 1 | `DatabaseSpec:119` (count 2 after both known names) | not run |
+| M7 | `RefCodec` miss message changed | red, 4 | the new `RefCodecSpec` test and three existing ones | not run |
+| M8 | `Database.getRepository(name)` miss message changed | red, 1 | the new `DatabaseSpec` test (only it pins that message) | not run |
 
-Not mutation-checked: the e2e (DBs down).
+The e2e was run against M1 and M1b only (each: `cp` backup, mutate, run the spec, restore with `cp`, `cmp` OK).
 
 ### For the review gate
 
@@ -142,3 +142,5 @@ Not mutation-checked: the e2e (DBs down).
 - 2026-12-04: DBs restarted; the e2e still cannot run: the worktree's Arango database `ultra_wt_miss_cache` is gone
   (1228 database not found, 15 of 16 repositories failed in beforeSpec; Mongo fine). `:ultra:vault:jvmTest` again: 29
   suites, 394 tests, 0 failures, 0 errors. Long-lived kontainer check for `DefaultEntityCache` added above.
+- 2026-12-04: databases recreated by the maintainer. e2e GREEN (4 cases), RED under M1b (right reason) and M1 (wrong
+  reason, as in vault); `:funktor:all:jvmTest` and `:funktor-demo:server:test` green. Acceptance item ticked.
