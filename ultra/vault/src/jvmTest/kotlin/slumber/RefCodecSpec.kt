@@ -6,6 +6,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
+import io.peekandpoke.ultra.common.SimpleLookup
 import io.peekandpoke.ultra.common.TypedAttributes
 import io.peekandpoke.ultra.reflection.TypeRef
 import io.peekandpoke.ultra.reflection.kType
@@ -20,6 +21,7 @@ import io.peekandpoke.ultra.vault.New
 import io.peekandpoke.ultra.vault.Ref
 import io.peekandpoke.ultra.vault.RemoveResult
 import io.peekandpoke.ultra.vault.Repository
+import io.peekandpoke.ultra.vault.SharedRepoClassLookup
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.VaultException
 
@@ -131,6 +133,35 @@ class RefCodecSpec : StringSpec({
 
         ex.message shouldBe "A ref id names the collection 'nowhere', which has no repository"
         ex.message shouldNotContain "abc123"
+    }
+
+    "refs naming many distinct unknown collections leave the name cache at its size (ULTRA-00377)" {
+        val lookup = SharedRepoClassLookup()
+        val database = Database(
+            repositories = SimpleLookup { listOf(TestStringRepo(storedEntity)) },
+            repoClassLookup = lookup,
+            hookMarkers = lazy { emptyList() },
+        )
+        val codec = Codec(
+            config = SlumberConfig.default
+                .prependModules(VaultSlumberModule)
+                .plusAttributes(TypedAttributes.of { add(VaultSlumberModule.DatabaseKey, database) })
+        )
+
+        codec.awake<RefDoc>(mapOf("owner" to entityId, "label" to "known"))!!.owner.resolve() shouldBe "hello-world"
+        lookup.cachedNameCount shouldBe 1
+
+        (1..1000).forEach { i ->
+            val doc = codec.awake<RefDoc>(mapOf("owner" to "unknown-$i/abc123", "label" to "unknown"))!!
+
+            val ex = shouldThrow<VaultException> { doc.owner.resolve() }
+
+            ex.message shouldBe "A ref id names the collection 'unknown-$i', which has no repository"
+        }
+
+        lookup.cachedNameCount shouldBe 1
+        lookup.isNameCached("unknown-1") shouldBe false
+        codec.awake<RefDoc>(mapOf("owner" to entityId, "label" to "known"))!!.owner.resolve() shouldBe "hello-world"
     }
 
     "resolve of a ref id with an empty key says so, without a lookup" {
