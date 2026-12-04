@@ -370,15 +370,11 @@ val blueprint = kontainer {
         <code>error_description</code> of <code>WWW-Authenticate: Bearer error="invalid_token"</code>. A public route
         reached with a refused token answers as for an anonymous caller.</p>
 
-    <p><strong>The 30 second window.</strong> Each instance serves a session row (and the user's cut-off, below) from
+    <p><strong>The 30 second window.</strong> Each instance serves a session row (and the user's auth generation, below) from
         memory for <code>RealmTokenConfig.sessionCacheTtl</code> (30 s). A revocation or permission change made
         through this instance takes effect at once; on another instance within that window. Refresh always reads the
         database, so a revoked session can never be refreshed. A token refreshed on another instance is not judged
         stale by an older cached row here: a token newer than the cached row re-reads it.</p>
-
-    <p><strong>Clocks.</strong> The cut-off below compares instants written by different instances (when a credential
-        was checked, when a session was created, when the password changed), so it is only as tight as their clocks
-        agree. Keep the instances on NTP.</p>
 
     <h3>What changes a session</h3>
 
@@ -388,10 +384,22 @@ val blueprint = kontainer {
         <li>For your own permission changes, call <code>authSystem.permissionsChanged(realm, userId)</code>
             (<code>realm = null</code>: every realm).</li>
         <li>A password change ends all the user's other sessions; a password reset ends all of them; retiring an
-            account ends its sessions. Each writes a <strong>sessions-valid-after cut-off</strong>: a session created
-            at or before it is ended, and a sign-in (also SSO, activation, select-org) whose credential was checked at
-            or before it creates no session, so a sign-in racing the password change cannot survive it. Select-org
-            uses the time the sign-in checked the credential, carried on the selection token.</li>
+            account ends its sessions. Each steps the user's <strong>auth generation</strong>, a counter in the
+            database: a session of an older generation is ended, and a sign-in (also select-org) that read the
+            generation before its credential check and is overtaken by a step creates no session. SSO and sign-up,
+            which check no password, read it after the provider; an activation's session carries the generation its
+            own step reached.</li>
+        <li>A password change and a reset are one conditional write each, so they cannot interleave: a reset always
+            wins (it re-reads and writes again), and a password change that lost to another one answers
+            <code>400 "Password changed meanwhile, try again"</code>.</li>
+        <li>The <strong>current password</strong> is the record the user's auth generation names, not the newest one.
+            Set a password from code (fixtures, admin tools) with <code>realm.setPasswordOf(userId, password)</code>,
+            which also ends the user's sessions, as a reset does; never by creating an <code>AuthRecord.Password</code>:
+            once the user has a generation record naming a password, such a record stays inert. A custom password provider overrides <code>signInChecked</code> (reading
+            <code>realm.authGenerationOf(userId)</code> before its check) and validates against
+            <code>AuthRecordStorage.findCurrentPassword</code>.</li>
+        <li><strong>Upgrading:</strong> no rolling deploy and no rollback across this release. An older instance checks
+            the newest password record and ignores the generation; stop every instance, then start the new one.</li>
         <li>A user keeps at most <code>maxSessionsPerUser</code> sessions per realm (default 50, <code>null</code>:
             no cap); a sign-in beyond it ends the least recently used one (by <code>lastSeenAt</code>).</li>
     </ul>

@@ -216,7 +216,10 @@ class AuthSystem(
         getRealm(realm).signOut(userId, sessionId)
     }
 
-    /** Ends every session of [userId] in [realm] except [sessionId] ("sign out everywhere else"). */
+    /**
+     * Ends every session of [userId] in [realm] except [sessionId] and sessions of a newer auth generation (a step
+     * meanwhile): "sign out everywhere else".
+     */
     suspend fun signOutOthers(realm: RealmId, userId: UserId, sessionId: String) {
         getRealm(realm).signOutOthers(userId, sessionId)
     }
@@ -226,9 +229,9 @@ class AuthSystem(
         return getRealm(realm).listSessions(userId, sessionId)
     }
 
-    /** Ends the session with the public id [id] when [userId] owns it; false otherwise. */
-    suspend fun endSession(realm: RealmId, userId: UserId, id: String): Boolean {
-        return getRealm(realm).endSession(userId, id)
+    /** Ends the session with the public id [id] when [userId] owns it; false otherwise. [callerSessionId] must be live. */
+    suspend fun endSession(realm: RealmId, userId: UserId, id: String, callerSessionId: String): Boolean {
+        return getRealm(realm).endSession(userId, id, callerSessionId)
     }
 
     /** Set the password of a user by [realm] and [request] */

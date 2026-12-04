@@ -34,7 +34,24 @@ Collected, never executed in normal feature work.
     using the cap to sign a victim out by signing in 50 times with a stolen password.
 14. Duplicate realms (until ULTRA-00379 makes it stop the start): two realms with one id, tokens of one accepted by
     the other.
+15. The auth generation (ULTRA-00378). The attacker knows Alice's old password and holds a session; Alice resets.
+    a. Pause the attacker's set-password between its generation read and its write (or between its record insert and
+       its step) while the reset completes, then let it go: the attacker's password must not validate, the attacker's
+       session must be ended, Alice's post-reset sessions must survive, and the attacker gets "Password changed
+       meanwhile, try again".
+    b. The reverse: the attacker's step lands between the reset's read and its write; the reset must re-read and win.
+       Try to make it lose all 8 attempts (a storm of set-password calls with a stolen session): is the result an
+       error with every session still ended, or a reset that silently did nothing?
+    c. Sign in with the old password while a reset is between its record insert and its step: is a session created
+       at the old generation, and is it ended by the reset's revoke or the next check?
+    d. The kept session: make a second password change from the session the first one kept, while another instance
+       still caches the older generation; can a session two steps behind stay live (it must not)?
+    e. Retirement: re-register the same user id (or reuse a retired id) and check the generation never goes back,
+       so a session or selection token from before cannot come back to life.
+    f. Insert races on the first step of a user (no generation record yet): two steps at once on both backends,
+       exactly one wins; a stored session without a `generation` field counts as 0.
 
 ## History
 
 - 2026-12-03: created.
+- 2026-12-04: scenario 15 (the auth generation, ULTRA-00378) added; not executed.

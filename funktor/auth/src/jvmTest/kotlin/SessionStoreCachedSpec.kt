@@ -1,5 +1,6 @@
 package io.peekandpoke.funktor.auth
 
+import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -288,37 +289,70 @@ class SessionStoreCachedSpec : StringSpec({
         inner.getByIdCalls.get() shouldBe calls
     }
 
-    "a user's cut-off is cached, and a stamp or bump through the cache drops it" {
+    "a user's generation is cached; a revoke or bump through the cache drops it, another instance's step waits for the TTL" {
         val inner = CountingInnerStore()
-        val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000)
+        val clock = AtomicLong(1000L)
+        val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000, cache = SessionCache(nowMs = { clock.get() }))
+        val r = RealmId("r")
+        val u1 = UserId("u1")
 
-        cached.cutoffOf(RealmId("r"), UserId("u1")).shouldBeNull()
-        cached.cutoffOf(RealmId("r"), UserId("u1")).shouldBeNull()
-        inner.cutoffCalls.get() shouldBe 1
+        cached.generationOf(r, u1).shouldBeNull()
+        cached.generationOf(r, u1).shouldBeNull()
+        inner.generationCalls.get() shouldBe 1
 
-        cached.cutOff(RealmId("r"), UserId("u1"), MpInstant.fromEpochSeconds(1_000), keep = null, lifetime = 1.minutes)
-        cached.cutoffOf(RealmId("r"), UserId("u1")).shouldNotBeNull()
-        inner.cutoffCalls.get() shouldBe 2
+        withClue("A step on another instance is not seen inside the TTL, and is seen after it") {
+            inner.step(r, u1)
+            cached.generationOf(r, u1).shouldBeNull()
+            clock.set(clock.get() + 30_001)
+            cached.generationOf(r, u1)?.generation shouldBe 1L
+            inner.generationCalls.get() shouldBe 2
+        }
 
-        // Stamped elsewhere; a bump of the user here drops the cached stamp
-        inner.cutOff(RealmId("r"), UserId("u1"), MpInstant.fromEpochSeconds(2_000), keep = null, lifetime = 1.minutes)
-        cached.bumpPermissionVersion(null, setOf(UserId("u1")))
-        cached.cutoffOf(RealmId("r"), UserId("u1"))?.at shouldBe MpInstant.fromEpochSeconds(2_000)
+        withClue("A revoke below a generation through this cache drops it at once") {
+            inner.step(r, u1)
+            cached.revokeBelow(r, u1, generation = 2, except = null)
+            cached.generationOf(r, u1)?.generation shouldBe 2L
+        }
+
+        withClue("So does a bump") {
+            inner.step(r, u1)
+            cached.bumpPermissionVersion(null, setOf(u1))
+            cached.generationOf(r, u1)?.generation shouldBe 3L
+        }
     }
 
-    "a cut-off entry past its TTL is replaced: the lookup after the re-read is served from memory again" {
+    "a generation entry past its TTL is replaced: the lookup after the re-read is served from memory again" {
         val inner = CountingInnerStore()
         val clock = AtomicLong(1000L)
         val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000, cache = SessionCache(nowMs = { clock.get() }))
 
-        cached.cutoffOf(RealmId("r"), UserId("u1"))
+        cached.generationOf(RealmId("r"), UserId("u1"))
         clock.set(clock.get() + 30_001)
-        cached.cutoffOf(RealmId("r"), UserId("u1"))
-        inner.cutoffCalls.get() shouldBe 2
+        cached.generationOf(RealmId("r"), UserId("u1"))
+        inner.generationCalls.get() shouldBe 2
 
         clock.set(clock.get() + 1_000)
-        cached.cutoffOf(RealmId("r"), UserId("u1"))
-        inner.cutoffCalls.get() shouldBe 2
+        cached.generationOf(RealmId("r"), UserId("u1"))
+        inner.generationCalls.get() shouldBe 2
+    }
+
+    "a generation read overtaken by a forget of the user is answered, but not cached" {
+        val inner = CountingInnerStore()
+        val cache = SessionCache()
+        val cached = SessionStore.Cached(inner = inner, ttlMs = 30_000, cache = cache)
+        val r = RealmId("r")
+        val u1 = UserId("u1")
+
+        // A step through this instance lands while the read is in flight
+        inner.beforeGenerationReturn = {
+            inner.beforeGenerationReturn = null
+            inner.step(r, u1)
+            cache.forget(setOf(u1))
+        }
+
+        cached.generationOf(r, u1).shouldBeNull()
+        cached.generationOf(r, u1)?.generation shouldBe 1L
+        inner.generationCalls.get() shouldBe 2
     }
 
     "negative lookups use a shorter TTL than positive lookups" {
@@ -388,7 +422,7 @@ private class CountingInnerStore : SessionStore {
     }
 
     override suspend fun create(
-        realm: RealmId, ownerId: UserId, userAgent: String?, ipAddress: String?, ttl: Duration,
+        realm: RealmId, ownerId: UserId, userAgent: String?, ipAddress: String?, ttl: Duration, generation: Long,
     ): SessionStore.Created = error("not used in these tests")
 
     override suspend fun getById(realm: RealmId, sessionId: String): Stored<AuthRecord.Session>? {
@@ -417,18 +451,35 @@ private class CountingInnerStore : SessionStore {
         revokeAllCalls.incrementAndGet()
     }
 
-    val cutoffCalls = AtomicInteger(0)
-    private val cutoffs = ConcurrentHashMap<UserId, AuthRecord.SessionCutoff>()
-
-    override suspend fun cutoffOf(realm: RealmId, ownerId: UserId): AuthRecord.SessionCutoff? {
-        cutoffCalls.incrementAndGet()
-        return cutoffs[ownerId]
+    override suspend fun revokeBelow(realm: RealmId, ownerId: UserId, generation: Long, except: String?) {
+        revokeAllCalls.incrementAndGet()
     }
 
-    override suspend fun cutOff(realm: RealmId, ownerId: UserId, at: MpInstant, keep: String?, lifetime: Duration) {
-        cutoffs[ownerId] = AuthRecord.SessionCutoff(
-            realm = realm, ownerId = ownerId, expiresAt = Long.MAX_VALUE, at = at, keep = keep?.let { TokenHash.of(it) },
-        )
+    override suspend fun restamp(realm: RealmId, ownerId: UserId, sessionId: String, generation: Long): Boolean {
+        val key = Key(realm, sessionId)
+        val row = sessions[key] ?: return false
+        sessions[key] = row.modify { it.copy(generation = generation) }
+        return true
+    }
+
+    val generationCalls = AtomicInteger(0)
+    private val generations = ConcurrentHashMap<UserId, AuthRecord.AuthGeneration>()
+
+    /** Runs before generationOf returns, after the record was read. */
+    @Volatile
+    var beforeGenerationReturn: (suspend () -> Unit)? = null
+
+    /** A generation step written straight into this store, as by another instance. */
+    fun step(realm: RealmId, ownerId: UserId) {
+        val next = (generations[ownerId]?.generation ?: 0L) + 1
+        generations[ownerId] = AuthRecord.AuthGeneration(realm = realm, ownerId = ownerId, generation = next)
+    }
+
+    override suspend fun generationOf(realm: RealmId, ownerId: UserId): AuthRecord.AuthGeneration? {
+        generationCalls.incrementAndGet()
+        val found = generations[ownerId]
+        beforeGenerationReturn?.invoke()
+        return found
     }
 
     override suspend fun bumpPermissionVersion(realm: RealmId?, ownerIds: Set<UserId>) {

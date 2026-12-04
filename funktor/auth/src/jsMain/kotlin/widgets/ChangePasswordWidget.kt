@@ -52,6 +52,9 @@ class ChangePasswordWidget<USER>(ctx: Ctx<Props<USER>>) : Component<ChangePasswo
     private val provider get() = auth().realm?.providers?.first { it.type == AuthProviderModel.TYPE_EMAIL_PASSWORD }
     private val userId get() = auth().tokenUserId
 
+    /** Why the last attempt failed, as the server said it; null before one failed. */
+    private var failure: String? by value(null)
+
     private var currentPassword by value("")
     private var newPassword by value("")
 
@@ -72,7 +75,7 @@ class ChangePasswordWidget<USER>(ctx: Ctx<Props<USER>>) : Component<ChangePasswo
             return@runBlocking
         }
 
-        val result = auth.requestSetPassword(
+        val result = auth.requestSetPasswordResult(
             AuthSetPasswordRequest(
                 provider = provider?.id ?: "",
                 userId = currentUserId,
@@ -81,11 +84,14 @@ class ChangePasswordWidget<USER>(ctx: Ctx<Props<USER>>) : Component<ChangePasswo
             )
         )
 
-        if (result) {
+        if (result.success) {
+            failure = null
             state = State.Done
+        } else {
+            failure = result.message ?: "The password could not be updated. Please try again."
         }
 
-        props.onUpdate(result)
+        props.onUpdate(result.success)
     }
 
     //  IMPL  ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -111,6 +117,10 @@ class ChangePasswordWidget<USER>(ctx: Ctx<Props<USER>>) : Component<ChangePasswo
     }
 
     private fun FlowContent.renderEdit() {
+        failure?.let {
+            ui.error.message { +it }
+        }
+
         ui.form Form {
             onSubmit { evt ->
                 evt.preventDefault()

@@ -374,14 +374,21 @@ Every JWT request checks the row (in `jwtCaller`, after `validate`); a refused s
 The code is the first error message text in the `ApiResponse` envelope and the `error_description` of
 `WWW-Authenticate: Bearer error="invalid_token"`. A public route with a refused token answers as for anonymous.
 
-- **30 s window:** each instance caches rows and cut-offs for `RealmTokenConfig.sessionCacheTtl`; a change made on
+- **30 s window:** each instance caches rows and auth generations for `RealmTokenConfig.sessionCacheTtl`; a change made on
   another instance arrives within it. Refresh always reads the database. A token newer than the cached row re-reads it.
 - **Bumps:** saas membership add / remove / change, and saving the org (plan, status: every member);
   `authSystem.permissionsChanged(realm, userId)` for app permissions (`realm = null`: all realms).
-- **Revoked:** password change (all other sessions), password reset (all), account retirement (all). Each writes a
-  sessions-valid-after cut-off: sessions created at or before it end, and a sign-in (SSO, activation, select-org too) whose
-  credential was checked at or before it creates no session (select-org: the sign-in's check time, carried on the
-  selection token). The cut-off compares instants of different instances: only as tight as their clocks agree.
+- **Revoked:** password change (all other sessions), password reset (all), account retirement (all). Each steps the
+  user's auth generation (a counter in the database): sessions of an older generation end, and a sign-in (select-org
+  too) that read the generation before its credential check and was overtaken creates no session. SSO and sign-up
+  read it after the provider; an activation's session carries the generation its own step reached. Password change and reset are conditional writes: a reset always wins; a
+  losing change answers 400 "Password changed meanwhile, try again".
+- **Current password:** the record the user's auth generation names, not the newest. Set one from code with
+  `realm.setPasswordOf(userId, password)` (ends the user's sessions, like a reset); never create an
+  `AuthRecord.Password`: once the user has a generation record naming a password, it stays inert. A custom password provider overrides `signInChecked` (reads
+  `realm.authGenerationOf` before its check) and validates against `AuthRecordStorage.findCurrentPassword`.
+- **Upgrading:** no rolling deploy and no rollback across this release: an older instance checks the newest record and
+  ignores the generation. Stop every instance, then start the new one.
 - **Cap:** `maxSessionsPerUser` (default 50, null = off) per user and realm; a sign-in beyond it ends the least
   recently used session (`lastSeenAt`).
 - **Lifetimes:** `sessionLifetime` (30 days) from sign-in, slid to now + 30 days by each refresh;

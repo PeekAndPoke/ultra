@@ -47,7 +47,7 @@ abstract class FunktorApiSpec(
 
     protected val superUserToken: String by lazy {
         // Through a sign-in, so the token has a session behind it (ULTRA-00136)
-        runBlocking { (realm.issueSignIn(superUser, realm.deps.kronos.instantNow()) as AuthSignInResponse.Success).bearerToken }
+        runBlocking { (realm.issueSignIn(superUser, realm.authGenerationOf(UserId(superUser._id))) as AuthSignInResponse.Success).bearerToken }
     }
 
     private val regularUser by lazy {
@@ -67,6 +67,6 @@ abstract class FunktorApiSpec(
 
     protected val regularUserToken: String by lazy {
         // Through a sign-in, so the token has a session behind it (ULTRA-00136)
-        runBlocking { (realm.issueSignIn(regularUser, realm.deps.kronos.instantNow()) as AuthSignInResponse.Success).bearerToken }
+        runBlocking { (realm.issueSignIn(regularUser, realm.authGenerationOf(UserId(regularUser._id))) as AuthSignInResponse.Success).bearerToken }
     }
 }

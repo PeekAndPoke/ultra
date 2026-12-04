@@ -18,6 +18,7 @@ import io.peekandpoke.funktor.auth.model.RealmId
 import io.peekandpoke.funktor.core.fixtures.RepoFixtureLoader
 import io.peekandpoke.monko.MonkoDriver
 import io.peekandpoke.monko.MonkoIndexBuilder
+import io.peekandpoke.monko.MonkoQueryException
 import io.peekandpoke.monko.MonkoRepository
 import io.peekandpoke.monko.lang._type
 import io.peekandpoke.monko.lang.dsl.and
@@ -60,6 +61,14 @@ class MonkoAuthRecordsRepo(
         /** Fields of [AuthRecord.Session] only, so the typed DSL has no path to them. */
         const val PERMISSION_VERSION = "permissionVersion"
         const val LAST_SEEN_AT = "lastSeenAt"
+        const val GENERATION = "generation"
+
+        /** Fields of [AuthRecord.AuthGeneration] only. */
+        const val PASSWORD = "password"
+        const val KEEP = "keep"
+
+        /** Mongo's duplicate key error: the `_id` is taken. */
+        const val DUPLICATE_KEY = 11000
     }
 
     override fun MonkoIndexBuilder<AuthRecord>.buildIndexes() {
@@ -183,6 +192,8 @@ class MonkoAuthRecordsRepo(
         val filters = mutableListOf(
             Filters.eq(repoExpr.realm.toFieldPath(), realm.value),
             Filters.eq(repoExpr.ownerId.toFieldPath(), owner.value),
+            // The generation never goes back: a sign-in in flight must not find it reset to 0
+            Filters.ne(repoExpr._type.toFieldPath(), AuthRecord.AuthGeneration.identifier),
         )
         if (exceptType != null) {
             filters.add(Filters.ne(repoExpr._type.toFieldPath(), exceptType))
@@ -307,6 +318,98 @@ class MonkoAuthRecordsRepo(
         }
 
         return updated == 1L
+    }
+
+    override suspend fun raiseSessionGeneration(id: String, owner: UserId, generation: Long): Boolean {
+        val key = id.keyInForRemove(name) ?: return false
+
+        val coll = driver.database.getCollection<Document>(name)
+
+        // One updateOne: the owner and the "only upward" are part of the filter; `$not $gte` also matches a row
+        // without the field (generation 0)
+        val updated = onWinningCopy(key) { recordId ->
+            val filter = Filters.and(
+                Filters.eq("_id", recordId),
+                Filters.eq(repoExpr._type.toFieldPath(), AuthRecord.Session.identifier),
+                Filters.eq(repoExpr.ownerId.toFieldPath(), owner.value),
+                Filters.not(Filters.gte(GENERATION, generation)),
+            )
+
+            driver.sanitisingErrors(name, "updateOne") {
+                coll.updateOne(filter, Updates.set(GENERATION, generation)).matchedCount
+            }
+        }
+
+        return updated == 1L
+    }
+
+    override suspend fun adoptGeneration(realm: RealmId, owner: UserId, password: String): Boolean =
+        insertGeneration(AuthRecord.AuthGeneration(realm = realm, ownerId = owner, generation = 0, password = password))
+
+    /** Inserts [record] under its fixed key; false when the key is taken. */
+    private suspend fun insertGeneration(record: AuthRecord.AuthGeneration): Boolean = try {
+        insert(AuthRecord.AuthGeneration.keyOf(record.realm, record.ownerId), record)
+        true
+    } catch (e: MonkoQueryException) {
+        if (e.code == DUPLICATE_KEY) false else throw e
+    }
+
+    override suspend fun advanceGeneration(
+        realm: RealmId, owner: UserId, expected: Long, password: String?, keep: TokenHash?,
+    ): Boolean {
+        val key = AuthRecord.AuthGeneration.keyOf(realm, owner)
+
+        // The first step creates the record; its fixed key lets exactly one of two first steps in. Taken: by another
+        // first step (the update below then finds 1, not 0), or by an adoption at 0 (the update below steps it).
+        if (expected == 0L) {
+            val first = AuthRecord.AuthGeneration(
+                realm = realm, ownerId = owner, generation = 1, password = password, keep = keep,
+            )
+
+            if (insertGeneration(first)) return true
+        }
+
+        val coll = driver.database.getCollection<Document>(name)
+
+        // One updateOne: the condition and the step are atomic; `$inc` steps exactly the generation that matched
+        val updated = onWinningCopy(key) { recordId ->
+            val filter = Filters.and(
+                Filters.eq("_id", recordId),
+                Filters.eq(repoExpr._type.toFieldPath(), AuthRecord.AuthGeneration.identifier),
+                Filters.eq(GENERATION, expected),
+            )
+            val update = Updates.combine(
+                listOfNotNull(
+                    Updates.inc(GENERATION, 1L),
+                    // No password: the named one stays (a retirement or a bare step changes no password)
+                    password?.let { Updates.set(PASSWORD, it) },
+                    Updates.set(KEEP, keep?.value),
+                )
+            )
+
+            driver.sanitisingErrors(name, "updateOne") { coll.updateOne(filter, update).matchedCount }
+        }
+
+        return updated == 1L
+    }
+
+    override suspend fun removeSessionsBelow(realm: RealmId, owner: UserId, below: Long, exceptId: String?): RemoveResult {
+        val coll = driver.database.getCollection<Map<String, Any?>>(name)
+
+        val filters = mutableListOf(
+            Filters.eq(repoExpr._type.toFieldPath(), AuthRecord.Session.identifier),
+            Filters.eq(repoExpr.realm.toFieldPath(), realm.value),
+            Filters.eq(repoExpr.ownerId.toFieldPath(), owner.value),
+            // `$not $gte` also matches a row without the field (written before it existed): generation 0
+            Filters.not(Filters.gte(GENERATION, below)),
+        )
+        // Every form of the excepted id, as removeAllByOwner (ULTRA-00376, ULTRA-00111)
+        exceptId?.keyIn(name)?.let { key ->
+            filters.add(MonkoDriver.idNotIn(listOf(key)))
+        }
+
+        val result = driver.sanitisingErrors(name, "deleteMany") { coll.deleteMany(Filters.and(filters)) }
+        return RemoveResult(count = result.deletedCount, query = null)
     }
 
     /**

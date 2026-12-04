@@ -67,6 +67,9 @@ class KarangoAuthRecordsRepo(
 
         /** Owners per permission-bump statement. */
         const val BUMP_CHUNK = 200
+
+        /** Arango's `ERROR_ARANGO_UNIQUE_CONSTRAINT_VIOLATED`: the `_key` is taken. */
+        const val UNIQUE_CONSTRAINT_VIOLATED = 1210
     }
 
     override fun KarangoIndexBuilder<AuthRecord>.buildIndexes() {
@@ -187,6 +190,8 @@ class KarangoAuthRecordsRepo(
                 FOR(repo) { r ->
                     FILTER(r.realm EQ realm)
                     FILTER(r.ownerId EQ owner)
+                    // The generation never goes back: a sign-in in flight must not find it reset to 0
+                    FILTER(r._type NE AuthRecord.AuthGeneration.identifier)
                     if (exceptType != null) {
                         FILTER(r._type NE exceptType)
                     }
@@ -298,10 +303,13 @@ class KarangoAuthRecordsRepo(
                         .append(" FILTER r._key == ").value("key", key)
                         .append(" && r._type == ").value("type", AuthRecord.Session.identifier).appendLine()
                     p.indent {
+                        var separator = ""
                         append("UPDATE r WITH { ")
-                        if (lastSeenAt != null) append("lastSeenAt: ").value("lastSeenAt", lastSeenAt)
-                        if (lastSeenAt != null && expiresAt != null) append(", ")
-                        if (expiresAt != null) append("expiresAt: ").value("expiresAt", expiresAt)
+                        if (lastSeenAt != null) {
+                            append(separator).append("lastSeenAt: ").value("lastSeenAt", lastSeenAt)
+                            separator = ", "
+                        }
+                        if (expiresAt != null) append(separator).append("expiresAt: ").value("expiresAt", expiresAt)
                         append(" } IN ").append(repo).appendLine()
                         append("RETURN NEW").appendLine()
                     }
@@ -310,6 +318,111 @@ class KarangoAuthRecordsRepo(
         }
 
         return updated.isNotEmpty()
+    }
+
+    override suspend fun raiseSessionGeneration(id: String, owner: UserId, generation: Long): Boolean {
+        val key = id.keyInForRemove(name) ?: return false
+
+        // One statement: the owner and the "only upward" are part of the condition. A row without the field reads null,
+        // and null < n in AQL.
+        val counted = retryOnConflict {
+            query {
+                Count { p ->
+                    p.append("FOR r IN ").append(repo)
+                        .append(" FILTER r._key == ").value("key", key)
+                        .append(" && r._type == ").value("type", AuthRecord.Session.identifier)
+                        .append(" && r.ownerId == ").value("owner", owner.value)
+                        .append(" && r.generation < ").value("generation", generation).appendLine()
+                    p.indent {
+                        append("UPDATE r WITH { generation: ").value("generation", generation)
+                            .append(" } IN ").append(repo).appendLine()
+                        append("COLLECT WITH COUNT INTO n").appendLine()
+                        append("RETURN n").appendLine()
+                    }
+                }
+            }.toList().firstOrNull() ?: 0L
+        }
+
+        return counted == 1L
+    }
+
+    override suspend fun adoptGeneration(realm: RealmId, owner: UserId, password: String): Boolean =
+        insertGeneration(AuthRecord.AuthGeneration(realm = realm, ownerId = owner, generation = 0, password = password))
+
+    /**
+     * Inserts [record] under its fixed key; false when the key is taken. An insert racing another of the same key may
+     * be aborted with a conflict (1200) instead: re-run, it then finds the key taken.
+     */
+    private suspend fun insertGeneration(record: AuthRecord.AuthGeneration): Boolean = try {
+        retryOnConflict { insert(AuthRecord.AuthGeneration.keyOf(record.realm, record.ownerId), record) }
+        true
+    } catch (e: KarangoQueryException) {
+        if (e.errorNum == UNIQUE_CONSTRAINT_VIOLATED) false else throw e
+    }
+
+    override suspend fun advanceGeneration(
+        realm: RealmId, owner: UserId, expected: Long, password: String?, keep: TokenHash?,
+    ): Boolean {
+        val key = AuthRecord.AuthGeneration.keyOf(realm, owner)
+
+        // The first step creates the record; its fixed key lets exactly one of two first steps in. Taken: by another
+        // first step (the update below then finds 1, not 0), or by an adoption at 0 (the update below steps it).
+        if (expected == 0L) {
+            val first = AuthRecord.AuthGeneration(
+                realm = realm, ownerId = owner, generation = 1, password = password, keep = keep,
+            )
+
+            if (insertGeneration(first)) return true
+        }
+
+        // Hand-written: the fields live on one record type only. One statement: the condition and the step are atomic,
+        // and a re-run after a conflict decides against the committed record (see retryOnConflict).
+        val counted = retryOnConflict {
+            query {
+                Count { p ->
+                    p.append("FOR r IN ").append(repo)
+                        .append(" FILTER r._key == ").value("key", key)
+                        .append(" && r._type == ").value("type", AuthRecord.AuthGeneration.identifier)
+                        .append(" && r.generation == ").value("expected", expected).appendLine()
+                    p.indent {
+                        append("UPDATE r WITH { generation: r.generation + 1, keep: ").value("keep", keep?.value)
+                        // No password: the named one stays (a retirement or a bare step changes no password)
+                        if (password != null) append(", password: ").value("password", password)
+                        append(" } IN ").append(repo).appendLine()
+                        append("COLLECT WITH COUNT INTO n").appendLine()
+                        append("RETURN n").appendLine()
+                    }
+                }
+            }.toList().firstOrNull() ?: 0L
+        }
+
+        return counted == 1L
+    }
+
+    override suspend fun removeSessionsBelow(realm: RealmId, owner: UserId, below: Long, exceptId: String?): RemoveResult {
+        // An id or bare key of this collection; one of another collection excepts nothing, as on Monko (ULTRA-00111)
+        val exceptKey = exceptId?.keyIn(name)
+
+        // Hand-written: `generation` lives on sessions only. A row without it reads null, and null < n in AQL.
+        val counted = retryOnConflict {
+            query {
+                Count { p ->
+                    p.append("FOR r IN ").append(repo).appendLine()
+                    p.indent {
+                        append("FILTER r._type == ").value("type", AuthRecord.Session.identifier)
+                            .append(" && r.realm == ").value("realm", realm.value)
+                            .append(" && r.ownerId == ").value("owner", owner.value).appendLine()
+                        append("FILTER r.generation < ").value("below", below).appendLine()
+                        if (exceptKey != null) append("FILTER r._key != ").value("except", exceptKey).appendLine()
+                        append("REMOVE r IN ").append(repo).appendLine()
+                        append("COLLECT WITH COUNT INTO n").appendLine()
+                        append("RETURN n").appendLine()
+                    }
+                }
+            }.toList().firstOrNull() ?: 0L
+        }
+
+        return RemoveResult(count = counted, query = null)
     }
 
     /**

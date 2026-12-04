@@ -7,6 +7,7 @@ import io.peekandpoke.funktor.auth.AuthUserAdapter
 import io.peekandpoke.funktor.auth.FunktorAuthBuilder
 import io.peekandpoke.funktor.auth.OrgPolicy
 import io.peekandpoke.funktor.auth.RealmTokenConfig
+import io.peekandpoke.funktor.auth.domain.AuthRecord
 import io.peekandpoke.funktor.auth.model.AuthOrgRef
 import io.peekandpoke.funktor.auth.model.AuthProviderModel.Capability
 import io.peekandpoke.funktor.auth.model.RealmId
@@ -38,6 +39,7 @@ import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.security.user.UserPermissions
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.value
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -57,6 +59,79 @@ object SessionGate {
     /** Runs whenever the org realm reads a user's memberships. */
     @Volatile
     var onMemberships: suspend (UserId) -> Unit = {}
+
+    /** Runs when the realm writes an activated user's display name: after the provider's activation, before the sign-in. */
+    @Volatile
+    var onActivated: suspend (UserId) -> Unit = {}
+}
+
+/**
+ * A pause inside a request: [reached] completes when the request gets there, which then waits for [release]. With
+ * [fail], the paused write then fails, as a database error would.
+ */
+class PasswordGate(private val fail: Boolean = false) {
+    val reached = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+
+    suspend fun pass() {
+        reached.complete(Unit)
+        release.await()
+        if (fail) error("the database is gone")
+    }
+
+    companion object {
+        /** Armed: the next read of a user's current password record pauses AFTER it returned (one-shot). */
+        @Volatile
+        var afterPasswordRead: PasswordGate? = null
+
+        /** Reads of the current password record that pass [afterPasswordRead] before it pauses one. */
+        @Volatile
+        var passwordReadsToSkip: Int = 0
+
+        /** Armed: the next password record written pauses AFTER the insert returned (one-shot). */
+        @Volatile
+        var afterPasswordWrite: PasswordGate? = null
+
+        /** Armed: the next generation step pauses BEFORE its conditional write, its expected generation read (one-shot). */
+        @Volatile
+        var beforeGenerationStep: PasswordGate? = null
+
+        /** Armed: the next generation step that WON pauses after its write (one-shot). */
+        @Volatile
+        var afterGenerationStep: PasswordGate? = null
+
+        fun reset() {
+            afterPasswordRead = null
+            passwordReadsToSkip = 0
+            afterPasswordWrite = null
+            beforeGenerationStep = null
+            afterGenerationStep = null
+        }
+    }
+
+    /** The provider's services with the armed gates in them. */
+    class Services(private val inner: EmailAndPasswordAuth.Services) : EmailAndPasswordAuth.Services by inner {
+        override suspend fun findLatestPasswordRecord(realm: RealmId, owner: UserId): Stored<AuthRecord.Password>? {
+            val found = inner.findLatestPasswordRecord(realm, owner)
+            synchronized(Companion) {
+                when {
+                    afterPasswordRead == null -> null
+                    passwordReadsToSkip > 0 -> null.also { passwordReadsToSkip-- }
+                    else -> afterPasswordRead.also { afterPasswordRead = null }
+                }
+            }?.pass()
+            return found
+        }
+
+        override suspend fun <T : AuthRecord> createAuthRecord(record: () -> T): Stored<T> {
+            val value = record()
+            val stored = inner.createAuthRecord { value }
+            if (value is AuthRecord.Password) {
+                synchronized(Companion) { afterPasswordWrite.also { afterPasswordWrite = null } }?.pass()
+            }
+            return stored
+        }
+    }
 }
 
 //  The realms  /////////////////////////////////////////////////////////////////////////////////////////////////
@@ -92,6 +167,22 @@ open class SessionE2eRealm(
 
     override val orgPolicy: OrgPolicy get() = if (id == ORGS) OrgPolicy.Required else OrgPolicy.None
 
+    override suspend fun advanceAuthGeneration(userId: UserId, expected: Long, password: String?, keep: String?): Boolean {
+        synchronized(PasswordGate) {
+            PasswordGate.beforeGenerationStep.also { PasswordGate.beforeGenerationStep = null }
+        }?.pass()
+
+        val won = super.advanceAuthGeneration(userId, expected, password, keep)
+
+        if (won) {
+            synchronized(PasswordGate) {
+                PasswordGate.afterGenerationStep.also { PasswordGate.afterGenerationStep = null }
+            }?.pass()
+        }
+
+        return won
+    }
+
     override suspend fun getMemberships(user: Stored<TestUser>): Set<OrgMembership> {
         SessionGate.onMemberships(UserId(user._id))
 
@@ -118,6 +209,7 @@ open class SessionE2eRealm(
             emailAndPassword(
                 frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://example.com/auth"),
                 capabilities = setOf(Capability.SignIn, Capability.SignUp),
+                services = lazy { PasswordGate.Services(EmailAndPasswordAuth.Services(this.deps)) },
             ),
         )
     }
@@ -130,8 +222,11 @@ open class SessionE2eRealm(
         override suspend fun createForSignup(params: AuthUserAdapter.CreateUserForSignupParams) =
             store.create(TestUser(name = params.displayName, email = params.email))
 
-        override suspend fun activate(user: Stored<TestUser>, params: AuthUserAdapter.ActivateUserParams) =
-            store.update(user.modify { it.copy(name = params.displayName) })
+        override suspend fun activate(user: Stored<TestUser>, params: AuthUserAdapter.ActivateUserParams): Stored<TestUser> {
+            SessionGate.onActivated(UserId(user._id))
+
+            return store.update(user.modify { it.copy(name = params.displayName) })
+        }
 
         override suspend fun retire(user: Stored<TestUser>, retirement: AccountRetirement): Stored<TestUser> =
             store.update(user.modify { it.copy(email = retirement.rename(it.email), name = "retired") })

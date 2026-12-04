@@ -8,6 +8,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.peekandpoke.funktor.auth.AccountRetirement
+import io.peekandpoke.funktor.auth.AuthCallContext
 import io.peekandpoke.funktor.auth.AuthError
 import io.peekandpoke.funktor.auth.AuthSystem
 import io.peekandpoke.funktor.auth.MinimalTestDeps
@@ -46,6 +47,7 @@ import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 class EmailAndPasswordAuthSpec : FreeSpec() {
 
@@ -117,8 +119,16 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
         override suspend fun capEmailVerificationTokens(realm: RealmId, owner: UserId, exceptId: String, notAfter: MpInstant) =
             onCapEmailVerificationTokens(realm, owner, exceptId, notAfter)
 
+        @Deprecated("It may remove the current password; use removePasswordRecordsAmong")
         override suspend fun removePasswordRecords(realm: RealmId, owner: UserId, exceptId: String?) =
             onRemovePasswordRecords(realm, owner, exceptId)
+
+        /** The records listed before a write: one older password, read-only. */
+        override suspend fun findPasswordRecordIds(realm: RealmId, owner: UserId): List<String> = listOf("earlier-password")
+
+        // Recorded with the ids it may remove, through [onRemovePasswordRecords]
+        override suspend fun removePasswordRecordsAmong(realm: RealmId, owner: UserId, earlier: Collection<String>) =
+            onRemovePasswordRecords(realm, owner, earlier.joinToString())
 
         override suspend fun findPendingActivation(
             realm: RealmId,
@@ -926,7 +936,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                             pendingMarker(realm)
                         },
                         onRemoveAuthRecord = { events += "remove:$it"; true },
-                        onRemovePasswordRecords = { _, owner, exceptId -> events += "remove-passwords:${owner.value}-except:$exceptId" },
+                        onRemovePasswordRecords = { _, owner, ids -> events += "remove-passwords:${owner.value}-among:$ids" },
                         onHashPassword = { "hash($it)" },
                         onCreateAuthRecord = { create ->
                             val record = create()
@@ -958,7 +968,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                     "remove:verification-record",
                     "create:Password",
                     "activate:pending-activation",
-                    "remove-passwords:${ownerId.value}-except:new-password",
+                    "remove-passwords:${ownerId.value}-among:earlier-password",
                     "remove-links",
                     "remove-cancel-links:${ownerId.value}",
                 )
@@ -970,6 +980,41 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
 
                 // ... and the marker is the token's OWNER's, not whoever is calling.
                 markerLookedUpFor shouldBe (realm.id to ownerId)
+            }
+
+            "a session end failing after the activation's step is best effort: it still succeeds and cleans up" {
+                val events = mutableListOf<String>()
+                val failing = object : SessionStore by SessionStore.Null {
+                    override val isEnabled = true
+                    override suspend fun revokeBelow(realm: RealmId, ownerId: UserId, generation: Long, except: String?) =
+                        error("sessions down")
+                }
+                val services = lazy {
+                    TestServices(
+                        onFindEmailVerificationToken = { realm, token -> linkRecord(realm, token) },
+                        onFindPendingActivation = { realm, _ -> pendingMarker(realm) },
+                        onRemoveAuthRecord = { true },
+                        onRemovePasswordRecords = { _, _, ids -> events += "remove-passwords:$ids" },
+                        onHashPassword = { "hash" },
+                        onCreateAuthRecord = { create -> Stored(_id = "new-password", value = create()) },
+                        onRemovePendingActivationIfUnclaimed = { true },
+                        onRemoveEmailVerificationTokens = { _, _, _ -> events += "remove-links" },
+                        onRemoveSignUpCancelTokens = { _, _ -> events += "remove-cancel-links" },
+                    )
+                }
+                val realm = MinimalTestRealm(
+                    onLoadUserById = { storedUser },
+                    getDeps = { object : AuthSystem.Deps by NullStorageTestDeps() { override val sessions = failing } },
+                )
+
+                subjectWith(services).activateAccount(
+                    realm,
+                    AuthActivateAccountRequest(
+                        provider = EmailAndPasswordAuth.ID, token = "t", password = "New-1234!", displayName = "Ada",
+                    ),
+                ) shouldBe storedUser
+
+                events shouldBe listOf("remove-passwords:earlier-password", "remove-links", "remove-cancel-links")
             }
 
             "a leftover link of an ACTIVE account sets NO password and answers null" {
@@ -1385,7 +1430,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                         },
                         onRemovePendingActivationIfUnclaimed = { removedIds += it; true },
                         onRemoveAuthRecord = { removedIds += it; true },
-                        onRemovePasswordRecords = { _, owner, exceptId -> removedIds += "passwords-of:${owner.value}-except:$exceptId" },
+                        onRemovePasswordRecords = { _, owner, ids -> removedIds += "passwords-of:${owner.value}-among:$ids" },
                         onRemoveEmailVerificationTokens = { _, owner, _ -> removedIds += "links-of:${owner.value}" },
                         onRemoveSignUpCancelTokens = { _, owner -> removedIds += "cancel-links-of:${owner.value}" },
                     )
@@ -1422,7 +1467,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 // ... and, having activated, the account's other passwords go: one signed up before email first may
                 // be a pre-registering attacker's.
                 removedIds shouldBe listOf(
-                    "recovery-record", "pending-activation", "passwords-of:${ownerId.value}-except:new-password-record",
+                    "recovery-record", "pending-activation", "passwords-of:${ownerId.value}-among:earlier-password",
                     // ... and the sign-up's links, as after an activation (ULTRA-00291).
                     "links-of:${ownerId.value}", "cancel-links-of:${ownerId.value}",
                 )
@@ -1477,9 +1522,11 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 var writes = 0
                 val sessions = object : SessionStore by SessionStore.Null {
                     override val isEnabled = true
-                    override suspend fun cutOff(
-                        realm: RealmId, ownerId: UserId, at: MpInstant, keep: String?, lifetime: Duration,
-                    ) {
+                    override suspend fun revokeBelow(realm: RealmId, ownerId: UserId, generation: Long, except: String?) {
+                        cutOffs += ownerId
+                    }
+
+                    override suspend fun revokeAllForUser(realm: RealmId, ownerId: UserId, except: String?) {
                         cutOffs += ownerId
                     }
                 }
@@ -1611,6 +1658,52 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 }
 
                 subjectWith(services).recoverAccountSetPasswordWithToken(MinimalTestRealm(), request).success shouldBe false
+            }
+
+            "a claim that fails may still have landed: the sessions end, SECURITY is logged, the error is rethrown" {
+                val ends = mutableListOf<String>()
+                val recording = object : SessionStore by SessionStore.Null {
+                    override val isEnabled = true
+                    override suspend fun revokeAllForUser(realm: RealmId, ownerId: UserId, except: String?) {
+                        ends += "all"
+                    }
+                    override suspend fun revokeBelow(realm: RealmId, ownerId: UserId, generation: Long, except: String?) {
+                        ends += "below($generation)"
+                    }
+                }
+                val log = ErrorLog()
+                val services = lazy {
+                    TestServices(
+                        onHashPassword = { "hash" },
+                        onFindPasswordRecoveryToken = { realm, _ -> recoveryToken(realm) },
+                        onCreateAuthRecord = { create -> Stored(_id = "new-password", value = create()) },
+                        onFindPendingActivation = { realm, owner ->
+                            Stored(
+                                _id = "pending-activation",
+                                value = AuthRecord.PendingActivation(
+                                    realm = realm, ownerId = owner, createdAt = Kronos.systemUtc.instantNow(),
+                                ),
+                            )
+                        },
+                        onRemoveAuthRecord = { true },
+                        onRemovePendingActivationIfUnclaimed = { error("claim down") },
+                    )
+                }
+                val subject = EmailAndPasswordAuth(
+                    frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c/auth"),
+                    log = log,
+                    services = services,
+                )
+                val realm = MinimalTestRealm(
+                    getDeps = { object : AuthSystem.Deps by NullStorageTestDeps() { override val sessions = recording } },
+                )
+
+                shouldThrow<IllegalStateException> {
+                    subject.recoverAccountSetPasswordWithToken(realm, request)
+                }.message shouldBe "claim down"
+
+                ends shouldBe listOf("all")
+                log.errors.single() shouldContain "SECURITY:"
             }
 
             "a retire that claimed the marker meanwhile takes back exactly the password this reset wrote" {
@@ -1776,9 +1869,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 val cutOffs = mutableListOf<UserId>()
                 val slowSessions = object : SessionStore by SessionStore.Null {
                     override val isEnabled = true
-                    override suspend fun cutOff(
-                        realm: RealmId, ownerId: UserId, at: MpInstant, keep: String?, lifetime: Duration,
-                    ) {
+                    override suspend fun revokeBelow(realm: RealmId, ownerId: UserId, generation: Long, except: String?) {
                         delay(700)
                         cutOffs += ownerId
                     }
@@ -1815,6 +1906,88 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 cutOffs shouldBe listOf(UserId(storedUser._id))
             }
 
+            "a won password change ends the sessions below the generation IT reached, not every session" {
+                val fixture = PasswordWriteFixture(write = {}, caller = "the-callers-session-id")
+
+                fixture.setPassword() shouldBe AuthSetPasswordResponse(success = true)
+
+                withClue("A reset after this change, and the sessions signed in with its password, must survive") {
+                    fixture.ends shouldBe listOf("restamp(1)", "below(1)")
+                }
+            }
+
+            "a failed password write never re-stamps the caller's session: its step may never land" {
+                val fixture = PasswordWriteFixture(
+                    write = { error("database down") }, caller = "the-callers-session-id", initialGeneration = 3,
+                )
+
+                shouldThrow<IllegalStateException> { fixture.setPassword() }
+
+                withClue("below the generation a landing step would reach, the caller spared, never re-stamped") {
+                    fixture.ends shouldBe listOf("below(4)")
+                    fixture.excepts shouldBe listOf("the-callers-session-id")
+                }
+            }
+
+            "a failed password write whose generation read then fails ends every session but the caller's" {
+                lateinit var fixture: PasswordWriteFixture
+                fixture = PasswordWriteFixture(
+                    write = {
+                        fixture.deps.onGenerationRead = { error("read down") }
+                        error("database down")
+                    },
+                    caller = "the-callers-session-id",
+                    initialGeneration = 3,
+                )
+
+                shouldThrow<IllegalStateException> { fixture.setPassword() }.message shouldBe "database down"
+
+                fixture.ends shouldBe listOf("all")
+                fixture.excepts shouldBe listOf("the-callers-session-id")
+            }
+
+            "a failed password write whose generation read then hangs ends every session but the caller's, in time" {
+                lateinit var fixture: PasswordWriteFixture
+                fixture = PasswordWriteFixture(
+                    write = {
+                        fixture.deps.onGenerationRead = { delay(60_000) }
+                        error("database down")
+                    },
+                    caller = "the-callers-session-id",
+                    initialGeneration = 3,
+                    bound = 200.milliseconds,
+                )
+
+                val started = System.currentTimeMillis()
+                shouldThrow<IllegalStateException> { fixture.setPassword() }.message shouldBe "database down"
+
+                (System.currentTimeMillis() - started < 10_000) shouldBe true
+                fixture.ends shouldBe listOf("all")
+            }
+
+            "an adoption that fails writes nothing, ends no session, and is rethrown" {
+                val fixture = PasswordWriteFixture(write = {}, adoption = { error("adoption down") })
+
+                shouldThrow<IllegalStateException> { fixture.setPassword() }.message shouldBe "adoption down"
+
+                fixture.writes shouldBe 0
+                fixture.ends shouldBe emptyList()
+                fixture.log.errors.single() shouldContain "adopting the auth generation failed; no password was written"
+            }
+
+            "a hung adoption cannot hold the request: it fails within the bound, nothing written, no session ended" {
+                val fixture = PasswordWriteFixture(write = {}, adoption = { delay(60_000) }, bound = 200.milliseconds)
+
+                val started = System.currentTimeMillis()
+                shouldThrow<IllegalStateException> { fixture.setPassword() }.message shouldContain
+                        "adopting the auth generation took longer than"
+
+                (System.currentTimeMillis() - started < 10_000) shouldBe true
+                fixture.writes shouldBe 0
+                fixture.ends shouldBe emptyList()
+                fixture.log.errors.single() shouldContain "no password was written"
+            }
+
             "a hung password write cannot hold the request: it fails within the bound, and the sessions still end" {
                 val fixture = PasswordWriteFixture(write = { delay(60_000) }, bound = 200.milliseconds)
 
@@ -1822,8 +1995,8 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 shouldThrow<IllegalStateException> { fixture.setPassword() }
 
                 (System.currentTimeMillis() - started < 10_000) shouldBe true
-                withClue("The write may still land: the sessions end anyway") {
-                    fixture.cutOffs shouldBe listOf(fixture.owner)
+                withClue("The write may still land: the sessions end anyway; no password named, so every one") {
+                    fixture.ends shouldBe listOf("all")
                 }
                 fixture.log.errors.single() shouldContain "SECURITY:"
                 fixture.log.errors.single() shouldContain "may be written, and the user's sessions were ended"
@@ -1962,10 +2135,24 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
         cutOff: suspend () -> Unit = {},
         hash: () -> String = { "hashed" },
         bound: Duration = 1.seconds,
+        adoption: suspend () -> Unit = {},
+        /** The caller's own session id, kept by the change. */
+        private val caller: String? = null,
+        /** The user's generation before the change, naming a password; null: none. */
+        initialGeneration: Long? = null,
     ) {
         val log = ErrorLog()
         val owner = UserId("user-id")
         val cutOffs = mutableListOf<UserId>()
+
+        /** How the sessions were ended: "restamp(<generation>)", "below(<generation>)" or "all". */
+        val ends = mutableListOf<String>()
+
+        /** The session each revoke spared. */
+        val excepts = mutableListOf<String?>()
+
+        val deps = NullStorageTestDeps(onAdoptionRead = adoption, initialGeneration = initialGeneration)
+
         var writes = 0
 
         private val storedUser = Stored(_id = owner.value, value = MinimalTestUser())
@@ -1973,11 +2160,23 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
         private val sessions = object : SessionStore by SessionStore.Null {
             override val isEnabled = true
 
-            override suspend fun cutOff(
-                realm: RealmId, ownerId: UserId, at: MpInstant, keep: String?, lifetime: Duration,
-            ) {
+            override suspend fun revokeBelow(realm: RealmId, ownerId: UserId, generation: Long, except: String?) {
                 cutOffs += ownerId
+                ends += "below($generation)"
+                excepts += except
                 cutOff()
+            }
+
+            override suspend fun revokeAllForUser(realm: RealmId, ownerId: UserId, except: String?) {
+                cutOffs += ownerId
+                ends += "all"
+                excepts += except
+                cutOff()
+            }
+
+            override suspend fun restamp(realm: RealmId, ownerId: UserId, sessionId: String, generation: Long): Boolean {
+                ends += "restamp($generation)"
+                return true
             }
         }
 
@@ -2004,16 +2203,19 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
             onLoadUserById = { storedUser },
             getMessaging = { TestMessaging(onSendPasswordChangedEmail = { EmailResult.ofMessageId("m") }) },
             getDeps = {
-                object : AuthSystem.Deps by NullStorageTestDeps() {
+                object : AuthSystem.Deps by this@PasswordWriteFixture.deps {
                     override val sessions = this@PasswordWriteFixture.sessions
                 }
             },
             tokenConfig = RealmTokenConfig(sessionWriteTimeout = bound),
         )
 
-        suspend fun setPassword(): AuthSetPasswordResponse = subject.setPassword(
-            realm,
-            AuthSetPasswordRequest(subject.id, owner, "Current-password-1!", "Strong-password-123!"),
-        )
+        suspend fun setPassword(): AuthSetPasswordResponse =
+            withContext(AuthCallContext(userAgent = null, ipAddress = null, sessionId = caller)) {
+                subject.setPassword(
+                    realm,
+                    AuthSetPasswordRequest(subject.id, owner, "Current-password-1!", "Strong-password-123!"),
+                )
+            }
     }
 }

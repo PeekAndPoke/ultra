@@ -2,6 +2,8 @@ package io.peekandpoke.funktor.auth
 
 import io.peekandpoke.ultra.common.model.Redacted
 import io.peekandpoke.funktor.auth.KarangoTestAppUsersRepo.Companion.asApiModel
+import io.peekandpoke.funktor.auth.domain.AuthRecord
+import io.peekandpoke.funktor.auth.domain.TokenHash
 import io.peekandpoke.funktor.auth.model.AuthProviderModel.Capability
 import io.peekandpoke.funktor.auth.model.AuthSignInResponse
 import io.peekandpoke.funktor.auth.model.AuthUser
@@ -162,15 +164,57 @@ class MinimalTestDeps : AuthSystem.Deps {
  */
 class NullStorageTestDeps(
     override val kronos: Kronos = Kronos.systemUtc,
+    /** Runs when the adoption looks for the user's newest password record (finding none). */
+    private val onAdoptionRead: suspend () -> Unit = {},
+    /** Every user starts at this generation, naming a password; null: no generation record. */
+    private val initialGeneration: Long? = null,
 ) : AuthSystem.Deps {
+    /** Runs on every read of an auth generation; a spec may make it fail or hang. */
+    @Volatile
+    var onGenerationRead: suspend () -> Unit = {}
+
     override val config: AppConfig get() = error("Not needed for test")
 
     override val messaging: MessagingServices get() = error("Not needed for test")
 
     override val jwtGenerator: JwtGenerator get() = error("Not needed for test")
 
+    /** The [AuthRecordStorage.Adapter.Null] with the users' auth generations in memory, so a password change can win. */
+    private val adapter = object : AuthRecordStorage.Adapter by AuthRecordStorage.Adapter.Null {
+        private val generations = mutableMapOf<String, AuthRecord.AuthGeneration>()
+
+        private fun current(realm: RealmId, owner: UserId): AuthRecord.AuthGeneration? =
+            generations[AuthRecord.AuthGeneration.keyOf(realm, owner)]
+                ?: initialGeneration?.let {
+                    AuthRecord.AuthGeneration(realm = realm, ownerId = owner, generation = it, password = "current-password")
+                }
+
+        override suspend fun findLatest(realm: RealmId, type: String, owner: UserId): Stored<AuthRecord>? {
+            if (type == AuthRecord.Password.identifier) onAdoptionRead()
+            if (type != AuthRecord.AuthGeneration.identifier) return null
+
+            onGenerationRead()
+
+            return current(realm, owner)
+                ?.let { Stored(_id = "records/generation", _key = "generation", _rev = "", value = it) }
+        }
+
+        override suspend fun advanceGeneration(
+            realm: RealmId, owner: UserId, expected: Long, password: String?, keep: TokenHash?,
+        ): Boolean {
+            val key = AuthRecord.AuthGeneration.keyOf(realm, owner)
+            val now = current(realm, owner)
+            if ((now?.generation ?: 0L) != expected) return false
+            generations[key] = AuthRecord.AuthGeneration(
+                realm = realm, ownerId = owner, generation = expected + 1,
+                password = password ?: now?.password, keep = keep,
+            )
+            return true
+        }
+    }
+
     override val storage: AuthSystem.Storage = AuthSystem.Storage(
-        authRecords = lazy { AuthRecordStorage(adapter = lazy { AuthRecordStorage.Adapter.Null }, kronos = lazy { kronos }) },
+        authRecords = lazy { AuthRecordStorage(adapter = lazy { adapter }, kronos = lazy { kronos }) },
     )
 
     override val passwordHasher: PasswordHasher get() = error("Not needed for test")
