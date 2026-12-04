@@ -154,6 +154,40 @@ describe('vault', () => {
         expect(texts.join('\n')).toContain('"token": "@p1:string"')
     })
 
+    it('the explain time is shown apart, not in the total: in the strip and each query (ULTRA-00375)', async () => {
+        const slice = sliceOf(recorded.vault(), 'vault')
+        const host = await render(VaultTab, slice)
+        const hints = [...host.querySelectorAll('.fk-strip__cell')]
+            .filter((cell) => cell.querySelector('.fk-strip__label')?.textContent === 'Explain')
+            .map((cell) => cell.querySelector('.fk-strip__hint')?.textContent)
+
+        expect(hints).toEqual(Array(slice.entries.length + 1).fill('not in the total'))
+    })
+
+    it('a total is the four sequential parts, also for a record whose stored total includes the explain (ULTRA-00375)', async () => {
+        // Inline, not the recorded fixture, which a refresh regenerates. Kraft's twin: `oldVaultSlice` in InsightsPagesSpec
+        const slice = {
+            entries: [{
+                connection: 'arango', count: 1, totalCount: null, queryLanguage: 'aql', varsCount: 1, valuesWithheld: false,
+                query: 'FOR p IN sessions FILTER p.token == @v_1 RETURN p',
+                totalNs: 43696774,
+                measureQuery: { totalNs: 1204119, count: 1 },
+                measureIterator: { totalNs: 0, count: 0 },
+                measureSerializer: { totalNs: 0, count: 0 },
+                measureDeserializer: { totalNs: 46969, count: 1 },
+                measureExplain: { totalNs: 42445686, count: 1 },
+            }],
+        }
+        const host = await render(VaultTab, slice)
+        const total = [...host.querySelectorAll('.fk-strip__cell')]
+            .find((cell) => cell.querySelector('.fk-strip__label')?.textContent === 'Total')
+            ?.querySelector('.fk-strip__value')?.textContent
+
+        // query 1204119 + deserializer 46969 ns; the stored 43696774 still holds the explain and would read 43.70 ms
+        expect(host.querySelectorAll('.fk-query')[0].textContent).toContain('Query #1 took 1.25 ms')
+        expect(total).toBe('1.25 ms')
+    })
+
     it('an ordinary query shows its values, and its plan under Explained (ULTRA-00171)', async () => {
         const slice = sliceOf(recorded.vault(), 'vault')
         const host = await render(VaultTab, slice)

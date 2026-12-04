@@ -347,6 +347,11 @@ export interface VaultEntry {
      * included. Records outlive the code that wrote them, which is the premise of this entire file.
      */
     legacy: boolean
+    /**
+     * The work done in sequence, each part once, the explain left out (ULTRA-00375). Summed here, not read: the
+     * stored `totalNs` of an older record still includes the explain. An older Monko record's Query time also still
+     * includes its deserialization; the record cannot tell them apart.
+     */
     totalNs: number
     serializer: VaultMeasure
     query_: VaultMeasure
@@ -432,6 +437,10 @@ export function readVault(data: unknown): VaultSlice | null {
 
     const entries: VaultEntry[] = rawEntries.map((raw) => {
         const record = asRecord(raw) ?? {}
+        const serializer = readMeasure(record.measureSerializer)
+        const query_ = readMeasure(record.measureQuery)
+        const iterator = readMeasure(record.measureIterator)
+        const deserializer = readMeasure(record.measureDeserializer)
         // Coupled to the collector never writing `vars` or `queryExplained`: it records the values under
         // `values` and the plan under `explain` (ULTRA-00171). Either OLD key marks every entry legacy.
         const legacy = 'vars' in record || 'queryExplained' in record
@@ -450,11 +459,11 @@ export function readVault(data: unknown): VaultSlice | null {
             valuesWithheld: record.valuesWithheld === true,
             plan: legacy ? null : asString(record.explain),
             legacy,
-            totalNs: asNumber(record.totalNs) ?? 0,
-            serializer: readMeasure(record.measureSerializer),
-            query_: readMeasure(record.measureQuery),
-            iterator: readMeasure(record.measureIterator),
-            deserializer: readMeasure(record.measureDeserializer),
+            totalNs: serializer.totalNs + query_.totalNs + iterator.totalNs + deserializer.totalNs,
+            serializer,
+            query_,
+            iterator,
+            deserializer,
             explain: readMeasure(record.measureExplain),
         }
     })
@@ -791,6 +800,9 @@ export function fileDescriptorsUnmeasured(slice: RuntimeSlice): boolean {
     return slice.openFileDescriptors === 0 && slice.maxFileDescriptors === 0
 }
 
+/** The EXPLAIN may run beside the query, so its time is shown apart and never added to a total (ULTRA-00375). */
+export const EXPLAIN_HINT = 'not in the total'
+
 /** The seven database cells. Also shown in Overview -- same reason as {@link runtimeCells}. */
 export function vaultCells(slice: VaultSlice): StatCell[] {
     return [
@@ -800,6 +812,6 @@ export function vaultCells(slice: VaultSlice): StatCell[] {
         { label: 'Query', value: nsToMs(slice.query.totalNs) },
         { label: 'Iterator', value: nsToMs(slice.iterator.totalNs) },
         { label: 'Deserializer', value: nsToMs(slice.deserializer.totalNs) },
-        { label: 'Explain', value: nsToMs(slice.explain.totalNs) },
+        { label: 'Explain', value: nsToMs(slice.explain.totalNs), hint: EXPLAIN_HINT },
     ]
 }

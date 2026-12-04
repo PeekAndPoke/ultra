@@ -246,13 +246,19 @@ internal data class VaultEntry(
     val plan: String?,
     /** The slice predates `VaultCollector.Data`: its text may hold inlined values, so nothing of it is shown. */
     val legacy: Boolean,
-    val totalNs: Double,
     val serializer: VaultMeasure,
     val query_: VaultMeasure,
     val iterator: VaultMeasure,
     val deserializer: VaultMeasure,
     val explain: VaultMeasure,
-)
+) {
+    /**
+     * The work done in sequence, each part once, the explain left out (ULTRA-00375). Summed here, not read: the
+     * stored `totalNs` of an older record still includes the explain. An older Monko record's Query time also still
+     * includes its deserialization; the record cannot tell them apart.
+     */
+    val totalNs: Double get() = serializer.totalNs + query_.totalNs + iterator.totalNs + deserializer.totalNs
+}
 
 internal data class VaultSlice(
     val entries: List<VaultEntry>,
@@ -304,7 +310,6 @@ internal fun readVault(data: JsonElement?): VaultSlice? {
             valuesWithheld = record["valuesWithheld"].asBoolean() == true,
             plan = if (legacy) null else record["explain"].asString(),
             legacy = legacy,
-            totalNs = record["totalNs"].asNumber() ?: 0.0,
             serializer = record["measureSerializer"].readMeasure(),
             query_ = record["measureQuery"].readMeasure(),
             iterator = record["measureIterator"].readMeasure(),
@@ -602,6 +607,9 @@ internal fun RuntimeSlice.cells(): List<StatCell> = listOf(
     ),
 )
 
+/** The EXPLAIN may run beside the query, so its time is shown apart and never added to a total (ULTRA-00375). */
+internal const val EXPLAIN_HINT = "not in the total"
+
 /** The seven database cells, in the tab and in the Overview. */
 internal fun VaultSlice.cells(): List<StatCell> = listOf(
     StatCell("Queries", entries.size.toString()),
@@ -610,6 +618,6 @@ internal fun VaultSlice.cells(): List<StatCell> = listOf(
     StatCell("Query", nsToMs(query.totalNs)),
     StatCell("Iterator", nsToMs(iterator.totalNs)),
     StatCell("Deserializer", nsToMs(deserializer.totalNs)),
-    StatCell("Explain", nsToMs(explain.totalNs)),
+    StatCell("Explain", nsToMs(explain.totalNs), hint = EXPLAIN_HINT),
 )
 

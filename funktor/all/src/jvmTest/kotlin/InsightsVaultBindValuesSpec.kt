@@ -4,6 +4,7 @@ import com.mongodb.client.model.Filters
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
+import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -70,6 +71,7 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import org.bson.Document
 import java.util.UUID
 import kotlin.io.path.createTempDirectory
@@ -358,6 +360,12 @@ class InsightsVaultBindValuesSpec : AppSpec<FunktorAllTestConfig>(s1TestApp) {
         .filter { it["queryLanguage"]?.jsonPrimitive?.content in setOf("aql", "mongo-bound") }
         .mapNotNull { it["query"]?.jsonPrimitive?.contentOrNull }
 
+    /** The time of the stop watch [key] of this entry, in nanoseconds. */
+    private fun JsonObject.measureNs(key: String): Long = this[key]!!.jsonObject["totalNs"]!!.jsonPrimitive.long
+
+    /** How many blocks the stop watch [key] of this entry measured. */
+    private fun JsonObject.measureCount(key: String): Int = this[key]!!.jsonObject["count"]!!.jsonPrimitive.int
+
     private fun JsonObject.values(): Map<String, String>? = (this["values"] as? JsonObject)
         ?.mapValues { (_, v) -> v.jsonPrimitive.content }
 
@@ -408,6 +416,28 @@ class InsightsVaultBindValuesSpec : AppSpec<FunktorAllTestConfig>(s1TestApp) {
             withClue("the database fills the plan with the values: why a withholding repository never explains") {
                 arango["explain"]!!.jsonPrimitive.content shouldContain S1ProbeApi.token
             }
+        }
+
+        "a query's total is its sequential work, the explain shown apart and not added, on both backends (ULTRA-00375)" {
+            val body = probeRecord()
+
+            listOf(lookup(body, language = "aql"), lookup(body, language = "mongo-bound")).forEach { entry ->
+                withClue(entry) {
+                    entry.measureCount("measureExplain") shouldBe 1
+                    entry.measureNs("measureExplain") shouldBeGreaterThan 0L
+
+                    entry["totalNs"]!!.jsonPrimitive.long shouldBe
+                            entry.measureNs("measureQuery") + entry.measureNs("measureIterator") +
+                            entry.measureNs("measureSerializer") + entry.measureNs("measureDeserializer")
+                }
+            }
+        }
+
+        "Arango's bind variables are measured as serialization; Mongo's count of a filtered find as a second query" {
+            val body = probeRecord()
+
+            withClue("Arango") { lookup(body, language = "aql").measureCount("measureSerializer") shouldBe 1 }
+            withClue("Mongo") { lookup(body, language = "mongo-bound").measureCount("measureQuery") shouldBe 2 }
         }
 
         "the Mongo lookup is recorded as typed placeholder text under Monko's own label, with the value counted" {

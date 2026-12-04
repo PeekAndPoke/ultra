@@ -150,8 +150,9 @@ val cursor = repo.findAll()
 
 cursor.count      // number of results returned
 cursor.fullCount  // total count (when using pagination)
-cursor.timeMs     // 0.0 unless VaultConfig(profile = true); with Karango and profiling on it
-                  // sums query, (de)serialization and explain time. Always 0.0 with Monko.
+cursor.timeMs     // 0.0 unless VaultConfig(profile = true); then the time of query, fetching and
+                  // (de)serialization, each counted once, the explain not in it. Read it after
+                  // collecting: Karango's grows as the results are read.
 
 // Stream results
 cursor.asFlow(): Flow<T>

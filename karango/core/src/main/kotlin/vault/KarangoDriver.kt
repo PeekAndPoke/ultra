@@ -130,7 +130,9 @@ class KarangoDriver(
 
             // IMPORTANT: We specifically define the values in the vars as nullable, since they can in fact be null.
             @Suppress("UNCHECKED_CAST")
-            val vars = codec.slumber(kMapType<String, Any?>().type, query.vars) as Map<String, Any?>
+            val vars = profilerEntry.measureSerializer {
+                codec.slumber(kMapType<String, Any?>().type, query.vars) as Map<String, Any?>
+            }
 
             profilerEntry.vars = vars
 

@@ -7,6 +7,7 @@ import io.kotest.matchers.types.shouldBeInstanceOf
 import io.kotest.matchers.types.shouldBeSameInstanceAs
 import java.lang.reflect.Modifier
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
@@ -204,6 +205,52 @@ class QueryProfilerSpec : StringSpec({
         entry.measureExplain.shouldBeInstanceOf<QueryProfiler.StopWatch.Impl>()
     }
 
+    // The total: the work done in sequence, each part once, explain apart (ULTRA-00375) ////////////
+
+    "StopWatch.Impl reads the clock it is given" {
+        val sw = QueryProfiler.StopWatch.Impl(nanoTime = ticking(stepNs = 7))
+
+        sw { }
+        sw.async { }
+
+        sw.entriesNs shouldBe listOf(7L, 7L)
+    }
+
+    "Entry.Impl totalNs adds query, iterator, serializer and deserializer, each once, and leaves explain out" {
+        // One distinct power of two per watch, in the order measured below: any part swapped or left out shows
+        val durations = listOf(1L, 2L, 4L, 8L, 16L).iterator()
+        var now = 0L
+        var started = false
+        val clock: () -> Long = {
+            if (started) now += durations.next()
+            started = !started
+            now
+        }
+
+        val entry = QueryProfiler.Entry.Impl(connection = "db", queryLanguage = "AQL", query = null, nanoTime = clock)
+
+        entry.measureSerializer { }
+        entry.measureQuery { }
+        entry.measureIterator { }
+        entry.measureDeserializer { }
+        entry.measureExplain { }
+
+        entry.measureSerializer.totalNs shouldBe 1
+        entry.measureQuery.totalNs shouldBe 2
+        entry.measureIterator.totalNs shouldBe 4
+        entry.measureDeserializer.totalNs shouldBe 8
+        entry.measureExplain.totalNs shouldBe 16
+        entry.totalNs shouldBe 15
+    }
+
+    "DefaultQueryProfiler hands its clock to the entries it makes" {
+        val profiler = DefaultQueryProfiler(explainQueries = false, nanoTime = ticking(stepNs = 3))
+
+        profiler.profile("conn", "AQL", "q") { entry -> entry.measureQuery { } }
+
+        profiler.entries.single().measureQuery.entriesNs shouldBe listOf(3L)
+    }
+
     // NullQueryProfiler ///////////////////////////////////////////////////////////////////////////
 
     "NullQueryProfiler has explainQueries=false and empty entries" {
@@ -295,3 +342,10 @@ class QueryProfilerSpec : StringSpec({
         withheld.withholdingValues() shouldBeSameInstanceAs withheld
     }
 })
+
+/** A clock that moves [stepNs] on every read: a block with nothing measured inside it takes exactly one step. */
+private fun ticking(stepNs: Long): () -> Long {
+    val now = AtomicLong(0)
+
+    return { now.getAndAdd(stepNs) }
+}

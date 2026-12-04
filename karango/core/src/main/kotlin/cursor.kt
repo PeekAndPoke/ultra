@@ -75,10 +75,12 @@ class KarangoCursor<T>(
                     if (!cursor.hasMore()) break
                     // A streaming query runs on as batches are fetched, so a later batch can fail too; the server's
                     // text quotes values (ULTRA-00300).
-                    cursor = try {
-                        cursor.nextBatch().await()
-                    } catch (e: ArangoDBException) {
-                        throw KarangoQueryException.of(query = query, error = e)
+                    cursor = profiler.measureIterator.async {
+                        try {
+                            cursor.nextBatch().await()
+                        } catch (e: ArangoDBException) {
+                            throw KarangoQueryException.of(query = query, error = e)
+                        }
                     }
                 }
             }

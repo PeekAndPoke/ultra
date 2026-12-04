@@ -76,8 +76,9 @@ interface Cursor<T> {
     /**
      * The time the query took in milliseconds, from the query profiler.
      *
-     * 0.0 unless profiling is on (`VaultConfig.profile`): the default `NullQueryProfiler` records nothing. Monko's
-     * cursor and the in-memory cursors always report 0.0.
+     * The work done in sequence for the caller: query, fetching and (de)serialization, each counted once; the EXPLAIN
+     * is not in it. 0.0 when profiling is off (`VaultConfig.profile`): the default `NullQueryProfiler` records
+     * nothing. The in-memory cursors always report 0.0. Karango's grows as the cursor is collected, so read it after.
      */
     val timeMs: Double
 

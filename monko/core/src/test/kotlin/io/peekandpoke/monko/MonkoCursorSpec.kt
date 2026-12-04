@@ -11,6 +11,8 @@ import io.peekandpoke.ultra.vault.NullEntityCache
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.TypedQuery
 import io.peekandpoke.ultra.vault.firstOrNull
+import io.peekandpoke.ultra.vault.profiling.QueryProfiler
+import java.util.concurrent.atomic.AtomicLong
 
 class MonkoCursorSpec : FreeSpec() {
 
@@ -118,6 +120,17 @@ class MonkoCursorSpec : FreeSpec() {
 
                     cursor.timeMs shouldBe 42.5
                 }
+
+                "should return the profiler entry's total, read when asked, the explain left out" {
+                    val now = AtomicLong(0)
+                    val entry = TickingQueryProfiler.Entry { now.getAndAdd(42_500_000) }
+                    val cursor = createCursor<Stored<TestEntity>>(emptyList(), profiler = entry)
+
+                    entry.measureQuery { }
+                    entry.measureExplain { }
+
+                    cursor.timeMs shouldBe 42.5
+                }
             }
 
             "iterator" - {
@@ -191,6 +204,7 @@ class MonkoCursorSpec : FreeSpec() {
             entries: List<T>,
             fullCount: Long? = null,
             timeMs: Double = 0.0,
+            profiler: QueryProfiler.Entry? = null,
         ): MonkoCursor<T> = MonkoCursor(
             entries = entries,
             query = MongoTypedQuery.of(type = kType<Any>()) as TypedQuery<T>,
@@ -198,6 +212,7 @@ class MonkoCursorSpec : FreeSpec() {
             writeMark = 0L,
             _fullCount = fullCount,
             _timeMs = timeMs,
+            profiler = profiler,
         )
     }
 }

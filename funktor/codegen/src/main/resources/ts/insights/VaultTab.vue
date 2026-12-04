@@ -2,9 +2,11 @@
 /**
  * The `vault` slice: the database queries this request ran.
  *
- * ## The header totals are summed here; the per-query ones are not
+ * ## Totals are summed here: each query's from its four parts, the header across queries
  *
- * Each entry now carries its own `totalNs` and a `{totalNs, count}` per sub-measure, because
+ * Each entry's total is summed in `slices.ts` from its four sequential parts, the explain left out (ULTRA-00375):
+ * an older record's stored `totalNs` still includes the explain, and an older Monko record's Query time its
+ * deserialization, which the record cannot tell apart. Each entry carries a `{totalNs, count}` per sub-measure, because
  * `VaultCollector.Data` puts them in the DTO. They used to be computed getters on `StopWatch.Impl` that
  * no codec emitted — the slice would have read `0.00 ms (0x)` everywhere even after it became writable
  * at all. `slices.ts` still sums ACROSS entries for the header strip; that part is genuinely frontend
@@ -45,7 +47,7 @@ import CodeBlock from './CodeBlock.vue'
 import { databaseNetwork, useInsightsGraphsOrNull } from './graphs.ts'
 import type { DatabaseGraphResult } from './graphs.ts'
 import NetworkGraph from './NetworkGraph.vue'
-import { nsToMs, readVault, valuesText, vaultCells } from './slices.ts'
+import { EXPLAIN_HINT, nsToMs, readVault, valuesText, vaultCells } from './slices.ts'
 import type { VaultEntry, VaultMeasure } from './slices.ts'
 
 defineOptions({ name: 'VaultTab' })
@@ -184,7 +186,7 @@ function results(entry: VaultEntry): string {
                     { label: 'Query', value: measure(entry.query_) },
                     { label: 'Iterator', value: measure(entry.iterator) },
                     { label: 'Deserializer', value: measure(entry.deserializer) },
-                    { label: 'Explain', value: measure(entry.explain) },
+                    { label: 'Explain', value: measure(entry.explain), hint: EXPLAIN_HINT },
                 ]"
             />
 
