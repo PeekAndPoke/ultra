@@ -40,8 +40,8 @@ import {Code} from 'astro:components';
         checks: the repository hook check, the session store and duplicate realm checks of auth, the insights
         environment and collector key checks, and route validation. <code>EnsureRepositoriesOnAppStarting</code> runs
         after them, writes nothing when an error exists, and reports each repository it cannot set up. Below the
-        checks, a hook that throws <code>AppStartException</code> stops the start at once; any other failure of such
-        a hook is only logged.</p>
+        checks, a hook that throws <code>AppStartException</code> stops the start (no later hook runs); any other
+        failure of such a hook is only logged.</p>
 
     <p>An app adds its own check as a kontainer hook at <code>ExecutionOrder.StartChecks</code> (a
         <code>lifeCycle {'{'} onAppStarting {'{'} {'}'} {'}'}</code> handler runs after the gate). Name things in

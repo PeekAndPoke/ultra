@@ -17,7 +17,7 @@ ensured data). Funktor's checks: repository hooks, the
 session store and duplicate realms (auth), insights environment and collector keys, route validation.
 `EnsureRepositoriesOnAppStarting` runs after them, writes nothing when an error exists, and reports each repository it
 cannot set up; a refused index is only logged. Below the checks, a hook that throws `AppStartException` stops the start
-at once; any other failure of such a hook is only logged.
+(no later hook runs); any other failure of such a hook is only logged.
 
 An app adds its own check as a kontainer hook at `ExecutionOrder.StartChecks` (a `lifeCycle { onAppStarting { } }`
 handler runs after the gate); messages name things, never stored values:
