@@ -2,10 +2,11 @@
 /**
  * The `vault` slice: the database queries this request ran.
  *
- * ## The header totals are summed here; the per-query ones are not
+ * ## Totals are summed here: each query's from its four parts, the header across queries
  *
  * Each entry's total is summed in `slices.ts` from its four sequential parts, the explain left out (ULTRA-00375):
- * an older record's stored `totalNs` still includes the explain. Each entry carries a `{totalNs, count}` per sub-measure, because
+ * an older record's stored `totalNs` still includes the explain. Each entry carries a `{totalNs, count}` per
+ * sub-measure, because
  * `VaultCollector.Data` puts them in the DTO. They used to be computed getters on `StopWatch.Impl` that
  * no codec emitted — the slice would have read `0.00 ms (0x)` everywhere even after it became writable
  * at all. `slices.ts` still sums ACROSS entries for the header strip; that part is genuinely frontend

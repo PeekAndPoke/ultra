@@ -200,7 +200,8 @@ interface QueryProfiler {
 
         /**
          * Time spent waiting for further results after the first ones: Karango's later batches, and each wait of a
-         * Monko find for documents not yet arrived.
+         * Monko find for documents not yet arrived. Fetching that runs while the caller deserializes is not counted
+         * (Monko reads ahead), so Monko's and Karango's figures are not directly comparable.
          */
         val measureIterator: StopWatch
 

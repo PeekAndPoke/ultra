@@ -35,7 +35,9 @@ Karango does; Karango wraps its bind-variable serialization in `measureSerialize
 - `Entry.totalNs` leaves out `measureExplain` (KDoc states the rule). The clock seam (`nanoTime`) is an internal
   constructor of `StopWatch.Impl`, `Entry.Impl` and `DefaultQueryProfiler`; the public constructors are unchanged.
 - Karango: bind-variable serialization in `measureSerializer`; each later batch (`nextBatch`) in `measureIterator`.
-- Monko: documents fetched under `measureQuery`, then deserialized apart; `countDocuments` of a filtered find is a
+- Monko: the documents are streamed and each deserialized as it arrives (`measureDeserializer`); the wait for the
+  first is `measureQuery`, a wait that blocks for a later one `measureIterator` (Gate round 1, MAJOR A);
+  `countDocuments` of a filtered find is a
   second `measureQuery` entry; `MonkoCursor.timeMs` reads the profiler entry's total. The driver hands the entry in
   through an internal constructor; the public constructor, `_timeMs` included, is unchanged. No public API changes.
 - Insights (Kraft and Vue): every Explain cell carries the hint "not in the total".
@@ -79,13 +81,28 @@ Two MAJORs (A from both reviewers, verified by the coordinator) and six MINORs; 
 - MINOR 5: `QueryProfilerSpec` uses distinct durations (1, 2, 4, 8, 16; expect 15). Mutant explain-for-serializer:
   RED (1 failure), restored.
 
+## Gate round 2 (2026-12-04): CLEAN
+
+Both charters: 0 CRITICAL, 0 MAJOR. The MINORs, wording only, no behaviour change:
+
+- `VaultTab.vue` heading said the per-query totals are not summed: now "Totals are summed here: each query's from
+  its four parts, the header across queries"; the long line wrapped. Kraft's `VaultTab.kt` had no such wording.
+- `measureIterator` KDoc: fetching that runs while the caller deserializes is not counted (Monko reads ahead), so
+  the two drivers' Iterator figures are not directly comparable.
+- "Done" above describes the streaming read.
+- The proposed CHANGELOG below: Monko `timeMs` filled when profiling is on; Monko finds stream.
+- `finally { channel.cancel() }` in `readDocuments` is belt-and-braces: `coroutineScope` already cancels the producer
+  when the reading fails or is cancelled. Removing it is an equivalent mutant, so it is not counted as mutation-tested.
+
 ### Proposed CHANGELOG text (for the coordinator)
 
 - Query profiling (ULTRA-00375): `Cursor.timeMs` and the profiler's `totalNs` are the work done in sequence for the
   caller, each part once; the EXPLAIN is no longer in them. Karango's `timeMs` now also includes the bind-variable
-  serialization and the fetching of later batches. Monko's `timeMs` is filled (it was always 0.0), and a filtered
-  Monko find records two query timings (the find and its count). Insights records written before this store totals
-  that include the explain; the insights UI now sums each query's total from its parts.
+  serialization and the fetching of later batches. Monko's `timeMs` is filled when profiling is on (0.0 otherwise;
+  it was always 0.0), and a filtered Monko find records two query timings (the find and its count). Monko finds
+  stream their documents (up to 64 read ahead) and deserialize each as it arrives; Monko's Iterator time counts only
+  waits that block, fetching hidden behind deserialization is not counted. Insights records written before this
+  store totals that include the explain; the insights UI now sums each query's total from its parts.
 
 ## History
 
@@ -95,3 +112,4 @@ Two MAJORs (A from both reviewers, verified by the coordinator) and six MINORs; 
 - 2026-12-04: implemented on wt/profiling; awaiting `/feature-review`.
 - 2026-12-04: `MonkoCursor`'s public constructor restored (`_timeMs`); the profiler entry goes in through an internal one.
 - 2026-12-04: gate round 1 NOT CLEAN (2 MAJOR, 6 MINOR); all fixed in one batch, see above.
+- 2026-12-04: gate round 2 CLEAN; the wording MINORs fixed, see above.
