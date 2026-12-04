@@ -78,7 +78,8 @@ unsynchronized maps are concurrency, not growth, and not this ticket's.)
 skipped. `:funktor:all:compileTestKotlinJvm` compiles the e2e.
 
 **e2e GREEN** (2026-12-04,
-`console/wt-gradle.sh :funktor:all:jvmTest --tests "io.peekandpoke.funktor.RefPrefixLookupE2eSpec"`, XML: 4 tests, 0 failures, 0 errors: KARANGO and MONKO x KNOWN_FIRST and UNKNOWN_FIRST).
+`console/wt-gradle.sh :funktor:all:jvmTest --tests "io.peekandpoke.funktor.RefPrefixLookupE2eSpec"`, XML: 4 tests, 0 failures, 0 errors:
+KARANGO and MONKO x KNOWN_FIRST and UNKNOWN_FIRST).
 `funktor/all/src/jvmTest/kotlin/RefPrefixLookupE2eSpec.kt` boots an app via `AppSpec`, posts 5 requests of 100
 distinct unknown ref prefixes each to a test route that awakes `List<Ref<Any>>` from the JSON body and resolves them,
 and asserts: every answer is exactly "A ref id names the collection '<prefix>', which has no repository"; the
@@ -87,7 +88,8 @@ resolves before or after the flood, and its name is then in the lookup (proof th
 requests use); the lookup never holds more names than there are repositories.
 
 Whole suites on the final tree: `:funktor:all:jvmTest` XML 43 suites, 644 tests, 0 failures, 0 errors;
-`:funktor-demo:server:test` XML 9 suites, 57 tests, 0 failures, 0 errors. `:ultra:vault:jvmTest` 29 suites, 394 tests, 0 failures, 0 errors.
+`:funktor-demo:server:test` XML 9 suites, 57 tests, 0 failures, 0 errors.
+`:ultra:vault:jvmTest` 29 suites, 394 tests, 0 failures, 0 errors.
 
 ### Mutants (each: `cp` backup, mutate, `:ultra:vault:jvmTest`, restore with `cp`, `cmp` OK)
 
