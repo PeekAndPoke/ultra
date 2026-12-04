@@ -95,9 +95,29 @@
 - `funktor/auth`: `AuthRecord.Session` stores `tokenHash` only and has no `deviceFingerprint`. The `SessionStore` API
   is reshaped (`create` returns `Created`, `touch(session, now, interval)`, `extend`, `revokeOwned`,
   `bumpPermissionVersion`, `getFresh`). `AuthSystem.Deps` gains `sessions` and `sessionCache` (with defaults);
-  `refreshToken` takes the session id; `issueSignIn` requires the credential check time. A new index on the auth
-  records (`ownerId`, `_type`) is created at start (ULTRA-00136).
+  `refreshToken` takes the session id; `issueSignIn` requires the user's auth generation (ULTRA-00378). A new index
+  on the auth records (`ownerId`, `_type`) is created at start (ULTRA-00136).
 - `funktor/core`: `PermissionsChangedListener.permissionsChanged` takes a set of user ids (ULTRA-00136).
+- `funktor/auth`, stored shape (no compile signal): the current password is the `AuthRecord.Password` the user's
+  `AuthRecord.AuthGeneration` names, no longer the newest record. Set a password with
+  `AuthRealm.setPasswordOf(userId, password)`; a `Password` record created directly stays inert once the user has a
+  generation record (a user stored before is adopted on the first password write, naming the newest record). A custom
+  password provider overrides `AuthProvider.signInChecked` (read `AuthRealm.authGenerationOf` before its check) and
+  validates against `AuthRecordStorage.findCurrentPassword` (ULTRA-00378).
+- `funktor/auth`: no rolling deploy and no rollback across this release: an older instance validates the newest
+  password record and ignores the generation. Stop every instance, then start the new one (ULTRA-00378).
+- `funktor/auth`, custom storage: `AuthRecordStorage.Adapter` and `Adapter.Vault.Repo` gain abstract
+  `adoptGeneration`, `advanceGeneration`, `removeSessionsBelow`, `raiseSessionGeneration` (one conditional write each)
+  and `findByKey`; a custom `removeAllOfOwner` must spare the `AuthGeneration` record
+  (`removeById(AuthGeneration.keyOf(...))` removes it). A custom `EmailAndPasswordAuth.Services` answers the named
+  record from `findLatestPasswordRecord` and implements `findPasswordRecordIds` and `removePasswordRecordsAmong`. A
+  custom `SessionStore.generationOf` reads from the auth record storage; answering null switches the check off
+  (ULTRA-00378).
+- `funktor/auth` (unreleased API of ULTRA-00136): `endSessionsOf(userId, keep, generation)`; `AuthRealm.endSession`
+  and `AuthSystem.endSession` take a required `callerSessionId`; `SessionStore.create(..., generation)` and
+  `restamp(realm, ownerId, sessionId, generation)`; `cutoffOf` / `cutOff` removed;
+  `OrgSelectionToken.credentialCheckedAt` replaced by `generation`. `AuthRealm.setPasswordOf` refuses a blank or
+  over-long password (ULTRA-00378).
 - `monko/core`: a given key of 24 hex characters (either case) is stored as its ObjectId, by insert, batch insert
   and a save that finds no document; it reads back as the lower-case hex. Documents written before keep their String
   `_id` and read back exactly as stored. Raw queries by the String form (`{_id: "5f2b..."}`) find only those older
@@ -142,6 +162,14 @@
 - `funktor/auth`: a password change ends the user's other sessions, a reset all of them, and retirement all of them;
   a sign-in whose credential was checked before that creates no session. Endpoints to sign out, sign out everywhere
   else, list one's own sessions and end one of them (ULTRA-00136).
+- `funktor/auth`: a per-user auth generation (`AuthRecord.AuthGeneration`), stepped by one atomic conditional write per
+  backend on a password change, reset, activation and retirement. A session row carries the generation read before
+  its credential check; one behind is ended. `AuthRealm.setPasswordOf`, `authGenerationOf`, `advanceAuthGeneration`,
+  `bumpAuthGeneration`, `GENERATION_ATTEMPTS`; `AuthProvider.signInChecked`, `activateAccountChecked`, `CheckedSignIn`;
+  `AuthRecordStorage.findCurrentPassword`, `adoptGeneration`, `generationOf`, `advanceGeneration`,
+  `removeSessionsBelow`, `restampSession`; `SessionStore.revokeBelow`, `restamp`, `generationOf`, `generationOfFresh`.
+  Kraft: `ChangePasswordWidget` shows the server's message on a refused change (`AuthState.requestSetPasswordResult`)
+  (ULTRA-00378).
 - `funktor/auth`: `RealmTokenConfig.maxSessionsPerUser` (default 50; a sign-in beyond it ends the least recently used
   session), `sessionMaxLifetime` (off by default), `sessionWriteTimeout` (30 s) (ULTRA-00136).
 - Kraft: the `FunktorAuthSession` ktor client plugin; `AuthState.signOut()` ends the server session. TypeScript SDK:
@@ -271,6 +299,16 @@
   collection prefix comes from stored or client-sent data, so Refs with many distinct unknown prefixes grew this
   process-wide cache without bound. Only registered names are cached now; the answer and message for an unknown name
   are unchanged (ULTRA-00377).
+- `funktor/auth`, security: a password reset can no longer be undone by a password change in flight. Before, an
+  attacker with the old password and a live session could loop `setPassword`: a change that checked before the reset
+  wrote its password after it, became the newest, and ended the victim's fresh sessions. Password writes are now
+  compare-and-swap on the auth generation read before the check: a reset always wins, a losing change answers 400
+  "Password changed meanwhile, try again" (`AuthError.passwordChangedMeanwhile`), and a late or failed write never ends
+  sessions of a newer generation. This replaces ULTRA-00136's wall-clock cut-off and its clock-sync caveat.
+  Self-service `signOutOthers`, `listSessions` and `endSession` refuse a caller behind the generation (403) and leave a
+  newer generation's sessions alone. `AuthRecord.SessionCutoff` and
+  `EmailAndPasswordAuth.Services.removePasswordRecords` are deprecated: no longer written or called; stored cut-offs
+  still decode and expire (ULTRA-00378).
 
 ### Docs
 

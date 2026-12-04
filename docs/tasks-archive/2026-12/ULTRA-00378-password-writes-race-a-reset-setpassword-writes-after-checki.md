@@ -1,6 +1,6 @@
 # ULTRA-00378: Password writes race a reset: setPassword writes after checking without re-checking
 
-> **Status (2026-12-04): IN PROGRESS.**
+> **Status (2026-12-04): DONE.**
 >
 > **Part of:** ULTRA-00248 (Epic: Auth and sessions)
 
@@ -557,3 +557,17 @@ Breaking changes / stored shape:
 - 2026-12-04: round 5 (delta review, level 1) CLEAN; the last small batch is done (section "Round 5"); RED on
   525ed370 for items 1 and 2, 3 mutants killed, GREEN of record retaken. Awaiting the coordinator's diff check and
   full suite.
+- 2026-12-04: DONE.
+
+## Archive (2026-12-04)
+
+Merged to master as 592daabc. Strict gate: round 1 (level 1) NOT CLEAN (2 MAJOR: the sign-in read order untested;
+the password pointer's contract, decided by the maintainer: keep it, add `setPasswordOf` and docs); round 2 (level 2)
+CLEAN; its MINOR batch's delta review (level 1) NOT CLEAN (1 MAJOR: the failed path re-stamped the kept session ahead
+of the generation); round 4 (level 2) CLEAN; its MINOR batch's delta review (round 5, level 1) CLEAN; the last small
+batch (4fc046ee) checked by the coordinator. Full suite green on the final tree (8681b960): 21056 tests, 0 failures,
+0 errors, 4 skipped. Incident 2026-12-04: a mutant run collided with a hand-run build; those results were void and
+retaken. Public API changed (setPasswordOf, the auth generation, adapter and Services contracts, the self-service
+refusals): a DOCS follow-up is due once the API has settled; the docs page and LLM mirror were updated in this ticket,
+and nothing in it looks likely to change next week, so the maintainer may decide whether a separate DOCS ticket is
+still needed. The red-team scenario is ULTRA-00380 scenario 15.
