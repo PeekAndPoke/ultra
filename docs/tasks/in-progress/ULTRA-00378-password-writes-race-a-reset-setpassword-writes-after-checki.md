@@ -60,9 +60,157 @@ ULTRA-00136 lands first with the timestamp cut-off; this ticket replaces it.
 
 ## Acceptance
 
-- [ ] An e2e on both backends that races a reset against a setPassword (deterministic: a gate between check and write)
+- [x] An e2e on both backends that races a reset against a setPassword (deterministic: a gate between check and write)
       and shows the reset wins (the attacker's password is not usable, the victim's sessions survive). RED first.
-- [ ] Mutation-checked.
+- [x] Mutation-checked.
+
+## Implementation notes (2026-12-04, decided before the code)
+
+Stored shape:
+- `AuthRecord.AuthGeneration` (`_type` `auth-generation`), one per realm and user, under the fixed `_key`
+  `AuthGeneration.keyOf(realm, owner)` = `gen-` + base64url(SHA-256(realm NUL ownerId)) (valid as an Arango key and a
+  Mongo `_id`). Fields: `generation: Long`, `password: String?` (the `_key` of the CURRENT password record),
+  `keep: TokenHash?` (the session kept across the step to `generation`). Never expires (`expiresAt` null); a missing
+  record is generation 0. `removeAllOfOwner` (retirement) leaves it in place on both backends, so a generation never
+  goes back.
+- `AuthRecord.Session.generation: Long = 0`: the generation read BEFORE the credential check. A row stored before has
+  no field and decodes as 0.
+- `AuthRecord.OrgSelectionToken.generation: Long? = null` replaces `credentialCheckedAt` (removed: Slumber ignores the
+  field on a token written before; such a token counts as generation 0).
+- `AuthRecord.SessionCutoff` stays decodable (and expires by TTL), KDoc deprecated; nothing writes or reads it.
+
+Why the record also points at the password (an addition to the plan's record, not a change of it): with a separate
+counter and password record, a CAS followed by the password insert leaves a window in which the OLD password still
+validates while the generation has already moved. In it a second writer can check the old password, win the next CAS
+and end up newest. Making the password current by the same atomic write as the generation step closes it: the record
+is inserted first, inert, and the CAS sets `generation + 1` AND `password = <its key>` in one statement. Sign-in and
+setPassword validate the record the pointer names; only a user without a generation record (written before) falls back
+to the newest record, as today. A pointer to a removed record (SSO activation, a reset that lost the marker) means no
+password.
+
+Adoption (added during the work, found by the reverse-order e2e): for a user stored before generations (no record),
+"the newest record counts" would make an inert record of a switch in flight current at once (a racing change then
+failed its own old-password check against the reset's record). So before writing the inert record, `switchPassword`
+adopts: a user without a generation record gets one at generation 0 naming the newest password
+(`Adapter.adoptGeneration`, an insert that loses quietly on a taken key). From then on the pointer decides. A user
+without any password (pending, SSO only) adopts nothing; there an in-flight reset's record is visible as newest
+before its step, which only gives the resetting user their own new password early.
+
+CAS per backend (`AuthRecordStorage.Adapter.advanceGeneration(realm, owner, expected, password, keep): Boolean`):
+- `expected == 0`: insert under the fixed key with generation 1; a taken key (Arango 1210, Mongo 11000; an Arango
+  insert race may also abort with 1200, re-run) falls through to the conditional update below, which steps a record
+  adopted at 0 and loses against one already at 1.
+- Karango: `FOR r IN coll FILTER r._key == @key && r._type == "auth-generation" && r.generation == @expected UPDATE r
+  WITH { generation: r.generation + 1, password: @password, keep: @keep } IN coll COLLECT WITH COUNT INTO n RETURN n`,
+  re-run on a write-write conflict (1200) like the other conditional writes; won when n == 1.
+- Monko: `updateOne({ _id: key, _type: "auth-generation", generation: expected }, { $inc: { generation: 1 },
+  $set: { password, keep } })` through `driver.sanitisingErrors`; won when matchedCount == 1.
+
+Flows:
+- setPassword: read the generation g, check the current password, hash, insert the new record (inert), CAS g -> g+1
+  with the pointer and `keep` = the caller's session. Lost: the record is removed, `AuthError.passwordChangedMeanwhile()`
+  ("Password changed meanwhile, try again"), answered like every set-password AuthError (400, the text in the
+  envelope's info). Won: the caller's row is re-stamped to g+1, then the user's sessions BELOW g+1 but the kept one are
+  revoked (so a late winner never ends sessions of a newer generation).
+- Reset: insert the record; a pending account claims the marker first (lost: the record goes, nothing switched); then
+  re-read and CAS in a loop (8 attempts): a reset always wins. Then every session below the new generation ends.
+- Retirement: records removed (the generation record stays), the generation bumped by the same loop (no password),
+  every session below it revoked.
+- Session check (per request, cached): Ended when `row.generation < generation`, except the row named `keep` while it
+  is exactly one generation behind (the moment between the CAS and the re-stamp). Created rows: generation re-read
+  fresh after the row exists; behind: the row goes, `session_ended`. Refresh: fresh read, same rule.
+- Sign-in learns the generation before the check through `AuthProvider.signInChecked` (new, default: `signIn`, then
+  the generation read after it, right for a credential a password write does not replace, SSO);
+  `EmailAndPasswordAuth` overrides it and reads after loading the user, before validating the password. Sign-up and
+  activation read after the provider (a new or pending account: no password change can race it that matters).
+- Cache: the user's generation record is cached per instance like the row, `sessionCacheTtl`, forgotten on this
+  instance by every generation step and revoke, with the same in-flight epoch guard; another instance sees a step
+  within `sessionCacheTtl` of it, the ULTRA-00136 window. A row ahead of a cached generation counts as live.
+- No locks on sign-in / refresh: reads only, one conditional write per password step.
+
+## Where it lives (commit 9c614b8c)
+
+- `funktor/auth/src/jvmMain/kotlin/domain/AuthRecord.kt:257` `Session.generation`; `:280` `AuthGeneration`, `:299`
+  `keyOf`, `:318` `ends` (the compare and the one-step keep window); `SessionCutoff` deprecated below it.
+- `funktor/auth/src/jvmMain/kotlin/AuthRecordStorage.kt`: `Adapter.adoptGeneration` / `advanceGeneration` /
+  `removeSessionsBelow`; storage `generationOf`, `adoptGeneration`, `advanceGeneration`, `findCurrentPassword`.
+- `funktor/auth/src/jvmMain/kotlin/db/karango/KarangoAuthRecordsRepo.kt:327` adopt / insert (1210, 1200 re-run),
+  `:341` `advanceGeneration` (`:364` the `generation == @expected` condition), `:392` `FILTER r.generation < @below`.
+- `funktor/auth/src/jvmMain/kotlin/db/monko/MonkoAuthRecordsRepo.kt:324` adopt / insert (11000), `:335`
+  `advanceGeneration` (`:360` `$inc`), `:379` (`$not $gte`).
+- `funktor/auth/src/jvmMain/kotlin/AuthRealm.kt:65` `GENERATION_ATTEMPTS`, `:342` `authGenerationOf`, `:351`
+  `advanceAuthGeneration`, `:367` `bumpAuthGeneration`, `:382` `endSessionsOf` (re-stamp, then `revokeBelow`),
+  `:322` the per-request check, `:473-480` the check after a row is created, `:973` refresh, `:718` retirement.
+- `funktor/auth/src/jvmMain/kotlin/provider/EmailAndPasswordAuth.kt:363` `signInChecked`, `:667` activation step,
+  `:719` setPassword reads the generation before its check, `:733` `passwordChangedMeanwhile`, `:868` reset,
+  `:911` `switchPassword` (adopt, write inert, claim, step, end sessions).
+- `funktor/auth/src/jvmMain/kotlin/provider/AuthProvider.kt:66` `signInChecked` default (generation read after).
+- `funktor/auth/src/jvmMain/kotlin/SessionStore.kt:84-128`, `:202-218` (Vault), `:319-362` (Cached),
+  `:418` `GenerationEntry`.
+- `funktor/auth/src/jvmMain/kotlin/AuthError.kt:36` `passwordChangedMeanwhile`.
+
+Cache choice (SessionStore.Cached / SessionCache): the generation record is cached per instance for
+`sessionCacheTtl` with the epoch guard of ULTRA-00136, and forgotten on this instance by every step
+(`AuthRealm.advanceAuthGeneration` calls `sessionCache.forget`), every `revokeBelow` and every bump. A step on another
+instance is seen within `sessionCacheTtl`: the ULTRA-00136 window, no longer. Refresh and the check after creating a
+row read fresh. Pinned by `SessionStoreCachedSpec` ("a user's generation is cached ...", "... overtaken by a forget").
+
+## Evidence
+
+RED first, on the code before this change (PasswordRaceE2eSpec, XML): Karango tests=2 failures=2, Monko tests=2
+failures=2. The read-gate test failed at "the attacker's password is not usable" (expected null, got a token: the
+attacker's change landed after the reset); the write-gate test failed at "the victim's session after the reset
+survives" (expected true, was false: the late change's cut-off ended it).
+
+RED during the work: the reverse-order e2e ("A reset overtaken by a password change ...") failed on both backends
+with the change answering 400 instead of 200: for a user without a generation record "the newest record counts" made
+the reset's inert record current at once. Fixed by adoption (see the notes); the reset-vs-activation e2e was added for
+the follow-on hole (a pointer left naming a removed sign-up password).
+
+GREEN (XML counts, wt/auth-generation, 2026-12-04):
+- `:funktor:auth:jvmTest`: 425 tests, 0 failures, 0 errors (28 classes).
+- `:funktor:all:jvmTest`: 656 tests, 0 failures, 0 errors (45 classes); PasswordRaceKarangoE2eSpec and
+  PasswordRaceMonkoE2eSpec 5 each.
+- The Karango insert race ("steps racing from the same generation") failed once with 1200 on the first-step insert;
+  fixed by re-running the insert on conflict; then 3 consecutive green runs of both SessionStoreVault specs.
+
+## Mutants (cp backup, mutate, run, restore, cmp; all 16 restored, no compile errors)
+
+| # | Mutant | Run | Result |
+|---|--------|-----|--------|
+| M1 | Karango CAS `r.generation == @expected` to `>=` | SessionStoreVaultKarangoSpec | killed, 3 of 23 fail |
+| M2 | Monko CAS `Filters.eq(generation, expected)` to `gte` | SessionStoreVaultMonkoSpec | killed, 3 of 23 |
+| M3 | Karango increment `+ 1` to `+ 0` | SessionStoreVaultKarangoSpec | killed, 4 of 23 |
+| M4 | Monko `$inc 1` to `$inc 0` | SessionStoreVaultMonkoSpec | killed, 4 of 23 |
+| M5 | Karango first-step insert: taken key counts as won | SessionStoreVaultKarangoSpec | killed, 3 of 23 |
+| M6 | Monko first-step insert: duplicate key counts as won | SessionStoreVaultMonkoSpec | killed, 3 of 23 |
+| M7 | `ends`: `row.generation < generation` to `< generation - 1` | AuthRealmSessionSpec | killed, 4 of 38 |
+| M8 | keep window without `row.generation == generation - 1` | AuthRealmSessionSpec | killed, 1 of 38 |
+| M9 | re-stamp of the kept session removed | AuthRealmSessionSpec | killed, 2 of 38 |
+| M10a | `GENERATION_ATTEMPTS` 8 to 1 | AuthRealmSessionSpec | killed, 1 of 38 |
+| M10b | same | PasswordRace e2e, both backends | killed, 2 of 10 (reverse order) |
+| M11 | setPassword CAS on a fresh read instead of the pre-check one | PasswordRace e2e | killed, 4 of 10 |
+| M12 | activation's generation step removed | PasswordRace e2e | killed, 2 of 10 |
+| M13 | adoption before the inert write removed | PasswordRace e2e | killed, 2 of 10 |
+| M14 | Karango revoke `<` to `<=` | SessionStoreVaultKarangoSpec | killed, 1 of 23 |
+| M15 | Monko revoke `$not $gte` to `$not $gt` | SessionStoreVaultMonkoSpec | killed, 1 of 23 |
+
+## Proposed CHANGELOG text (for the coordinator)
+
+Under Unreleased, funktor auth (replaces the ULTRA-00136 cut-off wording):
+
+- Password change, reset and account retirement step a per-user auth generation stored in the database
+  (`AuthRecord.AuthGeneration`), one atomic conditional write per backend. A session row carries the generation read
+  before its credential check; one behind the user's generation is ended. No clocks are compared any more.
+- A reset racing a password change always wins. A password change that lost to another change or a reset answers
+  400 "Password changed meanwhile, try again" (`AuthError.passwordChangedMeanwhile`).
+- New: `AuthProvider.signInChecked` (default: `signIn`, generation read after it), `AuthRealm.authGenerationOf`,
+  `advanceAuthGeneration`, `bumpAuthGeneration`; `SessionStore.revokeBelow`, `restamp`, `generationOf`.
+- Changed (unreleased API of ULTRA-00136): `AuthRealm.issueSignIn(user, generation)` and `endSessionsOf(userId, keep,
+  generation)`; `SessionStore.create(..., generation)`; `cutoffOf` / `cutOff` removed;
+  `OrgSelectionToken.credentialCheckedAt` replaced by `generation`.
+- Deprecated: `AuthRecord.SessionCutoff` is no longer written or read; stored ones still decode and expire by TTL.
+  Removed in a later release.
 
 ## History
 
@@ -72,3 +220,7 @@ ULTRA-00136 lands first with the timestamp cut-off; this ticket replaces it.
 - 2026-12-02: DESIGNED.
 - 2026-12-04: plan re-confirmed by the maintainer; IN PROGRESS on wt/auth-generation.
 - 2026-12-04: IN PROGRESS.
+- 2026-12-04: stored shape decided and written into the notes before the code.
+- 2026-12-04: RED recorded (4 of 4 race tests on the old code); implemented (9c614b8c); adoption and the activation
+  step added after the reverse-order e2e went RED; GREEN funktor auth 425/0/0, funktor/all 656/0/0; 16 of 16 mutants
+  killed. Attack scenario 15 added to ULTRA-00380. Awaiting /feature-review and the coordinator's full suite.
