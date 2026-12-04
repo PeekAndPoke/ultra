@@ -602,6 +602,9 @@ internal fun RuntimeSlice.cells(): List<StatCell> = listOf(
     ),
 )
 
+/** The EXPLAIN may run beside the query, so its time is shown apart and never added to a total (ULTRA-00375). */
+internal const val EXPLAIN_HINT = "not in the total"
+
 /** The seven database cells, in the tab and in the Overview. */
 internal fun VaultSlice.cells(): List<StatCell> = listOf(
     StatCell("Queries", entries.size.toString()),
@@ -610,6 +613,6 @@ internal fun VaultSlice.cells(): List<StatCell> = listOf(
     StatCell("Query", nsToMs(query.totalNs)),
     StatCell("Iterator", nsToMs(iterator.totalNs)),
     StatCell("Deserializer", nsToMs(deserializer.totalNs)),
-    StatCell("Explain", nsToMs(explain.totalNs)),
+    StatCell("Explain", nsToMs(explain.totalNs), hint = EXPLAIN_HINT),
 )
 

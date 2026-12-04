@@ -34,7 +34,10 @@ interface QueryProfiler {
          *
          * Thread-safe: a deferred hook may still record while insights reads it, so every read takes the lock.
          */
-        class Impl : StopWatch {
+        class Impl internal constructor(private val nanoTime: () -> Long) : StopWatch {
+
+            /** Reads `System.nanoTime`. */
+            constructor() : this(System::nanoTime)
 
             private val sync = Any()
             private val recorded = mutableListOf<Long>()
@@ -47,26 +50,26 @@ interface QueryProfiler {
             override val count: Int get() = synchronized(sync) { recorded.size }
 
             override operator fun <T> invoke(block: () -> T): T {
-                val start = System.nanoTime()
+                val start = nanoTime()
 
                 // a query that fails is exactly the one worth timing, so record it either way
                 try {
                     return block()
                 } finally {
                     synchronized(sync) {
-                        recorded.add(System.nanoTime() - start)
+                        recorded.add(nanoTime() - start)
                     }
                 }
             }
 
             override suspend fun <T> async(block: suspend () -> T): T {
-                val start = System.nanoTime()
+                val start = nanoTime()
 
                 try {
                     return block()
                 } finally {
                     synchronized(sync) {
-                        recorded.add(System.nanoTime() - start)
+                        recorded.add(nanoTime() - start)
                     }
                 }
             }
@@ -117,11 +120,19 @@ interface QueryProfiler {
          * @param connection Name of the database connection, e.g. `ArangoDB::my-db`.
          * @param queryLanguage Language of [query], e.g. `aql` or `json`.
          */
-        class Impl(
+        class Impl internal constructor(
             val connection: String,
             val queryLanguage: String,
-            override var query: String? = null,
+            override var query: String?,
+            nanoTime: () -> Long,
         ) : Entry {
+
+            constructor(
+                connection: String,
+                queryLanguage: String,
+                query: String? = null,
+            ) : this(connection = connection, queryLanguage = queryLanguage, query = query, nanoTime = System::nanoTime)
+
             /** Set by [ValuesWithheldQueryProfiler] before the driver reports anything; see [Entry.valuesWithheld]. */
             override var valuesWithheld: Boolean = false
 
@@ -143,11 +154,11 @@ interface QueryProfiler {
                     field = if (valuesWithheld) null else value
                 }
 
-            override val measureQuery: StopWatch.Impl = StopWatch.Impl()
-            override val measureIterator: StopWatch.Impl = StopWatch.Impl()
-            override val measureSerializer: StopWatch.Impl = StopWatch.Impl()
-            override val measureDeserializer: StopWatch.Impl = StopWatch.Impl()
-            override val measureExplain: StopWatch.Impl = StopWatch.Impl()
+            override val measureQuery: StopWatch.Impl = StopWatch.Impl(nanoTime)
+            override val measureIterator: StopWatch.Impl = StopWatch.Impl(nanoTime)
+            override val measureSerializer: StopWatch.Impl = StopWatch.Impl(nanoTime)
+            override val measureDeserializer: StopWatch.Impl = StopWatch.Impl(nanoTime)
+            override val measureExplain: StopWatch.Impl = StopWatch.Impl(nanoTime)
         }
 
         /**
@@ -171,27 +182,29 @@ interface QueryProfiler {
         /** The query plan as returned by EXPLAIN. Only filled when [QueryProfiler.explainQueries] is on. */
         var queryExplained: String?
 
-        /** Sum of all stop watches below, in nanoseconds. */
+        /**
+         * The work done in sequence for the caller, in nanoseconds: query, fetching, serialization and
+         * deserialization, each counted once. [measureExplain] is not added: the EXPLAIN may run beside the query.
+         */
         val totalNs: Long
             get() = measureQuery.totalNs +
                     measureIterator.totalNs +
                     measureSerializer.totalNs +
-                    measureDeserializer.totalNs +
-                    measureExplain.totalNs
+                    measureDeserializer.totalNs
 
-        /** Time spent executing the query on the database. */
+        /** Time spent executing the query on the database, up to its first results; a second query, such as a count, too. */
         val measureQuery: StopWatch
 
-        /** Time spent iterating the results. No driver writes this one, so it stays at zero. */
+        /** Time spent fetching further results from the database, after the first ones. */
         val measureIterator: StopWatch
 
-        /** Time spent serialising the query. No driver writes this one, so it stays at zero. */
+        /** Time spent serialising the query's bind variables. */
         val measureSerializer: StopWatch
 
         /** Time spent turning the raw results into entities. */
         val measureDeserializer: StopWatch
 
-        /** Time spent on the EXPLAIN round trip. Zero unless [QueryProfiler.explainQueries] is on. */
+        /** Time spent on the EXPLAIN round trip, not part of [totalNs]. Zero unless [QueryProfiler.explainQueries] is on. */
         val measureExplain: StopWatch
     }
 

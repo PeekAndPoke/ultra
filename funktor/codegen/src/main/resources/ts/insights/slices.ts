@@ -791,6 +791,9 @@ export function fileDescriptorsUnmeasured(slice: RuntimeSlice): boolean {
     return slice.openFileDescriptors === 0 && slice.maxFileDescriptors === 0
 }
 
+/** The EXPLAIN may run beside the query, so its time is shown apart and never added to a total (ULTRA-00375). */
+export const EXPLAIN_HINT = 'not in the total'
+
 /** The seven database cells. Also shown in Overview -- same reason as {@link runtimeCells}. */
 export function vaultCells(slice: VaultSlice): StatCell[] {
     return [
@@ -800,6 +803,6 @@ export function vaultCells(slice: VaultSlice): StatCell[] {
         { label: 'Query', value: nsToMs(slice.query.totalNs) },
         { label: 'Iterator', value: nsToMs(slice.iterator.totalNs) },
         { label: 'Deserializer', value: nsToMs(slice.deserializer.totalNs) },
-        { label: 'Explain', value: nsToMs(slice.explain.totalNs) },
+        { label: 'Explain', value: nsToMs(slice.explain.totalNs), hint: EXPLAIN_HINT },
     ]
 }

@@ -7,6 +7,7 @@ import io.kotest.matchers.types.shouldBeInstanceOf
 import io.kotest.matchers.types.shouldBeSameInstanceAs
 import java.lang.reflect.Modifier
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
@@ -204,6 +205,39 @@ class QueryProfilerSpec : StringSpec({
         entry.measureExplain.shouldBeInstanceOf<QueryProfiler.StopWatch.Impl>()
     }
 
+    // The total: the work done in sequence, each part once, explain apart (ULTRA-00375) ////////////
+
+    "StopWatch.Impl reads the clock it is given" {
+        val sw = QueryProfiler.StopWatch.Impl(nanoTime = ticking(stepNs = 7))
+
+        sw { }
+        sw.async { }
+
+        sw.entriesNs shouldBe listOf(7L, 7L)
+    }
+
+    "Entry.Impl totalNs adds query, iterator, serializer and deserializer, each once, and leaves explain out" {
+        val entry = QueryProfiler.Entry.Impl(connection = "db", queryLanguage = "AQL", query = null, nanoTime = ticking(stepNs = 1))
+
+        entry.measureSerializer { }
+        entry.measureQuery { }
+        entry.measureIterator { }
+        entry.measureDeserializer { }
+        entry.measureDeserializer { }
+        entry.measureExplain { }
+
+        entry.measureExplain.totalNs shouldBe 1
+        entry.totalNs shouldBe 5
+    }
+
+    "DefaultQueryProfiler hands its clock to the entries it makes" {
+        val profiler = DefaultQueryProfiler(explainQueries = false, nanoTime = ticking(stepNs = 3))
+
+        profiler.profile("conn", "AQL", "q") { entry -> entry.measureQuery { } }
+
+        profiler.entries.single().measureQuery.entriesNs shouldBe listOf(3L)
+    }
+
     // NullQueryProfiler ///////////////////////////////////////////////////////////////////////////
 
     "NullQueryProfiler has explainQueries=false and empty entries" {
@@ -295,3 +329,10 @@ class QueryProfilerSpec : StringSpec({
         withheld.withholdingValues() shouldBeSameInstanceAs withheld
     }
 })
+
+/** A clock that moves [stepNs] on every read: a block with nothing measured inside it takes exactly one step. */
+private fun ticking(stepNs: Long): () -> Long {
+    val now = AtomicLong(0)
+
+    return { now.getAndAdd(stepNs) }
+}

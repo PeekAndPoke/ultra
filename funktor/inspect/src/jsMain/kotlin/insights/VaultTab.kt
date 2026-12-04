@@ -134,7 +134,7 @@ internal class VaultTab(ctx: Ctx<Props>) : Component<VaultTab.Props>(ctx) {
                     StatCell("Query", entry.query_.format()),
                     StatCell("Iterator", entry.iterator.format()),
                     StatCell("Deserializer", entry.deserializer.format()),
-                    StatCell("Explain", entry.explain.format()),
+                    StatCell("Explain", entry.explain.format(), hint = EXPLAIN_HINT),
                 )
             )
 

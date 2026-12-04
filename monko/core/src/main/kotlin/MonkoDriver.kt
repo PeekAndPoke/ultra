@@ -33,7 +33,6 @@ import io.peekandpoke.ultra.vault.profiling.NullQueryProfiler
 import io.peekandpoke.ultra.vault.profiling.QueryProfiler
 import io.peekandpoke.ultra.vault.profiling.withholdingValues
 import kotlinx.coroutines.flow.firstOrNull
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.bson.BSONException
@@ -905,7 +904,21 @@ class MonkoDriver(
         // copy that wins, so it may.
         val uncached: MutableSet<Any?> = Collections.synchronizedSet(Collections.newSetFromMap(IdentityHashMap()))
 
-        val mapped = flow.map {
+        val storedType = type.wrapWith<Stored<T>>()
+
+        // Placeholders, not `print()`: this text reaches the profiler and so the insights record, and a filter
+        // is how a session token or an activation code is looked up. Recorded BEFORE executing, so a failed
+        // query keeps its text, as Karango's does.
+        val printed = builder.printQuery(collection)
+        profile.query = printed.query
+        profile.vars = printed.vars
+
+        // The documents first, then their deserialization: measured apart, so the total counts each once
+        val documents = profile.measureQuery.async {
+            flow.toList()
+        }
+
+        val entries = documents.map {
             profile.measureDeserializer {
                 val key = keyOf(it["_id"])
 
@@ -926,22 +939,11 @@ class MonkoDriver(
             }
         }
 
-        val storedType = type.wrapWith<Stored<T>>()
-
-        // Placeholders, not `print()`: this text reaches the profiler and so the insights record, and a filter
-        // is how a session token or an activation code is looked up. Recorded BEFORE executing, so a failed
-        // query keeps its text, as Karango's does.
-        val printed = builder.printQuery(collection)
-        profile.query = printed.query
-        profile.vars = printed.vars
-
-        val entries = profile.measureQuery.async {
-            mapped.toList()
-        }
-
-        // Count total matching documents (for pagination) when skip/limit are used
+        // Count total matching documents (for pagination) when skip/limit are used: a second query
         val fullCount: Long? = builder.filter?.let { filter ->
-            database.getCollection<Document>(collection).countDocuments(filter)
+            profile.measureQuery.async {
+                database.getCollection<Document>(collection).countDocuments(filter)
+            }
         }
 
         val cursor = MonkoCursor(
@@ -954,6 +956,7 @@ class MonkoDriver(
             entityCache = SkippingEntityCache(inner = codec.entityCache, skipped = uncached),
             writeMark = writeMark,
             _fullCount = fullCount,
+            profiler = profile,
         )
 
         profile.count = cursor.count

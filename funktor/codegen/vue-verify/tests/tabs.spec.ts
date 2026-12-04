@@ -154,6 +154,16 @@ describe('vault', () => {
         expect(texts.join('\n')).toContain('"token": "@p1:string"')
     })
 
+    it('the explain time is shown apart, not in the total: in the strip and each query (ULTRA-00375)', async () => {
+        const slice = sliceOf(recorded.vault(), 'vault')
+        const host = await render(VaultTab, slice)
+        const hints = [...host.querySelectorAll('.fk-strip__cell')]
+            .filter((cell) => cell.querySelector('.fk-strip__label')?.textContent === 'Explain')
+            .map((cell) => cell.querySelector('.fk-strip__hint')?.textContent)
+
+        expect(hints).toEqual(Array(slice.entries.length + 1).fill('not in the total'))
+    })
+
     it('an ordinary query shows its values, and its plan under Explained (ULTRA-00171)', async () => {
         const slice = sliceOf(recorded.vault(), 'vault')
         const host = await render(VaultTab, slice)

@@ -238,6 +238,13 @@ private suspend fun KQuery<Element>.button(label: String) {
     KQuery(selectCss(".button").filter { it.textContent?.trim() == label }).click()
 }
 
+private const val EXPLAIN_HINT = "not in the total"
+
+/** The hint under each Explain cell on the page. */
+private suspend fun KQuery<Element>.explainHints(): List<String?> = selectCss(".insights-fact")
+    .filter { it.querySelector(".insights-fact-key")?.textContent == "Explain" }
+    .map { it.querySelector(".insights-fact-hint")?.textContent }
+
 class InsightsPagesSpec : StringSpec() {
 
     /** Opens a record; with [firstCollector], on the first collector's tab rather than the Overview. */
@@ -323,6 +330,20 @@ class InsightsPagesSpec : StringSpec() {
 
                 root.tab("Request")
                 eventually { root.textContent() shouldNotContain "3.00 ms" }
+            }
+        }
+
+        "the explain time is shown apart, not in the total: in the Overview, the tab and each query (ULTRA-00375)" {
+            val server = FakeInsightsServer()
+            server.records["records-2026-11-10/a.json"] = record("a.json", requestSlice, vaultSlice)
+
+            withDetail(server, "a.json", firstCollector = false) { root, _ ->
+                eventually { root.selectCss(".tabular.menu .active.item").textContent().trim() shouldBe "Overview" }
+                root.explainHints() shouldBe listOf(EXPLAIN_HINT)
+
+                root.tab("Database")
+                // The tab's strip and one per query
+                eventually { root.explainHints() shouldBe listOf(EXPLAIN_HINT, EXPLAIN_HINT, EXPLAIN_HINT) }
             }
         }
 

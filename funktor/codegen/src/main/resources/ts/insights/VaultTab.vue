@@ -45,7 +45,7 @@ import CodeBlock from './CodeBlock.vue'
 import { databaseNetwork, useInsightsGraphsOrNull } from './graphs.ts'
 import type { DatabaseGraphResult } from './graphs.ts'
 import NetworkGraph from './NetworkGraph.vue'
-import { nsToMs, readVault, valuesText, vaultCells } from './slices.ts'
+import { EXPLAIN_HINT, nsToMs, readVault, valuesText, vaultCells } from './slices.ts'
 import type { VaultEntry, VaultMeasure } from './slices.ts'
 
 defineOptions({ name: 'VaultTab' })
@@ -184,7 +184,7 @@ function results(entry: VaultEntry): string {
                     { label: 'Query', value: measure(entry.query_) },
                     { label: 'Iterator', value: measure(entry.iterator) },
                     { label: 'Deserializer', value: measure(entry.deserializer) },
-                    { label: 'Explain', value: measure(entry.explain) },
+                    { label: 'Explain', value: measure(entry.explain), hint: EXPLAIN_HINT },
                 ]"
             />
 

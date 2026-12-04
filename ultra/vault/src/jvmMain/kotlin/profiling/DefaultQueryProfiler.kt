@@ -10,9 +10,13 @@ package io.peekandpoke.ultra.vault.profiling
  * @param explainQueries Also ask the database to EXPLAIN each query, at the cost of one extra
  *   round trip per query.
  */
-class DefaultQueryProfiler(
+class DefaultQueryProfiler internal constructor(
     override val explainQueries: Boolean,
+    private val nanoTime: () -> Long,
 ) : QueryProfiler {
+
+    constructor(explainQueries: Boolean) : this(explainQueries = explainQueries, nanoTime = System::nanoTime)
+
     private val lock = Any()
 
     /** Replaced, never mutated, under [lock]; volatile, as insights reads it on another thread. */
@@ -29,7 +33,8 @@ class DefaultQueryProfiler(
         val entry = QueryProfiler.Entry.Impl(
             connection = connection,
             queryLanguage = queryLanguage,
-            query = query
+            query = query,
+            nanoTime = nanoTime,
         )
 
         synchronized(lock) {
