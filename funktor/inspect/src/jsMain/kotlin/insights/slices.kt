@@ -254,7 +254,8 @@ internal data class VaultEntry(
 ) {
     /**
      * The work done in sequence, each part once, the explain left out (ULTRA-00375). Summed here, not read: the
-     * stored `totalNs` of an older record still includes the explain.
+     * stored `totalNs` of an older record still includes the explain. An older Monko record's Query time also still
+     * includes its deserialization; the record cannot tell them apart.
      */
     val totalNs: Double get() = serializer.totalNs + query_.totalNs + iterator.totalNs + deserializer.totalNs
 }

@@ -15,8 +15,9 @@ import kotlinx.coroutines.flow.produceIn
  * held at once.
  *
  * The wait for the first document is timed as the query, a wait for a later one as the iterator. A document already
- * buffered is taken without a timing: the iterator records only the waits that block, about one per batch of the
- * database, not one per document. The reading stops on an error and on cancellation.
+ * buffered is taken without a timing: the iterator records only the waits that block, at most one per document; how
+ * many depends on scheduling and the read-ahead, not on the database's batches. The reading stops on an error and
+ * on cancellation.
  */
 internal suspend fun <D : Any, R> QueryProfiler.Entry.readDocuments(
     documents: Flow<D>,

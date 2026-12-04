@@ -61,7 +61,8 @@ Two MAJORs (A from both reviewers, verified by the coordinator) and six MINORs; 
   `readDocuments` (monko, internal) streams through `buffer(Channel.BUFFERED).produceIn`; each document is
   deserialized as it arrives (`measureDeserializer`), the wait for the first is `measureQuery`, a wait for a later
   one `measureIterator`. **Batch timing:** only waits that block are timed; a document already buffered is taken
-  untimed (`tryReceive`), so the iterator records about one timing per database batch, at most one per document.
+  untimed (`tryReceive`), so the iterator records at most one timing per document; how many depends on scheduling and
+  the read-ahead, not on the database's batches.
   Accumulating into one timing per batch would need a new `StopWatch` method (public API), so not done. The
   producer is cancelled in `finally` (error and cancellation); `ensureActive` between documents. New
   `MonkoReadDocumentsSpec`: streaming (gated flow), the query/iterator split on one thread, error and cancellation
@@ -109,15 +110,33 @@ Both charters clean. Recorded, without change:
 - Wording: the `totalNs` KDoc gives the reason for both drivers (Karango runs the EXPLAIN beside the query, Monko
   after the read); the proposed CHANGELOG says "a bounded read-ahead" instead of "up to 64".
 
+## Gate round 4 (2026-12-04): CLEAN at rung 3, the gate has passed
+
+Both charters clean. The last MINORs, fixed:
+
+- The vueVerify old-record test read `record-vault.json`, which `refresh.mjs` regenerates; it now renders an inline
+  old entry (stored total 43696774 ns, parts 1.25 ms), Kraft's `oldVaultSlice` twin. Mutant "slices.ts reads the
+  stored totalNs": RED (that test only), restored, `cmp` equal, GREEN.
+- `readDocuments` KDoc and the Gate round 1 note: at most one iterator timing per document, how many depends on
+  scheduling and the read-ahead, not on the database's batches.
+- The UI comments (`slices.kt`, `slices.ts`, `VaultTab.vue`) and the proposed CHANGELOG: an older Monko record's
+  Query time still includes its deserialization; not repairable from the record.
+- The proposed CHANGELOG no longer says Monko finds stream (master already did); it says they read ahead while the
+  caller deserializes. The ULTRA-00374 line to correct at merge is noted there.
+
 ### Proposed CHANGELOG text (for the coordinator)
 
 - Query profiling (ULTRA-00375): `Cursor.timeMs` and the profiler's `totalNs` are the work done in sequence for the
   caller, each part once; the EXPLAIN is no longer in them. Karango's `timeMs` now also includes the bind-variable
   serialization and the fetching of later batches. Monko's `timeMs` is filled when profiling is on (0.0 otherwise;
   it was always 0.0), and a filtered Monko find records two query timings (the find and its count). Monko finds
-  stream their documents (a bounded read-ahead, about one database batch) and deserialize each as it arrives; Monko's Iterator time counts only
-  waits that block, fetching hidden behind deserialization is not counted. Insights records written before this
-  store totals that include the explain; the insights UI now sums each query's total from its parts.
+  read ahead (bounded) while the caller deserializes; Monko's Iterator time counts only waits that block, fetching
+  hidden behind deserialization is not counted. Insights records written before this store totals that include the
+  explain, and an older Monko record's Query time includes its deserialization; the insights UI now sums each
+  query's total from its parts, which repairs the first but not the second.
+
+Note for the merge: the ULTRA-00374 CHANGELOG line "always 0.0 with Monko" must be corrected (the coordinator, on
+master).
 
 ## History
 
@@ -129,3 +148,4 @@ Both charters clean. Recorded, without change:
 - 2026-12-04: gate round 1 NOT CLEAN (2 MAJOR, 6 MINOR); all fixed in one batch, see above.
 - 2026-12-04: gate round 2 CLEAN; the wording MINORs fixed, see above.
 - 2026-12-04: gate round 3 (rung 2) CLEAN; wording fixed, three points recorded, see above.
+- 2026-12-04: gate round 4 (rung 3) CLEAN, the gate has passed; last MINORs fixed, see above.
