@@ -94,13 +94,28 @@ Both charters: 0 CRITICAL, 0 MAJOR. The MINORs, wording only, no behaviour chang
 - `finally { channel.cancel() }` in `readDocuments` is belt-and-braces: `coroutineScope` already cancels the producer
   when the reading fails or is cancelled. Removing it is an equivalent mutant, so it is not counted as mutation-tested.
 
+## Gate round 3 (2026-12-04): CLEAN at rung 2
+
+Both charters clean. Recorded, without change:
+
+- Records without measure parts would read 0 ms in the insights UIs, now that they sum the parts. Does not survive:
+  `VaultCollector` has stored all five measures since its first commit (440160b8); only hand-reduced test fixtures
+  lack them.
+- The streaming producer also runs with profiling off (`Entry.Null`): a coroutine and a channel hop per document.
+  Accepted and kept simple; an `Entry.Null` fast path is possible later.
+- With profiling on, up to two timings per document (`measureIterator` and `measureDeserializer`) in
+  `StopWatch.Impl`'s list. The insights record stores only `totalNs` and `count`; accumulating per batch would need a
+  new public `StopWatch` method.
+- Wording: the `totalNs` KDoc gives the reason for both drivers (Karango runs the EXPLAIN beside the query, Monko
+  after the read); the proposed CHANGELOG says "a bounded read-ahead" instead of "up to 64".
+
 ### Proposed CHANGELOG text (for the coordinator)
 
 - Query profiling (ULTRA-00375): `Cursor.timeMs` and the profiler's `totalNs` are the work done in sequence for the
   caller, each part once; the EXPLAIN is no longer in them. Karango's `timeMs` now also includes the bind-variable
   serialization and the fetching of later batches. Monko's `timeMs` is filled when profiling is on (0.0 otherwise;
   it was always 0.0), and a filtered Monko find records two query timings (the find and its count). Monko finds
-  stream their documents (up to 64 read ahead) and deserialize each as it arrives; Monko's Iterator time counts only
+  stream their documents (a bounded read-ahead, about one database batch) and deserialize each as it arrives; Monko's Iterator time counts only
   waits that block, fetching hidden behind deserialization is not counted. Insights records written before this
   store totals that include the explain; the insights UI now sums each query's total from its parts.
 
@@ -113,3 +128,4 @@ Both charters: 0 CRITICAL, 0 MAJOR. The MINORs, wording only, no behaviour chang
 - 2026-12-04: `MonkoCursor`'s public constructor restored (`_timeMs`); the profiler entry goes in through an internal one.
 - 2026-12-04: gate round 1 NOT CLEAN (2 MAJOR, 6 MINOR); all fixed in one batch, see above.
 - 2026-12-04: gate round 2 CLEAN; the wording MINORs fixed, see above.
+- 2026-12-04: gate round 3 (rung 2) CLEAN; wording fixed, three points recorded, see above.

@@ -184,7 +184,8 @@ interface QueryProfiler {
 
         /**
          * The work done in sequence for the caller, in nanoseconds: query, fetching, serialization and
-         * deserialization, each counted once. [measureExplain] is not added: the EXPLAIN may run beside the query.
+         * deserialization, each counted once. [measureExplain] is not added: Karango runs the EXPLAIN beside the
+         * query, Monko after the read; either way it is not in the total.
          */
         val totalNs: Long
             get() = measureQuery.totalNs +
