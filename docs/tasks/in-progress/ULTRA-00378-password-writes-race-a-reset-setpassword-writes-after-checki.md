@@ -293,6 +293,74 @@ GREEN after 8affd2c1 (XML): `:funktor:auth:jvmTest` 429/0/0 (28 classes); `:funk
 PasswordRace 9 per backend); `:funktor:auth:jsTest` (jsBrowserTest) 53/0/0 (10 classes, ChangePasswordWidgetSpec 3);
 `:funktor-demo:server:test` 57/0/0 (9 classes); docs-site `pnpm build` OK.
 
+## Gate round 2 (strict, level 2): CLEAN on all three charters; final MINOR batch
+
+The loop ends. The MINOR batch below is production code, so a delta review follows.
+
+- MINOR 1 (failed write ends newer sessions): `AuthRealm.endSessionsAfterFailedSwitch(userId, keep, from)` (new,
+  public). `switchPassword` reads the generation before its write (`from`, with the adoption, under its bound). After a
+  failed or timed-out write or step it ends the sessions below max(generation read now, from + 1), so a step landing
+  later is covered and a later winner's sessions survive. Revoke-all only when that read fails or names no password.
+  `setPasswordOf` uses the same. E2e "A password change whose step fails after a reset won" (P1).
+- MINOR 2 (clean-up can take a later winner's record): `Services.removePasswordRecordsBefore(realm, owner, own)`
+  (new) removes only records created before `own`, and never the one the generation names at clean-up time. Used
+  by activation and by a reset of a pending account. Two e2e tests, one per guard (P2a, P2b).
+- MINOR 3: `setPasswordOf` runs adoption, write and step `NonCancellable`, each bounded by `sessionWriteTimeout`.
+- MINOR 4: activation bounds each write of its `NonCancellable` block by `sessionWriteTimeout`, and calls
+  `endSessionsOf(owner, null, reached)` after its step. The session end has no test: a pending account cannot hold
+  a session (sign-in is refused while pending), so no mutant was run on it.
+- MINOR 5: `setPasswordOf` requires a non-blank password that is not `PasswordPolicy.isTooLong`, before hashing
+  (IllegalArgumentException); KDoc says so, `PasswordPolicy.MAX_LENGTH` KDoc stays true. Unit test (P5).
+- MINOR 6: `signOutOthers`, `listSessions` and `endSession` check the caller's row against the generation read fresh
+  (`liveOwnSession`), as refresh does; `listSessions` lists no row behind it. `endSession` takes the caller's
+  session id (`callerSessionId`, optional, passed by the API). Unit test (P6).
+- MINOR 7: re-stamp is one conditional write on both backends: `Adapter.raiseSessionGeneration(id, owner,
+  generation)` (new) filters owner and `generation < @new`. `updateSession` is back to `(id, lastSeenAt, expiresAt)`.
+  The existing restamp storage test covers owner and upward (P7a to P7d).
+- MINOR 8: unit fakes record how sessions ended (`below(n)` or `all`); "a won password change ends the sessions
+  below the generation IT reached" plus e2e "A password change whose sessions end after a reset won" with a new
+  `PasswordGate.afterGenerationStep` (P8a, P8b).
+- MINOR 9: unit tests for an adoption that throws and one that hangs (P9a, P9b); e2e "setPasswordOf whose step fails
+  still ends the user's sessions" (P3, P4).
+- MINOR 10: the vault storage test steps from 1 with a non-null keep, reads it back, then a null keep clears it
+  (P10a, P10b).
+- MINOR 11: docs page and LLM mirror (activation carries its own step's generation; the inert rule qualified "once
+  the user has a generation record naming a password"), `AuthRecord.Password` and `AuthGeneration.generation` KDoc,
+  `removeAllOfOwner` KDoc, the sign-in marker-ordering comment, the test title.
+- MINOR 12: CHANGELOG proposal extended below.
+
+RED: the new tests were written after the fix; their RED is the mutants that put the old behaviour back (P1 old
+revoke-all, P2a/P2b old clean-up, P5 no input check, P6 no generation check, P8 null generation, P10 keep dropped).
+
+Round 2 mutants (17; each run alone in the worktree, restored and compared against a snapshot of the tree, all same):
+
+| # | Mutant | Run | Result |
+|---|--------|-----|--------|
+| P1 | failed write ends every session (old behaviour) | PasswordRace e2e K+M | killed, 2 of 28 |
+| P2a | clean-up without the created-before guard | PasswordRace e2e K+M | killed, 2 of 28 |
+| P2b | clean-up without the currently-named guard | PasswordRace e2e K+M | killed, 2 of 28 |
+| P3 | `setPasswordOf` ends no session after a failed step | PasswordRace e2e K+M | killed, 2 of 28 |
+| P4 | failed-write end without the `from + 1` floor | PasswordRace e2e K+M | killed, 2 of 28 |
+| P5 | `setPasswordOf` input check off | AuthRealmSessionSpec | killed, 1 of 42 |
+| P6 | self-service generation check off | AuthRealmSessionSpec | killed, 1 of 42 |
+| P7a | Karango re-stamp without the owner filter | SessionStoreVaultKarangoSpec | killed, 1 of 24 |
+| P7b | Karango re-stamp without `generation < @new` | SessionStoreVaultKarangoSpec | killed, 1 of 24 |
+| P7c | Monko re-stamp without the owner filter | SessionStoreVaultMonkoSpec | killed, 1 of 24 |
+| P7d | Monko re-stamp without `$not $gte` | SessionStoreVaultMonkoSpec | killed, 1 of 24 |
+| P8a | `switchPassword` ends sessions with `generation = null` | EmailAndPasswordAuthSpec | killed, 2 of 58 |
+| P8b | same | PasswordRace e2e K+M | killed, 2 of 28 |
+| P9a | adoption failure swallowed | EmailAndPasswordAuthSpec | killed, 1 of 58 |
+| P9b | adoption timeout ignored | EmailAndPasswordAuthSpec | killed, 1 of 58 |
+| P10a | Karango step drops `keep` on the update arm | SessionStoreVaultKarangoSpec | killed, 1 of 24 |
+| P10b | Monko step drops `keep` on the update arm | SessionStoreVaultMonkoSpec | killed, 1 of 24 |
+
+GREEN of record, each run once, alone in the worktree, with an emptied test-results dir, on the tree verified against
+the snapshot (XML): `:funktor:auth:jvmTest` 434/0/0 (28 classes); `:funktor:all:jvmTest` 674/0/0 (45 classes,
+PasswordRace 14 per backend); `:funktor-demo:server:test` 57/0/0 (9 classes); docs-site `pnpm build` OK.
+
+Each mutant failed exactly the test written for it. Activation's new `endSessionsOf` after its step has no test and no
+mutant (see MINOR 4).
+
 ## Proposed CHANGELOG text (for the coordinator)
 
 Under Unreleased, funktor auth (replaces the ULTRA-00136 cut-off wording):
@@ -304,7 +372,8 @@ Under Unreleased, funktor auth (replaces the ULTRA-00136 cut-off wording):
   400 "Password changed meanwhile, try again" (`AuthError.passwordChangedMeanwhile`); `ChangePasswordWidget` shows the
   server's message on a refused change (`AuthState.requestSetPasswordResult`).
 - New: `AuthRealm.setPasswordOf(userId, password)` (sets the current password, ends the user's sessions as a reset
-  does), `AuthRealm.authGenerationOf`, `advanceAuthGeneration`, `bumpAuthGeneration`; `AuthProvider.signInChecked` and
+  does), `AuthRealm.authGenerationOf`, `advanceAuthGeneration`, `bumpAuthGeneration`,
+  `endSessionsAfterFailedSwitch`; `AuthProvider.signInChecked` and
   `activateAccountChecked`; `AuthRecordStorage.findCurrentPassword`, `adoptGeneration`; `SessionStore.revokeBelow`,
   `restamp`, `generationOf`.
 
@@ -318,7 +387,16 @@ Breaking changes / stored shape:
 - No rolling deploy and no rollback across this release: an older instance validates the newest record and ignores
   the generation. Stop every instance, then start the new one.
 - Custom storage adapters: `AuthRecordStorage.Adapter` and `Adapter.Vault.Repo` gain abstract `adoptGeneration`,
-  `advanceGeneration` and `removeSessionsBelow`; `Adapter` also `findByKey`; `updateSession` takes a `generation`.
+  `advanceGeneration`, `removeSessionsBelow` and `raiseSessionGeneration` (one conditional write: owner and
+  `generation < new` in the filter); `Adapter` also `findByKey`.
+- A custom adapter's `removeAllOfOwner` must spare the `AuthGeneration` record; `AuthRecordStorage.removeAllOfOwner`
+  leaves it, `removeById(AuthGeneration.keyOf(...))` removes it.
+- A custom `EmailAndPasswordAuth.Services` must answer, in `findLatestPasswordRecord`, the record the generation names
+  (`AuthRecordStorage.findCurrentPassword`), and implements `removePasswordRecordsBefore` (new).
+- A custom `SessionStore.generationOf` must read from the auth record storage; answering null switches the generation
+  check off.
+- `AuthRealm.setPasswordOf` refuses a blank password or one longer than `PasswordPolicy.MAX_LENGTH`.
+- Note for the maintainer, no change: each retired sign-up leaves one permanent auth-generation record.
 - Changed (unreleased API of ULTRA-00136): `AuthRealm.issueSignIn(user, generation)` and `endSessionsOf(userId, keep,
   generation)`; `SessionStore.create(..., generation)` and `restamp(realm, ownerId, sessionId, generation)`;
   `cutoffOf` / `cutOff` removed; `OrgSelectionToken.credentialCheckedAt` replaced by `generation`.
@@ -340,3 +418,11 @@ Breaking changes / stored shape:
 - 2026-12-04: gate round 1 (strict, level 1) NOT CLEAN, 2 MAJOR + 12 MINOR; maintainer decided to keep the pointer
   and add `AuthRealm.setPasswordOf` with docs. All fixed in 8affd2c1; 21 of 23 mutants killed (N7a / N7b survive
   alone, killed together). Awaiting round 2.
+- 2026-12-04: gate round 2 (strict, level 2) CLEAN on all three charters; the final MINOR batch is done (section "Gate
+  round 2"). A delta review follows.
+- 2026-12-04: incident during the batch. The first round-2 mutant runner ran in the background while I believed it had
+  died (my process check cut its line off), and I ran PasswordRace e2e builds by hand in the same worktree at the same
+  time. The builds collided (NoClassDefFoundError, no XML, failures caused by whatever mutant was in place), and one
+  mutant (P2a, the created-before guard of the password clean-up) was left in the source until I found and reverted
+  it. Those results were discarded. The pristine e2e was re-checked alone (28/0/0), every mutant was rerun one at a
+  time alone, and GREEN was taken again sequentially; only those runs are recorded above.
