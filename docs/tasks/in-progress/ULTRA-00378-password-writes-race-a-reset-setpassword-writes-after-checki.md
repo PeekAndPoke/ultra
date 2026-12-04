@@ -444,6 +444,36 @@ GREEN of record after round 4, each run once, alone in the worktree, on the tree
 an emptied test-results dir (XML): `:funktor:auth:jvmTest` 439/0/0 (28 classes); `:funktor:all:jvmTest` 682/0/0
 (45 classes, PasswordRace 18 per backend); `:funktor-demo:server:test` 57/0/0 (9 classes); docs-site `pnpm build` OK.
 
+## Round 5 (delta review, level 1): CLEAN on all three charters; last small batch
+
+The coordinator checks this diff; no further review round.
+
+- 1: `signOutOthers` revokes below max(generation read, the caller's own row's generation) + 1: the caller's row
+  carries a generation its caller reached, so the round-3 invariant holds. Unit test (generation read answers none,
+  rows at 2: the other session ends): RED on 525ed370. Mutant S1.
+- 2: `switchPassword`'s `claim()` runs through `bounded`, as the write does: a claim that fails or times out may have
+  landed, so the sessions end and a SECURITY line is logged. Unit test (a reset of a pending account whose claim
+  throws): RED on 525ed370. Mutant S2.
+- 3: KDoc of `signOutOthers` (AuthRealm and AuthSystem): except the caller's and sessions of a newer generation. The
+  comment names the known limit: another change's kept session can be ended before its re-stamp (fails safe, as the
+  old revoke-all).
+- 4: unit test for activation's best-effort session end (a throwing `revokeBelow`: the activation succeeds and cleans
+  up); it passed on 525ed370 (the catch came in round 4), mutant S3 kills it. `setPasswordOf`'s SECURITY line after a
+  won step: no test (the unit fixture has no password hasher, so not a few lines), no mutant.
+- 5: this section and History.
+
+Round 5 mutants (one at a time in the foreground, restored, files compared equal to the snapshot):
+
+| # | Mutant | Run | Result |
+|---|--------|-----|--------|
+| S1 | `signOutOthers` without the `maxOf` | AuthRealmSessionSpec | killed, 1 of 45 |
+| S2 | claim through `within`, not `bounded` | EmailAndPasswordAuthSpec | killed, 1 of 63 |
+| S3 | activation's session end not caught | EmailAndPasswordAuthSpec | killed, 1 of 63 |
+
+GREEN of record after round 5, each run once, alone in the worktree, on the tree verified against the snapshot, with
+an emptied test-results dir (XML): `:funktor:auth:jvmTest` 442/0/0 (28 classes); `:funktor:all:jvmTest` 682/0/0
+(45 classes); `:funktor-demo:server:test` 57/0/0 (9 classes). Docs unchanged since round 4 (build OK there).
+
 ## Proposed CHANGELOG text (for the coordinator)
 
 Under Unreleased, funktor auth (replaces the ULTRA-00136 cut-off wording):
@@ -524,3 +554,6 @@ Breaking changes / stored shape:
 - 2026-12-04: round 4 (strict, level 2) CLEAN on all three charters; the final MINOR batch (13 items) is done
   (section "Round 4"); RED recorded on 83c728f1 for the new tests that change behaviour, 7 mutants killed, GREEN of
   record retaken. Awaiting the delta review.
+- 2026-12-04: round 5 (delta review, level 1) CLEAN; the last small batch is done (section "Round 5"); RED on
+  525ed370 for items 1 and 2, 3 mutants killed, GREEN of record retaken. Awaiting the coordinator's diff check and
+  full suite.
