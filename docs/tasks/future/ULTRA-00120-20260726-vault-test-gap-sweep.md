@@ -3,7 +3,8 @@
 > **Status (2026-07-26): IDEA.** / not scheduled. Raised 2026-07-26 by the user while relocating `isForbiddenInId`
 > into `ultra:common`.
 >
-> **Part of:** ULTRA-00254 (Persistence epic)
+> **Part of:** ULTRA-00255 (Ultra libraries epic: module scans and defects). Moved from ULTRA-00254 on 2026-12-04,
+> when the Persistence epic closed (maintainer: "Move to ULTRA-00255").
 
 ## Why
 
@@ -51,3 +52,4 @@ same treatment is wanted for the drivers, that is a follow-up doc.
 ## History
 
 - 2026-10-21: numbered ULTRA-00120 (was `docs/tasks/future/20260726-vault-test-gap-sweep.md`).
+- 2026-12-04: moved from ULTRA-00254 (Persistence, closed) to ULTRA-00255; still an idea.
