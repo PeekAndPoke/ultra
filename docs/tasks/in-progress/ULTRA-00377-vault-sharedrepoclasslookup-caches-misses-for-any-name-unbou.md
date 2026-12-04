@@ -54,14 +54,15 @@ in memory and without I/O, the same cost as the first miss of a name today.
 | `DefaultEntityCache`, `ultra/vault/.../caching.kt:63` | ref ids, misses included (`RefCodec.kt:74`) | per kontainer (dynamic, `vault_module.kt:45`), dropped with the request; bounded by what one request reads; kept. See "For the review gate" |
 | `DatabaseGraphBuilder.visitedTypes`, `ultra/vault/.../tools/DatabaseGraphBuilder.kt:47` | `KType` of code | per builder, from code; kept |
 | slumber `PolymorphicAwaker.map`, `ultra/slumber/.../polymorphism/PolymorphicAwaker.kt:38` | discriminator | fixed allow-list built at construction, read only; bounded |
-| slumber `SlumberConfig.Lookup`, `ultra/slumber/.../SlumberConfig.kt:41-42` | `KType` | declared types and polymorphic targets only; bounded |
+| slumber `SlumberConfig.Lookup`, `ultra/slumber/.../SlumberConfig.kt:41-42` | `KType` | declared types, polymorphic targets and runtime classes of slumbered values; bounded by loaded classes |
 | slumber `Codec.class2typeCache`, `ultra/slumber/.../Codec.kt:30` | `KClass` | bounded by loaded classes |
 | slumber `SlumberCache`, `funktor/rest/.../index_jvm.kt:67` | slumbered values (responses) | `FastCache` capped at a tenth of the heap; slumber side only; bounded |
 | slumber `EnumCodec.lookUp`, `ultra/slumber/.../objects/EnumCodec.kt:27` | enum name | fixed at construction; bounded |
 | funktor `IncomingConverter`/`OutgoingConverter`/`IncomingConverterLookup`, `value_class.kt:45,84` | `KType` of routes | from code; bounded |
+| funktor auth `SessionCache`, `funktor/auth/.../SessionStore.kt:392,413` | session id, user id | TTL per entry, session id length gate (`SessionStore.kt:156`), expired entries pruned past 10k (`:434-438`); designed in ULTRA-00136; bounded |
 | karango/monko `dbCache` (`karango/core/.../index.kt:57`, `monko/core/.../index.kt:44`), `MonkoDriver.versions:73` | config, client | from config; bounded |
 
-No other cache keyed by request input was found, inside or outside ultra/vault. (The slumber TODO(scan) notes on
+No other unbounded cache keyed by request input was found, inside or outside ultra/vault. (The slumber TODO(scan) notes on
 unsynchronized maps are concurrency, not growth, and not this ticket's.)
 
 ## Test evidence
@@ -117,7 +118,7 @@ The e2e was run against M1 and M1b only (each: `cp` backup, mutate, run the spec
     per worker within it (`funktor/cluster/src/jvmMain/kotlin/workers/WorkersFacade.kt:54-56`).
   - Background jobs: one tick drains every due job in one kontainer
     (`funktor/cluster/src/jvmMain/kotlin/backgroundjobs/BackgroundJobs.kt:475-535`), but the entity cache is cleared
-    before each job (`BackgroundJobs.kt:486`), so it is bounded per job. Job data awakes through `DataCodec`
+    before each job (`BackgroundJobs.kt:487`), so it is bounded per job. Job data awakes through `DataCodec`
     (`BackgroundJobs.kt:42`, `SlumberConfig.default`, no vault module), so job data never reaches `RefCodec`.
   - SSE: the session keeps the call's kontainer for its life (`funktor/rest/src/jvmMain/kotlin/routing.kt:324-345`).
     The only SSE routes are the demo showcase
@@ -135,6 +136,18 @@ The e2e was run against M1 and M1b only (each: `cp` backup, mutate, run the spec
   cache without bound. Only registered names are cached now; the answer and message for an unknown name are
   unchanged (ULTRA-00377).
 
+## Gate round 1 (2026-12-04)
+
+CLEAN on both charters: 0 CRITICAL, 0 MAJOR. MINORs (wording only, no behaviour change), all applied:
+
+- `Database.kt` class KDoc: says what is cached (by type, misses included; by name, only names that resolve).
+- `caching.kt` `nameLookup`: comment that the singleton is shared across request threads, so it must stay a
+  `ConcurrentHashMap` (ULTRA-00012 H2). Added a stress smoke test to `SharedRepoClassLookupSpec` (8 threads x
+  known and unknown names; count and values checked).
+- Ticket: "no other unbounded cache"; `SessionCache` row; `SlumberConfig.Lookup` row widened; `BackgroundJobs.kt:487`.
+- `funktor/rest/.../routing.kt` `handleSse` KDoc: SSE is installed in funktor-demo (two public showcase routes), not
+  dormant; the in-session 401/404 is what stays unexercised.
+
 ## History
 
 - 2026-12-02: created.
@@ -147,3 +160,5 @@ The e2e was run against M1 and M1b only (each: `cp` backup, mutate, run the spec
   suites, 394 tests, 0 failures, 0 errors. Long-lived kontainer check for `DefaultEntityCache` added above.
 - 2026-12-04: databases recreated by the maintainer. e2e GREEN (4 cases), RED under M1b (right reason) and M1 (wrong
   reason, as in vault); `:funktor:all:jvmTest` and `:funktor-demo:server:test` green. Acceptance item ticked.
+- 2026-12-04: gate round 1 CLEAN (0 CRITICAL, 0 MAJOR); wording MINORs applied, stress smoke test added;
+  `:ultra:vault:jvmTest` XML 29 suites, 395 tests, 0 failures, 0 errors.

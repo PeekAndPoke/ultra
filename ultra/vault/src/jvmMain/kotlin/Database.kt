@@ -16,7 +16,8 @@ import kotlin.reflect.KClass
  *
  * Repositories can be found by their own class, by their [Repository.name] or by the entity type
  * they store. The latter two searches walk the full repository list, so their results are cached in
- * [repoClassLookup] — a kontainer singleton, while [Database] itself is dynamic (see [Ultra_Vault]).
+ * [repoClassLookup] (by type, misses included; by name, only names that resolve, see [SharedRepoClassLookup]) —
+ * a kontainer singleton, while [Database] itself is dynamic (see [Ultra_Vault]).
  *
  * [hookMarkers] are all registered [HookMarkers]; [validateHooks] checks the repositories against their pairs.
  */

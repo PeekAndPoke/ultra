@@ -315,10 +315,9 @@ fun <PARAMS, BODY, RESPONSE> Route.handleWithBodyAndParams(
  * [ApiRoute.checkParamPhase]) but inlined, because the SSE session (`this`) is not a
  * [io.ktor.server.routing.RoutingContext] and cannot use the [passesPhase1]/[dispatchPhase2]
  * helpers. NOTE: the 401/404 here are emitted from INSIDE `sse { }`; delivering them cleanly assumes
- * the SSE response is not yet committed. SSE routes are dormant today — the ktor SSE plugin is not
- * installed in any funktor app, so they are unmountable — so this within-session delivery is
- * unexercised; validate it when SSE is actually adopted (rejecting before the session opens would be
- * the robust approach).
+ * the SSE response is not yet committed. Only funktor-demo installs the ktor SSE plugin today, for two
+ * public showcase routes, so a 401/404 delivered from within the session is unexercised; validate it when
+ * an SSE route with auth rules is adopted (rejecting before the session opens would be the robust approach).
  */
 fun <PARAMS> Route.handleSse(route: ApiRoute.Sse<PARAMS>): Route {
 

@@ -107,6 +107,8 @@ class SharedRepoClassLookup {
 
     private val typeLookup = NullableCache<KClass<*>, KClass<out Repository<*>>>()
 
+    // Shared by all request threads (a singleton): it must stay a ConcurrentHashMap, a plain map brings back
+    // ULTRA-00012 H2.
     private val nameLookup = ConcurrentHashMap<String, KClass<out Repository<*>>>()
 
     /** Gets or computes the class of the repository storing the entity [type]. */
