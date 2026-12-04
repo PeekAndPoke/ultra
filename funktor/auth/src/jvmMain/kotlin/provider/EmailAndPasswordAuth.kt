@@ -141,6 +141,12 @@ class EmailAndPasswordAuth(
         /** Remove every password record of [realm] / [owner], except [exceptId] */
         suspend fun removePasswordRecords(realm: RealmId, owner: UserId, exceptId: String? = null)
 
+        /**
+         * Remove the password records of [realm] / [owner] created before [own], never the one the user's auth
+         * generation names now: the clean-up after a pending account was won, which must not take a later winner's.
+         */
+        suspend fun removePasswordRecordsBefore(realm: RealmId, owner: UserId, own: Stored<AuthRecord.Password>)
+
         /** Find the pending-activation marker for [realm] / [owner], or null when activated */
         suspend fun findPendingActivation(realm: RealmId, owner: UserId): Stored<AuthRecord.PendingActivation>?
 
@@ -261,6 +267,18 @@ class EmailAndPasswordAuth(
             authRecordStorage.removeAllByOwner(
                 type = AuthRecord.Password, realm = realm, owner = owner, exceptId = exceptId,
             )
+        }
+
+        /** @{inheritDoc} */
+        override suspend fun removePasswordRecordsBefore(
+            realm: RealmId, owner: UserId, own: Stored<AuthRecord.Password>,
+        ) {
+            // Read AFTER the own step: a later winner is named here, or was created after [own]
+            val current = authRecordStorage.generationOf(realm = realm, owner = owner)?.password
+
+            authRecordStorage.findAllByOwner(type = AuthRecord.Password, realm = realm, owner = owner)
+                .filter { it._id != own._id && it._key != current && it.value.createdAt < own.value.createdAt }
+                .forEach { authRecordStorage.removeById(it._id) }
         }
 
         /** @{inheritDoc} */
@@ -395,11 +413,11 @@ class EmailAndPasswordAuth(
             throw AuthError.invalidCredentials()
         }
 
-        // The credential proven must still be LIVE now that the marker has been read. Every one-way flow — SSO
-        // activation, a reset completion, a retire — changes the password BEFORE it removes the marker, so a
-        // missing marker means such a change is already visible here. A sign-in that read the password just
-        // before an SSO activation deleted it (or a reset replaced it) must not leave with a session on the now
-        // active account.
+        // The credential proven must still be CURRENT now that the marker has been read. An SSO activation and a
+        // retire remove the passwords BEFORE the marker, so a missing marker means that removal is visible here. An
+        // activation and a reset of a pending account remove the marker FIRST and step the generation after, so the
+        // old password can still read as current here; the generation read above closes that: the step refuses the
+        // session this sign-in would create.
         if (services.findLatestPasswordRecord(realm = realm.id, owner = UserId(user._id))?._id != proven._id) {
             throw AuthError.invalidCredentials()
         }
@@ -664,24 +682,30 @@ class EmailAndPasswordAuth(
 
         // From the write to the step, not cancellable: a cancelled request must not leave the marker gone and the
         // sign-up password (or none) current
+        // Each write bounded by `sessionWriteTimeout`: not cancellable, so a hung database must not hold it for ever
+        val doing = "Activating the account $owner in realm ${realm.id}"
         val generation = withContext(NonCancellable) {
             // Written inert while the marker decides; made current by the step below once this activation won
-            val password = services.createAuthRecord { record }
+            val password = within(realm, doing) { services.createAuthRecord { record } }
 
             // Dropping the marker IS the activation, atomically and only while unclaimed: if a retire, an SSO
             // activation or a reset got there first, that one won, and exactly the password written here goes again.
-            if (!services.removePendingActivationIfUnclaimed(marker._id)) {
-                services.removeAuthRecord(password._id)
+            if (!within(realm, doing) { services.removePendingActivationIfUnclaimed(marker._id) }) {
+                within(realm, doing) { services.removeAuthRecord(password._id) }
                 return@withContext null
             }
 
             // Having won: this password becomes current by a generation step (it always lands, as a reset's does)
-            val reached = realm.bumpAuthGeneration(owner, password = password._key)
+            val reached = within(realm, doing) { realm.bumpAuthGeneration(owner, password = password._key) }
 
-            // Only now any other password goes. An account signed up before email first still holds its sign-up
+            // Sessions behind the step end (a pending account should hold none; a race may have made one)
+            realm.endSessionsOf(owner, keep = null, generation = reached)
+
+            // Only now the older passwords go. An account signed up before email first still holds its sign-up
             // password, possibly a pre-registering attacker's, already dead: sign-in validates only the current
-            // record. Removed before winning, it would take a concurrent reset's password with it.
-            services.removePasswordRecords(realm = realm.id, owner = owner, exceptId = password._id)
+            // record. Never a later winner's (a reset after this one): only records older than this one, never the
+            // one the generation names now.
+            within(realm, doing) { services.removePasswordRecordsBefore(realm = realm.id, owner = owner, own = password) }
 
             reached
         } ?: return null
@@ -894,7 +918,8 @@ class EmailAndPasswordAuth(
         // A reset that activated: the account's other passwords go, as activation and SSO remove them — one signed
         // up before email first may be a pre-registering attacker's.
         if (marker != null) {
-            services.removePasswordRecords(realm = realm.id, owner = owner, exceptId = newPassword._id)
+            // Only older records, never the one the generation names now: a later reset's password stays
+            services.removePasswordRecordsBefore(realm = realm.id, owner = owner, own = newPassword)
             // The sign-up's links are dead weight now, as after an activation.
             services.removeEmailVerificationTokens(realm = realm.id, owner = owner)
             services.removeSignUpCancelTokens(realm = realm.id, owner = owner)
@@ -944,16 +969,17 @@ class EmailAndPasswordAuth(
 
         // A user stored before generations existed: the newest password is named first, so this record stays inert.
         // Bounded, but nothing is written yet: a failure ends no session and is rethrown as it is.
-        if (adopt) adoptGeneration(realm, owner, doing)
+        // Also reads the generation before the write: a failed write ends the sessions behind it
+        val from = adoptGeneration(realm, owner, doing, adopt)
 
-        val written = bounded(realm, owner, keep, what, doing) { services.createAuthRecord { record } }
+        val written = bounded(realm, owner, keep, from, what, doing) { services.createAuthRecord { record } }
 
         if (!claim()) {
             services.removeAuthRecord(written._id)
             return@withContext null
         }
 
-        val generation = bounded(realm, owner, keep, what, doing) { step(written._key) }
+        val generation = bounded(realm, owner, keep, from, what, doing) { step(written._key) }
 
         if (generation == null) {
             // Never current: dead weight, and nothing to end
@@ -973,12 +999,20 @@ class EmailAndPasswordAuth(
         written
     }
 
-    /** [AuthRecordStorage.adoptGeneration] for [owner], within `RealmTokenConfig.sessionWriteTimeout`. */
-    private suspend fun <USER : AuthUser> adoptGeneration(realm: AuthRealm<USER>, owner: UserId, doing: String) {
+    /**
+     * [AuthRecordStorage.adoptGeneration] for [owner] when [adopt], then the generation read; within
+     * `RealmTokenConfig.sessionWriteTimeout`.
+     */
+    private suspend fun <USER : AuthUser> adoptGeneration(
+        realm: AuthRealm<USER>, owner: UserId, doing: String, adopt: Boolean,
+    ): Long {
         val timeout = realm.tokenConfig.sessionWriteTimeout
 
         val done = try {
-            withTimeoutOrNull(timeout) { realm.deps.storage.authRecords.adoptGeneration(realm.id, owner) }
+            withTimeoutOrNull(timeout) {
+                if (adopt) realm.deps.storage.authRecords.adoptGeneration(realm.id, owner)
+                realm.authGenerationOf(owner)
+            }
         } catch (e: Throwable) {
             log.error("$doing: adopting the auth generation failed; no password was written, no session ended", e)
             throw e
@@ -988,6 +1022,16 @@ class EmailAndPasswordAuth(
             log.error("$doing: adopting the auth generation took longer than $timeout; no password was written")
             error("$doing: adopting the auth generation took longer than $timeout")
         }
+
+        return done
+    }
+
+    /** Runs one write of [doing] within `RealmTokenConfig.sessionWriteTimeout`; past it, an ordinary error. */
+    private suspend fun <USER : AuthUser, T> within(realm: AuthRealm<USER>, doing: String, write: suspend () -> T): T {
+        val timeout = realm.tokenConfig.sessionWriteTimeout
+
+        return withTimeoutOrNull(timeout) { Done(write()) }?.value
+            ?: error("$doing: a write took longer than $timeout")
     }
 
     /** A value that may be null, told apart from the null of a timeout. */
@@ -1001,6 +1045,7 @@ class EmailAndPasswordAuth(
         realm: AuthRealm<USER>,
         owner: UserId,
         keep: String?,
+        from: Long,
         what: String,
         doing: String,
         write: suspend () -> T,
@@ -1011,28 +1056,32 @@ class EmailAndPasswordAuth(
             withTimeoutOrNull(timeout) { Done(write()) }
         } catch (e: Throwable) {
             // Any failure may still land; a cancellation (not expected here) is rethrown untouched as well
-            endSessionsAfterFailedWrite(realm, owner, keep, failure = "$doing failed", cause = e)
+            endSessionsAfterFailedWrite(realm, owner, keep, from, failure = "$doing failed", cause = e)
             throw e
         }
 
         if (done == null) {
-            endSessionsAfterFailedWrite(realm, owner, keep, failure = "$doing took longer than $timeout", cause = null)
+            endSessionsAfterFailedWrite(realm, owner, keep, from, failure = "$doing took longer than $timeout", cause = null)
             error("$what the password of $owner took longer than $timeout")
         }
 
         return done.value
     }
 
-    /** Ends the sessions of [owner] but [keep] after a failed password write ([failure]); logs whether that worked. */
+    /**
+     * Ends the sessions of [owner] but [keep] after a failed password write ([failure]), see
+     * [AuthRealm.endSessionsAfterFailedSwitch]; logs whether that worked.
+     */
     private suspend fun <USER : AuthUser> endSessionsAfterFailedWrite(
         realm: AuthRealm<USER>,
         owner: UserId,
         keep: String?,
+        from: Long,
         failure: String,
         cause: Throwable?,
     ) {
         val ended = try {
-            realm.endSessionsOf(owner, keep = keep, generation = null)
+            realm.endSessionsAfterFailedSwitch(owner, keep = keep, from = from)
             true
         } catch (_: Throwable) {
             false

@@ -421,33 +421,50 @@ interface AuthRealm<USER : AuthUser> {
 
     /**
      * Sets [password] (plain, hashed here) as the current password of [userId] in this realm, and ends every session of
-     * the user, as a password reset does. The way to set a password from code (fixtures, admin tools): never create an
-     * `AuthRecord.Password` directly, the auth generation names the current one and a new record stays inert.
+     * the user, as a password reset does. The way to set a password from code (fixtures, admin tools): once the user
+     * has a generation record naming a password, a directly created `AuthRecord.Password` stays inert.
      *
-     * No password policy check. The record is written inert, then made current by a generation step that always lands
-     * ([bumpAuthGeneration]); answers the generation reached. A step that fails or takes longer than
-     * [RealmTokenConfig.sessionWriteTimeout] may still have landed: the user's sessions are ended anyway, and it rethrows.
+     * The realm's password policy is not checked; a blank password or one longer than [PasswordPolicy.MAX_LENGTH] is
+     * refused (IllegalArgumentException) before hashing. The record is written inert, then made current by a generation
+     * step that always lands ([bumpAuthGeneration]); answers the generation reached. Not cancellable from the write on,
+     * each write bounded by [RealmTokenConfig.sessionWriteTimeout]: a write or step that fails or takes longer may
+     * still have landed, so the user's sessions behind the generation then read end anyway, and it rethrows.
      */
     suspend fun setPasswordOf(userId: UserId, password: String): Long {
-        val storage = deps.storage.authRecords
-        val hash = deps.passwordHasher.hashAsString(password)
-
-        // A user stored before generations: the newest password is named first, so the new record stays inert until
-        // the step. A pending account is not adopted, as in a reset.
-        if (storage.findLatestRecordBy(type = AuthRecord.PendingActivation, realm = id, owner = userId) == null) {
-            storage.adoptGeneration(realm = id, owner = userId)
+        require(password.isNotBlank() && !PasswordPolicy.isTooLong(password)) {
+            "A password set by code must not be blank nor longer than ${PasswordPolicy.MAX_LENGTH} characters"
         }
 
-        val written = storage.create(AuthRecord.Password(realm = id, ownerId = userId, token = hash))
+        val storage = deps.storage.authRecords
+        val hash = deps.passwordHasher.hashAsString(password)
+        val timeout = tokenConfig.sessionWriteTimeout
 
-        // From the step on, not cancellable: a switched password never leaves the old sessions alive
+        suspend fun <T> bounded(what: String, write: suspend () -> T): T =
+            withTimeoutOrNull(timeout) { listOf(write()) }?.single()
+                ?: error("Setting the password of $userId in realm $id: $what took longer than $timeout")
+
+        // A user stored before generations: the newest password is named first, so the new record stays inert until
+        // the step. A pending account is not adopted, as in a reset. Nothing written yet: a failure ends nothing.
+        val from = withContext(NonCancellable) {
+            bounded("adopting the generation") {
+                if (storage.findLatestRecordBy(type = AuthRecord.PendingActivation, realm = id, owner = userId) == null) {
+                    storage.adoptGeneration(realm = id, owner = userId)
+                }
+                authGenerationOf(userId)
+            }
+        }
+
+        // From the write on, not cancellable: a switched password never leaves the old sessions alive
         return withContext(NonCancellable) {
             val generation = try {
-                withTimeoutOrNull(tokenConfig.sessionWriteTimeout) { bumpAuthGeneration(userId, password = written._key) }
-                    ?: error("Setting the password of $userId in realm $id took longer than ${tokenConfig.sessionWriteTimeout}")
+                val written = bounded("writing the record") {
+                    storage.create(AuthRecord.Password(realm = id, ownerId = userId, token = hash))
+                }
+
+                bounded("the generation step") { bumpAuthGeneration(userId, password = written._key) }
             } catch (e: Throwable) {
-                // The step may still have landed: the sessions end anyway, the record stays (it may be current)
-                runCatching { endSessionsOf(userId, keep = null, generation = null) }
+                // The write or step may still land: the sessions it would end, end anyway
+                runCatching { endSessionsAfterFailedSwitch(userId, keep = null, from = from) }
                 throw e
             }
 
@@ -457,6 +474,26 @@ interface AuthRealm<USER : AuthUser> {
         }
     }
 
+    /**
+     * After a password write or step of [userId] that failed or timed out and may still land; [from] is the generation
+     * read before the write. Ends every session but [keep] below the generation read now, at least below [from] + 1:
+     * all a landing step would end, while a later winner's sessions (a reset meanwhile) survive. Every session but
+     * [keep] when that read fails or names no password (then the newest record counts, and the write alone switched).
+     */
+    suspend fun endSessionsAfterFailedSwitch(userId: UserId, keep: String?, from: Long) {
+        val generation = try {
+            deps.storage.authRecords.generationOf(realm = id, owner = userId)
+                ?.takeIf { it.password != null }
+                ?.let { maxOf(it.generation, from + 1) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+
+        endSessionsOf(userId, keep = keep, generation = generation)
+    }
+
     /** Ends the caller's own session [sessionId]. */
     suspend fun signOut(userId: UserId, sessionId: String) {
         val session = sessions.getFresh(id, sessionId)?.takeIf { it.value.ownerId == userId } ?: return
@@ -464,21 +501,35 @@ interface AuthRealm<USER : AuthUser> {
         sessions.revokeOwned(id, userId, session._id)
     }
 
+    /**
+     * The caller's own row of [sessionId], read fresh, not behind the user's auth generation (read fresh too, as
+     * refresh does); else [AuthError.sessionEnded].
+     */
+    private suspend fun liveOwnSession(userId: UserId, sessionId: String): Stored<AuthRecord.Session> {
+        val row = sessions.getFresh(id, sessionId)?.takeIf { it.value.ownerId == userId }
+            ?: throw AuthError.sessionEnded()
+
+        if (sessions.generationOfFresh(id, userId)?.ends(row.value) == true) throw AuthError.sessionEnded()
+
+        return row
+    }
+
     /** Ends every session of [userId] except [sessionId], which must be the user's own live one. */
     suspend fun signOutOthers(userId: UserId, sessionId: String) {
-        sessions.getFresh(id, sessionId)?.takeIf { it.value.ownerId == userId } ?: throw AuthError.sessionEnded()
+        liveOwnSession(userId, sessionId)
 
         sessions.revokeAllForUser(id, userId, except = sessionId)
     }
 
-    /** The live sessions of [userId], the one of [currentSessionId] marked. */
+    /**
+     * The live sessions of [userId], the one of [currentSessionId] marked; that one must be the user's own live one.
+     * Rows behind the user's auth generation are not listed.
+     */
     suspend fun listSessions(userId: UserId, currentSessionId: String?): List<AuthSessionModel> {
-        val currentRowId = currentSessionId
-            ?.let { sessions.getFresh(id, it) }
-            ?.takeIf { it.value.ownerId == userId }
-            ?._id
+        val currentRowId = currentSessionId?.let { liveOwnSession(userId, it)._id }
+        val generation = sessions.generationOfFresh(id, userId)
 
-        return sessions.listForUser(id, userId).map { row ->
+        return sessions.listForUser(id, userId).filter { generation?.ends(it.value) != true }.map { row ->
             val value = row.value
 
             AuthSessionModel(
@@ -493,8 +544,13 @@ interface AuthRealm<USER : AuthUser> {
         }
     }
 
-    /** Ends the session with the public [sessionRowId] when [userId] owns it; false otherwise. */
-    suspend fun endSession(userId: UserId, sessionRowId: String): Boolean {
+    /**
+     * Ends the session with the public [sessionRowId] when [userId] owns it; false otherwise. The caller's own
+     * [callerSessionId], when given, must be live.
+     */
+    suspend fun endSession(userId: UserId, sessionRowId: String, callerSessionId: String? = null): Boolean {
+        callerSessionId?.let { liveOwnSession(userId, it) }
+
         return sessions.revokeOwned(id, userId, sessionRowId)
     }
 

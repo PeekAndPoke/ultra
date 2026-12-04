@@ -1,8 +1,10 @@
 package io.peekandpoke.funktor
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.http.HttpStatusCode
 import io.peekandpoke.funktor.auth.AuthSystem
@@ -417,6 +419,122 @@ abstract class PasswordRaceE2eSpec(app: App.Definition<FunktorAllTestConfig>) : 
                     answer.messages.map { it.text } shouldBe listOf("Password changed meanwhile, try again")
                 }
             }
+        }
+
+        "A password change whose step fails after a reset won ends only the sessions behind the reset: the victim's live" {
+            val user = newUser("race-step-fails")
+            val attacker = signIn(user, oldPassword).shouldNotBeNull()
+
+            val gate = PasswordGate(fail = true).also { PasswordGate.beforeGenerationStep = it }
+
+            coroutineScope {
+                val change = async { setPassword(attacker, user, current = oldPassword, new = attackerPassword) }
+
+                // The attacker's step is about to be written; the victim resets and signs in; then the step fails
+                withTimeout(30.seconds) { gate.reached.await() }
+                reset(user, resetPassword)
+                val victim = signIn(user, resetPassword).shouldNotBeNull()
+
+                gate.release.complete(Unit)
+                withClue("the failed change is not a success") { change.await().status shouldNotBe HttpStatusCode.OK }
+
+                expectTheResetWon(user, attacker, victim)
+            }
+        }
+
+        "A password change whose sessions end after a reset won ends those behind ITS step only: the victim's live" {
+            val user = newUser("race-step-then-reset")
+            val attacker = signIn(user, oldPassword).shouldNotBeNull()
+
+            val gate = PasswordGate().also { PasswordGate.afterGenerationStep = it }
+
+            coroutineScope {
+                val change = async { setPassword(attacker, user, current = oldPassword, new = attackerPassword) }
+
+                // The attacker's step won; before it ends the sessions, the victim resets and signs in
+                withTimeout(30.seconds) { gate.reached.await() }
+                reset(user, resetPassword)
+                val victim = signIn(user, resetPassword).shouldNotBeNull()
+
+                gate.release.complete(Unit)
+                change.await()
+
+                expectTheResetWon(user, attacker, victim)
+            }
+        }
+
+        "An activation's clean-up keeps a password written after its own, which a later step names" {
+            val (user, link) = pendingUser("cleanup-later-record")
+            val owner = UserId(user._id)
+            val setByCode = "Set-by-code-1234!"
+
+            val activated = PasswordGate().also { PasswordGate.afterGenerationStep = it }
+
+            coroutineScope {
+                // The activation won and stepped; its clean-up has not run yet
+                val activating = async { activate(link, resetPassword) }
+                withTimeout(30.seconds) { activated.reached.await() }
+
+                // A password set by code is written now (after the activation's), its step still to come
+                val written = PasswordGate().also { PasswordGate.beforeGenerationStep = it }
+                val setting = async { authSystem.getRealm(realm).setPasswordOf(owner, setByCode) }
+                withTimeout(30.seconds) { written.reached.await() }
+
+                activated.release.complete(Unit)
+                activating.await().success shouldBe true
+
+                written.release.complete(Unit)
+                setting.await()
+            }
+
+            val answer = signInAnswer(user, setByCode)
+            withClue("the password set by code is current and usable: $answer, ${records.generationOf(realm, owner)}") {
+                answer.token.shouldNotBeNull()
+            }
+            withClue("the activation's is not") { signIn(user, resetPassword) shouldBe null }
+            withClue("the sign-up password is gone") { signIn(user, oldPassword) shouldBe null }
+        }
+
+        "An activation's clean-up keeps an older password that a later step made current" {
+            val (user, link) = pendingUser("cleanup-current-record")
+            val owner = UserId(user._id)
+            val setByCode = "Set-by-code-1234!"
+
+            val written = PasswordGate().also { PasswordGate.beforeGenerationStep = it }
+
+            coroutineScope {
+                // A password set by code is written first (older than the activation's), its step still to come
+                val setting = async { authSystem.getRealm(realm).setPasswordOf(owner, setByCode) }
+                withTimeout(30.seconds) { written.reached.await() }
+
+                // The activation writes, wins and steps; its clean-up has not run yet
+                val activated = PasswordGate().also { PasswordGate.afterGenerationStep = it }
+                val activating = async { activate(link, resetPassword) }
+                withTimeout(30.seconds) { activated.reached.await() }
+
+                // The code's step lands after the activation's: its older record is current now
+                written.release.complete(Unit)
+                setting.await()
+
+                activated.release.complete(Unit)
+                activating.await().success shouldBe true
+            }
+
+            withClue("the password set by code is current and usable") { signIn(user, setByCode).shouldNotBeNull() }
+            withClue("the activation's is not") { signIn(user, resetPassword) shouldBe null }
+        }
+
+        "setPasswordOf whose step fails still ends the user's sessions, and rethrows" {
+            val user = newUser("set-by-code-fails")
+            val session = signIn(user, oldPassword).shouldNotBeNull()
+
+            PasswordGate(fail = true).also { it.release.complete(Unit) }.also { PasswordGate.beforeGenerationStep = it }
+
+            shouldThrow<IllegalStateException> { authSystem.getRealm(realm).setPasswordOf(UserId(user._id), resetPassword) }
+
+            withClue("the step may still land: the sessions it would end, end") { isLive(session) shouldBe false }
+            val answer = signInAnswer(user, oldPassword)
+            withClue("it did not land here: the old password is still current: $answer") { answer.token.shouldNotBeNull() }
         }
 
         "A password change whose record was written before a reset loses too: the reset wins" {

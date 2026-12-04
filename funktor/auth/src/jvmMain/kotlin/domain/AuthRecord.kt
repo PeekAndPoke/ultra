@@ -15,8 +15,9 @@ sealed interface AuthRecord : Timestamped {
 
     /**
      * A password hash. Which record is the user's CURRENT password is decided by the [AuthGeneration] naming it, not by
-     * which is newest: set a password with `AuthRealm.setPasswordOf`, never by creating a [Password] (it stays inert);
-     * read the current one with `AuthRecordStorage.findCurrentPassword` (ULTRA-00378).
+     * which is newest: set a password with `AuthRealm.setPasswordOf`, never by creating a [Password] (once the user
+     * has a generation record naming a password, it stays inert); read the current one with
+     * `AuthRecordStorage.findCurrentPassword` (ULTRA-00378).
      */
     data class Password(
         override val realm: RealmId,
@@ -287,7 +288,7 @@ sealed interface AuthRecord : Timestamped {
         override val ownerId: UserId,
         override val createdAt: MpInstant = MpInstant.Epoch,
         override val updatedAt: MpInstant = createdAt,
-        /** Starts at 1 with the first step. */
+        /** 0 when adopted (naming the password the user already had), 1 after the first step, one more per step. */
         val generation: Long,
         /**
          * The `_key` of the user's current [Password] record; a key whose record is gone means no password. Null: no step

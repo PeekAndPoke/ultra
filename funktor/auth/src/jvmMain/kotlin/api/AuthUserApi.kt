@@ -127,7 +127,11 @@ class AuthUserApi : ApiRoutes("login", authFloor = { authenticated() }) {
             val sessionId = call.sessionOfCaller(params.realm)
                 ?: return@handle ApiResponse.forbidden<List<AuthSessionModel>>()
 
-            ApiResponse.ok(funktorAuth.listSessions(params.realm, user.record.userId, sessionId))
+            try {
+                ApiResponse.ok(funktorAuth.listSessions(params.realm, user.record.userId, sessionId))
+            } catch (_: AuthError) {
+                ApiResponse.forbidden()
+            }
         }
     }
 
@@ -137,11 +141,16 @@ class AuthUserApi : ApiRoutes("login", authFloor = { authenticated() }) {
         }.codeGen {
             funcName = "endSession"
         }.handle { params, body ->
-            call.sessionOfCaller(params.realm)
+            val sessionId = call.sessionOfCaller(params.realm)
                 ?: return@handle ApiResponse.forbidden(AuthSignOutResponse(success = false))
 
-            // Only among the caller's own sessions: anybody else's id ends nothing
-            val ended = funktorAuth.endSession(params.realm, user.record.userId, body.id)
+            // Only among the caller's own sessions: anybody else's id ends nothing. A caller behind the user's auth
+            // generation (read fresh, past the cache window) ends nothing either.
+            val ended = try {
+                funktorAuth.endSession(params.realm, user.record.userId, body.id, callerSessionId = sessionId)
+            } catch (_: AuthError) {
+                return@handle ApiResponse.forbidden(AuthSignOutResponse(success = false))
+            }
 
             ApiResponse.ok(AuthSignOutResponse(success = ended))
         }

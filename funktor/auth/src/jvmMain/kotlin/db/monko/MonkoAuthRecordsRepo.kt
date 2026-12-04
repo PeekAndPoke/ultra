@@ -290,7 +290,7 @@ class MonkoAuthRecordsRepo(
         return result.modifiedCount
     }
 
-    override suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?, generation: Long?): Boolean {
+    override suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?): Boolean {
         val key = id.keyInForRemove(name) ?: return false
 
         val updates = listOfNotNull(
@@ -301,7 +301,6 @@ class MonkoAuthRecordsRepo(
             expiresAt?.let { Updates.set(repoExpr.expiresAt.toFieldPath(), it) },
             // The Date copy the TTL index covers moves with `expiresAt`, see MonkoRepository.withTtlDate
             expiresAt?.let { Updates.set(MonkoIndexBuilder.TtlIndexBuilder.DATE_FIELD, Date(it * 1000)) },
-            generation?.let { Updates.set(GENERATION, it) },
         )
 
         if (updates.isEmpty()) return false
@@ -316,6 +315,29 @@ class MonkoAuthRecordsRepo(
             )
 
             driver.sanitisingErrors(name, "updateOne") { coll.updateOne(filter, Updates.combine(updates)).matchedCount }
+        }
+
+        return updated == 1L
+    }
+
+    override suspend fun raiseSessionGeneration(id: String, owner: UserId, generation: Long): Boolean {
+        val key = id.keyInForRemove(name) ?: return false
+
+        val coll = driver.database.getCollection<Document>(name)
+
+        // One updateOne: the owner and the "only upward" are part of the filter; `$not $gte` also matches a row
+        // without the field (generation 0)
+        val updated = onWinningCopy(key) { recordId ->
+            val filter = Filters.and(
+                Filters.eq("_id", recordId),
+                Filters.eq(repoExpr._type.toFieldPath(), AuthRecord.Session.identifier),
+                Filters.eq(repoExpr.ownerId.toFieldPath(), owner.value),
+                Filters.not(Filters.gte(GENERATION, generation)),
+            )
+
+            driver.sanitisingErrors(name, "updateOne") {
+                coll.updateOne(filter, Updates.set(GENERATION, generation)).matchedCount
+            }
         }
 
         return updated == 1L

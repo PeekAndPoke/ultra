@@ -237,13 +237,22 @@ abstract class SessionStoreVaultBaseSpec : FreeSpec() {
                 ownerId shouldBe u1
             }
 
-            f.storage.advanceGeneration(r, u1, expected = 1, password = "p2", keep = null) shouldBe true
+            // The conditional update (the key is taken): it writes the kept session too
+            f.storage.advanceGeneration(r, u1, expected = 1, password = "p2", keep = "b-kept-session-id-0000") shouldBe true
             f.storage.advanceGeneration(r, u1, expected = 1, password = "evil", keep = null) shouldBe false
             f.storage.advanceGeneration(r, u1, expected = 3, password = "evil", keep = null) shouldBe false
 
             f.storage.generationOf(r, u1).shouldNotBeNull().apply {
                 generation shouldBe 2L
                 password shouldBe "p2"
+                keep shouldBe TokenHash.of("b-kept-session-id-0000")
+            }
+
+            f.storage.advanceGeneration(r, u1, expected = 2, password = "p3", keep = null) shouldBe true
+
+            f.storage.generationOf(r, u1).shouldNotBeNull().apply {
+                generation shouldBe 3L
+                password shouldBe "p3"
                 withClue("A step without a kept session clears the last one") { keep.shouldBeNull() }
             }
 

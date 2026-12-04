@@ -164,6 +164,8 @@ class MinimalTestDeps : AuthSystem.Deps {
  */
 class NullStorageTestDeps(
     override val kronos: Kronos = Kronos.systemUtc,
+    /** Runs when the adoption looks for the user's newest password record (finding none). */
+    private val onAdoptionRead: suspend () -> Unit = {},
 ) : AuthSystem.Deps {
     override val config: AppConfig get() = error("Not needed for test")
 
@@ -175,10 +177,13 @@ class NullStorageTestDeps(
     private val adapter = object : AuthRecordStorage.Adapter by AuthRecordStorage.Adapter.Null {
         private val generations = mutableMapOf<String, AuthRecord.AuthGeneration>()
 
-        override suspend fun findLatest(realm: RealmId, type: String, owner: UserId): Stored<AuthRecord>? =
-            generations[AuthRecord.AuthGeneration.keyOf(realm, owner)]
+        override suspend fun findLatest(realm: RealmId, type: String, owner: UserId): Stored<AuthRecord>? {
+            if (type == AuthRecord.Password.identifier) onAdoptionRead()
+
+            return generations[AuthRecord.AuthGeneration.keyOf(realm, owner)]
                 ?.takeIf { type == AuthRecord.AuthGeneration.identifier }
                 ?.let { Stored(_id = "records/generation", _key = "generation", _rev = "", value = it) }
+        }
 
         override suspend fun advanceGeneration(
             realm: RealmId, owner: UserId, expected: Long, password: String?, keep: TokenHash?,

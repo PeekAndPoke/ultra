@@ -80,9 +80,11 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
                 return 0
             }
 
-            override suspend fun updateSession(
-                id: String, lastSeenAt: MpInstant?, expiresAt: Long?, generation: Long?,
-            ): Boolean {
+            override suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?): Boolean {
+                return false
+            }
+
+            override suspend fun raiseSessionGeneration(id: String, owner: UserId, generation: Long): Boolean {
                 return false
             }
 
@@ -132,7 +134,9 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
 
                 suspend fun bumpSessionVersions(realm: RealmId?, owners: Collection<UserId>): Long
 
-                suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?, generation: Long?): Boolean
+                suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?): Boolean
+
+                suspend fun raiseSessionGeneration(id: String, owner: UserId, generation: Long): Boolean
 
                 suspend fun adoptGeneration(realm: RealmId, owner: UserId, password: String): Boolean
 
@@ -205,10 +209,12 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
                 return inner.bumpSessionVersions(realm, owners)
             }
 
-            override suspend fun updateSession(
-                id: String, lastSeenAt: MpInstant?, expiresAt: Long?, generation: Long?,
-            ): Boolean {
-                return inner.updateSession(id, lastSeenAt, expiresAt, generation)
+            override suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?): Boolean {
+                return inner.updateSession(id, lastSeenAt, expiresAt)
+            }
+
+            override suspend fun raiseSessionGeneration(id: String, owner: UserId, generation: Long): Boolean {
+                return inner.raiseSessionGeneration(id, owner, generation)
             }
 
             override suspend fun adoptGeneration(realm: RealmId, owner: UserId, password: String): Boolean {
@@ -286,10 +292,16 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
         suspend fun bumpSessionVersions(realm: RealmId?, owners: Collection<UserId>): Long
 
         /**
-         * Sets `lastSeenAt`, `expiresAt` and / or `generation` of the [AuthRecord.Session] [id] and nothing else, so a
-         * concurrent version bump is never written back; false when no session row has that id.
+         * Sets `lastSeenAt` and / or `expiresAt` of the [AuthRecord.Session] [id] and nothing else, so a concurrent
+         * version bump is never written back; false when no session row has that id.
          */
-        suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?, generation: Long?): Boolean
+        suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?): Boolean
+
+        /**
+         * Sets the `generation` of the [AuthRecord.Session] [id] to [generation] in one conditional write, only while
+         * [owner] owns it and its generation is below [generation] (a row without one counts as 0); true when it did.
+         */
+        suspend fun raiseSessionGeneration(id: String, owner: UserId, generation: Long): Boolean
 
         /**
          * Inserts the [AuthRecord.AuthGeneration] of [owner] in [realm] at generation 0, naming [password]; false when
@@ -428,7 +440,10 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
         return adapter.removeRecordIfClaimedBy(id, expected).count == 1L
     }
 
-    /** Remove every record of [owner] in [realm], of any type, optionally keeping those of [except]. */
+    /**
+     * Remove every record of [owner] in [realm], of any type, optionally keeping those of [except]. The
+     * [AuthRecord.AuthGeneration] always stays; `removeById(AuthGeneration.keyOf(...))` removes it.
+     */
     suspend fun removeAllOfOwner(
         realm: RealmId, owner: UserId, except: Polymorphic.TypedChild<*>? = null,
     ): RemoveResult {
@@ -464,17 +479,17 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
 
     /** Writes the session row's `lastSeenAt` only. */
     suspend fun touchSession(id: String, lastSeenAt: MpInstant): Boolean {
-        return adapter.updateSession(id = id, lastSeenAt = lastSeenAt, expiresAt = null, generation = null)
+        return adapter.updateSession(id = id, lastSeenAt = lastSeenAt, expiresAt = null)
     }
 
     /** Writes the session row's `expiresAt` (epoch seconds) only. */
     suspend fun extendSession(id: String, expiresAt: Long): Boolean {
-        return adapter.updateSession(id = id, lastSeenAt = null, expiresAt = expiresAt, generation = null)
+        return adapter.updateSession(id = id, lastSeenAt = null, expiresAt = expiresAt)
     }
 
-    /** Writes the session row's `generation` only. */
-    suspend fun restampSession(id: String, generation: Long): Boolean {
-        return adapter.updateSession(id = id, lastSeenAt = null, expiresAt = null, generation = generation)
+    /** Raises the session row's `generation` only, while [owner] owns it and it is lower; see [Adapter.raiseSessionGeneration]. */
+    suspend fun restampSession(id: String, owner: UserId, generation: Long): Boolean {
+        return adapter.raiseSessionGeneration(id = id, owner = owner, generation = generation)
     }
 
     /** The [AuthRecord.AuthGeneration] of [owner] in [realm], read from the database; null: generation 0. */

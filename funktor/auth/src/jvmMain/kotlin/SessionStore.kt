@@ -212,10 +212,8 @@ interface SessionStore {
         override suspend fun restamp(realm: RealmId, ownerId: UserId, sessionId: String, generation: Long): Boolean {
             val found = getById(realm, sessionId) ?: return false
 
-            // Another user's session is never stamped, and a row is never moved down
-            if (found.value.ownerId != ownerId || found.value.generation >= generation) return false
-
-            return storage.restampSession(id = found._id, generation = generation)
+            // One conditional write: another user's session is never stamped, and a row is never moved down
+            return storage.restampSession(id = found._id, owner = ownerId, generation = generation)
         }
 
         override suspend fun bumpPermissionVersion(realm: RealmId?, ownerIds: Set<UserId>) {

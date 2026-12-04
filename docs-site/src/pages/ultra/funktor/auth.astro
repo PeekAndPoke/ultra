@@ -386,15 +386,16 @@ val blueprint = kontainer {
         <li>A password change ends all the user's other sessions; a password reset ends all of them; retiring an
             account ends its sessions. Each steps the user's <strong>auth generation</strong>, a counter in the
             database: a session of an older generation is ended, and a sign-in (also select-org) that read the
-            generation before its credential check and is overtaken by a step creates no session. SSO, sign-up and
-            activation, which check no password, read it after the provider.</li>
+            generation before its credential check and is overtaken by a step creates no session. SSO and sign-up,
+            which check no password, read it after the provider; an activation's session carries the generation its
+            own step reached.</li>
         <li>A password change and a reset are one conditional write each, so they cannot interleave: a reset always
             wins (it re-reads and writes again), and a password change that lost to another one answers
             <code>400 "Password changed meanwhile, try again"</code>.</li>
         <li>The <strong>current password</strong> is the record the user's auth generation names, not the newest one.
             Set a password from code (fixtures, admin tools) with <code>realm.setPasswordOf(userId, password)</code>,
-            which also ends the user's sessions, as a reset does; never by creating an <code>AuthRecord.Password</code>,
-            which stays inert. A custom password provider overrides <code>signInChecked</code> (reading
+            which also ends the user's sessions, as a reset does; never by creating an <code>AuthRecord.Password</code>:
+            once the user has a generation record naming a password, such a record stays inert. A custom password provider overrides <code>signInChecked</code> (reading
             <code>realm.authGenerationOf(userId)</code> before its check) and validates against
             <code>AuthRecordStorage.findCurrentPassword</code>.</li>
         <li><strong>Upgrading:</strong> no rolling deploy and no rollback across this release. An older instance checks

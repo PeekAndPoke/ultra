@@ -380,12 +380,12 @@ The code is the first error message text in the `ApiResponse` envelope and the `
   `authSystem.permissionsChanged(realm, userId)` for app permissions (`realm = null`: all realms).
 - **Revoked:** password change (all other sessions), password reset (all), account retirement (all). Each steps the
   user's auth generation (a counter in the database): sessions of an older generation end, and a sign-in (select-org
-  too) that read the generation before its credential check and was overtaken creates no session. SSO, sign-up and
-  activation read it after the provider. Password change and reset are conditional writes: a reset always wins; a
+  too) that read the generation before its credential check and was overtaken creates no session. SSO and sign-up
+  read it after the provider; an activation's session carries the generation its own step reached. Password change and reset are conditional writes: a reset always wins; a
   losing change answers 400 "Password changed meanwhile, try again".
 - **Current password:** the record the user's auth generation names, not the newest. Set one from code with
   `realm.setPasswordOf(userId, password)` (ends the user's sessions, like a reset); never create an
-  `AuthRecord.Password`, it stays inert. A custom password provider overrides `signInChecked` (reads
+  `AuthRecord.Password`: once the user has a generation record naming a password, it stays inert. A custom password provider overrides `signInChecked` (reads
   `realm.authGenerationOf` before its check) and validates against `AuthRecordStorage.findCurrentPassword`.
 - **Upgrading:** no rolling deploy and no rollback across this release: an older instance checks the newest record and
   ignores the generation. Stop every instance, then start the new one.

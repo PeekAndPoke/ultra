@@ -19,6 +19,7 @@ import io.peekandpoke.funktor.auth.model.AuthSignInRequest
 import io.peekandpoke.funktor.auth.model.AuthSignInResponse
 import io.peekandpoke.funktor.auth.model.AuthSignUpRequest
 import io.peekandpoke.funktor.auth.model.AuthUser
+import io.peekandpoke.funktor.auth.model.PasswordPolicy
 import io.peekandpoke.funktor.auth.model.RealmId
 import io.peekandpoke.funktor.auth.provider.AuthProvider
 import io.peekandpoke.funktor.core.config.AppConfig
@@ -474,7 +475,7 @@ class AuthRealmSessionSpec : StringSpec({
         f.store.rows.size shouldBe 0
     }
 
-    "sign-up and activation read the generation after the provider: a new or pending account signs in" {
+    "sign-up reads the generation after the provider, activation carries the one it reached: both sign in" {
         val f = Fixture()
 
         f.realm.signUp(AuthSignUpRequest.EmailAndPassword(provider = "stepping", email = "a@x.y"))
@@ -511,6 +512,37 @@ class AuthRealmSessionSpec : StringSpec({
             .shouldBeInstanceOf<AuthSignInResponse.OrgSelectionRequired>()
 
         f.realm.selectOrg(pending.selectionToken, OrgId("orgs/acme")).shouldBeInstanceOf<AuthSignInResponse.Success>()
+    }
+
+    "the self-service endpoints refuse a caller behind the generation and list no row behind it" {
+        val f = Fixture()
+        val alice = UserId(f.alice._id)
+        val a = f.claimsOf(f.signIn(f.alice)).sessionId
+        f.signIn(f.alice)
+        val rowB = f.store.rows.values.last()._key
+
+        // A step whose session end has not run (yet): the rows are still there, behind it
+        f.realm.bumpAuthGeneration(alice, password = null)
+
+        shouldThrow<AuthError> { f.realm.signOutOthers(alice, a) }
+        shouldThrow<AuthError> { f.realm.listSessions(alice, a) }
+        shouldThrow<AuthError> { f.realm.endSession(alice, rowB, callerSessionId = a) }
+        f.store.rows.size shouldBe 2
+
+        val c = f.claimsOf(f.signIn(f.alice)).sessionId
+        f.realm.listSessions(alice, c).map { it.current } shouldBe listOf(true)
+    }
+
+    "setPasswordOf refuses a blank or an over-long password before hashing it" {
+        val f = Fixture()
+        val alice = UserId(f.alice._id)
+
+        // The fixture's hasher fails with an IllegalStateException: reaching it is a failure
+        listOf("", "   ", "a".repeat(PasswordPolicy.MAX_LENGTH + 1)).forEach { password ->
+            shouldThrow<IllegalArgumentException> { f.realm.setPasswordOf(alice, password) }
+        }
+
+        f.generations shouldBe emptyMap()
     }
 
     "a re-stamp that fails does not stop ending the other sessions" {

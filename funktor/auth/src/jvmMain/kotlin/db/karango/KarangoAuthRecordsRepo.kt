@@ -291,10 +291,10 @@ class KarangoAuthRecordsRepo(
         return counted.toList().firstOrNull() ?: 0L
     }
 
-    override suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?, generation: Long?): Boolean {
+    override suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?): Boolean {
         val key = id.keyInForRemove(name) ?: return false
 
-        if (lastSeenAt == null && expiresAt == null && generation == null) return false
+        if (lastSeenAt == null && expiresAt == null) return false
 
         val updated = retryOnConflict {
             find {
@@ -309,11 +309,7 @@ class KarangoAuthRecordsRepo(
                             append(separator).append("lastSeenAt: ").value("lastSeenAt", lastSeenAt)
                             separator = ", "
                         }
-                        if (expiresAt != null) {
-                            append(separator).append("expiresAt: ").value("expiresAt", expiresAt)
-                            separator = ", "
-                        }
-                        if (generation != null) append(separator).append("generation: ").value("generation", generation)
+                        if (expiresAt != null) append(separator).append("expiresAt: ").value("expiresAt", expiresAt)
                         append(" } IN ").append(repo).appendLine()
                         append("RETURN NEW").appendLine()
                     }
@@ -322,6 +318,32 @@ class KarangoAuthRecordsRepo(
         }
 
         return updated.isNotEmpty()
+    }
+
+    override suspend fun raiseSessionGeneration(id: String, owner: UserId, generation: Long): Boolean {
+        val key = id.keyInForRemove(name) ?: return false
+
+        // One statement: the owner and the "only upward" are part of the condition. A row without the field reads null,
+        // and null < n in AQL.
+        val counted = retryOnConflict {
+            query {
+                Count { p ->
+                    p.append("FOR r IN ").append(repo)
+                        .append(" FILTER r._key == ").value("key", key)
+                        .append(" && r._type == ").value("type", AuthRecord.Session.identifier)
+                        .append(" && r.ownerId == ").value("owner", owner.value)
+                        .append(" && r.generation < ").value("generation", generation).appendLine()
+                    p.indent {
+                        append("UPDATE r WITH { generation: ").value("generation", generation)
+                            .append(" } IN ").append(repo).appendLine()
+                        append("COLLECT WITH COUNT INTO n").appendLine()
+                        append("RETURN n").appendLine()
+                    }
+                }
+            }.toList().firstOrNull() ?: 0L
+        }
+
+        return counted == 1L
     }
 
     override suspend fun adoptGeneration(realm: RealmId, owner: UserId, password: String): Boolean =

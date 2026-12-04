@@ -65,14 +65,18 @@ object SessionGate {
     var onActivated: suspend (UserId) -> Unit = {}
 }
 
-/** A pause inside a request: [reached] completes when the request gets there, which then waits for [release]. */
-class PasswordGate {
+/**
+ * A pause inside a request: [reached] completes when the request gets there, which then waits for [release]. With
+ * [fail], the paused write then fails, as a database error would.
+ */
+class PasswordGate(private val fail: Boolean = false) {
     val reached = CompletableDeferred<Unit>()
     val release = CompletableDeferred<Unit>()
 
     suspend fun pass() {
         reached.complete(Unit)
         release.await()
+        if (fail) error("the database is gone")
     }
 
     companion object {
@@ -92,11 +96,16 @@ class PasswordGate {
         @Volatile
         var beforeGenerationStep: PasswordGate? = null
 
+        /** Armed: the next generation step that WON pauses after its write (one-shot). */
+        @Volatile
+        var afterGenerationStep: PasswordGate? = null
+
         fun reset() {
             afterPasswordRead = null
             passwordReadsToSkip = 0
             afterPasswordWrite = null
             beforeGenerationStep = null
+            afterGenerationStep = null
         }
     }
 
@@ -163,7 +172,15 @@ open class SessionE2eRealm(
             PasswordGate.beforeGenerationStep.also { PasswordGate.beforeGenerationStep = null }
         }?.pass()
 
-        return super.advanceAuthGeneration(userId, expected, password, keep)
+        val won = super.advanceAuthGeneration(userId, expected, password, keep)
+
+        if (won) {
+            synchronized(PasswordGate) {
+                PasswordGate.afterGenerationStep.also { PasswordGate.afterGenerationStep = null }
+            }?.pass()
+        }
+
+        return won
     }
 
     override suspend fun getMemberships(user: Stored<TestUser>): Set<OrgMembership> {
