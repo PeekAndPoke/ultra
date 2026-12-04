@@ -298,7 +298,7 @@ PasswordRace 9 per backend); `:funktor:auth:jsTest` (jsBrowserTest) 53/0/0 (10 c
 The loop ends. The MINOR batch below is production code, so a delta review follows.
 
 - MINOR 1 (failed write ends newer sessions): `AuthRealm.endSessionsAfterFailedSwitch(userId, keep, from)` (new,
-  public). `switchPassword` reads the generation before its write (`from`, with the adoption, under its bound). After a
+  public; superseded: internal since the delta review, and it no longer re-stamps). `switchPassword` reads the generation before its write (`from`, with the adoption, under its bound). After a
   failed or timed-out write or step it ends the sessions below max(generation read now, from + 1), so a step landing
   later is covered and a later winner's sessions survive. Revoke-all only when that read fails or names no password.
   `setPasswordOf` uses the same. E2e "A password change whose step fails after a reset won" (P1).
@@ -395,6 +395,55 @@ GREEN of record after the delta fix, each run once, alone in the worktree, on th
 with an emptied test-results dir (XML): `:funktor:auth:jvmTest` 435/0/0 (28 classes); `:funktor:all:jvmTest` 678/0/0
 (45 classes, PasswordRace 16 per backend); `:funktor-demo:server:test` 57/0/0 (9 classes); docs-site `pnpm build` OK.
 
+## Round 4 (strict, level 2): CLEAN on all three charters; final MINOR batch
+
+The loop ends; a delta review follows (production code).
+
+- 1: `endSessionsAfterFailedSwitch` revokes through the realm's cached `sessions`, so this instance stops serving the
+  ended rows at once. Unit test with the real Cached store (TTL 30 s): Live, failed switch, Ended. RED on 83c728f1.
+  Mutant R1.
+- 2: `switchPassword(expected = ...)`: `setPassword` passes the generation its step expects (read before the check) as
+  `from`; reset and `setPasswordOf` keep their own read. E2e "A password change failing after a reset that landed past
+  its check": RED on 83c728f1 on both backends (the victim's session was ended). Mutant R2.
+- 3: `liveOwnSession` answers the generation it read; `signOutOthers` calls `revokeBelow(read + 1, except = caller)`.
+  Unit test (a step and a sign-in after the check survive): RED on 83c728f1. Mutant R3.
+- 4: `switchPassword`'s `claim()` and both `removeAuthRecord` run in `within`. One shared helper: `withinTimeout` and
+  `Done` (internal, `AuthRealm.kt`) back the provider's `within` and `bounded` and `setPasswordOf`'s bound (the
+  `listOf` trick is gone). Adoption keeps its own `withTimeoutOrNull` (a non-null Long).
+- 5: unit tests for the failed path's read arms with a generation record naming a password: the read throws, the read
+  hangs (bound 200 ms): `all`, caller spared. Mutants R4, R5. The test deps gained `initialGeneration` and
+  `onGenerationRead`.
+- 6: "a failed password write never re-stamps" now seeds generation 3 naming a password and asserts `below(4)`, caller
+  spared, no re-stamp; the fakes record `except`. E2e asserts the caller live before the reset. Mutants R6 (e2e), R6b
+  (unit).
+- 7: e2e "A password change whose step landed but answered a failure spares its session for exactly that step"
+  (PasswordGate(fail = true) on `afterGenerationStep`). It passed on 83c728f1 as well: it pins behaviour, it was not
+  RED; R6 kills it.
+- 8: activation's `endSessionsOf` after its step is best effort: caught, logged (SECURITY), the clean-up and the answer
+  follow. No test.
+- 9: `setPasswordOf` logs a SECURITY line when the session end fails after a won step, then rethrows. No test.
+- 10: `Services.removePasswordRecords` is `@Deprecated` (KDoc says why); named in the CHANGELOG proposal.
+- 11: `endSessionsOf` KDoc (the generation must be one the caller's step reached); `sessionWriteTimeout` KDoc counts
+  the waits (up to five, two more after a failed write).
+- 12: this section, the History count, round-2 MINOR 1 marked superseded, the CHANGELOG additions.
+- 13: import order in `EmailAndPasswordAuth.kt`.
+
+Round 4 mutants (one at a time in the foreground, restored, files compared equal to the snapshot):
+
+| # | Mutant | Run | Result |
+|---|--------|-----|--------|
+| R1 | failed path through the raw store (`deps.sessions`) | AuthRealmSessionSpec | killed, 1 of 44 |
+| R2 | `setPassword`'s `from` read after the check | PasswordRace e2e K+M | killed, 2 of 36 |
+| R3 | `signOutOthers` revokes all | AuthRealmSessionSpec | killed, 1 of 44 |
+| R4 | failed path's read: the throw arm gone | EmailAndPasswordAuthSpec | killed, 1 of 61 |
+| R5 | failed path's read: unbounded | EmailAndPasswordAuthSpec | killed, 1 of 61 |
+| R6 | failed path with `except = null` | PasswordRace e2e K+M | killed, 4 of 36 |
+| R6b | same | EmailAndPasswordAuthSpec | killed, 2 of 61 |
+
+GREEN of record after round 4, each run once, alone in the worktree, on the tree verified against the snapshot, with
+an emptied test-results dir (XML): `:funktor:auth:jvmTest` 439/0/0 (28 classes); `:funktor:all:jvmTest` 682/0/0
+(45 classes, PasswordRace 18 per backend); `:funktor-demo:server:test` 57/0/0 (9 classes); docs-site `pnpm build` OK.
+
 ## Proposed CHANGELOG text (for the coordinator)
 
 Under Unreleased, funktor auth (replaces the ULTRA-00136 cut-off wording):
@@ -408,10 +457,13 @@ Under Unreleased, funktor auth (replaces the ULTRA-00136 cut-off wording):
 - New: `AuthRealm.setPasswordOf(userId, password)` (sets the current password, ends the user's sessions as a reset
   does), `AuthRealm.authGenerationOf`, `advanceAuthGeneration`, `bumpAuthGeneration`; `AuthProvider.signInChecked`
   and `activateAccountChecked`; `AuthRecordStorage.findCurrentPassword`, `adoptGeneration`; `SessionStore.revokeBelow`,
-  `restamp`, `generationOf`, `generationOfFresh`.
+  `restamp`, `generationOf`, `generationOfFresh`; `AuthRecordStorage.generationOf`, `advanceGeneration`,
+  `removeSessionsBelow`, `restampSession`; `AuthProvider.CheckedSignIn`; `AuthRealm.GENERATION_ATTEMPTS`.
+- Admin code ending one session of a user: `realm.sessions.revokeOwned(realm.id, userId, rowId)`.
 - Self-service sessions: `signOutOthers`, `listSessions` and `endSession` refuse a caller whose session is behind the
   user's auth generation with `AuthError.sessionEnded` (the API answers 403), read fresh; `listSessions` omits rows
-  behind it.
+  behind it. `signOutOthers` ends only the sessions of the generation it checked: a reset meanwhile and the sessions
+  signed in after it survive.
 
 Breaking changes / stored shape:
 
@@ -438,6 +490,8 @@ Breaking changes / stored shape:
   generation)`; `AuthRealm.endSession` and `AuthSystem.endSession` take a required `callerSessionId`, which must be
   live; `SessionStore.create(..., generation)` and `restamp(realm, ownerId, sessionId, generation)`;
   `cutoffOf` / `cutOff` removed; `OrgSelectionToken.credentialCheckedAt` replaced by `generation`.
+- Deprecated: `EmailAndPasswordAuth.Services.removePasswordRecords` (it would also remove the password the
+  generation names); use `removePasswordRecordsAmong`. Nothing calls it any more.
 - Deprecated: `AuthRecord.SessionCutoff` is no longer written or read; stored ones still decode and expire by TTL.
   Removed in a later release.
 
@@ -464,6 +518,9 @@ Breaking changes / stored shape:
   mutant (P2a, the created-before guard of the password clean-up) was left in the source until I found and reverted
   it. Those results were discarded. The pristine e2e was re-checked alone (28/0/0), every mutant was rerun one at a
   time alone, and GREEN was taken again sequentially; only those runs are recorded above.
-- 2026-12-04: delta review NOT CLEAN, 1 MAJOR (the failed path re-stamped the kept session) + 7 MINOR; all fixed (section
+- 2026-12-04: delta review NOT CLEAN, 1 MAJOR (the failed path re-stamped the kept session) + 6 MINOR (the seventh item was this ticket); all fixed (section
   "Delta review"); RED recorded on the committed tree, 5 delta mutants killed, GREEN of record retaken. Awaiting the
   next delta review.
+- 2026-12-04: round 4 (strict, level 2) CLEAN on all three charters; the final MINOR batch (13 items) is done
+  (section "Round 4"); RED recorded on 83c728f1 for the new tests that change behaviour, 7 mutants killed, GREEN of
+  record retaken. Awaiting the delta review.
