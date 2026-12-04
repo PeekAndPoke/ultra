@@ -50,6 +50,43 @@ Karango does; Karango wraps its bind-variable serialization in `measureSerialize
 - Green: vault 394, Karango 1714, Monko 434, funktor:all 642 (EntityCacheCoherenceE2eSpec 157), inspect jsTest 20,
   vueVerify 112; docs build.
 
+## Gate round 1 (2026-12-04): NOT CLEAN
+
+Two MAJORs (A from both reviewers, verified by the coordinator) and six MINORs; all fixed in one batch.
+
+- **MAJOR A, memory:** the Monko find read every raw document (`flow.toList()`) before deserializing, so every find
+  held all raw maps beside all entities, and the plain `map` lost cancellation between documents. Fixed:
+  `readDocuments` (monko, internal) streams through `buffer(Channel.BUFFERED).produceIn`; each document is
+  deserialized as it arrives (`measureDeserializer`), the wait for the first is `measureQuery`, a wait for a later
+  one `measureIterator`. **Batch timing:** only waits that block are timed; a document already buffered is taken
+  untimed (`tryReceive`), so the iterator records about one timing per database batch, at most one per document.
+  Accumulating into one timing per batch would need a new `StopWatch` method (public API), so not done. The
+  producer is cancelled in `finally` (error and cancellation); `ensureActive` between documents. New
+  `MonkoReadDocumentsSpec`: streaming (gated flow), the query/iterator split on one thread, error and cancellation
+  close the producer, a database error is thrown as it is. RED against the old read-all-first behaviour (4 of 5;
+  the error test is a guard). `MonkoQueryProfilingSpec` totals now add the waits a real MongoDB happens to need
+  (one step each): a fixed literal cannot hold against a live server.
+- **MAJOR B, docs:** `Cursor.timeMs` KDoc (only the in-memory cursors always 0.0; 0.0 when profiling is off; the
+  sequential work, explain not in it; Karango's grows as collected) and `NullQueryProfiler` (Karango and Monko).
+  No other claim found (docs-site, llms, skills); CHANGELOG left to the coordinator.
+- MINOR 1: `measureQuery` / `measureIterator` KDoc true for both drivers.
+- MINOR 2: the count comment says "when a filter is set"; behaviour unchanged (follow-up ticket by the coordinator).
+- MINOR 3: `cursor.astro` and the `vault.md` mirror: read `timeMs` after collecting.
+- MINOR 4: both insights UIs sum each entry's total from query + iterator + serializer + deserializer
+  (Kraft `slices.kt`, Vue `slices.ts`; the tabs use it). Pinned with `record-vault.json`'s first query
+  (stored 43696774 ns with the explain; parts 1.25 ms): vueVerify (that query and the strip, 15.81 ms) and jsTest
+  (the same entry's numbers).
+- MINOR 5: `QueryProfilerSpec` uses distinct durations (1, 2, 4, 8, 16; expect 15). Mutant explain-for-serializer:
+  RED (1 failure), restored.
+
+### Proposed CHANGELOG text (for the coordinator)
+
+- Query profiling (ULTRA-00375): `Cursor.timeMs` and the profiler's `totalNs` are the work done in sequence for the
+  caller, each part once; the EXPLAIN is no longer in them. Karango's `timeMs` now also includes the bind-variable
+  serialization and the fetching of later batches. Monko's `timeMs` is filled (it was always 0.0), and a filtered
+  Monko find records two query timings (the find and its count). Insights records written before this store totals
+  that include the explain; the insights UI now sums each query's total from its parts.
+
 ## History
 
 - 2026-11-30: created.
@@ -57,3 +94,4 @@ Karango does; Karango wraps its bind-variable serialization in `measureSerialize
 - 2026-12-03: IN PROGRESS.
 - 2026-12-04: implemented on wt/profiling; awaiting `/feature-review`.
 - 2026-12-04: `MonkoCursor`'s public constructor restored (`_timeMs`); the profiler entry goes in through an internal one.
+- 2026-12-04: gate round 1 NOT CLEAN (2 MAJOR, 6 MINOR); all fixed in one batch, see above.

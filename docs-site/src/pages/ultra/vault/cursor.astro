@@ -31,7 +31,8 @@ cursor.asFlow().collect { stored ->
 cursor.count      // number of results returned
 cursor.fullCount  // total matches (when using pagination)
 cursor.timeMs     // 0.0 unless VaultConfig(profile = true); then the time of query, fetching and
-                  // (de)serialization, each counted once. The explain time is not in it.`} lang="kotlin" theme="vitesse-dark"/>
+                  // (de)serialization, each counted once, the explain not in it. Read it after
+                  // collecting: Karango's grows as the results are read.`} lang="kotlin" theme="vitesse-dark"/>
 
     <h2>Convenience extensions</h2>
 
