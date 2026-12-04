@@ -13,6 +13,7 @@ import io.peekandpoke.funktor.auth.model.AuthSetPasswordResponse
 import io.peekandpoke.funktor.auth.model.AuthSignInRequest
 import io.peekandpoke.funktor.auth.model.AuthSignUpRequest
 import io.peekandpoke.funktor.auth.model.AuthUser
+import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.vault.Stored
 
 interface AuthProvider {
@@ -20,6 +21,12 @@ interface AuthProvider {
     data class SignUpResult<USER : AuthUser>(
         val user: Stored<USER>,
         val requiresActivation: Boolean,
+    )
+
+    /** A signed-in [user] and the user's auth [generation] read BEFORE the credential was checked. */
+    data class CheckedSignIn<USER : AuthUser>(
+        val user: Stored<USER>,
+        val generation: Long,
     )
 
     /**
@@ -47,6 +54,21 @@ interface AuthProvider {
         realm: AuthRealm<USER>, request: AuthSignInRequest,
     ): Stored<USER> {
         throw AuthError.notSupported()
+    }
+
+    /**
+     * [signIn], with the user's auth generation (`AuthRealm.authGenerationOf`) read BEFORE the credential check: the
+     * session stores it, so a password change or reset after that read ends the session (ULTRA-00378).
+     *
+     * The default reads it AFTER [signIn], which is right for a credential that no password change replaces (SSO). A
+     * provider that checks a password the realm stores overrides it and reads the generation before the check.
+     */
+    suspend fun <USER : AuthUser> signInChecked(
+        realm: AuthRealm<USER>, request: AuthSignInRequest,
+    ): CheckedSignIn<USER> {
+        val user = signIn(realm, request)
+
+        return CheckedSignIn(user = user, generation = realm.authGenerationOf(UserId(user._id)))
     }
 
     /**

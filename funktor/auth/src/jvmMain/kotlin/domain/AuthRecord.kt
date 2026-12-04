@@ -7,6 +7,8 @@ import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.slumber.Polymorphic
 import io.peekandpoke.ultra.vault.Vault
 import io.peekandpoke.ultra.vault.hooks.Timestamped
+import java.security.MessageDigest
+import java.util.Base64
 
 @Vault
 sealed interface AuthRecord : Timestamped {
@@ -206,10 +208,11 @@ sealed interface AuthRecord : Timestamped {
         /** The hash of the random secret; the raw token is never stored, see [TokenHash]. */
         override val tokenHash: TokenHash,
         /**
-         * When the sign-in checked the credential this token stands for; a password change or reset after it refuses
-         * `selectOrg`. Null on a token written before the field existed: its [createdAt] counts instead.
+         * The user's auth generation ([AuthGeneration]) the sign-in read before it checked the credential this token
+         * stands for; a password change or reset after that read refuses `selectOrg`. Null on a token written before
+         * the field existed: it counts as generation 0.
          */
-        val credentialCheckedAt: MpInstant? = null,
+        val generation: Long? = null,
     ) : AuthRecord {
         companion object : Polymorphic.TypedChild<OrgSelectionToken> {
             override val identifier = "org-selection-token"
@@ -227,7 +230,8 @@ sealed interface AuthRecord : Timestamped {
      *
      * The JWT carries the raw session id (`funktor:sid`); the row keeps only its [tokenHash]. Every request resolves
      * the row through `SessionStore.Cached`: gone or expired ends the session, a [permissionVersion] newer than the
-     * token's (`funktor:sv`) makes it stale. Revoking is deleting the row.
+     * token's (`funktor:sv`) makes it stale, a [generation] behind the user's [AuthGeneration] ends it. Revoking is
+     * deleting the row.
      */
     data class Session(
         override val realm: RealmId,
@@ -246,6 +250,11 @@ sealed interface AuthRecord : Timestamped {
         val ipAddress: String?,
         /** Last time this session was seen making a request; written at most once per `sessionTouchInterval`. */
         val lastSeenAt: MpInstant = MpInstant.Epoch,
+        /**
+         * The user's [AuthGeneration] read BEFORE the credential of this sign-in was checked; re-stamped for the session
+         * that changed the password. A row stored before the field existed counts as 0.
+         */
+        val generation: Long = 0,
     ) : AuthRecord {
         companion object : Polymorphic.TypedChild<Session> {
             override val identifier = "session"
@@ -259,9 +268,63 @@ sealed interface AuthRecord : Timestamped {
     }
 
     /**
-     * The sessions-valid-after stamp of a user: a session whose row was created before [at] is ended, except [keep]
-     * (the session that changed the password). Written by a password change or reset and by retirement; a sign-in
-     * whose credential check ran before [at] creates no session. The newest one counts.
+     * The per-user auth generation of [realm] (ULTRA-00378): one record per user, under [keyOf], never expiring and
+     * never removed with the user's other records, so it never goes back. A user without one is at generation 0.
+     *
+     * Each password change, reset and retirement takes one step, by a conditional write on the generation it read
+     * (`AuthRecordStorage.advanceGeneration`); of two writers that read the same generation, exactly one wins. The same
+     * write makes [password] current, so the step and the password it brings are one atomic change. A session whose
+     * [Session.generation] is behind is ended, except [keep] while it is one step behind (the session that changed the
+     * password, between the step and its re-stamp).
+     */
+    data class AuthGeneration(
+        override val realm: RealmId,
+        override val ownerId: UserId,
+        override val createdAt: MpInstant = MpInstant.Epoch,
+        override val updatedAt: MpInstant = createdAt,
+        /** Starts at 1 with the first step. */
+        val generation: Long,
+        /**
+         * The `_key` of the user's current [Password] record; a key whose record is gone means no password. Null: no step
+         * named one (a retirement), and the newest record counts, as for a user without this record.
+         */
+        val password: String? = null,
+        /** The hash of the session id that survives the step to [generation], or null. */
+        val keep: TokenHash? = null,
+    ) : AuthRecord {
+        companion object : Polymorphic.TypedChild<AuthGeneration> {
+            override val identifier = "auth-generation"
+
+            /** The fixed `_key` of the record of [owner] in [realm]: a valid Arango key and Mongo `_id`. */
+            fun keyOf(realm: RealmId, owner: UserId): String =
+                "gen-" + Base64.getUrlEncoder().withoutPadding().encodeToString(
+                    MessageDigest.getInstance("SHA-256")
+                        .digest((realm.value + Char(0) + owner.value).toByteArray(Charsets.UTF_8))
+                )
+        }
+
+        /** Never expires: a generation that went back would bring ended sessions back. */
+        override val expiresAt: Long? = null
+
+        /** Carries no secret. */
+        override val token: String? = null
+
+        override val tokenHash: TokenHash? = null
+
+        override fun withCreatedAt(instant: MpInstant) = copy(createdAt = instant)
+        override fun withUpdatedAt(instant: MpInstant) = copy(updatedAt = instant)
+
+        /** True when the session [row] is ended by this generation. */
+        fun ends(row: Session): Boolean =
+            row.generation < generation && !(row.tokenHash == keep && row.generation == generation - 1)
+    }
+
+    /**
+     * DEPRECATED (ULTRA-00378): nothing writes or reads it any more; [AuthGeneration] replaced it, because comparing
+     * instants of different instances is only as tight as their clocks agree. Kept for one release so the stored
+     * `session-cutoff` records still decode until their TTL removes them; removed in a later release.
+     *
+     * Was: the sessions-valid-after stamp of a user, written by a password change, reset or retirement.
      */
     data class SessionCutoff(
         override val realm: RealmId,
@@ -285,12 +348,6 @@ sealed interface AuthRecord : Timestamped {
 
         override fun withCreatedAt(instant: MpInstant) = copy(createdAt = instant)
         override fun withUpdatedAt(instant: MpInstant) = copy(updatedAt = instant)
-
-        /**
-         * True when the session [row] is ended by this stamp: created at or before [at], and not [keep]. Compares
-         * instants of different instances, so it is only as tight as their clocks agree.
-         */
-        fun ends(row: Session): Boolean = row.createdAt <= at && row.tokenHash != keep
     }
 
     /** The realm that record belongs to */

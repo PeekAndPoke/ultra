@@ -10,6 +10,7 @@ import io.peekandpoke.ultra.slumber.Polymorphic
 import io.peekandpoke.ultra.vault.RemoveResult
 import io.peekandpoke.ultra.vault.Repository
 import io.peekandpoke.ultra.vault.Stored
+import io.peekandpoke.ultra.vault.value
 
 class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
     interface OnAfterSave : Repository.Hooks.OnAfterSave<AuthRecord>
@@ -75,8 +76,26 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
                 return 0
             }
 
-            override suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?): Boolean {
+            override suspend fun updateSession(
+                id: String, lastSeenAt: MpInstant?, expiresAt: Long?, generation: Long?,
+            ): Boolean {
                 return false
+            }
+
+            override suspend fun adoptGeneration(realm: RealmId, owner: UserId, password: String): Boolean {
+                return false
+            }
+
+            override suspend fun advanceGeneration(
+                realm: RealmId, owner: UserId, expected: Long, password: String?, keep: TokenHash?,
+            ): Boolean {
+                return false
+            }
+
+            override suspend fun removeSessionsBelow(
+                realm: RealmId, owner: UserId, below: Long, exceptId: String?,
+            ): RemoveResult {
+                return RemoveResult.empty
             }
         }
 
@@ -109,7 +128,15 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
 
                 suspend fun bumpSessionVersions(realm: RealmId?, owners: Collection<UserId>): Long
 
-                suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?): Boolean
+                suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?, generation: Long?): Boolean
+
+                suspend fun adoptGeneration(realm: RealmId, owner: UserId, password: String): Boolean
+
+                suspend fun advanceGeneration(
+                    realm: RealmId, owner: UserId, expected: Long, password: String?, keep: TokenHash?,
+                ): Boolean
+
+                suspend fun removeSessionsBelow(realm: RealmId, owner: UserId, below: Long, exceptId: String?): RemoveResult
             }
 
             override suspend fun removeById(id: String): RemoveResult {
@@ -170,8 +197,26 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
                 return inner.bumpSessionVersions(realm, owners)
             }
 
-            override suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?): Boolean {
-                return inner.updateSession(id, lastSeenAt, expiresAt)
+            override suspend fun updateSession(
+                id: String, lastSeenAt: MpInstant?, expiresAt: Long?, generation: Long?,
+            ): Boolean {
+                return inner.updateSession(id, lastSeenAt, expiresAt, generation)
+            }
+
+            override suspend fun adoptGeneration(realm: RealmId, owner: UserId, password: String): Boolean {
+                return inner.adoptGeneration(realm, owner, password)
+            }
+
+            override suspend fun advanceGeneration(
+                realm: RealmId, owner: UserId, expected: Long, password: String?, keep: TokenHash?,
+            ): Boolean {
+                return inner.advanceGeneration(realm, owner, expected, password, keep)
+            }
+
+            override suspend fun removeSessionsBelow(
+                realm: RealmId, owner: UserId, below: Long, exceptId: String?,
+            ): RemoveResult {
+                return inner.removeSessionsBelow(realm, owner, below, exceptId)
             }
         }
 
@@ -209,7 +254,10 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
         /** Removes the record [id] only while its `claimedBy` equals [expected] — in one atomic statement. */
         suspend fun removeRecordIfClaimedBy(id: String, expected: String?): RemoveResult
 
-        /** Removes every record of [owner] in [realm], of ANY type except [exceptType]. */
+        /**
+         * Removes every record of [owner] in [realm], of ANY type except [exceptType] and except the
+         * [AuthRecord.AuthGeneration], which must never go back.
+         */
         suspend fun removeAllOfOwner(realm: RealmId, owner: UserId, exceptType: String? = null): RemoveResult
 
         /**
@@ -227,10 +275,31 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
         suspend fun bumpSessionVersions(realm: RealmId?, owners: Collection<UserId>): Long
 
         /**
-         * Sets `lastSeenAt` and / or `expiresAt` of the [AuthRecord.Session] [id] and nothing else, so a concurrent
-         * version bump is never written back; false when no session row has that id.
+         * Sets `lastSeenAt`, `expiresAt` and / or `generation` of the [AuthRecord.Session] [id] and nothing else, so a
+         * concurrent version bump is never written back; false when no session row has that id.
          */
-        suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?): Boolean
+        suspend fun updateSession(id: String, lastSeenAt: MpInstant?, expiresAt: Long?, generation: Long?): Boolean
+
+        /**
+         * Inserts the [AuthRecord.AuthGeneration] of [owner] in [realm] at generation 0, naming [password]; false when
+         * the user has one already (then nothing is written).
+         */
+        suspend fun adoptGeneration(realm: RealmId, owner: UserId, password: String): Boolean
+
+        /**
+         * One atomic conditional write: while the [AuthRecord.AuthGeneration] of [owner] in [realm] is at [expected]
+         * (0: there is none, or one adopted at 0), steps it to [expected] + 1 with [password] and [keep]; true when THIS
+         * call did. Of two calls with the same [expected], exactly one wins. Never inserts over an existing record.
+         */
+        suspend fun advanceGeneration(
+            realm: RealmId, owner: UserId, expected: Long, password: String?, keep: TokenHash?,
+        ): Boolean
+
+        /**
+         * Removes the [AuthRecord.Session] rows of [owner] in [realm] whose `generation` is below [below] (a row
+         * without the field counts as 0), except [exceptId], in one statement.
+         */
+        suspend fun removeSessionsBelow(realm: RealmId, owner: UserId, below: Long, exceptId: String?): RemoveResult
     }
 
     val adapter by adapter
@@ -380,12 +449,63 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
 
     /** Writes the session row's `lastSeenAt` only. */
     suspend fun touchSession(id: String, lastSeenAt: MpInstant): Boolean {
-        return adapter.updateSession(id = id, lastSeenAt = lastSeenAt, expiresAt = null)
+        return adapter.updateSession(id = id, lastSeenAt = lastSeenAt, expiresAt = null, generation = null)
     }
 
     /** Writes the session row's `expiresAt` (epoch seconds) only. */
     suspend fun extendSession(id: String, expiresAt: Long): Boolean {
-        return adapter.updateSession(id = id, lastSeenAt = null, expiresAt = expiresAt)
+        return adapter.updateSession(id = id, lastSeenAt = null, expiresAt = expiresAt, generation = null)
+    }
+
+    /** Writes the session row's `generation` only. */
+    suspend fun restampSession(id: String, generation: Long): Boolean {
+        return adapter.updateSession(id = id, lastSeenAt = null, expiresAt = null, generation = generation)
+    }
+
+    /** The [AuthRecord.AuthGeneration] of [owner] in [realm], read from the database; null: generation 0. */
+    suspend fun generationOf(realm: RealmId, owner: UserId): AuthRecord.AuthGeneration? {
+        return findLatestRecordBy(type = AuthRecord.AuthGeneration, realm = realm, owner = owner)?.value
+    }
+
+    /**
+     * Before a password record is written inert: a user without an [AuthRecord.AuthGeneration] (stored before they
+     * existed) gets one at generation 0 naming the newest password, so the inert record never counts as the newest.
+     * Nothing for a user with a generation record or without a password.
+     */
+    suspend fun adoptGeneration(realm: RealmId, owner: UserId) {
+        if (generationOf(realm, owner) != null) return
+
+        val newest = findLatestRecordBy(type = AuthRecord.Password, realm = realm, owner = owner) ?: return
+
+        // Lost to another adoption or a first step: that one read the same newest record, or came later
+        adapter.adoptGeneration(realm = realm, owner = owner, password = newest._key)
+    }
+
+    /** See [Adapter.advanceGeneration]; [keep] is the RAW session id, stored hashed. */
+    suspend fun advanceGeneration(
+        realm: RealmId, owner: UserId, expected: Long, password: String?, keep: String?,
+    ): Boolean {
+        require(expected >= 0) { "A generation is never negative" }
+
+        return adapter.advanceGeneration(
+            realm = realm, owner = owner, expected = expected, password = password, keep = keep?.let { TokenHash.of(it) },
+        )
+    }
+
+    /** See [Adapter.removeSessionsBelow]. */
+    suspend fun removeSessionsBelow(realm: RealmId, owner: UserId, below: Long, exceptId: String? = null): RemoveResult {
+        return adapter.removeSessionsBelow(realm = realm, owner = owner, below = below, exceptId = exceptId)
+    }
+
+    /**
+     * The current [AuthRecord.Password] of [owner] in [realm]: the one the user's [AuthRecord.AuthGeneration] names
+     * (none when that record is gone); without a named one, the newest, as before generations existed.
+     */
+    suspend fun findCurrentPassword(realm: RealmId, owner: UserId): Stored<AuthRecord.Password>? {
+        val named = generationOf(realm, owner)?.password
+            ?: return findLatestRecordBy(type = AuthRecord.Password, realm = realm, owner = owner)
+
+        return findAllByOwner(type = AuthRecord.Password, realm = realm, owner = owner).firstOrNull { it._key == named }
     }
 
     /** Checks if the given record has not yet expired */

@@ -1,0 +1,332 @@
+package io.peekandpoke.funktor
+
+import io.kotest.assertions.withClue
+import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
+import io.ktor.http.HttpStatusCode
+import io.peekandpoke.funktor.auth.AuthSystem
+import io.peekandpoke.funktor.auth.SessionClaims
+import io.peekandpoke.funktor.auth.api.AuthApiFeature
+import io.peekandpoke.funktor.auth.api.AuthApiFeature.RealmParam
+import io.peekandpoke.funktor.auth.domain.AuthRecord
+import io.peekandpoke.funktor.auth.domain.TokenHash
+import io.peekandpoke.funktor.auth.model.AuthActivateAccountRequest
+import io.peekandpoke.funktor.auth.model.AuthActivateAccountResponse
+import io.peekandpoke.funktor.auth.model.AuthRecoverAccountRequest
+import io.peekandpoke.funktor.auth.model.AuthRecoverAccountResponse
+import io.peekandpoke.funktor.auth.model.AuthSetPasswordRequest
+import io.peekandpoke.funktor.auth.model.AuthSignInRequest
+import io.peekandpoke.funktor.auth.model.AuthSignInResponse
+import io.peekandpoke.funktor.auth.model.bearerToken
+import io.peekandpoke.funktor.auth.provider.EmailAndPasswordAuth
+import io.peekandpoke.funktor.core.App
+import io.peekandpoke.funktor.testing.AppSpec
+import io.peekandpoke.ultra.datetime.Kronos
+import io.peekandpoke.ultra.model.Message
+import io.peekandpoke.ultra.security.jwt.JwtGenerator
+import io.peekandpoke.ultra.security.user.EmailAddress
+import io.peekandpoke.ultra.security.user.UserId
+import io.peekandpoke.ultra.vault.Stored
+import io.peekandpoke.ultra.vault.value
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeout
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.seconds
+
+class PasswordRaceKarangoE2eSpec : PasswordRaceE2eSpec(sessionKarangoApp) {
+    override val users: HardeningUsers by service(HardeningKaUsersRepo::class)
+}
+
+class PasswordRaceMonkoE2eSpec : PasswordRaceE2eSpec(sessionMonkoApp) {
+    override val users: HardeningUsers by service(HardeningMoUsersRepo::class)
+}
+
+/**
+ * ULTRA-00378: a password reset raced by an authenticated password change, through the real API on both backends. The
+ * attacker knows the old password and holds a session; the victim resets. Deterministic: the attacker's request is
+ * paused inside the provider (`PasswordGate`) while the reset runs to the end. The reset must win: the attacker's
+ * password is not usable, the attacker's session is ended, and the victim's sessions after the reset survive.
+ */
+abstract class PasswordRaceE2eSpec(app: App.Definition<FunktorAllTestConfig>) : AppSpec<FunktorAllTestConfig>(app) {
+
+    abstract val users: HardeningUsers
+
+    private val api by service(AuthApiFeature::class)
+    private val authSystem by service(AuthSystem::class)
+    private val jwt by service(JwtGenerator::class)
+    private val kronos get() = kontainer.get(Kronos::class) as Kronos.Mutable
+
+    private val records get() = authSystem.deps.storage.authRecords
+    private val realm = SessionE2eRealm.PLAIN
+    private val provider = EmailAndPasswordAuth.ID
+
+    private val oldPassword = "Race-old-1234!"
+    private val attackerPassword = "Race-attacker-1234!"
+    private val resetPassword = "Race-reset-1234!"
+
+    private var counter = 0
+
+    private fun app() = testApp(host = "api.funktor.local")
+
+    /** An active user whose password is [oldPassword]. */
+    private suspend fun newUser(tag: String): Stored<TestUser> {
+        val email = "$tag-${System.currentTimeMillis()}-${++counter}@race.test"
+        val user = users.create(TestUser(name = tag, email = EmailAddress.of(email)))
+
+        records.create(
+            AuthRecord.Password(
+                realm = realm, ownerId = UserId(user._id), token = authSystem.deps.passwordHasher.hashAsString(oldPassword),
+            )
+        )
+
+        return user
+    }
+
+    /** Signs [user] in with [password]: the token, or null when the sign-in is refused. */
+    private suspend fun signIn(user: Stored<TestUser>, password: String): String? {
+        var token: String? = null
+
+        with(app()) {
+            anonymous {
+                api.authLogin.signIn(
+                    RealmParam(realm),
+                    body = AuthSignInRequest.EmailAndPassword(
+                        provider = provider, email = user.value.email.value, password = password,
+                    ),
+                ) {
+                    if (status == HttpStatusCode.OK) {
+                        token = apiResponseData<AuthSignInResponse>().shouldBeInstanceOf<AuthSignInResponse.Success>()
+                            .bearerToken
+                    }
+                }
+            }
+        }
+
+        return token
+    }
+
+    /** The answer to a password change through [token]: status and the envelope's message texts. */
+    private suspend fun setPassword(token: String, user: Stored<TestUser>, current: String, new: String): Answer {
+        var answer: Answer? = null
+
+        with(app()) {
+            authenticate(token) {
+                api.authUser.setPassword(
+                    RealmParam(realm),
+                    body = AuthSetPasswordRequest(
+                        provider = provider, userId = UserId(user._id), currentPassword = current, newPassword = new,
+                    ),
+                ) {
+                    answer = Answer(status, app().run { apiResponse<Any?>() }.messages.orEmpty())
+                }
+            }
+        }
+
+        return answer.shouldNotBeNull()
+    }
+
+    /** Completes a password reset of [user] to [password] with a fresh link; asserts its success is [succeeds]. */
+    private suspend fun reset(user: Stored<TestUser>, password: String, succeeds: Boolean = true) {
+        val raw = "a-race-reset-token-${System.nanoTime()}-${++counter}"
+
+        records.create(
+            AuthRecord.PasswordRecoveryToken(
+                realm = realm, ownerId = UserId(user._id),
+                expiresAt = kronos.instantNow().plus(1.days).toEpochSeconds(), tokenHash = TokenHash.of(raw),
+            )
+        )
+
+        with(app()) {
+            anonymous {
+                api.authLogin.recoverAccountSetPasswordWithToken(
+                    RealmParam(realm),
+                    body = AuthRecoverAccountRequest.SetPasswordWithToken(provider = provider, token = raw, password = password),
+                ) {
+                    status shouldBe HttpStatusCode.OK
+                    apiResponseData<AuthRecoverAccountResponse.SetPasswordWithToken>().shouldNotBeNull().success shouldBe succeeds
+                }
+            }
+        }
+    }
+
+    /** True when the session behind [token] is still live (stored and not ended by a password change). */
+    private suspend fun isLive(token: String): Boolean {
+        var live: Boolean? = null
+
+        with(app()) {
+            authenticate(token) {
+                request(route = api.authUser.getMyApiAccess) { live = status == HttpStatusCode.OK }
+            }
+        }
+
+        return live.shouldNotBeNull()
+    }
+
+    private fun claimsOf(token: String): SessionClaims = SessionClaims.of(jwt.verify(token)).shouldNotBeNull()
+
+    data class Answer(val status: HttpStatusCode, val messages: List<Message>)
+
+    /** What a won reset leaves behind, whichever request lost. */
+    private suspend fun expectTheResetWon(user: Stored<TestUser>, attacker: String, victim: String) {
+        withClue("the attacker's password is not usable") { signIn(user, attackerPassword) shouldBe null }
+        withClue("neither is the old one") { signIn(user, oldPassword) shouldBe null }
+        withClue("the reset's password is") { signIn(user, resetPassword).shouldNotBeNull() }
+        withClue("the attacker's session is ended") { isLive(attacker) shouldBe false }
+        withClue("the victim's session after the reset survives") { isLive(victim) shouldBe true }
+    }
+
+    init {
+        afterEach { PasswordGate.reset() }
+
+        "A reset overtaken by a password change between its read and its write re-reads and wins all the same" {
+            val user = newUser("race-reverse")
+            val attacker = signIn(user, oldPassword).shouldNotBeNull()
+
+            val gate = PasswordGate().also { PasswordGate.beforeGenerationStep = it }
+
+            coroutineScope {
+                // The victim's reset has read the generation and is about to step it; now the attacker changes it
+                val resetting = async { reset(user, resetPassword) }
+                withTimeout(30.seconds) { gate.reached.await() }
+
+                val answer = setPassword(attacker, user, current = oldPassword, new = attackerPassword)
+                withClue("the change landed first, so it succeeded") { answer.status shouldBe HttpStatusCode.OK }
+                withClue("and its own session was kept") { isLive(attacker) shouldBe true }
+
+                gate.release.complete(Unit)
+                resetting.await()
+
+                val victim = signIn(user, resetPassword).shouldNotBeNull()
+
+                expectTheResetWon(user, attacker, victim)
+
+                withClue("the reset stepped once more after the change's step: it re-read and tried again") {
+                    authSystem.getRealm(realm).authGenerationOf(UserId(user._id)) shouldBe 2L
+                }
+            }
+        }
+
+        "A reset losing a pending account to its activation takes nothing: the activation's password is current" {
+            val email = "race-activate-${System.currentTimeMillis()}-${++counter}@race.test"
+            val user = users.create(TestUser(name = "race-activate", email = EmailAddress.of(email)))
+            val owner = UserId(user._id)
+            val link = "a-race-activation-token-${System.nanoTime()}-${++counter}"
+            records.create(AuthRecord.PendingActivation(realm = realm, ownerId = owner))
+            // A password left by a sign-up before email first: the account holds one while pending
+            records.create(
+                AuthRecord.Password(realm = realm, ownerId = owner, token = authSystem.deps.passwordHasher.hashAsString(oldPassword))
+            )
+            records.create(
+                AuthRecord.EmailVerificationToken(
+                    realm = realm, ownerId = owner,
+                    expiresAt = kronos.instantNow().plus(1.days).toEpochSeconds(), tokenHash = TokenHash.of(link),
+                )
+            )
+
+            val gate = PasswordGate().also { PasswordGate.afterPasswordWrite = it }
+
+            coroutineScope {
+                // The reset has written its record (inert), not yet claimed the account; the activation wins it
+                val resetting = async { reset(user, resetPassword, succeeds = false) }
+                withTimeout(30.seconds) { gate.reached.await() }
+
+                with(app()) {
+                    anonymous {
+                        api.authLogin.activateAccount(
+                            RealmParam(realm),
+                            body = AuthActivateAccountRequest(
+                                provider = provider, token = link, password = attackerPassword, displayName = "Activated",
+                            ),
+                        ) {
+                            apiResponseData<AuthActivateAccountResponse>().shouldNotBeNull().success shouldBe true
+                        }
+                    }
+                }
+
+                gate.release.complete(Unit)
+                resetting.await()
+            }
+
+            withClue("the activation's password is the current one") { signIn(user, attackerPassword).shouldNotBeNull() }
+            withClue("the sign-up password is gone") { signIn(user, oldPassword) shouldBe null }
+            withClue("the losing reset's is not usable") { signIn(user, resetPassword) shouldBe null }
+        }
+
+        "A session from before any generation (generation 0) works, and the first reset ends it" {
+            val user = newUser("race-legacy")
+            val old = signIn(user, oldPassword).shouldNotBeNull()
+
+            withClue("No generation record yet: the newest password record counts, the session is live at 0") {
+                records.generationOf(realm, UserId(user._id)) shouldBe null
+                records.adapter.findByTokenHash(realm, AuthRecord.Session.identifier, TokenHash.of(claimsOf(old).sessionId))
+                    .shouldNotBeNull().value.shouldBeInstanceOf<AuthRecord.Session>().generation shouldBe 0L
+                isLive(old) shouldBe true
+            }
+
+            reset(user, resetPassword)
+
+            isLive(old) shouldBe false
+            signIn(user, oldPassword) shouldBe null
+            signIn(user, resetPassword).shouldNotBeNull()
+        }
+
+        "A password change that checked the old password before a reset loses: a clean error, the reset wins" {
+            val user = newUser("race-read")
+            val attacker = signIn(user, oldPassword).shouldNotBeNull()
+
+            val gate = PasswordGate().also { PasswordGate.afterPasswordRead = it }
+
+            coroutineScope {
+                val change = async { setPassword(attacker, user, current = oldPassword, new = attackerPassword) }
+
+                // The attacker's request has read (and will check) the old password; now the victim resets
+                withTimeout(30.seconds) { gate.reached.await() }
+                reset(user, resetPassword)
+                val victim = signIn(user, resetPassword).shouldNotBeNull()
+
+                gate.release.complete(Unit)
+                val answer = change.await()
+
+                expectTheResetWon(user, attacker, victim)
+
+                withClue("the late change is refused with a clear message") {
+                    answer.status shouldBe HttpStatusCode.BadRequest
+                    answer.messages.map { it.text } shouldBe listOf("Password changed meanwhile, try again")
+                }
+            }
+        }
+
+        "A password change whose record was written before a reset loses too: the reset wins" {
+            val user = newUser("race-write")
+            val attacker = signIn(user, oldPassword).shouldNotBeNull()
+
+            val gate = PasswordGate().also { PasswordGate.afterPasswordWrite = it }
+
+            coroutineScope {
+                val change = async { setPassword(attacker, user, current = oldPassword, new = attackerPassword) }
+
+                // The attacker's new password record is in the database; now the victim resets
+                withTimeout(30.seconds) { gate.reached.await() }
+                reset(user, resetPassword)
+                val victim = signIn(user, resetPassword).shouldNotBeNull()
+
+                gate.release.complete(Unit)
+                val answer = change.await()
+
+                expectTheResetWon(user, attacker, victim)
+
+                withClue("the late change is refused with a clear message") {
+                    answer.status shouldBe HttpStatusCode.BadRequest
+                    answer.messages.map { it.text } shouldBe listOf("Password changed meanwhile, try again")
+                }
+                withClue("the victim's session row is still stored") {
+                    val claims = claimsOf(victim)
+                    records.adapter.findByTokenHash(realm, AuthRecord.Session.identifier, TokenHash.of(claims.sessionId))
+                        .shouldNotBeNull()
+                }
+            }
+        }
+    }
+}

@@ -20,6 +20,9 @@ import io.peekandpoke.ultra.vault.value
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 
 abstract class SessionStoreVaultBaseSpec : FreeSpec() {
 
@@ -52,8 +55,11 @@ abstract class SessionStoreVaultBaseSpec : FreeSpec() {
         return Fixture(kontainer, SessionStore.Vault(storage = storage, random = AuthRandom.default, kronos = kronos), storage)
     }
 
-    private suspend fun SessionStore.new(realm: String = "r", owner: String = "u1") =
-        create(realm = RealmId(realm), ownerId = UserId(owner), userAgent = "ua", ipAddress = "127.0.0.1", ttl = 30.days)
+    private suspend fun SessionStore.new(realm: String = "r", owner: String = "u1", generation: Long = 0) =
+        create(
+            realm = RealmId(realm), ownerId = UserId(owner), userAgent = "ua", ipAddress = "127.0.0.1", ttl = 30.days,
+            generation = generation,
+        )
 
     /** The row as stored now, expired or not. */
     private suspend fun Fixture.raw(row: Stored<AuthRecord.Session>): AuthRecord.Session =
@@ -92,8 +98,8 @@ abstract class SessionStoreVaultBaseSpec : FreeSpec() {
         "an expired row is not found" {
             val f = fixture()
             // Expired at birth: the storage's clock is the kontainer's, so the row is made old instead of the clock
-            val expired = f.store.create(RealmId("r"), UserId("u1"), null, null, ttl = (-1).seconds)
-            val live = f.store.create(RealmId("r"), UserId("u1"), null, null, ttl = 10.seconds)
+            val expired = f.store.create(RealmId("r"), UserId("u1"), null, null, ttl = (-1).seconds, generation = 0)
+            val live = f.store.create(RealmId("r"), UserId("u1"), null, null, ttl = 10.seconds, generation = 0)
 
             f.store.getById(RealmId("r"), expired.sessionId).shouldBeNull()
             f.store.getById(RealmId("r"), live.sessionId).shouldNotBeNull()
@@ -213,36 +219,202 @@ abstract class SessionStoreVaultBaseSpec : FreeSpec() {
             f.kontainer.checkTtlCopy(created.session._id, next)
         }
 
-        "the newest cut-off of a user counts, and it is the user's and the realm's own" {
+        "a generation step is one conditional write: of two from the same generation exactly one wins" {
             val f = fixture()
-            val t1 = kronos.instantNow()
-            val t2 = t1.plus(1.minutes)
+            val r = RealmId("r")
+            val u1 = UserId("u1")
 
-            f.store.cutoffOf(RealmId("r"), UserId("u1")).shouldBeNull()
+            f.storage.generationOf(r, u1).shouldBeNull()
 
-            f.store.cutOff(RealmId("r"), UserId("u1"), at = t2, keep = "a-kept-session-id-0000", lifetime = 30.days)
-            f.store.cutOff(RealmId("r"), UserId("u1"), at = t1, keep = null, lifetime = 30.days)
-            f.store.cutOff(RealmId("r2"), UserId("u1"), at = t2.plus(1.minutes), keep = null, lifetime = 30.days)
+            f.storage.advanceGeneration(r, u1, expected = 0, password = "p1", keep = "a-kept-session-id-0000") shouldBe true
+            f.storage.advanceGeneration(r, u1, expected = 0, password = "evil", keep = null) shouldBe false
 
-            f.store.cutoffOf(RealmId("r"), UserId("u1")).shouldNotBeNull().apply {
-                at.toEpochMillis() shouldBe t2.toEpochMillis()
+            f.storage.generationOf(r, u1).shouldNotBeNull().apply {
+                generation shouldBe 1L
+                password shouldBe "p1"
                 keep shouldBe TokenHash.of("a-kept-session-id-0000")
+                realm shouldBe r
+                ownerId shouldBe u1
             }
-            f.store.cutoffOf(RealmId("r"), UserId("u2")).shouldBeNull()
+
+            f.storage.advanceGeneration(r, u1, expected = 1, password = "p2", keep = null) shouldBe true
+            f.storage.advanceGeneration(r, u1, expected = 1, password = "evil", keep = null) shouldBe false
+            f.storage.advanceGeneration(r, u1, expected = 3, password = "evil", keep = null) shouldBe false
+
+            f.storage.generationOf(r, u1).shouldNotBeNull().apply {
+                generation shouldBe 2L
+                password shouldBe "p2"
+                withClue("A step without a kept session clears the last one") { keep.shouldBeNull() }
+            }
+
+            withClue("Another user's or realm's generation is untouched") {
+                f.storage.generationOf(r, UserId("u2")).shouldBeNull()
+                f.storage.generationOf(RealmId("r2"), u1).shouldBeNull()
+            }
         }
 
-        "an expired cut-off no longer counts" {
+        "steps racing from the same generation: exactly one wins, the first step and a later one alike" {
+            val f = fixture()
+            val r = RealmId("r")
+            val u1 = UserId("u1")
+
+            listOf(0L, 1L).forEach { expected ->
+                val won = coroutineScope {
+                    (1..8).map { i ->
+                        async { f.storage.advanceGeneration(r, u1, expected = expected, password = "p$i", keep = null) }
+                    }.awaitAll()
+                }
+
+                withClue("from $expected") { won.count { it } shouldBe 1 }
+                f.storage.generationOf(r, u1).shouldNotBeNull().generation shouldBe expected + 1
+            }
+        }
+
+        "revokeBelow ends the user's rows behind the generation, never a newer one nor the excepted one" {
+            val f = fixture()
+            val old = f.store.new(generation = 0)
+            val behind = f.store.new(generation = 1)
+            val kept = f.store.new(generation = 1)
+            val newer = f.store.new(generation = 2)
+            val other = f.store.new(owner = "u2", generation = 0)
+            val elsewhere = f.store.new(realm = "r2", generation = 0)
+
+            f.store.revokeBelow(RealmId("r"), UserId("u1"), generation = 2, except = kept.sessionId)
+
+            f.store.getById(RealmId("r"), old.sessionId).shouldBeNull()
+            f.store.getById(RealmId("r"), behind.sessionId).shouldBeNull()
+            f.store.getById(RealmId("r"), kept.sessionId).shouldNotBeNull()
+            f.store.getById(RealmId("r"), newer.sessionId).shouldNotBeNull()
+            f.store.getById(RealmId("r"), other.sessionId).shouldNotBeNull()
+            f.store.getById(RealmId("r2"), elsewhere.sessionId).shouldNotBeNull()
+        }
+
+        "a row stored without a generation counts as 0: it loads as 0 and revokeBelow ends it" {
+            val f = fixture()
+            val sessionId = "an-old-session-id-without-generation"
+
+            f.kontainer.insertRaw(
+                mapOf(
+                    "_type" to AuthRecord.Session.identifier,
+                    "realm" to "r",
+                    "ownerId" to "u1",
+                    "expiresAt" to kronos.instantNow().plus(1.days).toEpochSeconds(),
+                    "tokenHash" to TokenHash.of(sessionId).value,
+                    "userAgent" to "old",
+                    "ipAddress" to null,
+                )
+            )
+
+            f.store.getById(RealmId("r"), sessionId).shouldNotBeNull().value.generation shouldBe 0L
+
+            f.store.revokeBelow(RealmId("r"), UserId("u1"), generation = 1, except = null)
+
+            f.store.getById(RealmId("r"), sessionId).shouldBeNull()
+        }
+
+        "restamp sets the generation only, and never undoes a bump" {
+            val f = fixture()
+            val created = f.store.new()
+
+            f.store.bumpPermissionVersion(null, setOf(UserId("u1")))
+
+            f.store.restamp(RealmId("r"), created.sessionId, generation = 5) shouldBe true
+
+            f.raw(created.session).apply {
+                generation shouldBe 5L
+                permissionVersion shouldBe 1L
+            }
+
+            f.store.restamp(RealmId("r"), "an-unknown-session-id-000", generation = 5) shouldBe false
+        }
+
+        "removing all of a user's records leaves the generation: it never goes back" {
+            val f = fixture()
+            f.storage.advanceGeneration(RealmId("r"), UserId("u1"), expected = 0, password = null, keep = null)
+            f.store.new()
+
+            f.storage.removeAllOfOwner(realm = RealmId("r"), owner = UserId("u1"), except = AuthRecord.PendingActivation)
+
+            f.store.listForUser(RealmId("r"), UserId("u1")) shouldHaveSize 0
+            f.storage.generationOf(RealmId("r"), UserId("u1")).shouldNotBeNull().generation shouldBe 1L
+        }
+
+        "the current password is the one the generation names; without a name the newest; a named one gone is none" {
+            val f = fixture()
+            val r = RealmId("r")
+            val u1 = UserId("u1")
+
+            val first = f.storage.create(AuthRecord.Password(realm = r, ownerId = u1, token = "first"))
+            val second = f.storage.create(AuthRecord.Password(realm = r, ownerId = u1, token = "second"))
+
+            f.storage.findCurrentPassword(r, u1).shouldNotBeNull()._id shouldBe second._id
+
+            f.storage.advanceGeneration(r, u1, expected = 0, password = first._key, keep = null) shouldBe true
+            withClue("Named: a newer record written meanwhile is not the current one") {
+                f.storage.findCurrentPassword(r, u1).shouldNotBeNull()._id shouldBe first._id
+            }
+
+            f.storage.removeById(first._id)
+            f.storage.findCurrentPassword(r, u1).shouldBeNull()
+        }
+
+        "a user stored before generations is adopted at 0 naming the newest password; a later record stays inert" {
+            val f = fixture()
+            val r = RealmId("r")
+            val u1 = UserId("u1")
+
+            withClue("No password: nothing to adopt") {
+                f.storage.adoptGeneration(r, u1)
+                f.storage.generationOf(r, u1).shouldBeNull()
+            }
+
+            val old = f.storage.create(AuthRecord.Password(realm = r, ownerId = u1, token = "old"))
+            f.storage.adoptGeneration(r, u1)
+
+            f.storage.generationOf(r, u1).shouldNotBeNull().apply {
+                generation shouldBe 0L
+                password shouldBe old._key
+            }
+
+            // A reset's record, written inert: the adopted pointer still names the old one
+            val inert = f.storage.create(AuthRecord.Password(realm = r, ownerId = u1, token = "inert"))
+            f.storage.findCurrentPassword(r, u1).shouldNotBeNull()._id shouldBe old._id
+
+            withClue("A second adoption changes nothing") {
+                f.storage.adoptGeneration(r, u1)
+                f.storage.generationOf(r, u1).shouldNotBeNull().password shouldBe old._key
+            }
+
+            withClue("The first step from an adopted 0 is the conditional update; exactly one wins") {
+                f.storage.advanceGeneration(r, u1, expected = 0, password = inert._key, keep = null) shouldBe true
+                f.storage.advanceGeneration(r, u1, expected = 0, password = old._key, keep = null) shouldBe false
+                f.storage.generationOf(r, u1).shouldNotBeNull().generation shouldBe 1L
+                f.storage.findCurrentPassword(r, u1).shouldNotBeNull()._id shouldBe inert._id
+            }
+        }
+
+        "a stored session-cutoff record (no longer written) still decodes" {
             val f = fixture()
 
-            f.store.cutOff(RealmId("r"), UserId("u1"), at = kronos.instantNow(), keep = null, lifetime = (-1).seconds)
+            f.kontainer.insertRaw(
+                mapOf(
+                    "_type" to AuthRecord.SessionCutoff.identifier,
+                    "realm" to "r",
+                    "ownerId" to "u1",
+                    "expiresAt" to kronos.instantNow().plus(1.days).toEpochSeconds(),
+                    "at" to mapOf("ts" to 1_000L, "timezone" to "UTC"),
+                    "keep" to null,
+                )
+            )
 
-            f.store.cutoffOf(RealmId("r"), UserId("u1")).shouldBeNull()
+            f.storage.findAllByOwner(type = AuthRecord.SessionCutoff, realm = RealmId("r"), owner = UserId("u1"))
+                .single().value.at.toEpochMillis() shouldBe 1_000L
         }
 
         "a bump of more owners than one statement takes bumps all of them and counts them" {
             val f = fixture()
             val owners = (1..450).map { UserId("many-$it") }
-            owners.forEach { f.store.create(RealmId("r"), it, null, null, 30.days) }
+            owners.forEach { f.store.create(RealmId("r"), it, null, null, 30.days, generation = 0) }
             f.store.new(owner = "not-in-it")
 
             f.storage.bumpSessionVersions(owners) shouldBe 450L
@@ -278,13 +450,16 @@ abstract class SessionStoreVaultBaseSpec : FreeSpec() {
             f.store.bumpPermissionVersion(null, setOf(UserId("u1")))
             f.store.touch(read, read.value.lastSeenAt.plus(5.minutes), interval = 1.minutes)
             f.store.extend(read, kronos.instantNow().plus(60.days).toEpochSeconds())
-            f.store.cutOff(RealmId("r"), UserId("u1"), kronos.instantNow(), keep = null, lifetime = 30.days)
+            f.store.restamp(RealmId("r"), created.sessionId, generation = 3)
+            f.storage.advanceGeneration(RealmId("r"), UserId("u1"), expected = 0, password = null, keep = null)
+            f.storage.advanceGeneration(RealmId("r"), UserId("u1"), expected = 1, password = null, keep = null)
 
             withClue("Every session read goes to the database") {
                 f.store.getFresh(RealmId("r"), created.sessionId).shouldNotBeNull().value.permissionVersion shouldBe 1L
                 f.store.getById(RealmId("r"), created.sessionId).shouldNotBeNull().value.permissionVersion shouldBe 1L
                 f.raw(read).permissionVersion shouldBe 1L
-                f.store.cutoffOf(RealmId("r"), UserId("u1")).shouldNotBeNull()
+                f.store.getById(RealmId("r"), created.sessionId).shouldNotBeNull().value.generation shouldBe 3L
+                f.store.generationOf(RealmId("r"), UserId("u1")).shouldNotBeNull().generation shouldBe 2L
                 f.store.listForUser(RealmId("r"), UserId("u1")).single().value.permissionVersion shouldBe 1L
             }
         }
@@ -310,6 +485,7 @@ abstract class SessionStoreVaultBaseSpec : FreeSpec() {
                 userAgent shouldBe "old"
                 permissionVersion shouldBe 0L
                 lastSeenAt shouldBe MpInstant.Epoch
+                generation shouldBe 0L
             }
         }
     }

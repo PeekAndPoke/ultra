@@ -1477,9 +1477,11 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 var writes = 0
                 val sessions = object : SessionStore by SessionStore.Null {
                     override val isEnabled = true
-                    override suspend fun cutOff(
-                        realm: RealmId, ownerId: UserId, at: MpInstant, keep: String?, lifetime: Duration,
-                    ) {
+                    override suspend fun revokeBelow(realm: RealmId, ownerId: UserId, generation: Long, except: String?) {
+                        cutOffs += ownerId
+                    }
+
+                    override suspend fun revokeAllForUser(realm: RealmId, ownerId: UserId, except: String?) {
                         cutOffs += ownerId
                     }
                 }
@@ -1776,9 +1778,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 val cutOffs = mutableListOf<UserId>()
                 val slowSessions = object : SessionStore by SessionStore.Null {
                     override val isEnabled = true
-                    override suspend fun cutOff(
-                        realm: RealmId, ownerId: UserId, at: MpInstant, keep: String?, lifetime: Duration,
-                    ) {
+                    override suspend fun revokeBelow(realm: RealmId, ownerId: UserId, generation: Long, except: String?) {
                         delay(700)
                         cutOffs += ownerId
                     }
@@ -1973,9 +1973,12 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
         private val sessions = object : SessionStore by SessionStore.Null {
             override val isEnabled = true
 
-            override suspend fun cutOff(
-                realm: RealmId, ownerId: UserId, at: MpInstant, keep: String?, lifetime: Duration,
-            ) {
+            override suspend fun revokeBelow(realm: RealmId, ownerId: UserId, generation: Long, except: String?) {
+                cutOffs += ownerId
+                cutOff()
+            }
+
+            override suspend fun revokeAllForUser(realm: RealmId, ownerId: UserId, except: String?) {
                 cutOffs += ownerId
                 cutOff()
             }

@@ -31,5 +31,9 @@ open class AuthError(message: String, cause: Throwable? = null) : Throwable(mess
 
         fun weakPassword(cause: Throwable? = null) =
             AuthError("Weak password", cause)
+
+        /** Another password change or a reset landed between this one's check and its write: check again and retry. */
+        fun passwordChangedMeanwhile(cause: Throwable? = null) =
+            AuthError("Password changed meanwhile, try again", cause)
     }
 }

@@ -7,6 +7,7 @@ import io.peekandpoke.funktor.auth.AuthUserAdapter
 import io.peekandpoke.funktor.auth.FunktorAuthBuilder
 import io.peekandpoke.funktor.auth.OrgPolicy
 import io.peekandpoke.funktor.auth.RealmTokenConfig
+import io.peekandpoke.funktor.auth.domain.AuthRecord
 import io.peekandpoke.funktor.auth.model.AuthOrgRef
 import io.peekandpoke.funktor.auth.model.AuthProviderModel.Capability
 import io.peekandpoke.funktor.auth.model.RealmId
@@ -38,6 +39,7 @@ import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.security.user.UserPermissions
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.value
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -57,6 +59,55 @@ object SessionGate {
     /** Runs whenever the org realm reads a user's memberships. */
     @Volatile
     var onMemberships: suspend (UserId) -> Unit = {}
+}
+
+/** A pause inside a request: [reached] completes when the request gets there, which then waits for [release]. */
+class PasswordGate {
+    val reached = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+
+    suspend fun pass() {
+        reached.complete(Unit)
+        release.await()
+    }
+
+    companion object {
+        /** Armed: the next read of a user's current password record pauses AFTER it returned (one-shot). */
+        @Volatile
+        var afterPasswordRead: PasswordGate? = null
+
+        /** Armed: the next password record written pauses AFTER the insert returned (one-shot). */
+        @Volatile
+        var afterPasswordWrite: PasswordGate? = null
+
+        /** Armed: the next generation step pauses BEFORE its conditional write, its expected generation read (one-shot). */
+        @Volatile
+        var beforeGenerationStep: PasswordGate? = null
+
+        fun reset() {
+            afterPasswordRead = null
+            afterPasswordWrite = null
+            beforeGenerationStep = null
+        }
+    }
+
+    /** The provider's services with the armed gates in them. */
+    class Services(private val inner: EmailAndPasswordAuth.Services) : EmailAndPasswordAuth.Services by inner {
+        override suspend fun findLatestPasswordRecord(realm: RealmId, owner: UserId): Stored<AuthRecord.Password>? {
+            val found = inner.findLatestPasswordRecord(realm, owner)
+            synchronized(Companion) { afterPasswordRead.also { afterPasswordRead = null } }?.pass()
+            return found
+        }
+
+        override suspend fun <T : AuthRecord> createAuthRecord(record: () -> T): Stored<T> {
+            val value = record()
+            val stored = inner.createAuthRecord { value }
+            if (value is AuthRecord.Password) {
+                synchronized(Companion) { afterPasswordWrite.also { afterPasswordWrite = null } }?.pass()
+            }
+            return stored
+        }
+    }
 }
 
 //  The realms  /////////////////////////////////////////////////////////////////////////////////////////////////
@@ -92,6 +143,14 @@ open class SessionE2eRealm(
 
     override val orgPolicy: OrgPolicy get() = if (id == ORGS) OrgPolicy.Required else OrgPolicy.None
 
+    override suspend fun advanceAuthGeneration(userId: UserId, expected: Long, password: String?, keep: String?): Boolean {
+        synchronized(PasswordGate) {
+            PasswordGate.beforeGenerationStep.also { PasswordGate.beforeGenerationStep = null }
+        }?.pass()
+
+        return super.advanceAuthGeneration(userId, expected, password, keep)
+    }
+
     override suspend fun getMemberships(user: Stored<TestUser>): Set<OrgMembership> {
         SessionGate.onMemberships(UserId(user._id))
 
@@ -118,6 +177,7 @@ open class SessionE2eRealm(
             emailAndPassword(
                 frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://example.com/auth"),
                 capabilities = setOf(Capability.SignIn, Capability.SignUp),
+                services = lazy { PasswordGate.Services(EmailAndPasswordAuth.Services(this.deps)) },
             ),
         )
     }

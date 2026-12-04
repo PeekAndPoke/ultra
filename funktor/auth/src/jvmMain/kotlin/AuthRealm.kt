@@ -60,6 +60,11 @@ import kotlin.coroutines.cancellation.CancellationException
  */
 interface AuthRealm<USER : AuthUser> {
 
+    companion object {
+        /** How often [bumpAuthGeneration] re-reads and tries again when other steps keep landing first. */
+        const val GENERATION_ATTEMPTS: Int = 8
+    }
+
     /**
      * Messaging interface for sending emails.
      */
@@ -291,8 +296,8 @@ interface AuthRealm<USER : AuthUser> {
 
     /**
      * The verdict on a token of this realm carrying the session [claims]: the row must be live, the token's user's, and
-     * not ended by the user's sessions-valid-after stamp; the token must carry the row's permission version. A live
-     * session is touched (debounced).
+     * not behind the user's auth generation; the token must carry the row's permission version. A live session is
+     * touched (debounced).
      *
      * A token NEWER than the cached row (refreshed on another instance after a bump) re-reads the row instead of being
      * judged stale by an old copy; a token newer than the database's row names no version that was ever issued: Ended.
@@ -313,7 +318,8 @@ interface AuthRealm<USER : AuthUser> {
             session.value.permissionVersion < claims.version -> return JwtSessionCheck.Verdict.Ended
         }
 
-        if (sessions.cutoffOf(id, session.value.ownerId)?.ends(session.value) == true) {
+        // Cached like the row: a step on another instance is seen here within sessionCacheTtl
+        if (sessions.generationOf(id, session.value.ownerId)?.ends(session.value) == true) {
             return JwtSessionCheck.Verdict.Ended
         }
 
@@ -330,24 +336,71 @@ interface AuthRealm<USER : AuthUser> {
     }
 
     /**
-     * Ends the sessions of [userId]: stamps the sessions-valid-after cut-off FIRST (so a sign-in racing this cannot
-     * create a row that survives), then revokes every session but the one with the raw id [keep].
+     * The auth generation of [userId] in this realm, read from the database (0 when the user has none yet). Read it
+     * BEFORE checking a credential: a session stores it, and a password change after the read ends that session.
      */
-    suspend fun endSessionsOf(userId: UserId, keep: String?): Unit = withContext(NonCancellable) {
+    suspend fun authGenerationOf(userId: UserId): Long =
+        deps.storage.authRecords.generationOf(realm = id, owner = userId)?.generation ?: 0L
+
+    /**
+     * Steps the auth generation of [userId] from [expected] to [expected] + 1, making [password] (a password record's
+     * `_key`) the current one and keeping the session with the raw id [keep] one step behind; one atomic conditional
+     * write, so of two callers that read the same generation exactly one wins. True when THIS call did; then this
+     * instance forgets the user's cached sessions and generation at once.
+     */
+    suspend fun advanceAuthGeneration(userId: UserId, expected: Long, password: String?, keep: String?): Boolean {
+        val won = deps.storage.authRecords.advanceGeneration(
+            realm = id, owner = userId, expected = expected, password = password, keep = keep,
+        )
+
+        if (won) deps.sessionCache.forget(setOf(userId))
+
+        return won
+    }
+
+    /**
+     * Steps the auth generation of [userId] whatever it is now: re-reads it and tries [advanceAuthGeneration] again
+     * when another step landed in between, at most [GENERATION_ATTEMPTS] times; answers the generation it reached. For
+     * the steps that must win (a reset, a retirement); a password change uses [advanceAuthGeneration] on the generation
+     * it read before its check instead.
+     */
+    suspend fun bumpAuthGeneration(userId: UserId, password: String?): Long {
+        repeat(GENERATION_ATTEMPTS) {
+            val current = authGenerationOf(userId)
+
+            if (advanceAuthGeneration(userId, expected = current, password = password, keep = null)) return current + 1
+        }
+
+        error("The auth generation of $userId in realm $id kept moving: $GENERATION_ATTEMPTS attempts lost")
+    }
+
+    /**
+     * Ends the sessions of [userId] behind [generation] (every one, when null), except the one with the raw id [keep],
+     * which is re-stamped to [generation] first. Sessions of a NEWER generation (signed in after a later password
+     * change) are left alone, so a late caller never ends them.
+     */
+    suspend fun endSessionsOf(userId: UserId, keep: String?, generation: Long?): Unit = withContext(NonCancellable) {
         if (!sessions.isEnabled) return@withContext
 
         // Not cancellable, but bounded: a hung database fails this instead of holding it for ever
         withTimeoutOrNull(tokenConfig.sessionWriteTimeout) {
-            // A failed stamp still revokes: the sessions that exist now end either way
-            val stamped = runCatching {
-                sessions.cutOff(
-                    id, userId, at = deps.kronos.instantNow(), keep = keep, lifetime = tokenConfig.sessionLifetime,
-                )
+            if (generation == null) {
+                sessions.revokeAllForUser(id, userId, except = keep)
+                return@withTimeoutOrNull
             }
 
-            sessions.revokeAllForUser(id, userId, except = keep)
+            if (keep != null) {
+                try {
+                    sessions.restamp(id, keep, generation)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    // The generation itself keeps that session for one step; ending the others matters more
+                    deps.log.warning("Re-stamping the session of $userId in realm $id failed: ${e::class.simpleName}")
+                }
+            }
 
-            stamped.getOrThrow()
+            sessions.revokeBelow(id, userId, generation, except = keep)
         } ?: error("Ending the sessions of $userId in realm $id took longer than ${tokenConfig.sessionWriteTimeout}")
     }
 
@@ -396,10 +449,10 @@ interface AuthRealm<USER : AuthUser> {
      * Creates the session row of a sign-in of [user]: null when sessions are off. BEFORE the memberships are read, so a
      * permission change that lands after this makes the token stale instead of being lost.
      *
-     * [credentialCheckedAt]: when the credential was checked. A sessions-valid-after stamp newer than that (a password
-     * change or reset meanwhile) refuses the sign-in; read after the row exists, so a stamp written in between is seen.
+     * [generation]: the user's auth generation read before the credential was checked. A newer one (a password change
+     * or reset meanwhile) refuses the sign-in; read after the row exists, so a step written in between is seen.
      */
-    private suspend fun createSession(user: Stored<USER>, credentialCheckedAt: MpInstant): SessionClaims? {
+    private suspend fun createSession(user: Stored<USER>, generation: Long): SessionClaims? {
         if (!sessions.isEnabled) return null
 
         val owner = UserId(user._id)
@@ -413,18 +466,18 @@ interface AuthRealm<USER : AuthUser> {
             userAgent = context?.userAgent,
             ipAddress = context?.ipAddress,
             ttl = lifetime,
+            generation = generation,
         )
 
-        val cutoff = try {
-            sessions.cutoffOfFresh(id, owner)
+        val current = try {
+            sessions.generationOfFresh(id, owner)
         } catch (e: Throwable) {
             // No session without the check: the row goes again
             withContext(NonCancellable) { sessions.revoke(id, created.sessionId) }
             throw e
         }
 
-        // At or before the stamp: as tight as the clocks of the instances agree
-        if (cutoff != null && credentialCheckedAt <= cutoff.at) {
+        if (current?.ends(created.session.value) == true) {
             withContext(NonCancellable) { sessions.revoke(id, created.sessionId) }
             deps.log.info("SECURITY: a sign-in of $owner in realm $id checked its credential before a password change")
             throw AuthError.sessionEnded()
@@ -498,11 +551,10 @@ interface AuthRealm<USER : AuthUser> {
             )
         }
 
-        // Before the credential check: a password change after this moment refuses the sign-in
-        val checkedAt = deps.kronos.instantNow()
-        val user = provider.signIn<USER>(realm = this, request = request)
+        // The generation is read before the credential check: a password change after it refuses the sign-in
+        val checked = provider.signInChecked<USER>(realm = this, request = request)
 
-        return issueSignIn(user, credentialCheckedAt = checkedAt)
+        return issueSignIn(checked.user, generation = checked.generation)
     }
 
     /**
@@ -511,7 +563,6 @@ interface AuthRealm<USER : AuthUser> {
     suspend fun signUp(request: AuthSignUpRequest): AuthSignUpResponse {
         val provider = getProvider(request.provider).supporting(Capability.SignUp)
 
-        val checkedAt = deps.kronos.instantNow()
         val result = provider.signUp(realm = this, request = request)
 
         // An account that has not proved it owns its address gets NO session. The provider has already
@@ -524,7 +575,8 @@ interface AuthRealm<USER : AuthUser> {
         // Best-effort auto sign-in. For org realms the new user may have no org yet (e.g. invite-only),
         // in which case issueSignIn throws noOrganisationAccess — the account exists but can't sign in yet.
         val signInResponse = try {
-            issueSignIn(result.user, credentialCheckedAt = checkedAt)
+            // A new account: read after the provider created it
+            issueSignIn(result.user, generation = authGenerationOf(UserId(result.user._id)))
         } catch (e: AuthError) {
             deps.log.error("Failed to auto-sign-in after sign-up", e)
             null
@@ -563,8 +615,6 @@ interface AuthRealm<USER : AuthUser> {
         val params = AuthUserAdapter.ActivateUserParams.of(request.displayName)
             ?: return AuthActivateAccountResponse(success = false, failure = Failure.InvalidDisplayName)
 
-        // Before the token is checked: a reset after this moment refuses the session
-        val checkedAt = deps.kronos.instantNow()
         val activated = provider.activateAccount(realm = this, request = request)
             ?: return AuthActivateAccountResponse(success = false)
 
@@ -581,7 +631,8 @@ interface AuthRealm<USER : AuthUser> {
         if (!provider.supportsSignIn()) return AuthActivateAccountResponse(success = true, signIn = null)
 
         val signInResponse = try {
-            issueSignIn(user, credentialCheckedAt = checkedAt)
+            // Read after the activation: the link's holder just chose the first password of a pending account
+            issueSignIn(user, generation = authGenerationOf(UserId(user._id)))
         } catch (e: AuthError) {
             deps.log.error("Failed to sign in after activation", e)
             null
@@ -660,10 +711,13 @@ interface AuthRealm<USER : AuthUser> {
             }
         }
 
-        // From here the account is ours: credentials and tokens go, then the address.
+        // From here the account is ours: credentials and tokens go (the generation stays), then the address.
         records.removeAllOfOwner(realm = id, owner = userId, except = AuthRecord.PendingActivation)
-        // The sessions are among them; stamped AFTER the removal (which takes every record), so none can follow
-        endSessionsOf(userId, keep = null)
+        // The sessions are among them; the generation steps AFTER the removal, so no session created meanwhile follows.
+        // A failed step still ends the sessions that exist now.
+        val stepped = runCatching { bumpAuthGeneration(userId, password = null) }
+        endSessionsOf(userId, keep = null, generation = stepped.getOrNull())
+        stepped.getOrThrow()
 
         // The round trip guards Monko's key-only findById, which could resolve another realm's row.
         val user = users.loadById(userId)?.takeIf { it._id == userId.value }
@@ -916,7 +970,7 @@ interface AuthRealm<USER : AuthUser> {
 
             if (cap != null && cap <= now) throw AuthError.sessionEnded()
 
-            if (sessions.cutoffOfFresh(id, userId)?.ends(row.value) == true) throw AuthError.sessionEnded()
+            if (sessions.generationOfFresh(id, userId)?.ends(row.value) == true) throw AuthError.sessionEnded()
 
             row
         } else {
@@ -985,20 +1039,20 @@ interface AuthRealm<USER : AuthUser> {
      * - [OrgPolicy.Required]: 0 accessible orgs → [AuthError.noOrganisationAccess]; 1 → auto-select;
      *   many → [AuthSignInResponse.OrgSelectionRequired] backed by a single-use selection token.
      *
-     * [credentialCheckedAt]: when the caller checked the user's credential, taken BEFORE the check; a password change
-     * or reset at or after it refuses the session.
+     * [generation]: the user's auth generation ([authGenerationOf]) read BEFORE the caller checked the credential; a
+     * password change or reset after that read refuses the session.
      */
-    suspend fun issueSignIn(user: Stored<USER>, credentialCheckedAt: MpInstant): AuthSignInResponse {
-        val session = createSession(user, credentialCheckedAt)
+    suspend fun issueSignIn(user: Stored<USER>, generation: Long): AuthSignInResponse {
+        val session = createSession(user, generation)
 
-        return withSession(user, session) { resolveSignIn(user, session, credentialCheckedAt) }
+        return withSession(user, session) { resolveSignIn(user, session, generation) }
     }
 
-    /** [issueSignIn] for the created [session]; a selection token carries [credentialCheckedAt] on to `selectOrg`. */
+    /** [issueSignIn] for the created [session]; a selection token carries [generation] on to `selectOrg`. */
     private suspend fun resolveSignIn(
         user: Stored<USER>,
         session: SessionClaims?,
-        credentialCheckedAt: MpInstant,
+        generation: Long,
     ): AuthSignInResponse {
         return when (orgPolicy) {
             is OrgPolicy.None -> successFor(user, selectedOrg = null, org = null, session = session)
@@ -1027,7 +1081,7 @@ interface AuthRealm<USER : AuthUser> {
                                 tokenHash = TokenHash.of(token),
                                 expiresAt = deps.kronos.instantNow()
                                     .plus(tokenConfig.orgSelectionTokenLifetime).toEpochSeconds(),
-                                credentialCheckedAt = credentialCheckedAt,
+                                generation = generation,
                             )
                         }
 
@@ -1061,9 +1115,8 @@ interface AuthRealm<USER : AuthUser> {
         val user = users.loadById(record.value().ownerId)
             ?: throw AuthError.noOrganisationAccess()
 
-        // The credential was checked by the sign-in that issued the token (a token from before the field: its creation)
-        val checkedAt = record.value().let { it.credentialCheckedAt ?: it.createdAt }
-        val session = createSession(user, credentialCheckedAt = checkedAt)
+        // The generation the sign-in that issued the token read before its check (a token from before the field: 0)
+        val session = createSession(user, generation = record.value().generation ?: 0L)
 
         return withSession(user, session) {
             val memberships = getMemberships(user)

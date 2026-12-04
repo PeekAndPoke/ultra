@@ -66,8 +66,8 @@ data class RealmTokenConfig(
     /** Lifetime of email-change confirmation tokens sent to the *new* address. */
     val emailChangeTokenLifetime: Duration = 24.hours,
     /**
-     * The bound on the writes that end sessions and must not be cancelled (a password write with its cut-off, the
-     * cut-off with its revocation): not cancellable, so without a bound a hung database would hold them for ever.
+     * The bound on the writes that end sessions and must not be cancelled (a password write with its generation step,
+     * the step with its revocation): not cancellable, so without a bound a hung database would hold them for ever.
      * Past it they fail as an ordinary error. It applies to EACH step, the password write and the session end, so a
      * password change can take up to twice this value.
      */

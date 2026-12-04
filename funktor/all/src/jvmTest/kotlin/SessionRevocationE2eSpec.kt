@@ -1,5 +1,6 @@
 package io.peekandpoke.funktor
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
@@ -16,6 +17,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.peekandpoke.funktor.auth.AuthError
+import io.peekandpoke.funktor.auth.AuthRealm
 import io.peekandpoke.funktor.auth.AuthSystem
 import io.peekandpoke.funktor.auth.SESSION_ID_CLAIM
 import io.peekandpoke.funktor.auth.SESSION_REALM_CLAIM
@@ -54,7 +56,6 @@ import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.value
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
-import kotlin.time.Duration.Companion.seconds
 
 class SessionRevocationKarangoE2eSpec : SessionRevocationE2eSpec(sessionKarangoApp) {
     override val users: HardeningUsers by service(HardeningKaUsersRepo::class)
@@ -651,14 +652,14 @@ abstract class SessionRevocationE2eSpec(app: App.Definition<FunktorAllTestConfig
             members.add(acme, UserId(user._id))
             members.add(globex, UserId(user._id))
 
-            // After the sign-in read the (absent) stamp, before the selection token is written: a reset elsewhere
+            // After the sign-in read the user's generation, before the selection token is written: a reset elsewhere
             var fired = false
             SessionGate.onMemberships = { userId ->
                 if (!fired && userId == UserId(user._id)) {
                     fired = true
-                    kronos.mutate { advanceBy(1.seconds) }
-                    authSystem.getRealm(SessionE2eRealm.ORGS).endSessionsOf(userId, keep = null)
-                    kronos.mutate { advanceBy(1.seconds) }
+                    val realm = authSystem.getRealm(SessionE2eRealm.ORGS)
+                    val generation = realm.bumpAuthGeneration(userId, password = null)
+                    realm.endSessionsOf(userId, keep = null, generation = generation)
                 }
             }
 
@@ -736,13 +737,23 @@ abstract class SessionRevocationE2eSpec(app: App.Definition<FunktorAllTestConfig
             val email = "retire-${System.currentTimeMillis()}-${++counter}@sessions.test"
             val user = users.create(TestUser(name = "retire", email = EmailAddress.of(email)))
             records.create(AuthRecord.PendingActivation(realm = SessionE2eRealm.PLAIN, ownerId = UserId(user._id)))
-            val created = authSystem.deps.sessions.create(SessionE2eRealm.PLAIN, UserId(user._id), null, null, 1.days)
+            val created = authSystem.deps.sessions.create(
+                SessionE2eRealm.PLAIN, UserId(user._id), null, null, 1.days, generation = 0,
+            )
 
             authSystem.getRealm(SessionE2eRealm.PLAIN).retirePendingAccount(UserId(user._id)) shouldBe true
 
             authSystem.deps.sessions.getById(SessionE2eRealm.PLAIN, created.sessionId).shouldBeNull()
-            withClue("A sessions-valid-after stamp stays behind, so nothing signed in before it can follow") {
-                authSystem.deps.sessions.cutoffOfFresh(SessionE2eRealm.PLAIN, UserId(user._id)).shouldNotBeNull()
+            withClue("The user's generation stepped and stays, so nothing whose credential was checked before can follow") {
+                authSystem.deps.sessions.generationOfFresh(SessionE2eRealm.PLAIN, UserId(user._id))
+                    .shouldNotBeNull().generation shouldBe 1L
+            }
+            withClue("A sign-in whose credential check read the generation before the retirement creates no session") {
+                shouldThrow<AuthError> {
+                    @Suppress("UNCHECKED_CAST")
+                    (authSystem.getRealm(SessionE2eRealm.PLAIN) as AuthRealm<TestUser>).issueSignIn(user, generation = 0L)
+                }
+                authSystem.deps.sessions.listForUser(SessionE2eRealm.PLAIN, UserId(user._id)) shouldHaveSize 0
             }
         }
     }

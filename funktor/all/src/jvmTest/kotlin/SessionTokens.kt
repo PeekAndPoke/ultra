@@ -20,8 +20,10 @@ fun Kontainer.sessionBackedToken(
     permissions: UserPermissions = UserPermissions(),
     realm: RealmId = TestUserRealm.REALM,
 ): String = runBlocking {
-    val created = get(AuthSystem::class).deps.sessions
-        .create(realm = realm, ownerId = user.id, userAgent = "e2e", ipAddress = null, ttl = 1.days)
+    val auth = get(AuthSystem::class)
+    val generation = auth.deps.sessions.generationOfFresh(realm, user.id)?.generation ?: 0L
+    val created = auth.deps.sessions
+        .create(realm = realm, ownerId = user.id, userAgent = "e2e", ipAddress = null, ttl = 1.days, generation = generation)
 
     val jwt = get(JwtGenerator::class)
 
