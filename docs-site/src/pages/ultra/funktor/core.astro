@@ -34,13 +34,14 @@ import {Code} from 'astro:components';
 
     <p>Start-up checks report into <code>AppStartFindings</code> instead of throwing. After the last
         <code>OnAppStarting</code> hook, and before any server, worker or <code>OnAppStarted</code> hook, the start
-        stops with one <code>AppStartException</code> listing every error; warnings are logged once. Every check runs;
-        once an error exists, no hook after the checks runs (repairs, migrations, ensured data). Funktor's own
+        stops with one <code>AppStartException</code> listing every error; warnings are logged once. Every check runs,
+        and a check that throws is a finding too, so a check needs no try/catch. Once an error exists, no hook after
+        the checks runs (repairs, migrations, ensured data). Funktor's own
         checks: the repository hook check, the session store and duplicate realm checks of auth, the insights
         environment and collector key checks, and route validation. <code>EnsureRepositoriesOnAppStarting</code> runs
-        after them, writes nothing when an error exists, and reports each repository it cannot set up. A hook that
-        throws <code>AppStartException</code> itself still stops the start at once; any other failure of a hook is
-        only logged.</p>
+        after them, writes nothing when an error exists, and reports each repository it cannot set up. Below the
+        checks, a hook that throws <code>AppStartException</code> stops the start at once; any other failure of such
+        a hook is only logged.</p>
 
     <p>An app adds its own check as a kontainer hook at <code>ExecutionOrder.StartChecks</code> (a
         <code>lifeCycle {'{'} onAppStarting {'{'} {'}'} {'}'}</code> handler runs after the gate). Name things in

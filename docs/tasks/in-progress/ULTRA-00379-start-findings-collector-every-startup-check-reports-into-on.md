@@ -124,7 +124,7 @@ cause, so the spec now counts distinct messages; noted, then re-run RED as above
 | M1 | gate not run (final `findings.gate` removed) | `AppStartFindingsSpec` 2/5, `StartFindingsE2eSpec` 1/1, `StartCheckDuplicateRealmE2eSpec` 1/1 |
 | M2 | gate moved into the `OnAppStarted` handler, after the hooks | `AppStartFindingsSpec` 1/5 ("the module code after the lifecycle did not run": expected 0, was 1) |
 | M3 | only the first error reported (`errors.take(1)`) | `AppStartFindingsSpec` 2/5, `StartFindingsE2eSpec` 1/1 |
-| M4 | ensure does not skip when errors exist | `EnsureRepositoriesOnAppStartingSpec` 1/4, `StartFindingsE2eSpec` 1/1 ("neither collection was created") |
+| M4 | ensure does not skip when errors exist | `EnsureRepositoriesOnAppStartingSpec` 1/4, `StartFindingsE2eSpec` 1/1 ("neither collection was created"). *Stale since gate round 1: the runner's skip now keeps ensure from running after a failed check, which masks the e2e; only `EnsureRepositoriesOnAppStartingSpec:52` ("with errors already reported, no repository is touched") guards the ensure skip itself.* |
 | M5a | repository hook check drops its errors | `ValidateRepositoryHooksOnAppStartingSpec` 1/3, `RepositoryHookCheckE2eSpec` 1/1, `StartFindingsE2eSpec` 1/1 |
 | M5b | session store check drops its error | `AuthRealmSessionSpec` 1/45, `SessionsStartCheckE2eSpec` 1/1, `StartFindingsE2eSpec` 1/1 |
 | M5c | duplicate realm check drops its error | `AuthRealmSessionSpec` 1/45, `StartCheckDuplicateRealmE2eSpec` 1/1, `StartFindingsE2eSpec` 1/1 |
@@ -184,6 +184,24 @@ Docs: `docs-site/src/pages/ultra/funktor/core.astro` (Start-up checks) and `docs
 - `AppLifeCycleBuilder.register(hooks)` is now `register(hooks, findings)`, `findings` required.
 - `AuthSystem.validateRealms()` is deprecated: duplicate realm ids are reported at start into `AppStartFindings`.
 
+- The band rule: a hook at `StartChecks` or above that throws is a finding (an `AppStartException` with its message,
+  anything else as "The hook could not run (<class>), see the log") and the other checks still run; below the band an
+  `AppStartException` ends the run at once and any other throwable is only logged.
+- `AuthSystem.requireSessionsConfigured()` is deprecated (the start hook reports the missing session store).
+- Changed message texts (no compile signal): every start error now reads
+  `The app cannot start, N error(s) found at start:` then `  - [<source>] <message>`. The old texts were:
+  - repository hook check: `Repository hook check failed, the app cannot start until each item below is fixed:` and
+    `Repository hook check could not run`; now one `[Repository hook check]` item per error.
+  - ensure: `Repositories could not be set up, the app cannot start: <VaultException message>`; now one
+    `[Repositories] Repository '<name>' could not be set up (<class>)` per repository.
+  - route validation: `Route validation failed — the app cannot start until every item below is resolved (each line
+    states its fix):`; now one `[Route validation]` item per message.
+  - session store: the bare `SessionStore.Unconfigured.MESSAGE`; now `[Auth] <MESSAGE>`.
+  - duplicate realm: `Found duplicated authentication realms: [...]` as a logged `AuthError`; now `[Auth]` with the
+    same text.
+  - insights environment and collector keys: the same texts, now under `[Insights]` and `[Insights collectors]`.
+- `ValidateRoutesOnAppStarting.report(log)` is internal (the hook's entry; `validate()` stays public).
+
 **New**
 - `AppStartFindings` (`error`, `warning`, `hasErrors`) and `ExecutionOrder.StartChecks`: an app adds its own start
   check and sees every start-up problem at once.
@@ -207,7 +225,7 @@ Coordinator ledger, each finding and what was done:
 | 5 | MINOR | Ensure's "failure outside the repositories" arm untested | FIXED: unit case `Database.of { error("x") }`; mutant R5 |
 | 6 | MINOR | Warning summary log untested | FIXED: a capturing `Logger` (a `java.lang.reflect.Proxy`) asserts one WARN line naming every warning; mutant R6 |
 | 7 | MINOR | Session store check lost the throwable | FIXED: the check reads `deps.sessions` directly; a throw is logged with the exception and reported "(<class>), see the log"; unit case; mutant R7 |
-| 8 | MINOR | Route validation and collector key check fail open on a throwable | FIXED: both catch, log, report "could not run (<class>), see the log"; unit case each; mutant R8 (routes). `ValidateRoutesOnAppStarting.report(log)` is the new public entry of the hook |
+| 8 | MINOR | Route validation and collector key check fail open on a throwable | FIXED: both catch, log, report "could not run (<class>), see the log"; unit case each; mutant R8 (routes). `ValidateRoutesOnAppStarting.report(log)` is the hook's entry (internal since gate round 2) |
 | 9 | MINOR | `AuthSystem.validateRealms()` has no caller and throws an `AuthError` the lifecycle swallows | Released API (since before v0.99.0): DEPRECATED, pointing to the findings route. `findDuplicatedRealmIds` made internal |
 | 10 | MINOR | Docs quote the old message; order range | FIXED: `vault/repository.astro` and llms `vault.md` show the real text; `core.astro` "(StartChecks, then ExtremelyEarly through ExtremelyLate)". Repo-wide grep for the old texts: none left outside archived tickets |
 | 11 | MINOR | CHANGELOG proposal incomplete | FIXED: (a) to (e) added under Breaking |
@@ -247,6 +265,47 @@ JVM compile sweep: no `e:`.
 
 Docs: `pnpm build` in docs-site, 119 pages, complete.
 
+## Gate round 2 (level 2, 2026-12-04): CLEAN on all three charters; the final MINOR batch
+
+| # | Finding | Done |
+|---|---|---|
+| 1 | Band decision (coordinator): a check that throws stopped the band, hiding the later checks | DONE in the runner: a hook at `StartChecks` or above that throws is a finding and the band goes on. `AppStartException`: its message, source the hook class; anything else: logged with its stack and reported "The hook could not run (<class>), see the log"; a `CancellationException` is rethrown only when the coroutine is no longer active (as `Database.forEachRepository`). The first `AppStartException` is the gate's cause. Below the band unchanged (an `AppStartException` ends the run at once, recorded; others only logged; the skip). The double gate and the `rethrow`/`skip` plumbing of `runHooks` are gone. KDoc (`AppStartFindings`, `AppStartException`) and docs say a check needs no try/catch and "only logged" holds below the band only. The per-check catch blocks stay (better messages) |
+| 2 | Band boundary not pinned | DONE: the first core case has writers at `StartChecks - 1` and `ExtremelyEarly` that must not run; mutant B3 |
+| 3 | `requireSessionsConfigured()` and the hook had two homes for the predicate | DONE: internal `AuthSystem.sessionsUnconfigured()` used by the hook and by `requireSessionsConfigured()`, which is deprecated like `validateRealms()`; the `AuthRealmSessionSpec` test "no session store chosen does not start; an explicit opt-out does" now goes through `AuthSystemAppHooks.check` |
+| 4 | `ValidateRoutesOnAppStarting.report(log)` public | DONE: internal |
+| 5 | `AppStartFindings` lifetime | DONE: KDoc "one start per instance: nothing resets it" |
+| 6 | Ticket | DONE: M4 row marked stale (above), the band rule and the changed message texts in the CHANGELOG proposal. `CHANGELOG.md` untouched (the coordinator amends the ULTRA-00373 lines at merge) |
+
+Tests: "a check that throws AppStartException is a finding, the other checks still run, the first is the cause"
+(replaces "stops at once"; `ThrowingHook` at `StartChecks + 1`, a later band check at `StartChecks` runs and
+reports), "a check that throws anything else is a finding too, a timeout inside it as well" (`IllegalStateException`;
+`withTimeout` firing in an active coroutine gives `TimeoutCancellationException`), "below the checks, a hook that
+throws AppStartException ends the run at once".
+
+**Mutants** (foreground, `cp` + `cmp`, counts from the XML), all killed:
+
+| # | Mutant | Killed by |
+|---|---|---|
+| B1 | the band rethrows/ends at an `AppStartException` (`break` always) | `AppStartFindingsSpec` 1/9 ("a check that throws AppStartException is a finding, the other checks still run") |
+| B2 | the band only logs any other throwable | `AppStartFindingsSpec` 1/9 ("a check that throws anything else is a finding too") |
+| B3 | band boundary at `ExtremelyEarly` (skip only below it) | `AppStartFindingsSpec` 2/9 (the first case: the writer at `ExtremelyEarly` ran) |
+
+**GREEN of record after round 2** (each module task once, sequentially, results dir emptied, verified tree):
+
+JVM compile sweep: no `e:`.
+
+| Task | Suites | Tests | Skipped | Failures | Errors |
+|---|---|---|---|---|---|
+| `:funktor:core:jvmTest` | 11 | 786 | 2 | 0 | 0 |
+| `:funktor:cluster:jvmTest` | 15 | 177 | 0 | 0 | 0 |
+| `:funktor:auth:jvmTest` | 28 | 444 | 0 | 0 | 0 |
+| `:funktor:insights:jvmTest` | 17 | 120 | 0 | 0 | 0 |
+| `:funktor:rest:jvmTest` | 17 | 134 | 0 | 0 | 0 |
+| `:funktor:saas:jvmTest` | 8 | 60 | 0 | 0 | 0 |
+| `:funktor:all:jvmTest` | 52 | 689 | 0 | 0 | 0 |
+
+Docs: `pnpm build` in docs-site, 119 pages, complete.
+
 ## History
 
 - 2026-12-03: created.
@@ -254,3 +313,4 @@ Docs: `pnpm build` in docs-site, 119 pages, complete.
 - 2026-12-04: IN PROGRESS.
 - 2026-12-04: implemented on wt/start-findings: service, gate, seven checks moved, audit, RED, 13 mutants killed, GREEN of record per module. Review gate pending.
 - 2026-12-04: gate round 1 NOT CLEAN (one MAJOR, eleven MINOR); batch applied: writers skipped after a failed check, MINORs 2 to 12; RED, 6 mutants killed, GREEN of record. Round 2 pending.
+- 2026-12-04: gate round 2 CLEAN; final MINOR batch: band rule (a throwing check is a finding, the band goes on), boundary pinned, session predicate, report internal; 3 mutants killed, GREEN of record. Delta review pending.
