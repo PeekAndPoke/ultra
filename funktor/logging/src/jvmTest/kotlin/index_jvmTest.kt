@@ -2,6 +2,7 @@ package io.peekandpoke.funktor.logging
 
 import io.peekandpoke.funktor.core.broker.funktorBroker
 import io.peekandpoke.funktor.core.config.AppConfig
+import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.funktor.rest.funktorRest
 import io.peekandpoke.ultra.datetime.Kronos
 import io.peekandpoke.ultra.kontainer.Kontainer
@@ -20,6 +21,8 @@ suspend fun createLoggingTestContainer(
 ): Kontainer {
     val kontainer = kontainer {
         instance(Kronos::class, Kronos.systemUtc)
+        // What funktor core provides in a real app: the start checks report here
+        singleton(AppStartFindings::class)
 
         ultraLogging()
         ultraSecurity(UltraSecurityConfig.testOnly)
