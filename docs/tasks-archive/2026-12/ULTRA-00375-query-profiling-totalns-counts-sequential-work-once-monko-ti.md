@@ -1,6 +1,6 @@
 # ULTRA-00375: Query profiling: totalNs counts sequential work once; Monko timings
 
-> **Status (2026-12-03): IN PROGRESS.**
+> **Status (2026-12-04): DONE.**
 >
 > **Part of:** ULTRA-00254 (Epic: Persistence (vault, Karango, Monko))
 
@@ -149,3 +149,13 @@ master).
 - 2026-12-04: gate round 2 CLEAN; the wording MINORs fixed, see above.
 - 2026-12-04: gate round 3 (rung 2) CLEAN; wording fixed, three points recorded, see above.
 - 2026-12-04: gate round 4 (rung 3) CLEAN, the gate has passed; last MINORs fixed, see above.
+- 2026-12-04: DONE.
+
+## Archive (2026-12-04)
+
+Merged to master as 28505025. Gate (standard): round 1 NOT CLEAN (2 MAJOR: Monko read every raw document first; the
+`Cursor.timeMs` KDoc), fixed; rounds 2, 3 and 4 CLEAN. The coordinator ran the ladder wrong (incident 2026-12-04):
+round 2 should have run at level 2 and ended the loop; rounds 3 (level 2) and 4 (level 3) were extra, both clean.
+Full suite green on the final tree (97c73186): 20972 tests, 0 failures, 0 errors, 4 skipped. No public API change;
+the docs page and the LLM mirror were updated in this ticket, so no DOCS follow-up. Out of scope, for a possible
+follow-up: every filtered Monko find also runs `countDocuments`, including lookups by id (two round trips).

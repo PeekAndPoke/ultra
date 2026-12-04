@@ -183,6 +183,15 @@
 - `funktor/auth`: a refresh needs a live session, slides it by `sessionLifetime` and mints the session's current
   permission version. A session row is checked per request, cached per instance for `sessionCacheTtl` (a revoke
   reaches other instances within that window) (ULTRA-00136).
+- `ultra/vault`, `karango/core`, `monko/core`, `funktor/inspect`, `funktor/codegen`, behaviour change (no compile
+  signal): `Cursor.timeMs` and the profiler's `totalNs` are the work done in sequence for the caller, each part once;
+  the EXPLAIN is no longer in them. Karango's `timeMs` now also includes the bind-variable serialization and the
+  fetching of later batches. Monko's `timeMs` is filled when profiling is on (0.0 otherwise; it was always 0.0), and a
+  filtered Monko find records two query timings (the find and its count). Monko finds read ahead (bounded) while the
+  caller deserializes; Monko's Iterator time counts only waits that block, so fetching hidden behind deserialization
+  is not counted. Insights records written before this store totals that include the EXPLAIN, and an older Monko
+  record's Query time includes its deserialization; both insights UIs now sum each query's total from its parts,
+  which repairs the first but not the second (ULTRA-00375).
 
 ### Fixes
 
@@ -267,7 +276,7 @@
 
 - `ultra/vault`: KDoc corrected for `StoredSlumberer` (a `Ref.eager` holds its value from the start), `RefCodec` (a
   null for a non-nullable `Ref` is an `AwakerException` with the path), `Cursor.timeMs` (0.0 unless profiling is on;
-  always 0.0 with Monko), `Ref` equality (an empty `_id` equals only itself) and `VaultHookScope` (ordering of
+  ULTRA-00375 made it real for Monko), `Ref` equality (an empty `_id` equals only itself) and `VaultHookScope` (ordering of
   deferred hooks, and what a deferred hook captures). Docs pages and LLM mirror: `Ref` resolve errors, `Ref` equality,
   deferred hook ordering (ULTRA-00374).
 
