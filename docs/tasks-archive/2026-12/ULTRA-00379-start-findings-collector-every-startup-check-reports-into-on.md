@@ -1,6 +1,6 @@
 # ULTRA-00379: Start-findings collector: every startup check reports into one service, one gate stops the start
 
-> **Status (2026-12-04): IN PROGRESS.**
+> **Status (2026-12-04): DONE.**
 >
 > **Part of:** ULTRA-00251 (Epic: Funktor framework (boot, requests, messaging, cluster))
 
@@ -346,3 +346,18 @@ Docs: `pnpm build` in docs-site, complete.
 - 2026-12-04: gate round 2 CLEAN; final MINOR batch: band rule (a throwing check is a finding, the band goes on), boundary pinned, session predicate, report internal; 3 mutants killed, GREEN of record. Delta review pending.
 - 2026-12-04: round 3 (delta review) CLEAN; last batch: below-band break dropped, later band exceptions suppressed, `requireSessionsConfigured` deleted; 3 mutants killed, GREEN of record.
 - 2026-12-04: full suite on 6de4002b: 14 failures in :funktor:logging (its test kontainer is built without funktor core, so `AppStartFindings` was missing); fixture fixed like the auth one. Audited every test kontainer built from the rest, cluster, auth or insights modules: only the logging one lacked it (codegen and funktor-demo use funktor core). :funktor:logging:jvmTest: 2 suites, 14 tests, 0 failures, 0 errors.
+- 2026-12-04: DONE.
+
+## Archive (2026-12-04)
+
+Merged to master as 7017ee83. Standard gate: round 1 (level 1) NOT CLEAN (1 MAJOR, found by security and domain:
+writers below the checks ran before the gate on an erroring app; fixed in the runner); round 2 (level 2) CLEAN; the
+MINOR batch's delta review (level 1) CLEAN, including the coordinator's band rule (every check runs, any throwable in
+the band is a finding), which all three round-2 reviewers recommended; the last small batch (38a0bf3b) checked by the
+coordinator. The first full suite on 6de4002b failed 14 tests in `:funktor:logging` (its test kontainer lacked
+`AppStartFindings`, the documented breaking requirement; no module run by the track covered it); fixed in cb6080e6
+with a repo-wide audit; the rerun was green: 21082 tests, 0 failures, 0 errors, 4 skipped. Maintainer decisions taken
+by the coordinator and reported: the ensure skip wins over the acceptance line (three problems named, not four); the
+band rule. Follow-ups not filed: none needed for code. Public API changed (AppStartFindings, StartChecks, renamed
+check methods, register's required findings): the docs pages and LLM mirror were updated in this ticket; the API
+looks settled, so whether a separate DOCS ticket is still needed is the maintainer's call.

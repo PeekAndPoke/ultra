@@ -84,8 +84,8 @@
   (ULTRA-00372).
 - `funktor/cluster`: an app no longer starts when its repositories cannot be ensured (an unreachable database, a
   collection that cannot be created, an index build interrupted by a primary election): `EnsureRepositoriesOnAppStarting`
-  logs each failing repository, tries all, then throws `AppStartException`. A refused index (a conflict, duplicate
-  values, a bad option, missing rights) is still only logged (ULTRA-00373).
+  logs each failing repository, tries all, and reports each as a start error (ULTRA-00379). A refused index (a
+  conflict, duplicate values, a bad option, missing rights) is still only logged (ULTRA-00373).
 - `funktor/auth`: sessions are revocable. Every sign-in creates a session row, and the JWT carries `funktor:sid`,
   `funktor:sv` and `funktor:realm`. A token without a session id is refused (401 `session_ended`): every user signs in
   once after the upgrade, and tokens an app mints itself with `createJwt` are refused (use a sign-in, or
@@ -97,6 +97,20 @@
   `bumpPermissionVersion`, `getFresh`). `AuthSystem.Deps` gains `sessions` and `sessionCache` (with defaults);
   `refreshToken` takes the session id; `issueSignIn` requires the user's auth generation (ULTRA-00378). A new index
   on the auth records (`ownerId`, `_type`) is created at start (ULTRA-00136).
+- `funktor/core`: start-up checks report into `AppStartFindings` instead of throwing; after the checks one
+  `AppStartException` lists every error as `The app cannot start, N error(s) found at start:` then
+  `  - [<source>] <message>` (every check's message text changed: tests or alerts matching the old texts break).
+  The repository hook, auth, insights environment, insights collector key and route checks run at the new
+  `ExecutionOrder.StartChecks`. Any hook at `StartChecks` or above (also an app hook at a custom order of 50000 or
+  more) that throws is a finding and the other checks still run. Below it, once an error exists, no hook runs
+  (repairs, lock clean-up, `ensureOrganisation`, ensuring repositories, an app's own migrations); an
+  `AppStartException` there is recorded, the first one thrown is the gate's cause and later ones are suppressed in it;
+  any other throwable is only logged (ULTRA-00379).
+- Funktor start checks, renamed: `ValidateRepositoryHooksOnAppStarting.validateOrThrow` and
+  `ValidateRoutesOnAppStarting.validateOrThrow` to `validate` (routes: returns the messages),
+  `EnsureRepositoriesOnAppStarting.ensureOrThrow` to `ensure`; the checks' constructors take `AppStartFindings`;
+  `AppLifeCycleBuilder.register(hooks, findings)` requires `findings`. A kontainer built without `funktorCore` must
+  register `singleton(AppStartFindings::class)`. `AuthSystem.validateRealms()` is deprecated (ULTRA-00379).
 - `funktor/core`: `PermissionsChangedListener.permissionsChanged` takes a set of user ids (ULTRA-00136).
 - `funktor/auth`, stored shape (no compile signal): the current password is the `AuthRecord.Password` the user's
   `AuthRecord.AuthGeneration` names, no longer the newest record. Set a password with
@@ -176,6 +190,9 @@
   `authTransport(inner, session, { refresh, onSessionEnded })` and `sessionRefusal` (ULTRA-00136).
 - `monko/core`: `MonkoRepository.findIdFormDuplicates()` lists keys stored in more than one `_id` form, for a clean-up
   by hand; the Monko docs show the same query for mongosh (ULTRA-00376).
+- `funktor/core`: `AppStartFindings` (`error`, `warning`, `hasErrors`) and `ExecutionOrder.StartChecks`: an app adds
+  its own start check as an `OnAppStarting` hook at `StartChecks` and sees every start-up problem at once; warnings are
+  logged once in a summary (ULTRA-00379).
 
 ### Changed
 
@@ -309,6 +326,9 @@
   newer generation's sessions alone. `AuthRecord.SessionCutoff` and
   `EmailAndPasswordAuth.Services.removePasswordRecords` are deprecated: no longer written or called; stored cut-offs
   still decode and expire (ULTRA-00378).
+- `funktor/auth`, security: a duplicate auth realm id now stops the start (the `AuthError` was only logged). The
+  session store, realm, collector key and route checks fail closed: a check that throws is logged and is a start
+  error. `EnsureRepositoriesOnAppStarting` writes nothing when a start-up check found an error (ULTRA-00379).
 
 ### Docs
 
