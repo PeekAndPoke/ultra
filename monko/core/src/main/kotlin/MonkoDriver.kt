@@ -913,12 +913,8 @@ class MonkoDriver(
         profile.query = printed.query
         profile.vars = printed.vars
 
-        // The documents first, then their deserialization: measured apart, so the total counts each once
-        val documents = profile.measureQuery.async {
-            flow.toList()
-        }
-
-        val entries = documents.map {
+        // Each document deserialized as it arrives, timed apart from the waits for it: the total counts each once
+        val entries = profile.readDocuments(flow) {
             profile.measureDeserializer {
                 val key = keyOf(it["_id"])
 
@@ -939,7 +935,7 @@ class MonkoDriver(
             }
         }
 
-        // Count total matching documents (for pagination) when skip/limit are used: a second query
+        // Count total matching documents (for pagination) when a filter is set: a second query
         val fullCount: Long? = builder.filter?.let { filter ->
             profile.measureQuery.async {
                 database.getCollection<Document>(collection).countDocuments(filter)

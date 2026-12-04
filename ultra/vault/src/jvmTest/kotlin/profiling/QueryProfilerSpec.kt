@@ -217,17 +217,30 @@ class QueryProfilerSpec : StringSpec({
     }
 
     "Entry.Impl totalNs adds query, iterator, serializer and deserializer, each once, and leaves explain out" {
-        val entry = QueryProfiler.Entry.Impl(connection = "db", queryLanguage = "AQL", query = null, nanoTime = ticking(stepNs = 1))
+        // One distinct power of two per watch, in the order measured below: any part swapped or left out shows
+        val durations = listOf(1L, 2L, 4L, 8L, 16L).iterator()
+        var now = 0L
+        var started = false
+        val clock: () -> Long = {
+            if (started) now += durations.next()
+            started = !started
+            now
+        }
+
+        val entry = QueryProfiler.Entry.Impl(connection = "db", queryLanguage = "AQL", query = null, nanoTime = clock)
 
         entry.measureSerializer { }
         entry.measureQuery { }
         entry.measureIterator { }
         entry.measureDeserializer { }
-        entry.measureDeserializer { }
         entry.measureExplain { }
 
-        entry.measureExplain.totalNs shouldBe 1
-        entry.totalNs shouldBe 5
+        entry.measureSerializer.totalNs shouldBe 1
+        entry.measureQuery.totalNs shouldBe 2
+        entry.measureIterator.totalNs shouldBe 4
+        entry.measureDeserializer.totalNs shouldBe 8
+        entry.measureExplain.totalNs shouldBe 16
+        entry.totalNs shouldBe 15
     }
 
     "DefaultQueryProfiler hands its clock to the entries it makes" {

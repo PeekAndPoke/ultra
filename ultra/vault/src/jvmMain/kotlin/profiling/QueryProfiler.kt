@@ -192,10 +192,16 @@ interface QueryProfiler {
                     measureSerializer.totalNs +
                     measureDeserializer.totalNs
 
-        /** Time spent executing the query on the database, up to its first results; a second query, such as a count, too. */
+        /**
+         * Time spent executing the query on the database, until its first results are there. A second query of the
+         * same read, such as Monko's count of a filtered find, is a second timing.
+         */
         val measureQuery: StopWatch
 
-        /** Time spent fetching further results from the database, after the first ones. */
+        /**
+         * Time spent waiting for further results after the first ones: Karango's later batches, and each wait of a
+         * Monko find for documents not yet arrived.
+         */
         val measureIterator: StopWatch
 
         /** Time spent serialising the query's bind variables. */

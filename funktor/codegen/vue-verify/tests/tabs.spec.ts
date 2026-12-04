@@ -164,6 +164,20 @@ describe('vault', () => {
         expect(hints).toEqual(Array(slice.entries.length + 1).fill('not in the total'))
     })
 
+    it('a total is the four sequential parts, also for a record whose stored total includes the explain (ULTRA-00375)', async () => {
+        const slice = sliceOf(recorded.vault(), 'vault')
+        const host = await render(VaultTab, slice)
+        const total = [...host.querySelectorAll('.fk-strip__cell')]
+            .find((cell) => cell.querySelector('.fk-strip__label')?.textContent === 'Total')
+            ?.querySelector('.fk-strip__value')?.textContent
+
+        // The fixture's first query: query 1204119 + iterator 0 + serializer 0 + deserializer 46969 ns; its stored
+        // totalNs, 43696774, still holds the explain's 42445686
+        expect(host.querySelectorAll('.fk-query')[0].textContent).toContain('Query #1 took 1.25 ms')
+        // All eleven queries' parts; the stored totals would give 107.36 ms
+        expect(total).toBe('15.81 ms')
+    })
+
     it('an ordinary query shows its values, and its plan under Explained (ULTRA-00171)', async () => {
         const slice = sliceOf(recorded.vault(), 'vault')
         const host = await render(VaultTab, slice)

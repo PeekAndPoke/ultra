@@ -246,13 +246,18 @@ internal data class VaultEntry(
     val plan: String?,
     /** The slice predates `VaultCollector.Data`: its text may hold inlined values, so nothing of it is shown. */
     val legacy: Boolean,
-    val totalNs: Double,
     val serializer: VaultMeasure,
     val query_: VaultMeasure,
     val iterator: VaultMeasure,
     val deserializer: VaultMeasure,
     val explain: VaultMeasure,
-)
+) {
+    /**
+     * The work done in sequence, each part once, the explain left out (ULTRA-00375). Summed here, not read: the
+     * stored `totalNs` of an older record still includes the explain.
+     */
+    val totalNs: Double get() = serializer.totalNs + query_.totalNs + iterator.totalNs + deserializer.totalNs
+}
 
 internal data class VaultSlice(
     val entries: List<VaultEntry>,
@@ -304,7 +309,6 @@ internal fun readVault(data: JsonElement?): VaultSlice? {
             valuesWithheld = record["valuesWithheld"].asBoolean() == true,
             plan = if (legacy) null else record["explain"].asString(),
             legacy = legacy,
-            totalNs = record["totalNs"].asNumber() ?: 0.0,
             serializer = record["measureSerializer"].readMeasure(),
             query_ = record["measureQuery"].readMeasure(),
             iterator = record["measureIterator"].readMeasure(),

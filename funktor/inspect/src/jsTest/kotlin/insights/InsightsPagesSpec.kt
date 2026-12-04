@@ -149,9 +149,23 @@ private val vaultSlice = slice(
     """{"entries": [
         {"connection": "arango", "count": 1, "totalCount": 1, "query": "FOR u IN users FILTER u.name == @p1 RETURN u",
          "queryLanguage": "aql", "varsCount": 1, "values": {"p1": "\"$ATTACK\""}, "valuesWithheld": false,
-         "totalNs": 2000000, "measureQuery": {"totalNs": 1000000, "count": 1}},
+         "totalNs": 2000000, "measureQuery": {"totalNs": 1000000, "count": 1},
+         "measureDeserializer": {"totalNs": 1000000, "count": 1}},
         {"connection": "arango", "count": 0, "totalCount": 0, "query": "FOR t IN tokens FILTER t.hash == @p1 RETURN t",
-         "queryLanguage": "aql", "varsCount": 1, "valuesWithheld": true, "totalNs": 1000000}
+         "queryLanguage": "aql", "varsCount": 1, "valuesWithheld": true, "totalNs": 1000000,
+         "measureQuery": {"totalNs": 1000000, "count": 1}}
+    ]}""",
+)
+
+/** The first query of the vue-verify fixture `record-vault.json`: its stored total still holds the explain. */
+private val oldVaultSlice = slice(
+    "vault",
+    """{"entries": [
+        {"connection": "arango", "count": 1, "totalCount": null, "query": "FOR p IN sessions FILTER p.token == @v_1 RETURN p",
+         "queryLanguage": "aql", "varsCount": 1, "valuesWithheld": false, "totalNs": 43696774,
+         "measureQuery": {"totalNs": 1204119, "count": 1}, "measureIterator": {"totalNs": 0, "count": 0},
+         "measureSerializer": {"totalNs": 0, "count": 0}, "measureDeserializer": {"totalNs": 46969, "count": 1},
+         "measureExplain": {"totalNs": 42445686, "count": 1}}
     ]}""",
 )
 
@@ -344,6 +358,21 @@ class InsightsPagesSpec : StringSpec() {
                 root.tab("Database")
                 // The tab's strip and one per query
                 eventually { root.explainHints() shouldBe listOf(EXPLAIN_HINT, EXPLAIN_HINT, EXPLAIN_HINT) }
+            }
+        }
+
+        "a total is the four sequential parts, also for a record whose stored total includes the explain (ULTRA-00375)" {
+            val server = FakeInsightsServer()
+            server.records["records-2026-11-10/a.json"] = record("a.json", requestSlice, oldVaultSlice)
+
+            withDetail(server, "a.json", firstCollector = false) { root, _ ->
+                root.tab("Database")
+
+                // query 1204119 + deserializer 46969 ns; the stored 43696774 would read 43.70 ms
+                eventually { root.textContent() shouldContain "Query #1 took 1.25 ms" }
+                root.selectCss(".insights-fact")
+                    .filter { it.querySelector(".insights-fact-key")?.textContent == "Total" }
+                    .map { it.querySelector(".insights-stat-value")?.textContent } shouldBe listOf("1.25 ms")
             }
         }
 

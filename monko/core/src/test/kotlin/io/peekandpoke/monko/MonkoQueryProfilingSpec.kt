@@ -63,6 +63,13 @@ class MonkoQueryProfilingSpec : StringSpec() {
         return profiler.entries.single() to cursor
     }
 
+    /**
+     * The waits for documents not yet arrived, one step each. How many there are is up to the database and the
+     * threads: three small documents usually come in one batch, so mostly none.
+     */
+    private val QueryProfiler.Entry.waits: Int
+        get() = measureIterator.count.also { measureIterator.entriesNs.forEach { it shouldBe step } }
+
     /** The sequential work: everything but the explain. */
     private val QueryProfiler.Entry.sequentialNs: Long
         get() = measureQuery.totalNs + measureIterator.totalNs + measureSerializer.totalNs + measureDeserializer.totalNs
@@ -82,7 +89,7 @@ class MonkoQueryProfilingSpec : StringSpec() {
                 entry.measureQuery.entriesNs shouldBe listOf(step)
             }
             entry.measureDeserializer.entriesNs shouldBe listOf(step, step, step)
-            entry.totalNs shouldBe 4 * step
+            entry.totalNs shouldBe (4 + entry.waits) * step
         }
 
         "the count of a filtered find is measured as a second query" {
@@ -90,7 +97,7 @@ class MonkoQueryProfilingSpec : StringSpec() {
 
             cursor.fullCount shouldBe 3L
             entry.measureQuery.entriesNs shouldBe listOf(step, step)
-            entry.totalNs shouldBe 5 * step
+            entry.totalNs shouldBe (5 + entry.waits) * step
         }
 
         "the EXPLAIN is recorded apart and not added to the total" {
@@ -106,7 +113,7 @@ class MonkoQueryProfilingSpec : StringSpec() {
 
             entry.measureExplain.count shouldBe 1
             cursor.timeMs shouldBe entry.sequentialNs / 1_000_000.0
-            cursor.timeMs shouldBe 4.0
+            cursor.timeMs shouldBe (4 + entry.waits).toDouble()
         }
     }
 }
