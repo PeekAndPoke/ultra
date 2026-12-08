@@ -798,6 +798,92 @@ Specs: `C2GenericPolymorphismSpec` (9 tests), `C3GenericNullabilitySpec` (8), `C
 4. C-4 (decision 7): An absent key and an unreadable value on a nullable parameter with a default give the default, an explicit null stays null. Confirm (the C4 spec encodes this)?
 5. C-2: When a child's type parameter cannot be bound from the parent's type arguments, fail at resolution or keep the upper-bound approximation?
 
+### Run D2: C-5, C-6 and ULTRA-00163 sections C and E (2026-12-08)
+
+Specs: `C5PolymorphismSpec` (29 tests), `C6DispatchSpec` (17). `:ultra:slumber:jvmTest` (XML): 93 files, 2,835 tests,
+0 failures, 0 errors. Where a test pins today's wrong output it does so AFTER the marker (`// Today:`), so a fix trips
+the marker first. Verdicts are counted per row.
+
+**C-5: polymorphism.** 25 confirmed, 2 refuted, 4 decision, 2 duplicate.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P1B-4 | CONFIRMED | C5 "P1B-4 P1A-2b ... an enum child ...", "... under a nullable field ...", "P1B-4 C1 P2B-5: a value-class child ..."; matrix pin [C1] | written as a bare scalar; non-null field: `AwakerException`, nullable field: silently null |
+| P1A-2(b), P2B-5, P3A-5, P3B-2(a, b), C1 | DUPLICATE of P1B-4 | same tests | |
+| P3B-2(c) | CONFIRMED | C5 "P3B-2c: a sealed child that is also an Iterable ..." | bare list, `total` and the discriminator gone; same root as C-6 P1A-2 (one mutant fixed both) |
+| E1, P3A-4, P3B-3(a) | CONFIRMED | C5 "E1 P3A-4 P3B-3a: ... companion-less intermediate ..." | writes `kind`, the `Middle` awaker reads `_type`; through the root it works. The KDoc "a child always writes the field its parent reads" is wrong |
+| P3B-3(b, c) | CONFIRMED | C5 "P3B-3b ...", "P3B-3c ..." | (b) two parents, one discriminator written; (c) a field writes `{sub}`, a root-declared slumber `{sub, kind}`: two stored shapes for one value |
+| E3, P3A-3, P3B-4(a) | CONFIRMED | matrix pin [E3] (unregistered child); C5 "E3 P3A-3 P3B-4a: ... keeps its identifier ..." | no misconfiguration needed: a leaf under an abstract open intermediate of a sealed root gets `_type: null` |
+| P3A-3 (open intermediate) | CONFIRMED | C5 "P3A-3 P3B-4a: ... round-trips through the sealed root" | worse than claimed: `getChildren` never descends into a non-sealed abstract class, so the leaf is unreadable through the root at all |
+| E2, P3A-2, P3B-9(a) | CONFIRMED | C5 "E2 P3A-2 P3B-9a ..." | `StackOverflowError` |
+| P3C-5, P3A-7(a), P3B-9(b) | CONFIRMED | C5 "P3A-7a P3B-9b P3C-5 ..." | `defaultType` = the parent: any unknown identifier (request input) overflows the stack |
+| P3A-8(a), P3B-9(c), E11 (P12) | CONFIRMED | C5 "P3A-8a P3B-9c E11 ..." | `childTypes` listing the parent: overflow at resolution |
+| P3B-14, P3A-7(b), E11 (P16) | CONFIRMED | C5 "P3A-7b P3B-14: ...", evidence test | `awake(C5ForeignDefault)` returns a `C5Stranger`. Abstract default and non-inherited default (the E1 shape) not tested separately |
+| E4, P3A-6, P3B-6 | CONFIRMED | C5 "E4 P3A-6 P3B-6a ...", "E4 P3B-6b ..." | the A document awakes as B; an alias captures its sibling |
+| E7, P3A-11, P3B-7 | CONFIRMED | C5 "E7 P3A-11 P3B-7 ..." | `Custom(type = "<fqcn>", sides = 6)` |
+| P3B-5 | CONFIRMED | C5 "P1B-5 P2B-12 P3A-9a P3B-5 P3C-4 ..." | raw `IllegalStateException` "no known way to awake" (a 500 in funktor-rest) for an identifier on the allow-list |
+| P1B-5, P2B-12, P3A-9(a), P3C-4 | DUPLICATE of P3B-5 | same test | |
+| P3A-9(b) | CONFIRMED | C5 "P3A-9b ..." | a child with only a secondary constructor slumbers to `{_type}` alone |
+| P3B-11 | CONFIRMED | C5 "P3B-11 ..." | `slumber(typeOf<Mid>(), Leaf(2))` writes Mid's fields and identifier |
+| P3B-15 | CONFIRMED (performance, minor) | C5 "P3B-15 ..."; kotlinx 1.11.0 bytecode: `StreamingJsonDecoder.decodeSerializableValue` calls `peekLeadingMatchingValue`, else `decodeJsonElement` and `readPolymorphicJson` | the slow path is a tree decode; correctness unaffected; magnitude not measured |
+| E9, P3A-12 | CONFIRMED | C5 "E9 P3A-12 ..." | the message is "Value at path 'root' must not be null" with no discriminator or known identifiers |
+| P3B-16, P2A-14 (first half) | CONFIRMED | C5 "P3B-16 P2A-14 P2B-10 ..." | a plain `object` drops its `@Slumber.Field`; the docs (data-classes.astro:78) say it is written; a sealed `object` writes it |
+| P2B-10 | REFUTED | docs-site data-classes.astro:78 and :102 | write-only `@Slumber.Field` and dropped body state are documented ("only constructor parameters", "only serialization is affected") |
+| E10, P3A-10(a), P3B-12, P3C-3 | CONFIRMED | C5 "E10 P3A-10a P3B-12 P3C-3 ...", "P3C-3 pin ..." | a non-companion Parent gets an empty set and a stderr trace; an empty set seen at first resolution stays for the Lookup's life (`childTypes` read once). "Processor not run" not tested (same exit) |
+| P3A-10(b) | CONFIRMED by reading | classindex 3.13 bytecode: `getSubclasses(Class)` uses the thread context class loader | effect under a foreign loader not probed |
+| P3A-10(c) | CONFIRMED by reading (smell) | `domain.kt` getter pattern; `getChildren` reads `childTypes` per call | |
+| E5, P3A-8(b) | CONFIRMED | C5 "E5 P3A-8b ..." | `getChildren(ParentWithKlassIndex)` has duplicates; the codegen effect (duplicate union variants) not probed |
+| E11 (P10, P17, P18), P3A-14 | CONFIRMED by reading (smell) | `AdditionalSerialName.kt:14` PROPERTY target never read; self-import `Polymorphic.kt:7`; `getChildren` drops non-subclasses silently | P11 is P3B-3(b), P15 is E3 |
+| P3A-13 | CONFIRMED by reading (performance) | three lookups per awake, map copies per slumber | magnitude: step B row "sealed hierarchy list" |
+| P3B-18 | CONFIRMED (test defect) | C5 "P3B-18 pin ..." | "A" is not an identifier of `BaseWithDefaultType`; that spec passes through `defaultType` |
+| P3B-17 | REFUTED | karango `aql/base_slumber.kt`, monko `lang/base_slumber.kt` | their KDoc says "the default polymorphic type discriminator"; a discriminator-aware helper is a missing feature |
+| P3B-13 | DECISION | C5 "P3B-13 pin (decision) ..." | `{_type: 1}` selects `@SerialName("1")`, `true` selects "true"; follows decision 5 (coercion) |
+| P3B-10, E8 | DECISION | C5 "P3B-10 E8 pin (decision) ..." | documented rule 3, mirrored by codegen; removing it changes written shapes |
+| E12 | DECISION | reading `Polymorphic.kt:101` | |
+| E13 (P3C-F3) | DECISION (security, collected) | reading | for the step H red-team ticket either way |
+
+Elsewhere: P3A-1, P3B-1, P3C-1 and P3B-8, P3C-6 in run D1; P3C-2 and P3C-X1 go to C-9.
+
+**C-6: dispatch.** 10 confirmed, 1 refuted, 0 decision, 5 duplicate; P1A-15's signature half is B3 (section B).
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P1A-2(a), C5 | CONFIRMED | C6 "P1A-2 P1B-3 P4A-11 C5: a data class that is an Iterable ...", "P1A-2 C5: ... a Map ..." | bare list or map, the other fields gone; awake throws `AwakerException` |
+| P1B-3, P4A-11 (data class) | DUPLICATE of P1A-2 | same tests | |
+| P1B-3, P4A-11 (ranges) | CONFIRMED | C6 "P1B-3 P4A-11: an IntRange field ..." | `{r=[1,2,3]}`, awake: `IllegalStateException`. The OOM for `0..Int.MAX_VALUE` by reading, not run |
+| P1B-3, P4A-11 (`Path`) | CONFIRMED (was PLAUSIBLE) | C6 "... a java.nio.file.Path field ..." | `StackOverflowError` for `Path.of("a")` |
+| P1A-14, P2A-6, P2B-6, C2 | CONFIRMED | matrix `bodyEnumPins` [C2], every nested column | PLAUSIBLE outcome settled: the clean `IllegalStateException` "no known way to slumber", not `{}` |
+| P1A-13, P1B-7, P2A-9, P2B-9, C6 | CONFIRMED | matrix row "Unit" [C6, B2] | |
+| P1A-2(c), P1B-6, P4A-F1, C3 | CONFIRMED | C6 "P1A-2c P1B-6 P4A-F1 C3: a declared X round-trips" (9 types); matrix [C3] | `ArrayList`, `Collection`, `MutableCollection`, `HashSet`, `LinkedHashSet`, `HashMap`, `LinkedHashMap`, `SortedMap`, `CharSequence`. Also seen: a declared `CharSequence` ROOT cannot even slumber |
+| C8 | CONFIRMED (cosmetic) | C6 "C8 pin ..." | |
+| P4A-6 | DUPLICATE of F1 | matrix [F1] (`List<*>`, `Set<*>`, `Array<*>`) | |
+| P4A-7 (`Map<String, *>`) | DUPLICATE of F2 | matrix [F2] | the dead guard by reading |
+| P4A-7 (`Map<*, V>`) | CONFIRMED | C6 "P4A-7: Map<*, Int> keeps an Int key an Int" | the key comes back `"2"` |
+| P2A-8, P1A-15 (`Any()`), C7 | CONFIRMED | matrix [C7] | |
+| P2A-10, P2B-8 | DUPLICATE of D2 | run D1 | |
+| P2B-13, P2A-14 (second half) | DUPLICATE of D7 | run D1 | |
+| P5A-5 | CONFIRMED (was PLAUSIBLE) | C6 "P5A-5 ..." | `IllegalStateException` "no known way to slumber the type 'java.sql.Timestamp'" |
+| C4 | REFUTED (the Error); eager computation CONFIRMED by reading (smell) | C6 "C4 refuted ..." | an invokedynamic lambda, a SAM lambda and an anonymous object all give the clean "no known way" error |
+
+**Mutation samples** (`cp` backup, mutate, full `:ultra:slumber:jvmTest`, restore, `cmp` identical both times):
+
+| Cluster | Stand-in fix | Result |
+|---|---|---|
+| C-5 | `PolymorphicParentSlumberer` keeps the child's result when the runtime class is not in its map | C5 "E3 P3A-3 P3B-4a" RED "known defect E3/P3B-4 is fixed"; the matrix [E3] pin RED; nothing else |
+| C-6 (and C-5) | `BuiltInModule.getSlumberer`: the `Iterable` and `Map` branches skip data classes | C6 Iterable and Map markers RED "known defect P1A-2 is fixed", C5 "P3B-2c" RED "known defect P3B-2 is fixed"; 3 of 2,834 failed, the matrix untouched |
+
+The first try of the C-6 mutant failed on the `// Today:` pin placed before the marker; the pins were moved after the
+markers in every test, then the mutant gave the result above.
+
+**Decision questions (run D2):**
+
+1. C-5 (P1B-4 and family): A scalar-shaped child of a sealed parent (enum, value class): write an envelope `{_type, value}` (the kotlinx shape, a new stored shape that needs a read path for today's bare scalars), or refuse at slumber?
+2. C-5 (P3B-3 b, c): Two `Polymorphic.Parent` ancestors with different discriminators: fail at resolution, or write one pair per distinct discriminator?
+3. C-5 (P3B-13): Match the discriminator value only as a String (`{_type: 1}` refused), or keep coercion through `StringAwaker` (decision 5)?
+4. C-5 (P3B-10, E8): Should a bare `@SerialName` on a class outside any hierarchy stop writing `_type` (a written-shape change; codegen mirrors the rule)?
+5. C-5 (E12): Keep the qualified class name as the default identifier (renames break stored data, the layout is on the wire), or require an explicit identifier for persisted hierarchies?
+6. C-5 (E13): Keep ClassIndex-fed `childTypes` (an open allow-list), or restrict to sealed and explicit lists?
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
@@ -827,3 +913,5 @@ Specs: `C2GenericPolymorphismSpec` (9 tests), `C3GenericNullabilitySpec` (8), `C
   merged `552130fc`. A Fable high second opinion is owed after Dec 11.
 - 2026-12-08: step D run D1 (C-2, C-3, C-4, C-15, ULTRA-00163 section D) in "Step D ledger": 26 tests in four specs in
   `adjudication/`, four mutation samples, five decision questions.
+- 2026-12-08: step D run D2 (C-5, C-6, ULTRA-00163 sections C and E) in "Step D ledger": 46 tests in two specs
+  in `adjudication/`, two mutation samples, six decision questions.
