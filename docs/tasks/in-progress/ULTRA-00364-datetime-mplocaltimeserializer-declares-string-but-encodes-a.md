@@ -22,6 +22,54 @@ wrong. The maintainer: a separate ticket.
 
 - [ ] Descriptor kind matches the encoding for every datetime serializer; wire format unchanged (pinned by a test).
 
+## Batch 1
+
+Worktree `wt/datetime-fixes`, 2026-12-08. **Stopped half way, on the maintainer's word needed.**
+
+**Done**
+
+- `MpLocalTimeSerializer` declares `PrimitiveKind.LONG`; the serial name stays `MpTimeSerializer`.
+- `MpTimezoneSerializer` checked: writes a String, declares STRING. Stays.
+
+**Stopped: the four object serializers** (`MpInstant`, `MpZonedDateTime`, `MpLocalDateTime`, `MpLocalDate`). A
+structured descriptor would change kotlinx JSON output for maps keyed by these types. Json picks the map-key mode from
+the key descriptor's kind. Today (STRING) `Json.encodeToString(Map<MpLocalDate, Int>)` writes the object as the key,
+`{{"ts":1649116800000,"timezone":"UTC","human":"2022-04-05T00:00:00.000Z"}:1}`: not valid JSON, but kotlinx Json reads
+it back (probe on JVM, and the pin below passes on JVM, JS and native; `allowStructuredMapKeys` writes the same).
+`encodeToJsonElement` of such a map already throws. A probe with the descriptor below (JVM, 2026-12-08): plain Json
+throws `JsonEncodingException` on encode, `allowStructuredMapKeys = true` writes
+`[{"ts":1649116800000,...},1]`, and both fail to decode today's `{{...}:1}`. So maps written that way could no longer
+be read. A single value and a property encode byte for byte the same (probed). No
+`Map<Mp...` keyed by these types exists in this repo; downstream apps may have them. Options for the maintainer:
+(a) structured descriptor, accept the map-key change (CHANGELOG as a breaking change); (b) keep STRING and document why;
+(c) structured descriptor only after a deprecation note. The idiomatic way for (a), from the kotlinx.serialization
+surrogate guide: `SerialDescriptor("MpInstantSerializer", MpDateTimeRawData.serializer().descriptor)`, a copy of the
+raw data's CLASS descriptor under the serializer's own serial name (the guide: a serial name must be unique, so the
+surrogate's descriptor is not reused as is).
+
+**Descriptor consumers searched** (codegen, slumber, funktor, kraft, karango, monko, insights): nothing reads the
+kotlinx descriptor of these serializers. `ultra/codegen` claims the datetime types by `KClass` in
+`MpDateTimeTsContributor` and ships hand-written TypeScript; `KotlinxJsonTsContributor` and funktor's
+`TsSdkGenerateCliCommand` only use `Json` / `JsonElement`. Slumber, karango and monko read `@Slumber.As`, not kotlinx
+descriptors. The only descriptor reads are tests on other types (`ultra/security` value classes,
+`ultra/remote` `ApiSerializersSpec` on `ApiResponse`). Generated output elsewhere does not change with the LONG kind;
+`ultra:codegen` tests 331/331 and slumber JVM 1281/1281 green.
+
+**Tests** (`SerializerWireFormatSpec`, commonTest, 10 tests): exact JSON both ways for a fixed value of each of the six
+types; the LONG kind and serial name of `MpLocalTime`, the STRING kind of `MpTimezone`; `MpLocalTime` as a map key
+(`{"39045123":1}`, unchanged by LONG); `MpLocalDate` as a map key pinned as it is today (turns RED if the descriptor
+changes). JVM, JS (jsBrowserTest) and linuxX64: 10/10.
+
+**Mutants**
+
+- `PrimitiveKind.LONG` back to `STRING`: killed by "MpLocalTime's descriptor is a LONG". The map-key test survives
+  it, as it should: both kinds are primitive, so the JSON is the same.
+
+**Proposed CHANGELOG**
+
+- datetime: `MpLocalTimeSerializer` declares `PrimitiveKind.LONG`, matching the milliseconds of the day it writes.
+  JSON unchanged. (ULTRA-00364)
+
 ## History
 
 - 2026-11-26: created.
