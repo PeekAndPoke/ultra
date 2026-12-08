@@ -496,6 +496,164 @@ skipped. The two matrix specs: 623 + 852 = 1,475; the rest of the module 1,281.
 A fixture trap met on the way: a row whose sample comes from a Java factory (`LocalDate.of`) infers `T` as a platform
 type, and `typeOf<T?>()` of it is not nullable. Those rows name their type explicitly.
 
+## Step B: baseline
+
+Benchmark spec: `ultra/slumber/src/jvmTest/kotlin/benchmark/SlumberBenchmarkSpec.kt` (2026-12-08, branch
+`wt/slumber-bench`). No production or build change.
+
+**How to run** (from the worktree or checkout root):
+
+```
+KOTEST_TAGS=SlumberBenchmark console/wt-gradle.sh :ultra:slumber:jvmTest
+```
+
+The table goes to stdout, which lands in the `system-out` of
+`.build-claude/ultra/slumber/test-results/jvmTest/TEST-io.peekandpoke.ultra.slumber.benchmark.SlumberBenchmarkSpec.xml`
+(lines prefixed `SLUMBER-BENCH`). One run takes about 2 minutes.
+
+**Exclusion.** The spec carries `@Tags("SlumberBenchmark")` and `@RequiresTag("SlumberBenchmark")` (kotest 6.2.6). With
+no tag expression the spec is skipped; `KOTEST_TAGS` (read by kotest's `SystemPropertyOrEnvTagExtension`) reaches the
+test JVM through the Gradle daemon environment, as the `ULTRA_TEST_*` variables of `wt-gradle.sh` already do. With the
+tag set, every untagged spec is skipped and only the benchmark runs. Proof, 2026-12-08: a plain
+`console/wt-gradle.sh :ultra:slumber:jvmTest` wrote 85 XML files, none for the benchmark, 1282 tests, 0 failures,
+0 errors, 0 skipped; with the tag: 1 test run, 1269 skipped.
+
+**Method.** One JVM per run (Java 17.0.17, 16 CPUs, 512 MB heap, the Gradle test defaults). Per row: `System.gc()`,
+3 s warm-up, then 30 batches sized to about 100 ms each from the warm-up rate. ns/op is the median batch (wall clock).
+cpu ns/op is `getCurrentThreadCpuTime` and bytes/op is `getCurrentThreadAllocatedBytes` (`com.sun.management.ThreadMXBean`),
+both over all measured batches divided by their ops. Results go to a volatile sink. Before measuring, the spec checks
+each shape round-trips equal, that the cache returns the same instance, and that both rejected inputs throw.
+
+Shapes: flat (data class, 10 scalars); nested (3 levels, a 50-element list of leaves); a 50-element `List` of a sealed
+class with 3 children; map-heavy (`Map<String, Int>` 50, `Map<String, Flat>` 20, `Map<String, List<String>>` 10);
+datetime-heavy (one each of `MpInstant`, `MpZonedDateTime`, `MpLocalDate`, `MpLocalDateTime`, `MpLocalTime`,
+`MpTimezone`, plus 20 `MpZonedDateTime`); cold (a fresh `SlumberConfig` and so a fresh `Lookup` per op, flat shape);
+rejected (nested; awake: the LAST leaf's `value` is `"not-a-number"`; slumber: a test-only module's slumberer rejects a
+field that comes after the whole nested graph, because the built-in slumberers dispatch on the runtime class and have
+no deep rejection of their own); flat and nested with a `SlumberCache` (`maxEntries(10_000)`, the same instance every
+op, so every slumber is a hit); nested on 8 threads sharing one warmed codec (ns/op = wall time over all threads' ops;
+cpu ns/op = per op per thread). Every codec is built from its own `SlumberConfig(modules = default.modules)`, because
+copies of `SlumberConfig.default` share its `Lookup` (A3).
+
+**Rework.** Round 1 (2 s warm-up, 10 batches of 200 ms, no load gate): spreads up to 65 % at load 5 to 8 (another
+track's build). Round 2: 3 s warm-up, 30 batches of 100 ms, each run started at 1-minute load < 3: 14 of 20 rows under
+10 %, bytes/op exact. Round 3: added cpu ns/op, start gate load < 2: 6 of 20 rows under 10 %. The load gate holds only
+at the start; each run lifts the load to 5 or 6 (8 benchmark threads plus the other track).
+
+**Spread is NOT under 10 % for most rows.** cpu ns/op moves with wall ns/op, so threads waiting for a CPU do not
+explain it. The variation is between JVMs, not within one: a slow run is slow on most rows, and awake bytes/op
+switches between two values from one JVM to the next (flat 888 or 944, nested 25,968 or 28,936), which points to
+different JIT compilation per fork, on a machine shared with other builds. A longer run inside one JVM cannot remove
+that. Only the rejected rows and cold awake are under 10 % in all six runs of rounds 2 and 3.
+
+**Decided (maintainer, 2026-12-08): "Compare back to back, 5 JVMs".** The tagged spec stays (no build change). Today's
+numbers below stand as a rough baseline with their spread recorded. Every later comparison runs the old and the new
+code alternately (old, new, old, new, ...), 5 JVMs each, while no other track builds, and compares the medians per
+shape.
+
+**Comparison procedure** (helper: `ultra/slumber/src/jvmTest/kotlin/benchmark/slumber_bench.py`, Python 3, standard
+library only; it sits next to the spec and is not compiled or packaged, so no build change):
+
+1. Two checkouts side by side. NEW is the track's worktree with the change, committed. OLD is a second worktree of
+   the code before the change: `console/worktree-new.sh <track>-base` (from master, so it is the old code as long as
+   the change is not merged; for another base commit, create the worktree from that commit instead). Both need the
+   same `SlumberBenchmarkSpec.kt`: if the change touched the spec, copy the new spec into OLD (uncommitted).
+2. Make sure no other track builds (ask the coordinator), and that neither checkout has a Gradle run going.
+3. Compile both once, so the first measured run does not also compile:
+   `console/wt-gradle.sh :ultra:slumber:compileTestKotlinJvm` in each.
+4. From either checkout's root, run the alternating series (about 2.5 minutes per JVM, so 25 minutes for 5 + 5):
+
+   ```
+   python3 ultra/slumber/src/jvmTest/kotlin/benchmark/slumber_bench.py run \
+     --old ../ultra-worktrees/<track>-base --new ../ultra-worktrees/<track> --out <dir> --jvms 5
+   ```
+
+   Each run is `KOTEST_TAGS=SlumberBenchmark console/wt-gradle.sh :ultra:slumber:jvmTest` inside that checkout. After
+   each run the script copies the `SLUMBER-BENCH` lines from the spec's XML
+   (`.build-claude/ultra/slumber/test-results/jvmTest/TEST-io.peekandpoke.ultra.slumber.benchmark.SlumberBenchmarkSpec.xml`)
+   into `<dir>/old-<n>.table` or `<dir>/new-<n>.table`, and appends `uptime` before and after to `<dir>/loads.txt`.
+   It deletes the XML before each run, so a failed run cannot leave a stale table. `slumber_bench.py collect <xml>
+   <table>` does the extraction alone, for a run started by hand.
+5. `python3 ultra/slumber/src/jvmTest/kotlin/benchmark/slumber_bench.py compare --out <dir>` prints a Markdown table:
+   per row the median over the JVMs of each side for ns/op, cpu ns/op and bytes/op, the change of the median ns/op in
+   %, and each side's spread ((max - min) / min of ns/op).
+6. Read it: a change smaller than the larger of the two spreads is noise. bytes/op is the steadier signal (exact
+   for slumber; for awake it can take one of two values per JVM, see above). Put the table and `loads.txt` into the
+   ticket of the change.
+
+**Round 3, the final code** (spread = (max - min) / min):
+
+| Run | Load before (1, 5, 15 min) | Load after |
+|---|---|---|
+| 1 | 1.87, 3.84, 3.91 | 5.60, 4.33, 4.07 |
+| 2 | 1.89, 3.50, 3.99 | 4.89, 3.80, 4.02 |
+| 3 | 1.87, 3.31, 3.81 | 5.63, 3.78, 3.89 |
+
+| Shape | Dir | ns/op r1 | ns/op r2 | ns/op r3 | ns spread | cpu r1 | cpu r2 | cpu r3 | cpu spread | B/op r1 | B/op r2 | B/op r3 | B spread |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| flat | slumber | 548 | 520 | 548 | 5.5 % | 556 | 519 | 546 | 7.3 % | 1,000 | 1,000 | 1,000 | 0.0 % |
+| flat | awake | 588 | 548 | 526 | 11.8 % | 597 | 554 | 522 | 14.4 % | 888 | 944 | 888 | 6.3 % |
+| nested | slumber | 9,902 | 8,949 | 9,068 | 10.7 % | 9,820 | 8,992 | 8,988 | 9.3 % | 23,072 | 23,072 | 23,072 | 0.0 % |
+| nested | awake | 13,809 | 12,308 | 11,764 | 17.4 % | 13,870 | 12,496 | 11,614 | 19.4 % | 25,968 | 28,936 | 25,968 | 11.4 % |
+| sealed list (50) | slumber | 8,917 | 8,120 | 8,792 | 9.8 % | 8,893 | 8,205 | 8,708 | 8.4 % | 29,192 | 29,192 | 29,192 | 0.0 % |
+| sealed list (50) | awake | 10,533 | 9,415 | 9,196 | 14.5 % | 10,550 | 9,681 | 9,147 | 15.3 % | 19,800 | 22,600 | 19,800 | 14.1 % |
+| map-heavy | slumber | 20,944 | 17,813 | 19,412 | 17.6 % | 22,321 | 18,016 | 19,099 | 23.9 % | 33,472 | 33,472 | 33,472 | 0.0 % |
+| map-heavy | awake | 22,861 | 18,468 | 17,570 | 30.1 % | 23,252 | 18,527 | 17,543 | 32.5 % | 36,440 | 37,616 | 36,440 | 3.2 % |
+| datetime-heavy | slumber | 7,034 | 6,350 | 6,154 | 14.3 % | 6,907 | 6,288 | 6,103 | 13.2 % | 33,936 | 34,272 | 33,888 | 1.1 % |
+| datetime-heavy | awake | 4,360 | 3,824 | 3,652 | 19.4 % | 4,336 | 3,780 | 3,631 | 19.4 % | 7,680 | 7,736 | 7,680 | 0.7 % |
+| flat, cold (fresh Lookup) | slumber | 11,514 | 11,342 | 11,228 | 2.5 % | 11,487 | 11,797 | 10,891 | 8.3 % | 20,304 | 20,304 | 20,304 | 0.0 % |
+| flat, cold (fresh Lookup) | awake | 3,507 | 3,370 | 3,306 | 6.1 % | 3,451 | 3,380 | 3,308 | 4.3 % | 5,792 | 5,848 | 5,792 | 1.0 % |
+| nested, rejected (2 passes) | slumber | 31,842 | 32,007 | 31,730 | 0.9 % | 31,622 | 33,572 | 31,021 | 8.2 % | 58,720 | 58,720 | 58,720 | 0.0 % |
+| nested, rejected (2 passes) | awake | 43,331 | 42,623 | 41,988 | 3.2 % | 42,882 | 42,286 | 41,883 | 2.4 % | 92,024 | 89,576 | 86,088 | 6.9 % |
+| flat, SlumberCache | slumber | 57.3 | 50.6 | 50.8 | 13.2 % | 49.9 | 41.3 | 43.8 | 20.8 % | 67 | 68 | 52 | 30.8 % |
+| flat, SlumberCache | awake | 610 | 576 | 545 | 11.8 % | 625 | 564 | 532 | 17.5 % | 944 | 944 | 888 | 6.3 % |
+| nested, SlumberCache | slumber | 271 | 272 | 310 | 14.1 % | 263 | 263 | 314 | 19.7 % | 68 | 67 | 52 | 30.8 % |
+| nested, SlumberCache | awake | 13,676 | 12,570 | 12,686 | 8.8 % | 13,749 | 12,576 | 13,209 | 9.3 % | 30,112 | 28,912 | 27,144 | 10.9 % |
+| nested, 8 threads, one codec | slumber | 2,347 | 2,086 | 2,052 | 14.4 % | 14,825 | 13,443 | 11,958 | 24.0 % | 23,104 | 23,104 | 23,104 | 0.0 % |
+| nested, 8 threads, one codec | awake | 2,865 | 2,653 | 3,212 | 21.1 % | 17,572 | 16,461 | 21,277 | 29.3 % | 30,112 | 28,912 | 27,144 | 10.9 % |
+
+**Rounds 2 and 3 together**, six JVMs, the same warm-up and batches (round 2 loads before: 2.97, 2.87, 2.98; after:
+4.07, 6.18, 3.47):
+
+| Shape | Dir | ns/op, median of 6 | min to max | spread | bytes/op, min to max |
+|---|---|---:|---:|---:|---:|
+| flat | slumber | 540 | 493 to 548 | 11 % | 1,000 to 1,000 |
+| flat | awake | 538 | 520 to 588 | 13 % | 888 to 944 |
+| nested | slumber | 9,220 | 8,949 to 9,902 | 11 % | 23,072 to 23,072 |
+| nested | awake | 11,812 | 11,441 to 13,809 | 21 % | 25,968 to 28,936 |
+| sealed list (50) | slumber | 8,274 | 7,968 to 8,917 | 12 % | 29,192 to 29,192 |
+| sealed list (50) | awake | 9,352 | 9,046 to 10,533 | 16 % | 19,800 to 22,600 |
+| map-heavy | slumber | 19,699 | 17,813 to 20,944 | 18 % | 33,472 to 33,472 |
+| map-heavy | awake | 18,416 | 17,570 to 22,861 | 30 % | 36,440 to 37,616 |
+| datetime-heavy | slumber | 6,442 | 6,154 to 7,034 | 14 % | 33,888 to 34,272 |
+| datetime-heavy | awake | 3,846 | 3,538 to 4,360 | 23 % | 7,680 to 7,736 |
+| flat, cold (fresh Lookup) | slumber | 11,285 | 10,764 to 11,962 | 11 % | 20,304 to 20,352 |
+| flat, cold (fresh Lookup) | awake | 3,429 | 3,306 to 3,734 | 13 % | 5,792 to 5,848 |
+| nested, rejected (2 passes) | slumber | 31,832 | 31,127 to 32,224 | 4 % | 58,720 to 58,720 |
+| nested, rejected (2 passes) | awake | 42,911 | 41,898 to 45,918 | 10 % | 86,088 to 92,024 |
+| flat, SlumberCache | slumber | 53.7 | 50.6 to 60.7 | 20 % | 51 to 68 |
+| flat, SlumberCache | awake | 550 | 537 to 610 | 14 % | 888 to 944 |
+| nested, SlumberCache | slumber | 278 | 271 to 310 | 14 % | 51 to 68 |
+| nested, SlumberCache | awake | 12,354 | 11,621 to 13,676 | 18 % | 27,144 to 30,112 |
+| nested, 8 threads, one codec | slumber | 2,069 | 1,657 to 2,347 | 42 % | 23,104 to 23,104 |
+| nested, 8 threads, one codec | awake | 2,732 | 2,069 to 3,212 | 55 % | 27,144 to 30,112 |
+
+**What stands out**
+
+- **A rejected input costs about 3.5 times an accepted one**, not 2: awake 42.9 us and 86 to 92 KB against 11.8 us and
+  26 KB; slumber 31.8 us and 58.7 KB against 9.2 us and 23 KB. The tracking pass and the exception cost more than the
+  first pass. Input for step H (two-pass amplification).
+- **Cold slumber resolution is expensive**: 11.3 us and 20 KB for a flat class against 0.54 us warm (21 times); cold
+  awake is 3.4 us (6 times). It is paid on every `Lookup` reset (`appendModules`, `prependModules`, a fresh config).
+- **SlumberCache hits**: 54 ns against 540 ns (flat), 278 ns against 9.2 us (nested); 51 to 68 bytes/op. The hit
+  still deep-hashes the key (D3), about 280 ns for the nested graph. Awake is unaffected, as expected. The setup check
+  confirms the cache hands out the SAME map instance (D4).
+- **Datetime slumber is the heaviest per value**: 6.4 us and 34 KB against awake's 3.8 us and 7.7 KB (4.4 times the
+  allocation).
+- **8 threads on one codec**: about 4.5 times the single-thread throughput for nested (2.1 us against 9.2 us
+  slumber, 2.7 us against 11.8 us awake), but 1.3 to 1.8 times the CPU per op. Noisiest row by far. The warmed
+  `Lookup` is only read here, so this says nothing about the A1/A4 races on first resolution.
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
@@ -510,6 +668,10 @@ type, and `typeOf<T?>()` of it is not nullable. Those rows name their type expli
   datetime track.
 - 2026-12-08: IN PROGRESS.
 - 2026-12-08: step A done on `wt/slumber-matrix` (section "Step A"): 1,470 characterization tests, 35
-  mutants; not merged yet.
+  mutants; merged to master as `a7753fe3`.
 - 2026-12-08: step A review round 1 clean (no CRITICAL/MAJOR); four MINORs applied: JSON container type compared,
   comment wording, A-6 (BigDecimal/BigInteger) pinned, `Array<*>` pin for F1. Now 1,475 tests, 38 mutants.
+- 2026-12-08: step B, the baseline benchmark spec (tagged, out of the normal run) and three runs; spread above 10 %
+  for most rows on the shared machine, see "Step B: baseline".
+- 2026-12-08: the maintainer decided "Compare back to back, 5 JVMs"; the procedure and `slumber_bench.py` are in
+  "Step B: baseline".
