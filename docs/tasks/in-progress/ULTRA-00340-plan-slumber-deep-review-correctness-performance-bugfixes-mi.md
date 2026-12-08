@@ -714,6 +714,587 @@ Owed and open:
   with a string-backed `T` kotlinx accepts the placeholder. No in-repo `Redacted` other than `Redacted<String>`.
 - ULTRA-00175: this answers its "refuse to boot?" scenario for the optional-default case.
 
+## Step D ledger
+
+Verdicts per finding. CONFIRMED means a committed spec in `ultra/slumber/src/jvmTest/kotlin/adjudication/` states
+the correct behaviour behind `knownDefect(...)` (`KnownDefect.kt`): it passes while the defect is there and fails with
+"known defect X is fixed: remove the marker" once it is gone. A matrix cell is cited where step A pins it already.
+Probes outside `ultra/slumber` were run once and deleted.
+
+### Summary (closed with run D5, 2026-12-08)
+
+**Counts**, per ledger row (a row with two verdicts counts by its first; IDs per row vary): CONFIRMED 141, CONFIRMED
+and FIXED 1 (C-1: P1A-5, P2A-3, P2B-1, P2C-1), DUPLICATE 40, DECISION 27, REFUTED 10, FEATURE 14 (4 rows in D3 and
+D4, 10 groups in D5). Fixed before step D: H1, H3, H5. Every one of the 312 step C IDs and all 77 ULTRA-00163 rows has
+a verdict. Specs: 14 cluster spec files in `adjudication/`, plus `KnownDefect.kt` and the tagged `AdjudicationProbeSpec`; 15
+mutation samples, each turned its spec RED, every mutated file restored identical.
+
+**Decision questions, runs D1 to D5, de-duplicated** (source: run and question number, then the finding IDs):
+
+*Input strictness and coercion*
+1. Strict mode (D1-1, D1-2, D1-3; section 6 decision 6): should a present but unreadable value under a nullable or
+   optional type throw instead of becoming null or the default (P1B-1, P2B-2, P5C-6)? Opt-in for which callers (REST
+   bodies, Karango/Monko reads, `AppConfig.of`); if lenient stays, log each substitution? Sub-cases: (a) a present but
+   unknown polymorphic identifier under a nullable or optional target (P3B-8, P3C-6); (b) a nullable data-class field
+   absorbs a wrong shape but reports a bad nested value: absorb both or report both (P2B-7)?
+2. Coercion table (section 6 decision 5; D2-3, D4-2, D4-3): (a) integers read with the Java floating-point grammar
+   and truncated, or exact integers only (P4A-3, P4B-10, G5); (b) a Boolean from a String that is neither boolean nor
+   integer: `false` or refused (P4A-5, P4B-4, P4B-11, P4C-6, G1); (c) the discriminator only as a String (P3B-13);
+   (d) an object singleton from any input (D7, P2A-14, P2B-13).
+3. Non-finite numbers (D4-1): refuse a NaN or Infinity that arrives as a Double everywhere, or only in request bodies
+   (stored NaN, matrix "Double/Float/Number <- NaN"; P4C-2 storage leg)?
+4. Input budgets (D3-4; section 6 decision 8): defaults for depth, elements, key length, and where (`SlumberConfig`,
+   the REST seam, both)? (P1C-F1, P4C-F1, P7C-F1; the depth overflows P1C-3, P3C-2, P4C-3, P7C-2 wait on it)
+5. Integers beyond `Long` in a body (D4-13): refuse (400) or carry exactly as a BigInteger? (I1, P6B-5, P6C-5)
+6. Non-public primary constructors (D3-2): refuse unless the class opts in, or keep calling them and document that
+   factory validation is skipped? (P2C-5; `DataClassWithPrivateCtor` pinned)
+7. An explicit null for `JsonElement?` (D4-14): `JsonNull` (pinned) or Kotlin `null`, as kotlinx? (P6A-7, P6B-6, A-1)
+8. `toJsonElement` on an unknown type (D4-15): throw instead of writing `toString()`? (P6C-6)
+
+*Defaults, generics, nullability*
+9. Nullable parameter with a default (D1-4; section 6 decision 7): absent key and unreadable value give the default,
+   an explicit null stays null, as the C4 spec encodes. Confirm? (P2A-2, P2B-3, P7B-4, D1)
+10. Generic sealed child (D1-5): a type parameter that cannot be bound from the parent's arguments: fail at resolution
+    or keep the upper-bound approximation? (P1A-3 family)
+11. Engine and non-null (D5-1): refuse a null for a non-null declared type whatever a module returns, or leave
+    wrapping to modules (vault then wraps `Stored` in nested positions)? (P7B-9, P7C-6)
+
+*Polymorphism*
+12. Scalar child of a sealed parent (D2-1): an envelope `{_type, value}` (new stored shape, a read path for today's
+    bare scalars) or refuse at slumber? (P1B-4, P1A-2b, P2B-5, P3A-5, P3B-2a/b, C1; P3A-F4, P3B-F1)
+13. Two `Polymorphic.Parent` ancestors with different discriminators (D2-2): fail at resolution, or one pair per
+    discriminator? (P3B-3 b, c)
+14. A bare `@SerialName` outside any hierarchy (D2-4): stop writing `_type` (a written-shape change mirrored by
+    codegen)? (P3B-10, E8)
+15. The qualified class name as default identifier (D2-5): keep, or require an explicit identifier for persisted
+    hierarchies? (E12)
+16. ClassIndex-fed `childTypes` (D2-6): keep the open allow-list, or only sealed and explicit lists? (E13, P3C-F3)
+
+*Caches and API*
+17. The funktor response cache (D3-1): keep on by default, opt-in per type, a TTL, or drop? It retains every response
+    object (P7C-7), and the shape of the fix for equal-but-differently-slumbered values follows from it (P2A-4,
+    P7B-2, P2B-14, D3).
+18. `SlumberException` as a `RuntimeException` with a `cause` (D3-3): code that catches `Exception` then catches
+    Slumber errors (`BackgroundJobQueued.calcHash`). Confirm? (B1, P1A-8; section 6 decision 4)
+
+*Stored and wire shapes*
+19. `ByteArray` (D4-4): a List of numbers (kotlinx's default), or an opt-in base64 form? (F9 C14, P4A-F2, P4B-F4)
+20. A map key that slumbers to a Map or List (D4-5): refuse at slumber, or a string form per key type? (P4B-2, F9
+    C11, P5B-F3, P4B-F7)
+21. `human` on every date (D4-10): keep, optional for the DB codecs, or drop?
+22. Time precision (D4-11): java.time `LocalTime` in whole seconds, every `ts` in millis, seconds against millis for
+    `MpLocalTime`: keep and document, or store finer? (P5B-2, P5B-3, A-2, H2)
+23. The `timezone` of a `{ts, timezone}` document read as a local type (D4-12): one rule for java, kotlinx and Mp?
+    (P5B-7, H7)
+24. `_rev` (D5-2): should `StoredSlumberer` write it, or is dropping it deliberate (pinned by `StoredSlumbererSpec`)?
+    (P7B-8)
+
+*Datetime ranges and zones*
+25. The `ts` range every awaker accepts (D4-6; JS `Date` is ±8.64e15 ms), and stored documents beyond it? (P5C-1)
+26. A fractional `ts` (D4-7): truncate or refuse? (P5A-4, P5C-4)
+27. `MpTimezone` (D4-8): validate on awake (an unknown stored zone makes its document unreadable) or accept any
+    string (parked in ULTRA-00294)? (P5A-6, P5C-2, H7)
+28. The zone "SYSTEM" in input (D4-9): refuse instead of resolving to the server's zone? (P5C-5a)
+
+**Confirmed defects that need no decision**, by fix batch of section 5 (one ID per ledger row; the row lists its
+duplicates):
+
+| Batch | Confirmed rows |
+|---|---|
+| F1 concurrency and caching | P1A-1 (A1), A4, A3 (P2A-5), A2 (P1A-7), D4, D3 (context, latent), P7A-6 (quadratic hashing), A5, A6, D6; ultra/cache: the FastCache mutable-key sub-claim of P2A-4 |
+| F2 hostile input and JsonUtil | P1C-1, P1C-2, P1C-5 (P7A-4, P7C-3), P2C-4, P1C-6 (B5), P1A-10a, B4, P2A-7, P1A-12, P1C-4, P1A-F1 (cycle), P6A-2, P6A-3 (P7C-4), P6A-4, P6A-5, P6A-6, P6A-8, P6B-8, P6A-10, I3 S2/S4; the overflow rows P1C-3, P3C-2, P4C-3, P7C-2 once question 4 sets the depth |
+| F3 data-class and value-class integrity | P1A-4 (C-3), P7A-3 a/b (`ReifiedKType`, the reflection track), P2A-11 (D5, B10), D2, D9, D10, D11, D13, D14, P3B-16, C4 (smell), P2A-12/P1A-11, P2A-13, P2A-15 |
+| F4 polymorphism | P1A-3, P3C-1, B7 and the bounded parameter, E1 (P3A-4), E3 (P3A-3), P3A-3 open intermediate, E2, P3C-5, P3A-8a, P3B-14, E4, E7, P3B-5, P3A-9b, P3B-11, P3B-15, E9, E10, P3A-10b/c, E5, E11, P3A-13, P3B-18 |
+| F5 collections and dispatch | P1A-2a and P3B-2c, P1B-3 (ranges, `Path`), P1A-14 (C2), P1A-13 (C6), P1A-2c (C3), C8, F1, F2, P4A-7 (`Map<*, V>`), P2A-8 (C7), P5A-5, P4C-7 (F3), P4C-8, P4A-8, P4A-9/P4A-10, P4A-14, F5, F6, F9 C13, P4A-2 (C-11 scalar keys), P6A-1 (null key), I2 |
+| F6 primitives | P4A-3/G2 (NaN to 0, BigInteger and BigDecimal wrap), P4A-1 (Long through Double), P4A-4 (2^63), G4, G1 (2^32) |
+| F7 datetime | P5A-1, H4, P5A-4 (outside the Long range), P5A-2, P5C-3, P5A-3, P5A-7 (H6), P5A-8, P5A-9 |
+| F8 API | P1A-9 (B2), P1A-15 (B3), B8, B6, B9, B11, P6A-9, I3 DS2, P1A-16 |
+| Consumer-owned (tickets for their tracks) | funktor/rest: P7A-5, P7A-7, P7A-8 (`index_jvm.kt` comment); vault: P7B-5 (P7C-5), P7B-7, P7B-9 and P7C-6 (vault side), P3C-1 `Storable` reach; ultra/common: P2B-15; ultra/reflection: P7A-8 (KDoc, spec FQN) |
+
+### Run D1: C-2, C-3, C-4, C-15 and ULTRA-00163 section D (2026-12-08)
+
+Specs: `C2GenericPolymorphismSpec` (9 tests), `C3GenericNullabilitySpec` (8), `C4NullableDefaultSpec` (2),
+`C15LenientAwakeSpec` (7). `:ultra:slumber:jvmTest` (XML): 91 files, 2,789 tests, 0 failures, 0 errors.
+
+**C-2: generic sealed hierarchies awake children with erased type arguments.** 4 confirmed, 4 duplicate, 1 refuted.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P1A-3 | CONFIRMED | C2 "P1A-3 P3A-1: ... at the root keeps its type argument", "C2Res<Long> holding an Int ..." | `Ok(value = {amount=1})` typed `C2Res<C2Money>`; an Int typed Long; no exception |
+| P3A-1, P1B-2, P3B-1, E6 | DUPLICATE of P1A-3 | C2 "P1B-2 P3B-1: ... round-trips"; matrix pin "A generic sealed child ... [E6]" | same defect, reached through a field |
+| P3C-1 | CONFIRMED | C2 "P3C-1: hostile input ...", "P3C-1: a value-class T keeps its init invariant ..." | `{"$ne": null}` lands in a field typed Int; `C2Positive(0)` is never constructed, the Int passes |
+| P3C-1 (`Storable<T>` reach) | CONFIRMED by probe (vault, deleted) | `awake(Storable<AwakerUser>, {_type: "stored", ...})` | `Stored._value` is the whole raw input map, `_type` included; `New._value` a raw map. Consumer-owned (vault track, with C-14) |
+| P1A-3 related (bounded parameter), B7 | CONFIRMED | C2 "bounded type parameter (T : Comparable<T>)", "(B : A)", "B7: the KClass overload ..." | raw `IllegalStateException` "no known way to awake 'kotlin.Comparable<T>'" / "'A'", not an `AwakerException`; B7 also on the non-polymorphic KClass overload |
+| D15 | REFUTED | C2 "D15 refuted: awaking a value class runs its init block" | the KDoc holds: `init { require }` runs. Side note: its failure escapes as a raw `InvocationTargetException` |
+
+**C-3: generic data class nullability and `ReifiedKType` star projections.** 2 confirmed, 5 duplicate, 1 refuted.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P1A-4 | CONFIRMED | C3 "C3Box<String?> awakes an explicit null", "the KClass overload (C3Box<Any?>) ..." | `AwakerException` "must not be null" |
+| P2A-1, P2B-4, P7A-2 | DUPLICATE of P1A-4 | C3 "Pair<String, Int?> ... round-trips", "under an optional field ...", "a stored null in a T field with a default ..." | worse than the single claim: under an optional field or with a default, the null silently becomes the default |
+| P7A-3 (a, b) | CONFIRMED | C3 "C3Box<*> awakes an explicit null", "C3NumBox<*> refuses a non-Number ..." | (b) was PLAUSIBLE: confirmed, `callBy` throws a raw `IllegalArgumentException` "argument type mismatch"; the KClass overload refuses cleanly |
+| P7B-6, P7C-8 | DUPLICATE of P7A-3 | same tests | |
+| P7A-3 (c) | REFUTED | C3 "P7A-3c refuted: an inherited property ..." | Kotlin reflection already substitutes inherited members: `C3Sub.u` reifies to `String?`. Enclosing-class parameters: inner classes have no codec at all |
+
+**C-4: nullable parameter with a non-null default.** 2 confirmed, 3 duplicate.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P2A-2 | CONFIRMED | absent key: matrix column "nullable default [D1]" (56 cells); unreadable value: C4 "P2A-2: an unreadable value falls back to the default ..." | contradicts slumber.md:188 and "Default parameter fallback"; an explicit null stays null (pinned in C4) |
+| P2B-3, P7B-4, D1 | DUPLICATE of P2A-2 | as above | |
+| D11 | CONFIRMED (smell) | step A M15/M15c; the C-4 mutation below | `nullables` is redundant today, and a D1 fix must drop it (reordering alone leaves D1) |
+
+**C-15 (decision): a malformed value under a nullable or optional type becomes null or the default.** 5 decision, 1 duplicate.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P1B-1 | DECISION | C15 "malformed scalar ...", "unknown enum constant ..."; matrix `WrongTypeAwakeSpec` nullable and optional columns | recorded: slumber.md "Nullable vs non-nullable errors"; DataClassAwakerSpec "nullable field and wrong data sent" |
+| P2B-2 | DECISION | C15 "missing required key drops the whole optional section", "one unreadable element drops the whole optional list" | recorded: slumber.md "Default parameter fallback"; DataClassAwakerSpec "optional field and wrong data sent". Section 6 decision 6 |
+| P2B-7 | DECISION | C15 "P2B-7: a nullable data-class field absorbs a wrong shape but reports a bad nested value" | `{}` and `"x"` give null, `{zip: null}` throws: contradicts slumber.md:792 either way. Related: matrix A-4 |
+| P3B-8 | DECISION | C15 "P3B-8 P3C-6: an unknown or missing identifier ..." | recorded: KDoc of `PolymorphicParentUtil.getDefaultType`; `List<C15Shape?>` gets null elements |
+| P3C-6 | DUPLICATE of P3B-8 | same test | |
+| P5C-6 | DECISION | C15 "P5C-6: a zone unknown to this JVM ..." | recorded: `DateAwakersMalformedInputSpec` ("in a nullable box: null") |
+| P1C-F1 | not this cluster | | input budgets: goes with C-9 |
+
+**ULTRA-00163 section D, the other open rows.** D3, D4, D6 (the slumber cache) are left to C-8.
+
+| ID | Verdict | Evidence | Note |
+|---|---|---|---|
+| D2 | CONFIRMED | matrix pin "A null value class over a nullable inner comes back as N(null) [D2]" | |
+| D5 | CONFIRMED | probe: slumber a data class holding a data class holding a `Thread` | the nested failure is a raw `IllegalStateException` naming only `java.lang.Thread`, no path |
+| D7 | CONFIRMED (design) | matrix D7 cells (15 probes) | |
+| D8 | REFUTED | probe: an inner class has no codec ("no known way to awake"); `DataClassAwaker(type)` built directly returns null | only an inner class ctor has a nameless parameter, so no input reaches the key mismatch |
+| D9 | CONFIRMED (smell, public factory only) | probe: `DataClassAwaker(typeOf<Interface>())` returns null with the "misses parameters" log; the codec raises "no known way to awake" | dispatch never builds it without a ctor |
+| D10 | CONFIRMED (allocation); growth REFUTED | probe: `Lookup.awakers` 4 entries before and after 1,000 awakes | `withNullability` gives equal KTypes, which hit the same Lookup entry |
+| D12 | DUPLICATE of C2 (ULTRA-00163) and A-6 | probe: a value class over a sealed interface round-trips | the divergence shows only where the runtime class has no slumberer (enum with a body, BigDecimal under Number) |
+| D13 | CONFIRMED (smell) | probe: `EnumCodec(typeOf<String>())` throws `NullPointerException` "getEnumConstants(...) must not be null" | dispatch guards it |
+| D14 | CONFIRMED (smell) by reading | `NonNullAwaker.kt:12`, `NonNullSlumberer.kt:9`; workaround in `codegen/.../TsModelValidator.kt:270` | |
+
+**Mutation samples** (the marker must turn RED with "fixed"; `cp` backup, mutate, run, restore, `cmp` identical every time):
+
+| Cluster | Stand-in fix | Result |
+|---|---|---|
+| C-2 | `PolymorphicAwaker` awakes the child with the parent's type arguments when the counts match (`BuiltInModule` passes the declared type) | all 7 polymorphic markers RED "fixed"; the non-polymorphic B7 marker stays green, as it should |
+| C-3 | `DataClassAwaker` tests the reified type's nullability in both `when` blocks | 5 markers RED "fixed" (P1A-4 x2, P2B-4 x2, P7A-2); the star-projection markers stay (they need `ReifiedKType`) |
+| C-4 | D1 fix: absent key and optional leaves the parameter out, explicit null on nullable stays null, `nullables` dropped | P2A-2 marker RED "fixed"; 56 matrix "nullable default [D1]" cells RED; the explicit-null pin stays green |
+| C-15 | an unknown polymorphic identifier throws `AwakerException` | the P3B-8 pin RED |
+
+**Decision questions (run D1):**
+
+1. C-15: Should a present but unreadable value under a nullable or optional type throw (a strict mode), instead of becoming null or the default? If strict is opt-in, for which callers (REST bodies, Karango/Monko reads, `AppConfig.of`)? If lenient stays the default, should each substitution at least be logged in the tracking context?
+2. C-15 (P3B-8): Should a present but unknown polymorphic identifier throw even for a nullable or optional target, with an absent discriminator keeping today's behaviour?
+3. C-15 (P2B-7): A nullable data-class field absorbs a wrong shape but reports a bad nested value. Which side wins: absorb both (as slumber.md:792 says) or report both?
+4. C-4 (decision 7): An absent key and an unreadable value on a nullable parameter with a default give the default, an explicit null stays null. Confirm (the C4 spec encodes this)?
+5. C-2: When a child's type parameter cannot be bound from the parent's type arguments, fail at resolution or keep the upper-bound approximation?
+
+### Run D2: C-5, C-6 and ULTRA-00163 sections C and E (2026-12-08)
+
+Specs: `C5PolymorphismSpec` (29 tests), `C6DispatchSpec` (17). `:ultra:slumber:jvmTest` (XML): 93 files, 2,835 tests,
+0 failures, 0 errors. Where a test pins today's wrong output it does so AFTER the marker (`// Today:`), so a fix trips
+the marker first. Verdicts are counted per row.
+
+**C-5: polymorphism.** 25 confirmed, 2 refuted, 4 decision, 2 duplicate.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P1B-4 | CONFIRMED | C5 "P1B-4 P1A-2b ... an enum child ...", "... under a nullable field ...", "P1B-4 C1 P2B-5: a value-class child ..."; matrix pin [C1] | written as a bare scalar; non-null field: `AwakerException`, nullable field: silently null |
+| P1A-2(b), P2B-5, P3A-5, P3B-2(a, b), C1 | DUPLICATE of P1B-4 | same tests | |
+| P3B-2(c) | CONFIRMED | C5 "P3B-2c: a sealed child that is also an Iterable ..." | bare list, `total` and the discriminator gone; same root as C-6 P1A-2 (one mutant fixed both) |
+| E1, P3A-4, P3B-3(a) | CONFIRMED | C5 "E1 P3A-4 P3B-3a: ... companion-less intermediate ..." | writes `kind`, the `Middle` awaker reads `_type`; through the root it works. The KDoc "a child always writes the field its parent reads" is wrong |
+| P3B-3(b, c) | CONFIRMED | C5 "P3B-3b ...", "P3B-3c ..." | (b) two parents, one discriminator written; (c) a field writes `{sub}`, a root-declared slumber `{sub, kind}`: two stored shapes for one value |
+| E3, P3A-3, P3B-4(a) | CONFIRMED | matrix pin [E3] (unregistered child); C5 "E3 P3A-3 P3B-4a: ... keeps its identifier ..." | no misconfiguration needed: a leaf under an abstract open intermediate of a sealed root gets `_type: null` |
+| P3A-3 (open intermediate) | CONFIRMED | C5 "P3A-3 P3B-4a: ... round-trips through the sealed root" | worse than claimed: `getChildren` never descends into a non-sealed abstract class, so the leaf is unreadable through the root at all |
+| E2, P3A-2, P3B-9(a) | CONFIRMED | C5 "E2 P3A-2 P3B-9a ..." | `StackOverflowError` |
+| P3C-5, P3A-7(a), P3B-9(b) | CONFIRMED | C5 "P3A-7a P3B-9b P3C-5 ..." | `defaultType` = the parent: any unknown identifier (request input) overflows the stack |
+| P3A-8(a), P3B-9(c), E11 (P12) | CONFIRMED | C5 "P3A-8a P3B-9c E11 ..." | `childTypes` listing the parent: overflow at resolution |
+| P3B-14, P3A-7(b), E11 (P16) | CONFIRMED | C5 "P3A-7b P3B-14: ...", evidence test | `awake(C5ForeignDefault)` returns a `C5Stranger`. Abstract default and non-inherited default (the E1 shape) not tested separately |
+| E4, P3A-6, P3B-6 | CONFIRMED | C5 "E4 P3A-6 P3B-6a ...", "E4 P3B-6b ..." | the A document awakes as B; an alias captures its sibling |
+| E7, P3A-11, P3B-7 | CONFIRMED | C5 "E7 P3A-11 P3B-7 ..." | `Custom(type = "<fqcn>", sides = 6)` |
+| P3B-5 | CONFIRMED | C5 "P1B-5 P2B-12 P3A-9a P3B-5 P3C-4 ..." | raw `IllegalStateException` "no known way to awake" (a 500 in funktor-rest) for an identifier on the allow-list |
+| P1B-5, P2B-12, P3A-9(a), P3C-4 | DUPLICATE of P3B-5 | same test | |
+| P3A-9(b) | CONFIRMED | C5 "P3A-9b ..." | a child with only a secondary constructor slumbers to `{_type}` alone |
+| P3B-11 | CONFIRMED | C5 "P3B-11 ..." | `slumber(typeOf<Mid>(), Leaf(2))` writes Mid's fields and identifier |
+| P3B-15 | CONFIRMED (performance, minor) | C5 "P3B-15 ..."; kotlinx 1.11.0 bytecode: `StreamingJsonDecoder.decodeSerializableValue` calls `peekLeadingMatchingValue`, else `decodeJsonElement` and `readPolymorphicJson` | the slow path is a tree decode; correctness unaffected; magnitude not measured |
+| E9, P3A-12 | CONFIRMED | C5 "E9 P3A-12 ..." | the message is "Value at path 'root' must not be null" with no discriminator or known identifiers |
+| P3B-16, P2A-14 (first half) | CONFIRMED | C5 "P3B-16 P2A-14 P2B-10 ..." | a plain `object` drops its `@Slumber.Field`; the docs (data-classes.astro:78) say it is written; a sealed `object` writes it |
+| P2B-10 | REFUTED | docs-site data-classes.astro:78 and :102 | write-only `@Slumber.Field` and dropped body state are documented ("only constructor parameters", "only serialization is affected") |
+| E10, P3A-10(a), P3B-12, P3C-3 | CONFIRMED | C5 "E10 P3A-10a P3B-12 P3C-3 ...", "P3C-3 pin ..." | a non-companion Parent gets an empty set and a stderr trace; an empty set seen at first resolution stays for the Lookup's life (`childTypes` read once). "Processor not run" not tested (same exit) |
+| P3A-10(b) | CONFIRMED by reading | classindex 3.13 bytecode: `getSubclasses(Class)` uses the thread context class loader | effect under a foreign loader not probed |
+| P3A-10(c) | CONFIRMED by reading (smell) | `domain.kt` getter pattern; `getChildren` reads `childTypes` per call | |
+| E5, P3A-8(b) | CONFIRMED | C5 "E5 P3A-8b ..." | `getChildren(ParentWithKlassIndex)` has duplicates; the codegen effect (duplicate union variants) not probed |
+| E11 (P10, P17, P18), P3A-14 | CONFIRMED by reading (smell) | `AdditionalSerialName.kt:14` PROPERTY target never read; self-import `Polymorphic.kt:7`; `getChildren` drops non-subclasses silently | P11 is P3B-3(b), P15 is E3 |
+| P3A-13 | CONFIRMED by reading (performance) | three lookups per awake, map copies per slumber | magnitude: step B row "sealed hierarchy list" |
+| P3B-18 | CONFIRMED (test defect) | C5 "P3B-18 pin ..." | "A" is not an identifier of `BaseWithDefaultType`; that spec passes through `defaultType` |
+| P3B-17 | REFUTED | karango `aql/base_slumber.kt`, monko `lang/base_slumber.kt` | their KDoc says "the default polymorphic type discriminator"; a discriminator-aware helper is a missing feature |
+| P3B-13 | DECISION | C5 "P3B-13 pin (decision) ..." | `{_type: 1}` selects `@SerialName("1")`, `true` selects "true"; follows decision 5 (coercion) |
+| P3B-10, E8 | DECISION | C5 "P3B-10 E8 pin (decision) ..." | documented rule 3, mirrored by codegen; removing it changes written shapes |
+| E12 | DECISION | reading `Polymorphic.kt:101` | |
+| E13 (P3C-F3) | DECISION (security, collected) | reading | for the step H red-team ticket either way |
+
+Elsewhere: P3A-1, P3B-1, P3C-1 and P3B-8, P3C-6 in run D1; P3C-2 and P3C-X1 go to C-9.
+
+**C-6: dispatch.** 10 confirmed, 1 refuted, 0 decision, 5 duplicate; P1A-15's signature half is B3 (section B).
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P1A-2(a), C5 | CONFIRMED | C6 "P1A-2 P1B-3 P4A-11 C5: a data class that is an Iterable ...", "P1A-2 C5: ... a Map ..." | bare list or map, the other fields gone; awake throws `AwakerException` |
+| P1B-3, P4A-11 (data class) | DUPLICATE of P1A-2 | same tests | |
+| P1B-3, P4A-11 (ranges) | CONFIRMED | C6 "P1B-3 P4A-11: an IntRange field ..." | `{r=[1,2,3]}`, awake: `IllegalStateException`. The OOM for `0..Int.MAX_VALUE` by reading, not run |
+| P1B-3, P4A-11 (`Path`) | CONFIRMED (was PLAUSIBLE) | C6 "... a java.nio.file.Path field ..." | `StackOverflowError` for `Path.of("a")` |
+| P1A-14, P2A-6, P2B-6, C2 | CONFIRMED | matrix `bodyEnumPins` [C2], every nested column | PLAUSIBLE outcome settled: the clean `IllegalStateException` "no known way to slumber", not `{}` |
+| P1A-13, P1B-7, P2A-9, P2B-9, C6 | CONFIRMED | matrix row "Unit" [C6, B2] | |
+| P1A-2(c), P1B-6, P4A-F1, C3 | CONFIRMED | C6 "P1A-2c P1B-6 P4A-F1 C3: a declared X round-trips" (9 types); matrix [C3] | `ArrayList`, `Collection`, `MutableCollection`, `HashSet`, `LinkedHashSet`, `HashMap`, `LinkedHashMap`, `SortedMap`, `CharSequence`. Also seen: a declared `CharSequence` ROOT cannot even slumber |
+| C8 | CONFIRMED (cosmetic) | C6 "C8 pin ..." | |
+| P4A-6 | DUPLICATE of F1 | matrix [F1] (`List<*>`, `Set<*>`, `Array<*>`) | |
+| P4A-7 (`Map<String, *>`) | DUPLICATE of F2 | matrix [F2] | the dead guard by reading |
+| P4A-7 (`Map<*, V>`) | CONFIRMED | C6 "P4A-7: Map<*, Int> keeps an Int key an Int" | the key comes back `"2"` |
+| P2A-8, P1A-15 (`Any()`), C7 | CONFIRMED | matrix [C7] | |
+| P2A-10, P2B-8 | DUPLICATE of D2 | run D1 | |
+| P2B-13, P2A-14 (second half) | DUPLICATE of D7 | run D1 | |
+| P5A-5 | CONFIRMED (was PLAUSIBLE) | C6 "P5A-5 ..." | `IllegalStateException` "no known way to slumber the type 'java.sql.Timestamp'" |
+| C4 | REFUTED (the Error); eager computation CONFIRMED by reading (smell) | C6 "C4 refuted ..." | an invokedynamic lambda, a SAM lambda and an anonymous object all give the clean "no known way" error |
+
+**Mutation samples** (`cp` backup, mutate, full `:ultra:slumber:jvmTest`, restore, `cmp` identical both times):
+
+| Cluster | Stand-in fix | Result |
+|---|---|---|
+| C-5 | `PolymorphicParentSlumberer` keeps the child's result when the runtime class is not in its map | C5 "E3 P3A-3 P3B-4a" RED "known defect E3/P3B-4 is fixed"; the matrix [E3] pin RED; nothing else |
+| C-6 (and C-5) | `BuiltInModule.getSlumberer`: the `Iterable` and `Map` branches skip data classes | C6 Iterable and Map markers RED "known defect P1A-2 is fixed", C5 "P3B-2c" RED "known defect P3B-2 is fixed"; 3 of 2,834 failed, the matrix untouched |
+
+The first try of the C-6 mutant failed on the `// Today:` pin placed before the marker; the pins were moved after the
+markers in every test, then the mutant gave the result above.
+
+**Decision questions (run D2):**
+
+1. C-5 (P1B-4 and family): A scalar-shaped child of a sealed parent (enum, value class): write an envelope `{_type, value}` (the kotlinx shape, a new stored shape that needs a read path for today's bare scalars), or refuse at slumber?
+2. C-5 (P3B-3 b, c): Two `Polymorphic.Parent` ancestors with different discriminators: fail at resolution, or write one pair per distinct discriminator?
+3. C-5 (P3B-13): Match the discriminator value only as a String (`{_type: 1}` refused), or keep coercion through `StringAwaker` (decision 5)?
+4. C-5 (P3B-10, E8): Should a bare `@SerialName` on a class outside any hierarchy stop writing `_type` (a written-shape change; codegen mirrors the rule)?
+5. C-5 (E12): Keep the qualified class name as the default identifier (renames break stored data, the layout is on the wire), or require an explicit identifier for persisted hierarchies?
+6. C-5 (E13): Keep ClassIndex-fed `childTypes` (an open allow-list), or restrict to sealed and explicit lists?
+
+### Run D3: C-7, C-8, C-9 and ULTRA-00163 sections A and B (2026-12-08)
+
+Specs: `C7ConcurrencySpec` (4 tests), `C8SlumberCacheSpec` (9), `C9HostileInputSpec` (20). The timing, concurrency
+and stack-depth experiments are in `AdjudicationProbeSpec`, tagged and out of the normal run
+(`KOTEST_TAGS=SlumberAdjudicationProbe console/wt-gradle.sh :ultra:slumber:jvmTest`; numbers in its XML
+`system-out`). `:ultra:slumber:jvmTest` (XML): 96 files, 2,869 tests, 0 failures, 0 errors. A temporary probe in
+`funktor/rest` (`SlumberRestCodec.deserialize`) was run once and deleted.
+
+**C-7: concurrency of the resolution caches.** 4 confirmed, 0 refuted, 0 decision, 1 duplicate.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P1A-1, A1, P7A-1 | CONFIRMED (worse than claimed) | C7 "P1A-1 P1C-7 P7A-1 A1 ..." (structural marker); probe "C-7 P1A-1": 8 threads resolve 1,600 fresh `Pair<A, B>` types on one fresh config, about 15 runs of 5 rounds, 15 to 60 ms each | in 2 runs a resolving thread got `ClassCastException: LinkedHashMap$Entry cannot be cast to HashMap$TreeNode` from `HashMap.treeifyBin` (once 10 calls in one round); in every round measured for it the `LinkedHashMap` order list was corrupt (iteration yields 2 to 1,596 distinct keys, `keys.toList()` threw `ArrayIndexOutOfBoundsException` in 4 rounds), `size` wrong (1,578 to 3,089); a type resolved up to 5 times (18 to 1,520 of 1,600). Lookups by key still found every key |
+| P1C-7, P7B note | DUPLICATE of P1A-1 | | |
+| A4 | CONFIRMED BY READING | C7 "A4 ..." (structural marker); probe "C-7 A4": 1,370 JDK classes, 8 threads | the race showed nothing in seconds (1 ms, no error, no key lost). ClassLoader pinning by reading |
+| A5 | CONFIRMED (smell) | C7 "A5 pin ..." | two configs from the same modules are never equal; `Lookup` maps are public and mutable |
+| A6 | CONFIRMED (smell) | C7 "A6 pin ..." | an unresolvable type is resolved again per call; the `IllegalStateException` half is P1A-8 |
+
+**C-8: the slumber cache and the config derivations that feed it.** 8 confirmed, 0 refuted, 1 decision, 4 duplicate.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P2A-4 | CONFIRMED | C8 "P2A-4 P7B-2 P2B-14 D3: two equal instances ..." | `C8Status` has the equality of the in-repo `HttpStatusCode` (`ultra/remote/.../HttpStatusCode.kt:163-171`, `value` only, read); funktor excludes only `ApiResponse` and `Insights`. The second instance gets the first one's `description` |
+| P7B-2, P2B-14, D3 (equality) | DUPLICATE of P2A-4 | same test | |
+| D3 (context) | CONFIRMED (latent) | C8 "D3: one cache shared by two configs ..." | config with an Int-as-String module and a plain config sharing one cache: the plain one gets `{v: "1"}`. No in-repo caller shares a cache across module sets |
+| A3, P2A-5 | CONFIRMED | C8 two tests "A3 P1A-6 P2A-5 ..." | both directions: a cached config resolved after its base never caches the type; the base fills a cache it was not given |
+| P1A-6 | DUPLICATE of A3 | | also: `SlumberModule` KDoc "ONCE per KType per config" is per `Lookup` |
+| A2, P1A-7 | CONFIRMED (latent) | C8 "A2 P1A-7 P1B-9 ..." | both reset the attributes to `TypedAttributes.empty`, the cache and any `DatabaseKey` gone |
+| P1B-9 | DUPLICATE of A2 | | |
+| D4 | CONFIRMED | C8 "D4 P2A-4 ..." | mutating a cached result changes every later result (`{v: 99}`) |
+| P7A-6 | CONFIRMED (performance) | C8 "P7A-6 P2C-6 D3 ..." | hashCode calls for one cached slumber of a chain: 135,650 at depth 200, 541,300 at depth 400 (quadratic). The single lock by reading (`FastCache` `sync`) |
+| P2C-6 | DUPLICATE of P7A-6 (hashing) and P7C-7 (retention) | | |
+| P7C-7 | DECISION | C8 "P7C-7 pin (decision) ..." | `cache.keys` holds `C8Login("S3CR3T")` after the slumber |
+| D6 | CONFIRMED (smell, no consequence) | C8 "D6 pin ..." | `remove` reaches the wrapped cache for an excluded class |
+| P2A-4 (FastCache sub-claim) | CONFIRMED BY READING | `FastCache.kt:1366-1371`, `:507` | a key mutated after insertion: `containsKey` misses, eviction reports `ABSENT`, the behaviour drops it, the entry stays. ultra/cache, mutable keys only |
+
+**C-9: hostile input and the error machinery.** 23 confirmed, 1 refuted, 1 decision, 9 duplicate; input budgets are a
+feature (no spec).
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P1C-1 | CONFIRMED (measured) | C9 "P1C-1 P2C-2 P3C-X1 P1A-10e ..." (message size marker); probe "C-9 P1C-1 P2C-2" | rejected body of 1,000 / 2,000 / 4,000 / 8,000 pairs (P2C-2 shape): 53 / 124 / 370 / 1,344 ms median (x2.3, x3.0, x3.6 per doubling); the same body accepted: 8 / 14 / 26 / 52 ms. Message 100,679 to 810,679 chars. 8,000 pairs is about 200 KB of JSON |
+| P2C-2, P3C-X1, P1A-10(e) | DUPLICATE of P1C-1 | | |
+| P1C-2 | CONFIRMED (measured) | C9 "P1C-2 P4C-1 P4C-4 ..."; probe "C-9 P1C-2 P4C-1" | 10,000 elements under one key, tracking pass allocation: key 1 char 2 MB, 1,000 chars 12 MB, 10,000 chars 102 MB (8 ms); linear in key x elements. The 1 MB x 1M case not run |
+| P4C-1 | DUPLICATE of P1C-2 | | |
+| P1C-3 | CONFIRMED | C9 "P1C-3 P2C-3 P4C-3: a deep body on a recursive data class ..."; probe | `StackOverflowError` from depth 2,047 on the kotest thread |
+| P2C-3 | DUPLICATE of P1C-3 | | |
+| P1C-3, P3C-2, P7C-2 (escalation: a class left unusable) | REFUTED (not reproduced) | probe "C-9 P1C-3 escalation" | 38 attempts in single-level steps across the overflow boundary, the first meeting of a class with a static initializer at the bottom: 37 overflows, then success; the class and a fresh config awake it fine afterwards |
+| P3C-2 | CONFIRMED | C9 "P3C-2: a deep body on a recursive sealed type ..." | |
+| P4C-3 | CONFIRMED | C9 "P4C-3: slumbering a deep Map<String, Any?> value ..."; probe | awake of `Map<String, Any?>` never overflows (`AnyAwaker`, tried to 1,000,000), slumber overflows from 897 nested lists: about 2 KB of body, accepted, then a 500 on the way out |
+| P1A-F1, P2A-F3 (cycle) | CONFIRMED | C9 "P1A-F1 P2A-F3: slumbering a cyclic graph ..." | |
+| P7C-2 | CONFIRMED (probe) | funktor/rest probe; C9 "P7C-2: JsonUtil.unwrap ..." | `deserialize` at depth 1,000 fine; at 3,000 (arrays, objects, a recursive data class) `StackOverflowError` leaves `deserialize`. kotlinx `parseToJsonElement` itself overflows on nested arrays from 2,128 (C-13), not on objects (1,000,000); `unwrap` from 7,853 |
+| P1C-5 | CONFIRMED | C9 "P1C-5 P4C-4 P7A-4 P7C-3 ..."; funktor/rest probe | message line 2 is `Root Type: forged[VAL]' must not be null`; REST: `{"attrs":{"Secret-Marker-4711\nRoot Type: forged":null}}` answers `... Value at path 'root.attrs.Secret-Marker-4711`, the map guard bypassed |
+| P4C-4, P7A-4, P7C-3 | DUPLICATE of P1C-5 | | |
+| P2C-4 | CONFIRMED | C9 "P2C-4 ..." | `.input` is `{region=eu, key=S3CR3T}` |
+| P2C-5 | DECISION | C9 "P2C-5 pin (decision) ..." | `C9Email(v=no-at-sign)` built past its factory; `DataClassAwakerSpec` pins awaking through a private ctor (`DataClassWithPrivateCtor`) |
+| B1, P1A-8 (Throwable) | CONFIRMED | C9 "B1 P1A-8 P1C-4 ..." | live: `BackgroundJobQueued.kt:36` `catch (_: Exception)` |
+| B8, P1A-8 (no cause) | CONFIRMED | C9 "B8 P1A-8 ..." | |
+| P1C-4 (stack trace for control flow) | CONFIRMED BY READING (performance) | inside the P1C-1 numbers | every swallowed optional fallback fills a stack trace, both passes |
+| P2A-7 | CONFIRMED | C9 "P2A-7 P2B-11 ..." | raw `InvocationTargetException`, no path |
+| P2B-11 | DUPLICATE of P2A-7 | | |
+| P1A-12 | CONFIRMED | C9 "P1A-12 P1B-10 ..." | `AwakerErrorReportingSpec` "Wrong parameters ..." pins today's wording and changes with the fix |
+| P1B-10 | DUPLICATE of P1A-12 | | the structured path is a feature |
+| P1A-9, B2 | CONFIRMED | C9 "P1A-9 P1B-8 B2 pin ..." | the PLAUSIBLE half settled: `val v: Any = codec.awake(typeOf<Int?>(), "abc")` compiles and holds null. Removing the contract breaks the compile of this pin, which is the signal |
+| P1A-15, B3 | CONFIRMED | C9 "B3 P1A-15 P1B-8 pin ..." | `ClassCastException`; the `Any()` half is matrix [C7] |
+| P1B-8 | DUPLICATE of P1A-9 and B3 | | |
+| B11 | CONFIRMED (smell, documented) | `codec_helpers.kt` KDoc of the reified `awake` | |
+| P1C-6 | CONFIRMED (was PLAUSIBLE) | C9 "P1C-6 P4A-12 P1A-10c B5 ..." | `C9W(items = [])` returned for `["x"]` |
+| P4A-12, P1A-10(c), B5 | DUPLICATE of P1C-6 | | B5's re-run: next row |
+| P1A-10(a) | CONFIRMED (design) | C9 "P1A-10a B5 pin ..." | a rejected list of 3 constructs its 2 good objects twice |
+| B4, P1A-10(d) | CONFIRMED (smell) | C9 "B4 P1A-10d pin ..." | an `AwakerException` thrown by a slumberer runs it twice |
+| P2A-11 | CONFIRMED | C9 "P2A-11 D5 B10 ..." | `root.mid.bad` reported as `root` |
+| D5, B10 | DUPLICATE of P2A-11 | | B10's missing logs and root type by reading |
+| B6 | CONFIRMED BY READING (smell) | `Codec.kt` `as? T?` in both `*Internal` | |
+| B9 | CONFIRMED BY READING (smell) | `Awaker.kt` `reportNullError(input, context)` | `context` never read |
+| P1C-F1, P4C-F1, P7C-F1 | feature | | depth, size, element and key-length budgets; no spec |
+
+Elsewhere: B7 in run D1 (C-2). P1A-11 (per-value resolution cost) is not in this run's list.
+
+**Mutation samples** (`cp` backup, mutate, full `:ultra:slumber:jvmTest`, restore, `cmp` identical every time):
+
+| Cluster | Stand-in fix | Result |
+|---|---|---|
+| C-7 | `Lookup` maps and `class2typeCache` as `ConcurrentHashMap` | both C7 markers RED "fixed"; 55 other failures are the stand-in's NPE on the null entries of unresolvable types (the A6 pin among them), as expected of a stand-in |
+| C-8 | `appendModules`/`prependModules` pass `attributes` | C8 "A2 ..." RED "known defect A2/P1A-7 is fixed"; nothing else |
+| C-9 | `awakeInternal` rethrows the first-pass exception after the second pass; `SlumberException : Exception` | C9 "P1C-6 ..." and "B1 ..." RED "fixed"; nothing else |
+| C-9 | `RedactedAwaker` rethrows an inner `AwakerException` with `input = null` | C9 "P2C-4" RED "fixed"; nothing else |
+
+**Decision questions (run D3):**
+
+1. C-8 (P7C-7): The funktor response cache keeps every slumbered response object (secrets and request-scoped `Ref`
+   closures included) until memory pressure. Keep it on by default, make it opt-in per type, add a TTL, or drop it?
+2. C-9 (P2C-5): Should `DataClassAwaker` refuse a non-public primary constructor unless the class opts in (breaks
+   `DataClassWithPrivateCtor`, pinned in `DataClassAwakerSpec`), or keep calling it and document that factory
+   validation is skipped?
+3. C-9 (B1, P1A-8): `SlumberException` becomes a `RuntimeException` with a `cause`: code that catches `Exception`
+   then catches Slumber errors (e.g. `BackgroundJobQueued.calcHash` falls back to `Hash(data)`). Confirm?
+4. C-9 (P1C-F1): Input budgets: which defaults (depth, elements, key length), and where (`SlumberConfig`, the REST
+   seam, or both)?
+
+### Run D4: C-10, C-11, C-12, C-13 and ULTRA-00163 sections F, G, H and I (2026-12-08)
+
+Specs: `C10NumbersSpec` (11 tests), `C11MapKeysSpec` (3), `C12DatetimeSpec` (12), `C13KotlinxInteropSpec` (8). Two
+measurements added to the tagged `AdjudicationProbeSpec` ("C-10 P4C-8", "C-13 P6A-2 P6C-3"). `:ultra:slumber:jvmTest`
+(XML): 100 files, 2,903 tests, 0 failures, 0 errors. Two probes outside the module were run once and deleted: in
+`funktor/rest` (`SlumberRestCodec.deserialize` then `serialize`) and in `monko/core` (`Document(slumbered)` encoded with
+`MongoClientSettings.getDefaultCodecRegistry()`, the registry the driver writes with; no server round trip). Verdicts
+are counted per row.
+
+**C-10: numbers.** 16 confirmed, 0 refuted, 4 decision, 7 duplicate.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P4A-13, P4B-3, P4C-2, P7C-1 | CONFIRMED | C10 "P4A-13 P4B-3 P4C-2 P7C-1 G4: ...", "P4B-3 P4C-2 P7C-1: a value awoken from a body can be written back as JSON"; funktor/rest probe | `"NaN"`, `"Infinity"`, `"1e999"` into Double, `1e39` and `"1e39"` into Float, `"NaN"` into Number all awake. REST: `{"price":"NaN"}`, `"Infinity"`, `1e999`, unquoted `NaN` and Float `{"w":1e39}` deserialize; `serialize` of the result throws "Response contains non-finite number(s)" (a 500). The `SlumberRestCodec` KDoc "a NaN reaching a response is a division by zero upstream" is wrong |
+| P4C-2, P7C-1 (storage leg) | CONFIRMED by probe (Monko) | monko/core probe | a NaN field encodes as `{"$numberDouble": "NaN"}`, so it is stored and served again. Arango not probed |
+| non-finite Number input (stored) | DECISION | matrix "Double <- NaN", "Float <- NaN", "Number <- NaN" | a NaN that is already a Double passes through; refusing it makes such stored documents unreadable |
+| G4 | CONFIRMED | matrix "Float <- Double.MAX_VALUE [G4]" | |
+| P4A-1, P4B-1 | CONFIRMED | C10 "P4A-1 P4B-1 P4C-5 G3: Long map keys above 2^53 stay distinct", "P4A-1 P4B-1 G3: Long from a String is exact ..."; matrix "Long <- "9007199254740993" [G3]" | two snowflake-size keys give `{1234567890123456768=b}`; `"9223372036854775806"` and `"9223372036854775808"` give `Long.MAX_VALUE` |
+| P4A-3, P4B-9 (NaN), G2 | CONFIRMED | matrix "Int/Short/Byte <- NaN [G2]"; C10 "P4A-3 P4B-9 P4C-5 G2: Int and Short refuse the string NaN" | the body route: the string `"NaN"` gives 0; Long refuses it |
+| P4A-3, P4B-9 (BigInteger, BigDecimal) | CONFIRMED | C10 "P4A-3 P4A-4 P4B-9 P4C-5: Int and Long refuse a BigInteger or BigDecimal beyond their range" | 2^64+1 awakes as Int 1 (both types); 2^63+1 as Long -9223372036854775807 |
+| P4A-4 | CONFIRMED | matrix "Long <- 2^63 as Double [G3]" | |
+| P4C-5 | DUPLICATE of P4A-1, P4A-3, P4A-4 | same tests | |
+| P4A-3 (grammar), P4B-10, G5 | DECISION | C10 "P4A-3 P4B-10 P4C-5 G5 pin (decision): ..."; matrix G5 cells | `" 7 "`, `"+5"`, `"1e3"`, `"12f"`, `"0x1p4"` read as integers, `".9"` and `1.9` truncate, a String from `1e21` is `"1.0E21"`. The KDocs say best-effort and truncated |
+| P4A-5, P4B-4, P4B-11, P4C-6, G1 (strings, fractions) | DECISION | C10 "P4A-5 P4B-4 P4B-11 P4C-6 G1 pin (decision): ..."; matrix G1 cells | pinned by `BooleanCodecSpec` (`"stuff"`, `0.9999` give false). `Boolean?` from `"yes"` is false, never null; `"1.0"` is false, `1.0` true |
+| G1 (2^32) | CONFIRMED | matrix "Boolean <- 4294967296 [G1]" | not pinned anywhere as intended: a plain defect |
+| P4C-7, P4B-8, F3 | CONFIRMED | C10 "P4C-7 P4B-8 P4A-F5 F3: distinct raw keys that awake to one key are refused"; matrix two [F3] pins | four aliases of 1 give `{1=d}`, the input order picks the winner. Also seen: with a nullable key type every unreadable key collapses onto `null` |
+| P4C-8 | CONFIRMED (measured) | probe "C-10 P4C-8" | `Set` of a value class over String, all hash codes equal: 4,096 / 8,192 / 16,384 elements take 83 / 397 / 1,973 ms (x4.8, x5.0 per doubling: quadratic); random strings 0 to 2 ms; a `Set<String>` of the same strings 1 to 4 ms. 16,384 such elements are about 520 KB of JSON |
+| P4A-8, P1A-11 (c) | CONFIRMED | C10 "P4A-8 P1A-11c: the fast pass does not render map keys as text" | 100 data-class keys: 200 `toString()` calls, all thrown away |
+| P4A-9, P4A-10, P1A-11 (a, b, d, e), F9 (C15) | CONFIRMED BY READING (performance) | `CollectionAwaker.kt:41,47,114,126`, `MapAwaker.kt:42`, `Codec.kt:149-157` | three lists per List, two maps per Map, one resolution per element. Magnitude: step B rows |
+| P4A-14 | CONFIRMED (test defect) by reading | `CollectionAwakerSpec.kt:249-263` builds `forList`; `:69-113` repeat the List tests; the Set tests use `TypeRef.Int.list` | |
+| P4A-12, F4 | DUPLICATE of P1C-6 | run D3 | |
+| P4A-6, P4B-6 (List, Set, Array), F1 | DUPLICATE of F1 | run D2, matrix [F1] | |
+| P4A-7, P4B-6 (Map), F2, F7 | DUPLICATE of P4A-7 and F2 | run D2 | |
+| P4A-11, P4B-7, P4A-F1 | DUPLICATE of P1B-3 and P1A-2(c) | run D2 | |
+| P4B-5, F9 (C12) | DUPLICATE of P1B-1 | run D1 (C-15) | |
+| F6 | CONFIRMED | C10 "F6 (ULTRA-00163) P4A cross-part note: ..." | `awake(Array<String>::class, listOf("a"))` throws a raw `ClassCastException` (`Object[]` to `String[]`) at the call site. The argument-less array KType half by reading |
+| F5 | CONFIRMED BY READING (design) | `CollectionAwaker.kt:67-99` | null safety of primitive-array elements rests on each module's `wrapIfNonNull` |
+| F8 | DUPLICATE of P1C-2 and P1C-5 | run D3 | |
+| F9 (C13) | CONFIRMED BY READING (smell) | `CollectionAwaker.kt:133-137`, `CollectionSlumberer.kt:32-36` | `readArrayElements` twice |
+| F9 (C14), P4A-F2, P4B-F4 | DECISION | matrix row "ByteArray" | a List of numbers, also kotlinx's default |
+| P4A-F3 to F5, P4B-F1 to F3, F5 to F7, P4C-F1 to F4 | feature | | no spec |
+
+**C-11: map keys.** 3 confirmed, 0 refuted, 1 decision, 1 duplicate.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P4A-2, P4B-2, P6A-1, P6B-1, P7B-3 | CONFIRMED | C11 "P4A-2 P4B-2 P6A-1 P6B-1 P7B-3: ..."; funktor/rest probe; monko/core probe | Int, Long, Boolean and Char keys stay typed and `toJsonElement` throws `ClassCastException`. REST: `serialize(mapOf(1 to "a"))` and a DTO with `Map<Int, Int>` throw it (a 500), while `{"perYear":{"2026":1}}` deserializes. Monko: the encode throws the same `ClassCastException`, so the insert fails (PLAUSIBLE settled). Karango (Jackson) not probed |
+| P6A-1 (null key) | CONFIRMED | C11 "P6A-1 pin: ..." | a raw `NullPointerException` from `JsonObjectBuilder.put` |
+| P4B-2 (structured keys), F9 (C11), P5B-F3 | DECISION | matrix [F9] cells of the "as Map key" column | a date or data-class key slumbers to a Map used as a key |
+| I2 | CONFIRMED | matrix "JsonElement <- {1: "abc"} [I2]", "JsonObject <- {1: "abc"} [I2]" | the awake side: a raw `ClassCastException` |
+| P4C-4, F8 (raw key echoed) | DUPLICATE of P1C-5 and P1C-2 | run D3 | |
+
+**C-12: datetime.** 10 confirmed, 1 refuted, 7 decision, 4 duplicate.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P5A-1, P5B-1 | CONFIRMED | C12 "P5A-1 P5B-1: a ZoneId holding an offset zone round-trips" | `Z`, `+02:00`, `UTC+02:00`, `UT` are written and refused; under `ZoneId?` silently null |
+| H4, P5A-1 (ZoneOffset), P5B-8 (a) | CONFIRMED | matrix row "j.t.ZoneOffset" [H4] | |
+| P5B-6 | DUPLICATE of P5A-1 and P5A-6 | | |
+| P5C-1 | CONFIRMED | C12 "P5C-1: an MpZonedDateTime outside the range of JS dates is refused"; the JS side by reading: `TimezoneEngineJs.kt:83`, and ultra/datetime `MpLocalTimeSlotOnDateSpec.kt:209` pins the JS `IllegalArgumentException` | the JVM awakes `ts` 9e15 in Berlin as the year 287168. No jsTest probe: browser-only target |
+| P5A-4, P5B-5, P5C-4 (wrap, saturation, NaN) | CONFIRMED | C12 "P5A-4 P5B-5 P5C-4: a ts outside the Long range is refused ..."; matrix [ts-NaN] cells (11 types) | BigInteger 2^64+5 gives 5 ms, BigDecimal 1e100 gives 0, `1e300` and Infinity give `Long.MAX_VALUE`; MpLocalTime from Infinity is 07:12:55.807 |
+| P5A-4, P5C-4 (fractions) | DECISION | C12 "P5A-4 P5C-4 pin (decision): a fractional ts is truncated" | |
+| P5A-2, P5B-4 | CONFIRMED | C12 "P5A-2 P5B-4: slumbering a java.time value ...", "P5A-2 P5B-4: an Mp or kotlinx date ..." | `Instant.MAX`, `LocalDate.MAX`: a raw `ArithmeticException` "long overflow", nested too. `MpLocalDate.of(999999999, 12, 31)` writes `ts` `Long.MAX_VALUE`; kotlinx `LocalDate(300000000, 1, 1)` reads back as +292278994-08-17 (kotlinx half was PLAUSIBLE) |
+| P5C-3 | CONFIRMED | C12 "P5C-3: ..." | `ts` `Long.MIN_VALUE` awakes as -292275055-05-16; slumbering it throws `ArithmeticException` |
+| P5A-3 | CONFIRMED | C12 "P5A-3: ..."; matrix "j.t.LocalTime <- NaN [A-5]" | `-0.9` gives 00:00 against the KDoc; `86399.9` to 23:59:59 is the G5 truncation |
+| P5A-6, P5C-2, H7 (MpTimezone) | DECISION | C12 "P5A-6 P5C-2 H7 pin (decision): ..."; matrix [H7] | parked in ULTRA-00294 (validating makes stored records unreadable); `.kotlinx` then throws `IllegalTimeZoneException` |
+| P5A-7, P5B-9, P5C-5 (b), H6 | CONFIRMED (smell) | C12 "P5A-7 P5B-9 P5C-5b H6: ..."; matrix row "j.u.Date" [H6] | Berlin JVM `Tue Apr 05 02:00:00 CEST 2022`, UTC JVM `Tue Apr 05 00:00:00 UTC 2022`, both beside `timezone: "UTC"` |
+| P5C-5 (a) | DECISION | C12 "P5C-5a pin (decision): ..."; `DateAwakersMalformedInputSpec` ("SYSTEM" reads) | |
+| P5A-5, P5B-8 (b) | DUPLICATE of P5A-5 | run D2 | |
+| P5A-8 | CONFIRMED BY READING (performance) | `MpLocalDateCodec.kt:44-48`, `common.kt:43-45` | |
+| P5A-9 | CONFIRMED BY READING (style, dead code) | `common.kt:13` referenced nowhere; `JavaTimeModule.kt:23,59` fully qualified `java.util.Date`; `LocalTimeCodecSpec` "Slumbering a ZoneId must work" slumbers a LocalTime | |
+| H7 (dead `format`) | DUPLICATE of P5A-9 | | |
+| `human` unread (P5A, P5B, P5C SURPLUS) | DECISION | reading: no awaker reads it; it is on the wire contract (`MpDateTimeRawData`, zod) | |
+| P5B-2, P5B-3, A-2 | DECISION | matrix rows "j.t.LocalTime" [H2,A-2] and the A-2 rows | the KDocs say seconds and millis |
+| H2 (units) | DECISION | matrix rows "j.t.LocalTime", "MpLocalTime" [H2] | seconds as Int against millis as Long |
+| H2 (no range validation on MpLocalTime) | REFUTED | ultra/datetime `MpLocalTimeSerializerSpec` "De-Serialize wraps values outside the day" | wrapping is the type's documented normalisation, the same in its kotlinx serializer; the non-finite inputs are P5C-4 |
+| P5B-7, H7 (family drift) | DECISION | C12 "P5B-7 H7 pin (decision): ..." | one document: java 2023-12-31, kotlinx and Mp 2024-01-01; zone `42`: kotlinx UTC, Mp refuses |
+| P5B-10, P5C-6 | DUPLICATE of P5C-6 | run D1 (C-15) | |
+| H7 (kotlinx covers 2 of 5), P5A-F1 to F5, P5B-F1 to F4, P5C-F1 to F4 | feature | | no spec |
+
+**C-13: kotlinx interop.** 14 confirmed, 2 refuted, 2 decision, 1 duplicate.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P6A-4, P6B-4, P6C-1 | CONFIRMED | C13 "P6A-4 P6B-4 P6C-1: unwrap refuses a number that is not finite"; funktor/rest probe (C-10) | `[1e999]` gives Infinity, the entry of the C-10 poison pill |
+| P6A-3, P6B-3, P6C-4, P7C-4, I3 (S1) | CONFIRMED (was PLAUSIBLE) | C13 "P6A-3 P6B-3 P6C-4 P7C-4 I3 (S1): ..."; funktor/rest probe | `abc` gives null, `TRUE` true, `NaN` NaN, `1d` 1.0, `0x1p3` 8.0, `007` 7. REST: `{"note": foo, "limit": bar}` gives `note = null, limit = 10` (the default) instead of "not valid JSON". The comment at `JsonUtil.kt:37` is wrong |
+| P6B-5, P6C-5, P6A-F2, I1 | CONFIRMED | C13 "P6B-5 P6C-5 P6A-F2 I1: ..." | `12345678901234567890` becomes `1.2345678901234567E19`, also through a `JsonElement` field; a String field gets `"1.2345678901234567E19"` (C10 decision pin) |
+| P6A-2, P6C-3 | CONFIRMED (measured, worse than estimated) | probe "C-13 P6A-2 P6C-3" | 300,000 numbers: parse 12 ms; `unwrap` of `1.5` 1,672 ms median, of `5` 14 ms (x120); 1,566 MB allocated against 135 MB. About 5.6 µs and 5 KB per fractional number: a 1.2 MB body costs 1.7 s of one core. The exception path inside kotlinx by measurement only (no bytecode tool here) |
+| P6A-5, P6B-2 | CONFIRMED | C13 "P6A-5 P6B-2: ..." | written as null, refused on read |
+| P6A-6, P6B-6 (typed root) | CONFIRMED | C13 "P6A-6 P6B-6: ..." | |
+| P6A-7, P6B-6 (`JsonElement?` null), A-1 | DECISION | matrix pin [A-1]; `KotlinxJsonCodecSpec.kt:255-273` | |
+| P6A-8, P6B-7 | CONFIRMED | C13 "P6A-8 P6B-7: ..." | `setOf(1, 2)` gives the string `"[1, 2]"`, an IntArray `"[I@..."` |
+| P6C-6 | DECISION | C13 "P6C-6 pin (decision): ..." | documented in the KDoc; no built-in slumberer reaches it |
+| P6A-9 | CONFIRMED | C13 "P6A-9: ..." | `plain == c2s` true, `c2s == plain` false |
+| P6B-8 | CONFIRMED BY READING (latent) | `Polymorphic.kt:91-104` against kotlinx's `serialName` | no caller of the bridge in the repo |
+| P6A-10, P6C-F2 | CONFIRMED BY READING (design, performance) | `SlumberRestCodec.kt:61,162` | two trees per body and per response |
+| P6C-2, P6A-F1 | DUPLICATE of P7C-2 | run D3 | kotlinx parse overflows on nested arrays from 2,128, `unwrap` from 7,853 |
+| I3 (S2 dead casts) | CONFIRMED BY READING (smell) | `KotlinXJsonArrayCodec.kt:32`, `KotlinXJsonPrimitiveCodec.kt:33` | |
+| I3 (S3 untested helpers) | CONFIRMED BY READING | `slumber_helpers.kt:13,23` "TODO: Test me"; no caller in the repo | |
+| I3 (S4 shadowed type parameter) | CONFIRMED BY READING (smell) | `slumber_helpers.kt`: `Builder<T>.with` declares its own `<T : Any>` | |
+| I3 (S5 wildcard import in Slumber.kt) | REFUTED | `ultra/common/.../slumber/Slumber.kt` imports explicitly | fixed since July |
+| I3 (DS1 empty `@Target`) | REFUTED | `Slumber.kt` KDoc: "`@Target()` is empty, so [Slumber] itself cannot be applied" | a deliberate namespace |
+| I3 (DS2 multiplatform surface) | CONFIRMED BY READING (smell) | `commonMain` holds `JsonUtil`, `Polymorphic`, `slumber_helpers`; the engine is `jvmMain` | |
+| P6B-F1 to F4, P6C-F1, P6C-F3 | feature | | no spec |
+
+Fixed before this run, not re-adjudicated: H1, H3 (ULTRA-00294), H5.
+
+**Mutation samples** (`cp` backup, mutate, full `:ultra:slumber:jvmTest`, restore, `cmp` identical both times; C-10 with
+C-12, then C-11 with C-13, 5 of 2,903 failed in each run):
+
+| Cluster | Stand-in fix | Result |
+|---|---|---|
+| C-10 | `DoubleAwaker`, `NumberAwaker` drop a non-finite result from a String; `FloatAwaker` from a String or a Number | both C10 P4C-2 markers RED "known defect P4C-2 is fixed"; matrix "Float <- NaN" and "Float <- Double.MAX_VALUE [G4]" RED (the stand-in also drops a Double NaN) |
+| C-12 | `ZoneIdAwaker` returns `javaZoneOrNull(data)` | C12 "P5A-1 P5B-1" RED "known defect P5A-1 is fixed"; nothing else |
+| C-11 | `JsonUtil.toJsonElement` writes every map key as `toString()` | C11 "P4A-2 ..." RED "known defect P4A-2 is fixed"; the null-key pin RED; matrix "JsonElement <- {1: "abc"} [I2]" RED (the element codec goes through `toJsonElement`; the JsonObject codec keeps its own cast) |
+| C-13 | `unwrap` requires a finite double | C13 "P6A-4 ..." RED "known defect P6C-1 is fixed"; the unquoted-token marker holds (its block meets `abc` first), its `NaN` pin RED |
+
+**Decision questions (run D4):**
+
+1. C-10: A NaN or Infinity that arrives as a Double (stored in Mongo, or from `unwrap`): refuse it everywhere, or only in request bodies (strict REST, tolerant DB codecs)?
+2. C-10 (P4A-3, P4B-10, G5): Keep reading integers with the Java floating-point grammar and truncating (`" 7 "`, `"1e3"`, `"0x1p4"`, `1.9` to 1), or accept only exact integers?
+3. C-10 (P4B-4, P4C-6, G1): A Boolean from a String that is neither a boolean nor an integer: keep `false` (pinned by `BooleanCodecSpec`), or null, so the field is refused?
+4. C-10 (F9 C14): Keep a ByteArray as a List of numbers (kotlinx's default), or add an opt-in base64 form?
+5. C-11 (P4B-2, F9): A map key that slumbers to a Map or List (dates, data classes): refuse at slumber, or define a string form per key type?
+6. C-12 (P5C-1): Which `ts` range does every awaker accept (the JS `Date` range is ±8.64e15 ms), and what happens to stored documents beyond it?
+7. C-12 (P5A-4, P5C-4): Keep truncating a fractional `ts`, or refuse it?
+8. C-12 (P5A-6, P5C-2, H7): Validate `MpTimezone` on awake (an unknown stored zone makes its document unreadable), or keep accepting any string (parked in ULTRA-00294)?
+9. C-12 (P5C-5a): Refuse the zone "SYSTEM" in input instead of resolving it to the server's zone?
+10. C-12 (`human`): Keep writing `human` on every date (read by nobody, part of `MpDateTimeRawData`), make it optional for the DB codecs, or drop it?
+11. C-12 (P5B-2, P5B-3, A-2, H2): Keep java.time `LocalTime` in whole seconds and every `ts` in millis (and document the loss), or store finer precision? Keep seconds for `LocalTime` against millis for `MpLocalTime`?
+12. C-12 (P5B-7): One rule for the `timezone` of a `{ts, timezone}` document read as a local type (java ignores it, kotlinx treats it as optional, Mp requires it): which?
+13. C-13 (I1, fix shape): An integer beyond `Long` in a body: refuse it (400), or carry it exactly as a BigInteger?
+14. C-13 (P6A-7, A-1): An explicit null for `JsonElement?`: `JsonNull` (pinned by `KotlinxJsonCodecSpec`) or Kotlin `null`, as kotlinx decodes it?
+15. C-13 (P6C-6): Should `toJsonElement` throw on an unknown type instead of writing its `toString()`?
+
+### Run D5: C-14, the leftovers and the closing sweep (2026-12-08)
+
+Spec: `C14CallersSpec` (2 tests). `:ultra:slumber:jvmTest` (XML): 101 files, 2,905 tests, 0 failures, 0 errors. Two
+probes outside the module were run once and deleted: `ultra/vault` (a `Codec` with `VaultSlumberModule`, a `Database`
+holding one fake `api_tokens` repository) and `funktor/rest` (`SlumberRestCodec` built as `index_jvm.kt` builds it,
+with no `Database`). Verdicts are counted per row.
+
+**C-14: the callers (part 7).** 8 confirmed, 0 refuted, 2 decision, 0 duplicate. Consumer-owned except the engine half
+of P7B-9 and P7C-6.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P7A-5, P7B-1, P7C SURPLUS 3 | CONFIRMED by probe (funktor/rest) | `deserialize(String, serialize("abc"))` | gives `"abc"` with its quotes (5 chars); a `String?` body `null` gives the 4-char string `null`; `"a\nb"` arrives undecoded; `abc`, which is not JSON, is accepted as is. No route in the repo has a String body (only `TypedApiEndpointSpec` fixtures) |
+| P7B-5, P7C-5 (`Ref<T>`) | CONFIRMED by probe (vault) | `awake(Ref<D5User>, "api_tokens/abc")`, then `resolve()` | resolves to the token String; typed use: `ClassCastException`; the same through a `Ref<D5User>` field. No route has a Ref body |
+| P7C-5 (`Stored` body) | CONFIRMED by probe (funktor/rest) | `Stored<Foo>` body `{"name":"a","_id":"other/1","_key":"1","_rev":"r"}` | the client's ids and revision are kept; writes check `_id == "$collection/$_key"` (P7C CLEAN list) |
+| P7B-9 | CONFIRMED by probe (vault, funktor/rest) | root `Stored<X>` from `{name}`, `"x"` or `{}` | `null`, no exception; REST hands the null to the handler as `BODY`. With an `_id` and a bad value it throws. Karango `cursor.kt:62-71` emits the null into `Flow<Stored<X>>` (by reading). Engine half: B2 (P1A-9 pin) and the row below |
+| P7C-6 | CONFIRMED by probe (vault, funktor/rest) | `List<Stored<Foo>>` from `[1, "x", {}]` | `[null, null, null]` typed non-null. Fixable in vault alone (wrap in nested positions) |
+| P7B-9, P7C-6 (engine half) | DECISION | C14 "P7B-9 P7C-6 pin (decision) ..." | an unwrapped module awaker's null passes a non-null root and a non-null List element; a data-class parameter refuses it. Wrapping is opt-in by the `SlumberModule` contract (`wrapIfNonNull`) |
+| P7B-7 | CONFIRMED by probe (vault) | `D5Holder(s: Storable<User>)` slumbered then awoken | written as a flat map (a Ref as its id); awake: `AwakerException` "Value at path 'root.s' must not be null", for a Stored and for a Ref. D1 showed the `_type` path (P3C-1, `Storable` reach) |
+| P7B-8 | DECISION | probe: round trip of `Stored(_rev = "r1")` gives `_rev = ""` | `StoredSlumbererSpec:34` pins the written map without `_rev` |
+| P7A-7 | CONFIRMED by probe (funktor/rest) | no `Database` bound, body `{"owner":"users/1"}` | `CouldNotConvertException` "Value at path 'root.owner' must not be null": a 400 blaming the client for a server setup |
+| P7A-8 | CONFIRMED BY READING (comments, style) | `index_jvm.kt:68` `// 128 MB` on `maxMemory() / 10`; `ReifiedKType.kt:20-21` "a map of" on two `List<Pair>`; `ReifiedKTypeSpec.kt:169,175` fully qualified `kotlin.reflect.KClass` | |
+
+Elsewhere: P7A-1 (C-7), P7A-2, P7A-3, P7B-6, P7C-8 (C-3), P7B-4 (C-4), P7A-4, P7C-3 (C-9), P7A-6, P7B-2, P7C-7 (C-8),
+P7B-3 (C-11), P7C-1 (C-10), P7C-2 (C-9), P7C-4 (C-13, D4), P7C-F1 (C-9).
+
+**Leftovers and the IDs the sweep found without a row.** 6 confirmed (one of them fixed in C-1), 0 refuted, 0 decision.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P1A-5, P2A-3, P2B-1, P2C-1 | CONFIRMED, FIXED | section "C-1 fast fix", `RedactedCodecSpec`; merged `552130fc` | the Fable second opinion is still owed |
+| P2B-15 | CONFIRMED | C14 "P2B-15: the kotlinx RedactedSerializer rejects the placeholder ..." | ultra/common, consumer-owned: kotlinx reads `Redacted(C14Email("***redacted***"))`, Slumber throws. The KDoc "deliberately equivalent" is wrong for a non-String `T`. Listed under C-1 "Owed and open" |
+| P1A-11 (a to e), P2A-12 | CONFIRMED BY READING (performance) | `Codec.kt:149-157` (null via `Nothing::class`), `DataClassAwaker.kt:73` (`nullables.toMutableMap()` per object), `:98` (`withNullability` per optional field), `ValueClassAwaker.kt:71` (`callBy(mapOf)`), `DataClassSlumberer.kt:203-205` (reified types unread, `KProperty1.get` per field) | magnitude: step B, a flat 10-scalar class 540 ns and 1,000 B per slumber (median); D10 (no Lookup growth); P7A-6 (cache hashing quadratic, measured). (c) is P4A-8 (C-10) |
+| P2A-13 | CONFIRMED BY READING (dead code, wrong KDoc; 11 items) | `DataClassSlumberer.kt:162-190` (`primaryCtor`, accessibility `init`), `javaMethod` on a ctor (both classes), `DataClassAwaker.kt:41-44` (`nullables`, = D11), `:79` (`"n/a"`, = D8), `:136-141` (= D9), `ValueClassAwaker.kt:46`, `EnumCodec.kt:23` (= D13), `SlumberCache.remove` (= D6), "Raw cls of the rootType" on a `ReifiedKType` (both classes), `ValueClassSlumberer.kt:8-9` "INNER type's codec" (it dispatches on the runtime class, its own TODO says so) | |
+| P1A-16 | CONFIRMED BY READING (style) | `SlumberConfigSpec.kt:30-72` fully qualified `kotlin.reflect.KType` (8 times); `Codec.kt:43` companion `KClass<*>.createType()` shadows the imported `kotlin.reflect.full.createType` (`:10`) | |
+| P2A-15 | CONFIRMED BY READING (test defects) | `DataClassAwakerSpec.kt:145-147` asserts nothing; `:179`, `:201` `shouldThrow<Throwable>` | the "no test for" half is covered by step A and the D specs |
+
+**Missing features.** Every remaining `-F` ID, verdict FEATURE (no spec). Grouped; one reason per group.
+
+| IDs | Reason |
+|---|---|
+| P1A-F6, P1B-F1, P2A-F2, P2B-F1, P3C-F2, P6A-F3, P7C-F2 | strict mode: the lenient default is the recorded design (summary question 1); strictness is new configuration |
+| P1C-F2, P1C-F3, P2C-F2, P3C-F1 | input budgets and bounded diagnostics: no limit exists today; defaults are summary question 4 |
+| P1A-F3, P1B-F2, P1C-F4, P2A-F1, P7A-F1, P7C-F4 | structured errors (path segments, failure kind, `cause`): new API surface |
+| P1A-F2, P1A-F5, P1B-F3, P1B-F4 | typed nested slumber, unwrapping `NonNullAwaker`, a symmetry check: new API |
+| P1A-F4, P1B-F5, P2B-F5, P2B-F6, P2B-F7, P4B-F6, P7B-F2 | codecs that do not exist (`UUID`, `BigDecimal`, `Duration`, unsigned, `Unit`, regular classes): refused by design today (`BuiltInModule.kt:55-67`); P1A-F4's declared collection types are C3 (run D2) |
+| P1B-F6, P1B-F7, P2B-F2, P2B-F3, P2B-F4, P2C-F1, P3A-F5, P3B-F6, P3B-F7, P7B-F1 | property-level `@SerialName`, `@Transient`, aliases, enum entry names: only the class-level `@SerialName` is read today |
+| P1B-F8, P3A-F1, P3A-F2, P3A-F3, P3A-F4, P3B-F1 to F5, P3B-F8, P3C-F4, P3C-F5 | polymorphism: open polymorphism, a parent as its own variant, fail-fast validation, type-argument binding (the fix of P1A-3), a scalar-child shape (summary question 12), an unknown-identifier contract, registration without classindex, discriminator check on a concrete type |
+| P2C-F3 | a validated-construction hook (goes with summary question 6, P2C-5) |
+| P4B-F5, P4B-F7 | Long as String on output; a stated map-key contract (summary question 20) |
+| P7A-F2, P7B-F3, P7C-F3 | the vault and funktor seam: one `VaultCodec`, a cache setting in `FunktorRestBuilder`, a slumber-only Vault module for untrusted input |
+
+**Surplus, verified** (no rows; checked true by reading or grep):
+- `commonMain/kotlin/index_common.kt` holds only its package line (P1A, P1B, P1C).
+- `open` on `NonNullAwaker`, `NonNullSlumberer`, `firstPassSlumbererContext`, `secondPassSlumbererContext`: no subclass or override in the repo (P1A, P1B, P1C).
+- `MutableList::class`, `MutableSet::class`, `MutableMap::class` operands in `BuiltInModule` (P1A, P1B, P4A; also C8 pin).
+- `Serializable::class` in both `Any` branches (`BuiltInModule.kt:113,213`) is present; whether anything needs it is not checked (P1B).
+- The unread `context` of `reportNullError` (B9), the two `contract {}` blocks (B2), the erased `as? T?` (B6).
+- `DataClassSlumberer` `primaryCtor` and accessibility `init`; `DataClassAwaker` `nullables`, `javaMethod`, `"n/a"` (P2A, P2B, P2C).
+- `EnumCodec.kt:23` inert `@Suppress` (P2B).
+- The builder overloads of `withSlumberCache` are called only by `src/jvmMain/kotlin/slumber_test.kt` and the benchmark (P2B).
+- `KarangoCodec` and `MonkoCodec` differ in the package line and one trailing comma (P7A, P7B, P7C).
+- `ReifiedKType.declaredPropertiesToTypes` has no main-code caller (P7A, P7B, P7C); `DataClassSlumberer` drops every reified type (P7A, P7B).
+- `SlumberRestCodec.serializePretty` has no caller in main sources (P7C).
+- `MapAwaker`'s `creator` has one value; `readArrayElements` is duplicated verbatim (P4A, P4B, P4C).
+- `builtin/datetime/common.kt:13` `format` is referenced nowhere (P5A, P5B, P5C).
+- `slumber_helpers.kt` and `PolymorphicChildrenToSerializers` have no caller outside their specs (P3A, P3B, P3C, P6A, P6B, P6C).
+- `AdditionalSerialName`'s PROPERTY target is never read: only `cls.annotations` (`Polymorphic.kt:113`) (P3A, P3B, P3C).
+- No caller passes a null literal to `getDiscriminator`, `getDefaultType`, `getChildren` (P3A, P3B, P3C).
+- Not checked: `ValueClassAwaker`'s backstop, the twenty primitive objects, `CharSlumberer`, the `[KEY]` step cost, the datetime `ts` copies (counted in C-12), the kotlinx codec merge, `VaultCollector.toJson`.
+
+**Completeness check.** A script over the 21 reports listed 312 own IDs (`P<n><X>-<k>`, `-F<k>`, `-X<k>`); after this
+run each appears in the ledger. All 77 rows of ULTRA-00163 appear (H1, H3, H5 as fixed); none of them is in part 7's
+area, so C-14 adds no ULTRA-00163 verdict.
+
+**Mutation sample** (`cp` backup, mutate, full `:ultra:slumber:jvmTest -x generateDocs`, restore, `cmp` identical):
+
+| Cluster | Stand-in fix | Result |
+|---|---|---|
+| C-14 (P2B-15) | `RedactedSerializer.deserialize` (ultra/common) also refuses a value whose `toString()` contains the placeholder | C14 "P2B-15" RED "known defect P2B-15 is fixed: remove the marker"; nothing else |
+
+**Decision questions (run D5):**
+
+1. C-14 (P7B-9, P7C-6, engine half): Should the engine refuse a null for a non-null declared type whatever the module returns (closing these for every module), or does wrapping stay the module's job, with vault wrapping `Stored` in nested positions and keeping the root null for a missing row?
+2. C-14 (P7B-8): Should `StoredSlumberer` write `_rev` (a REST client could echo it; Karango checks no revisions today), or is dropping it deliberate (pinned by `StoredSlumbererSpec`)?
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
@@ -741,3 +1322,15 @@ Owed and open:
   limit (resets Dec 11) stopped four runs; the maintainer chose "Finish C on Opus high" for them.
 - 2026-12-08: C-1 confirmed and fixed ahead of step D (section "C-1 fast fix"); gate on Opus high, clean in round 1;
   merged `552130fc`. A Fable high second opinion is owed after Dec 11.
+- 2026-12-08: step D run D1 (C-2, C-3, C-4, C-15, ULTRA-00163 section D) in "Step D ledger": 26 tests in four specs in
+  `adjudication/`, four mutation samples, five decision questions.
+- 2026-12-08: step D run D2 (C-5, C-6, ULTRA-00163 sections C and E) in "Step D ledger": 46 tests in two specs
+  in `adjudication/`, two mutation samples, six decision questions.
+- 2026-12-08: step D run D3 (C-7, C-8, C-9, ULTRA-00163 sections A and B) in "Step D ledger": 33 tests in three
+  specs in `adjudication/` plus the tagged `AdjudicationProbeSpec`, four mutation samples, four decision questions.
+- 2026-12-08: step D run D4 (C-10, C-11, C-12, C-13, ULTRA-00163 sections F, G, H, I) in "Step D ledger": 34 tests
+  in four specs in `adjudication/` plus two tagged measurements, four mutation samples, fifteen decision questions.
+- 2026-12-08: step D run D5 (C-14, leftovers, closing sweep) in "Step D ledger": 2 tests in `C14CallersSpec`,
+  probes in `ultra/vault` and `funktor/rest` (deleted), one mutation sample, two decision questions. Step D closed: every
+  step C ID and ULTRA-00163 row has a verdict; the summary at the top of the ledger lists 28 de-duplicated decision
+  questions for step E and maps the decision-free confirmed defects to F1 to F8.
