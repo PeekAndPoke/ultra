@@ -1295,6 +1295,120 @@ area, so C-14 adds no ULTRA-00163 verdict.
 1. C-14 (P7B-9, P7C-6, engine half): Should the engine refuse a null for a non-null declared type whatever the module returns (closing these for every module), or does wrapping stay the module's job, with vault wrapping `Stored` in nested positions and keeping the root null for a missing row?
 2. C-14 (P7B-8): Should `StoredSlumberer` write `_rev` (a REST client could echo it; Karango checks no revisions today), or is dropping it deliberate (pinned by `StoredSlumbererSpec`)?
 
+## Step E decisions (maintainer, 2026-12-08)
+
+Numbered as in "Step D ledger", Summary. Each answer is the maintainer's word in this session.
+
+1. Strict mode: **"Strict everywhere"**. Strict becomes the default for all codecs, DB reads included: a present but
+   unreadable value under a nullable or optional type raises `AwakerException`; only a real null or an absent key
+   gives null or the default. Documents with unreadable fields fail to load. Sub-cases follow: (a) a present but
+   unknown polymorphic identifier throws even for a nullable or optional target; (b) a nullable data-class field
+   reports both a wrong shape and a bad nested value. Breaking; CHANGELOG and docs (`slumber.md` "graceful
+   degradation") change with it.
+
+2. Coercion table: **"Lossless only"**. Exact conversions pass ("42" to 42, 2.0 to 2, an exact integer string to
+   `Long` without going through `Double`); truncation, rounding, wrap-around, NaN to 0 and invented values are
+   refused. Boolean: `true`/`false` and the strings "true"/"false" only. The discriminator must be a String. An
+   `object` singleton needs a map. Covers P4A-3, P4A-5, P4B-4, P4B-10, P4C-5, P4C-6, P3B-13, G1, G5, D7, P2B-13.
+
+3. NaN and Infinity: **"Never create, REST refuses"**. No codec produces a non-finite value by conversion (the
+   strings "NaN"/"Infinity", overflow such as 1e999, Float narrowing are refused everywhere); `SlumberRestCodec`
+   refuses any non-finite number in a request body (400); a genuine non-finite double already stored still reads.
+   Covers P4A-13, P4C-2, P7C-1, P6 non-finite rows.
+
+4. Input limits: **"Depth 256 + 10 MB body"**. A maximum nesting depth on `SlumberConfig`, default 256, enforced
+   on awake and slumber for every codec (`AwakerException` / `SlumbererException`, a 400 on REST); funktor-rest gets a
+   request body size limit, default 10 MB, configurable per app, plus the same depth check before parsing. No default
+   limits on element count or key length. Covers P1C-F1, P4C-F1, P7C-F1 and the overflow rows P1C-3, P3C-2, P4C-3,
+   P7C-2. The funktor-rest half is consumer-owned: a ticket for that track.
+
+5. Integers beyond `Long`: **"Keep exact, refuse lossy"**. The JSON reader keeps an integer outside the `Long`
+   range exact (`BigInteger`); every target that cannot hold it exactly refuses it (`AwakerException`, a 400 on REST);
+   an `Any`/`Number` field receives the exact value. Ordinary decimal literals still parse to `Double` as today.
+   Covers I1, P6B-5, P6C-5, P4A-4.
+
+6. Private primary constructors: **"Keep, document init {}"**. They stay usable; KDoc (`DataClassAwaker`) and docs
+   state that a factory is bypassed and invariants belong in `init {}`. P2C-5.
+
+7. Explicit null for `JsonElement?`: **"Kotlin null, as kotlinx"**. A nullable `JsonElement?` gets `null`; a
+   non-null `JsonElement` gets `JsonNull`. The pin in `KotlinxJsonCodecSpec` changes. P6A-7, P6B-6, A-1.
+
+8. Unknown types in `toJsonElement`: **"Throw, name the type"** instead of writing `toString()`. P6C-6.
+
+9. Nullable parameter with a default: **"Absent=default, null=null"**. An absent key gives the default, an explicit
+   null gives null, a present but unreadable value is an `AwakerException` (decision 1). As kotlinx. P2A-2, P2B-3,
+   P7B-4, D1, D11; section 6 decision 7.
+
+10. Generic sealed children: **"Fail at resolution"**. A child type parameter that cannot be bound from the
+    parent's type arguments is an error when the parent's awaker is built, naming the child and the parameter.
+    Bindable ones get the real type (C-2 fix). P1A-3 family.
+
+11. Non-null enforcement: **"Engine enforces"**. The engine refuses a null for every non-null declared type,
+    whatever a module returns; vault reads a possibly missing row as `Stored<T>?` (a vault change, persistence track).
+    P7B-9, P7C-6, the D5 engine finding.
+
+12. Scalar child of a sealed parent (enum, value class): **"Refuse with clear error"** at the first write, naming
+    the class. An envelope `{_type, value}` may come later as a feature. Open check for the fixer: whether kotlinx JSON
+    refuses such children by default (the coordinator's belief, unverified). P1B-4, P1A-2b, P2B-5, P3A-5, P3B-2, C1.
+
+13. Two polymorphic ancestors with different discriminator names: **"Error at resolution"**, naming both parents
+    and both field names. P3B-3 b, c.
+
+14. A bare `@SerialName` outside a hierarchy: **"Keep writing, document"**. No stored-shape change; KDoc and docs
+    say it adds `_type`. P3B-10, E8.
+
+15. Default type identifier: **"Keep default, document"**. The qualified class name stays (as kotlinx); docs
+    recommend explicit `@SerialName` for stored hierarchies and show `@AdditionalSerialName` as the rename path. E12.
+
+16. `indexedSubClasses()`: **"Deprecate, fix the swallow"**. Kept working with a deprecation warning pointing to
+    sealed or explicit `childTypes`; failures surface instead of an empty cached list; removal in a later release.
+    E13, P3B-12, P3C-3, P3C-F3.
+
+17. funktor-rest's response cache: **"Drop it"**. Remove the response cache from funktor-rest and `SlumberCache`
+    (with `withSlumberCache`, `DataClassSlumberer.Cached`) from Slumber. Breaking. This settles P2A-4, P2A-5, P7B-2,
+    P2B-14, P7A-6, P7C-7, P2C-6, D3, D4 by removal; the funktor-rest half is consumer-owned (ticket for that track).
+
+18. Exception type: **"RuntimeException + cause"**. `SlumberException` extends `RuntimeException` with an optional
+    `cause`; constructor and reflection failures are wrapped in `AwakerException` with the path and the cause.
+    Breaking (catch behaviour). B1, P1A-8, P1C-4, P2A-7, P2B-11; section 6 decision 4.
+
+19. `ByteArray`: **"Keep list, base64 later"**. No stored-shape change; an opt-in base64 form goes on the feature
+    list. F9 C14, P4A-F2, P4B-F4.
+
+20. Map keys that slumber to a map or list: **"Refuse with clear error"**, a `SlumbererException` at write time
+    naming the key type; string forms per type may come later as a feature. Scalar keys are written as strings (no
+    decision needed). P4B-2, F9 C11, P5B-F3, P4B-F7.
+
+21. The `human` field on dates: **"Keep, fix Date to UTC"**. No shape change; `java.util.Date`'s `human` is rendered
+    in UTC (ISO) like the other types; each date's value is computed once per write. P5A-7, P5C-5b, H6, P5A-8.
+
+22. Time precision: **"Keep units, document"**. `ts` in epoch millis, java.time `LocalTime` in whole seconds,
+    `MpLocalTime` in millis; the loss per type is documented in docs and KDoc. P5B-2, P5B-3, A-2, H2; section 6
+    decision 3.
+
+23. The `timezone` field of a stored LOCAL type (`MpLocalDate`, `MpLocalDateTime`, kotlinx and java.time
+    `LocalDate`/`LocalDateTime`): **"Local: ignore the field"**. All local families compute in UTC whatever the field
+    says (absent included). Zoned types (`MpZonedDateTime`, `ZonedDateTime`) keep their real zone, unchanged; the
+    maintainer noted the field is meant for `MpZonedDateTime`. P5B-7, H7.
+
+24. `_rev` on `Stored`: **"Keep dropping, document"**. `StoredSlumberer` keeps writing only `_id` and `_key`; the
+    KDoc says so; optimistic locking is left to the persistence track. P7B-8.
+
+25. The `ts` range: **"JS range both ways"**. Every datetime codec reads and writes only `ts` within
+    +/-8.64e15 ms (the JS Date range); outside is an `AwakerException` on read and a `SlumbererException` on write
+    (no saturation, no raw `ArithmeticException`). P5C-1, P5C-3, P5A-2.
+
+26. A fractional `ts`: follows from decision 2 ("Lossless only"), not asked separately: a whole double is accepted,
+    a fractional, NaN or out-of-range number is refused. One shared, checked `ts` reader for all awakers. P5A-4,
+    P5C-4, P5A-3 (`LocalTime` by the same rule).
+
+27. `MpTimezone` validation: **"Validate on read"**. Only zones the platform knows (and offsets), like
+    `MpZonedDateTime`, with a length cap. A stored unknown zone makes its document fail to load. P5A-6, P5C-2, H7;
+    the item parked in ULTRA-00294.
+
+28. The zone "SYSTEM": **"Refuse on read"**. "SYSTEM" in input is refused like an unknown zone; the pin in
+    `DateAwakersMalformedInputSpec` changes. P5C-5a.
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
@@ -1334,3 +1448,5 @@ area, so C-14 adds no ULTRA-00163 verdict.
   probes in `ultra/vault` and `funktor/rest` (deleted), one mutation sample, two decision questions. Step D closed: every
   step C ID and ULTRA-00163 row has a verdict; the summary at the top of the ledger lists 28 de-duplicated decision
   questions for step E and maps the decision-free confirmed defects to F1 to F8.
+- 2026-12-08: step D closed (runs D1 to D5, merged `915fe3a3`); step E: the maintainer answered all 28 ledger
+  decisions (section "Step E decisions"; 26 follows from 2).
