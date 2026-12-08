@@ -87,7 +87,7 @@ data class MpZonedDateTimeRange(
         /**
          * The closed date range this half-open range touches, each end in its own zone: [to] is excluded, so the last
          * date is that of the last instant before [to] (an end at midnight ends on the day before). A null end stays
-         * null.
+         * null. An empty range at midnight gives an invalid closed range: 0 days.
          */
         fun asDateRange() = MpClosedLocalDateRange.Partial(
             from = from?.toLocalDate(),
@@ -197,7 +197,8 @@ data class MpZonedDateTimeRange(
 
     /**
      * The closed date range this half-open range touches, each end in its own zone: [to] is excluded, so the last date
-     * is that of the last instant before [to] (an end at midnight ends on the day before).
+     * is that of the last instant before [to] (an end at midnight ends on the day before). An empty range at midnight
+     * gives an invalid closed range: 0 days.
      */
     fun asDateRange(): MpClosedLocalDateRange = MpClosedLocalDateRange(
         from = from.toLocalDate(),

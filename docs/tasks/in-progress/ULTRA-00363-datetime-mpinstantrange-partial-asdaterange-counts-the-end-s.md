@@ -66,8 +66,8 @@ the fix: 7 of 10 failed on JVM. After: JVM 10/10, JS (jsBrowserTest) 10/10, linu
 A repo-wide grep for a range end turned into a date (`.to.toLocalDate`, `.to?.toLocalDate`) found nothing outside
 datetime but one test.
 
-**Noted, not changed:** an empty range `[x, x)` follows the rule: with `x` at midnight it gives a closed range that
-ends the day before it starts (invalid, 0 days), elsewhere a one-day range, as before. A range ending at the platform's
+**Noted:** an empty range `[x, x)` follows the rule: with `x` at midnight it gives a closed range that ends the day
+before it starts (invalid, 0 days), elsewhere a one-day range, as before. Decided in round 2, below. A range ending at the platform's
 very first instant would ask for an instant one nanosecond before it.
 
 **Proposed CHANGELOG** (behaviour change, no compile signal):
@@ -76,6 +76,19 @@ very first instant would ask for an instant one nanosecond before it.
   longer counts the end's date when the end is the first instant of that day: `[2024-01-01T00:00Z, 2024-01-03T00:00Z)`
   gives `[2024-01-01..2024-01-02]`, was `..2024-01-03`. The last date is that of the last instant before `to`, in the
   zone of the conversion (the zoned range: the zone of `to`). (ULTRA-00363)
+
+### Batch 1, round 2
+
+Coordinator's decision, 2026-12-08: "keep the rule (an empty [x, x) at midnight gives an invalid closed range, 0 days,
+consistent with isValid / asValidRange / empty asListOfDates)".
+
+- One line in the KDoc of all three `asDateRange`: an empty range at midnight gives an invalid closed range, 0 days.
+- Test "an empty range at midnight gives an invalid closed range: 0 days, no dates": the instant Partial gives
+  `Partial(2024-01-03, 2024-01-02)` and `asValidRange()` null; the zoned range gives `isValid` false, `numberOfDays` 0,
+  `asListOfDates()` empty; the zoned Partial's `asValidRange()` null. `AsDateRangeHalfOpenSpec` now 11 tests: JVM,
+  JS, linuxX64 11/11.
+- **Point for the gate:** an empty range off midnight, e.g. `[2024-01-03T10:00Z, 2024-01-03T10:00Z)`, still gives the
+  one-day range `[2024-01-03..2024-01-03]`, as before this ticket. Left as it is.
 
 ## History
 

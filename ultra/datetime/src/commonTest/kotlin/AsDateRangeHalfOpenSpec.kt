@@ -129,4 +129,20 @@ class AsDateRangeHalfOpenSpec : StringSpec({
             to = date(2022, 9, 11).atStartOfDay(santiago),
         ).asDateRange() shouldBe MpClosedLocalDateRange(from = date(2022, 9, 9), to = date(2022, 9, 10))
     }
+
+    "an empty range at midnight gives an invalid closed range: 0 days, no dates (ULTRA-00363, coordinator 2026-12-08)" {
+        val midnight = instant("2024-01-03T00:00:00Z")
+
+        val partial = MpInstantRange.Partial(from = midnight, to = midnight).asDateRange(utc)
+        partial shouldBe MpClosedLocalDateRange.Partial(from = date(2024, 1, 3), to = date(2024, 1, 2))
+        partial.asValidRange() shouldBe null
+
+        val zoned = MpZonedDateTimeRange(from = midnight.atZone(utc), to = midnight.atZone(utc)).asDateRange()
+        zoned shouldBe MpClosedLocalDateRange(from = date(2024, 1, 3), to = date(2024, 1, 2))
+        zoned.isValid shouldBe false
+        zoned.numberOfDays shouldBe 0
+        zoned.asListOfDates() shouldBe emptyList()
+        MpZonedDateTimeRange.Partial(from = midnight.atZone(utc), to = midnight.atZone(utc)).asDateRange()
+            .asValidRange() shouldBe null
+    }
 })
