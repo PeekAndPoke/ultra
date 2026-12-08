@@ -1450,3 +1450,5 @@ Numbered as in "Step D ledger", Summary. Each answer is the maintainer's word in
   questions for step E and maps the decision-free confirmed defects to F1 to F8.
 - 2026-12-08: step D closed (runs D1 to D5, merged `915fe3a3`); step E: the maintainer answered all 28 ledger
   decisions (section "Step E decisions"; 26 follows from 2).
+- 2026-12-08: the maintainer chose "Wait for Fable": the fix batches F1 to F8 start on Dec 11 (after 12:00 Berlin)
+  in plan order, every gate as written. Worktree `slumber-adjudicate` removed (merged).
