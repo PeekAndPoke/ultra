@@ -269,7 +269,8 @@ fromMarch.asValidRange()                        // null unless both ends are set
   `intersects(partial)`; ends in the wrong order contain nothing, no exception. The zoned Partial compares by instant and
   has `contains(MpLocalDateTime, zone)`.
 - Conversions keep a null end null: `atZone` (instant, zoned Partial), `toInstantRange()` (zoned), `asClosedRange` /
-  `asOpenRange` (date Partials); `asDateRange(tz)` / `asDateRange()` give a `MpClosedLocalDateRange.Partial`. The two
+  `asOpenRange` (date Partials); `asDateRange(tz)` / `asDateRange()` give a `MpClosedLocalDateRange.Partial` whose last
+  date is that of the last instant before `to` (an end at midnight ends on the day before). The two
   date Partials do not query each other: convert with `asOpenRange`.
 - A Partial has no arithmetic and no length (`plus`, `mergeWith`, `cutAway`, `numberOfDays`, `asListOfDates`,
   `duration` are on the two-ended ranges).
