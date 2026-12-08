@@ -714,6 +714,90 @@ Owed and open:
   with a string-backed `T` kotlinx accepts the placeholder. No in-repo `Redacted` other than `Redacted<String>`.
 - ULTRA-00175: this answers its "refuse to boot?" scenario for the optional-default case.
 
+## Step D ledger
+
+Verdicts per finding. CONFIRMED means a committed spec in `ultra/slumber/src/jvmTest/kotlin/adjudication/` states
+the correct behaviour behind `knownDefect(...)` (`KnownDefect.kt`): it passes while the defect is there and fails with
+"known defect X is fixed: remove the marker" once it is gone. A matrix cell is cited where step A pins it already.
+Probes outside `ultra/slumber` were run once and deleted.
+
+### Run D1: C-2, C-3, C-4, C-15 and ULTRA-00163 section D (2026-12-08)
+
+Specs: `C2GenericPolymorphismSpec` (9 tests), `C3GenericNullabilitySpec` (8), `C4NullableDefaultSpec` (2),
+`C15LenientAwakeSpec` (7). `:ultra:slumber:jvmTest` (XML): 91 files, 2,789 tests, 0 failures, 0 errors.
+
+**C-2: generic sealed hierarchies awake children with erased type arguments.** 4 confirmed, 4 duplicate, 1 refuted.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P1A-3 | CONFIRMED | C2 "P1A-3 P3A-1: ... at the root keeps its type argument", "C2Res<Long> holding an Int ..." | `Ok(value = {amount=1})` typed `C2Res<C2Money>`; an Int typed Long; no exception |
+| P3A-1, P1B-2, P3B-1, E6 | DUPLICATE of P1A-3 | C2 "P1B-2 P3B-1: ... round-trips"; matrix pin "A generic sealed child ... [E6]" | same defect, reached through a field |
+| P3C-1 | CONFIRMED | C2 "P3C-1: hostile input ...", "P3C-1: a value-class T keeps its init invariant ..." | `{"$ne": null}` lands in a field typed Int; `C2Positive(0)` is never constructed, the Int passes |
+| P3C-1 (`Storable<T>` reach) | CONFIRMED by probe (vault, deleted) | `awake(Storable<AwakerUser>, {_type: "stored", ...})` | `Stored._value` is the whole raw input map, `_type` included; `New._value` a raw map. Consumer-owned (vault track, with C-14) |
+| P1A-3 related (bounded parameter), B7 | CONFIRMED | C2 "bounded type parameter (T : Comparable<T>)", "(B : A)", "B7: the KClass overload ..." | raw `IllegalStateException` "no known way to awake 'kotlin.Comparable<T>'" / "'A'", not an `AwakerException`; B7 also on the non-polymorphic KClass overload |
+| D15 | REFUTED | C2 "D15 refuted: awaking a value class runs its init block" | the KDoc holds: `init { require }` runs. Side note: its failure escapes as a raw `InvocationTargetException` |
+
+**C-3: generic data class nullability and `ReifiedKType` star projections.** 2 confirmed, 5 duplicate, 1 refuted.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P1A-4 | CONFIRMED | C3 "C3Box<String?> awakes an explicit null", "the KClass overload (C3Box<Any?>) ..." | `AwakerException` "must not be null" |
+| P2A-1, P2B-4, P7A-2 | DUPLICATE of P1A-4 | C3 "Pair<String, Int?> ... round-trips", "under an optional field ...", "a stored null in a T field with a default ..." | worse than the single claim: under an optional field or with a default, the null silently becomes the default |
+| P7A-3 (a, b) | CONFIRMED | C3 "C3Box<*> awakes an explicit null", "C3NumBox<*> refuses a non-Number ..." | (b) was PLAUSIBLE: confirmed, `callBy` throws a raw `IllegalArgumentException` "argument type mismatch"; the KClass overload refuses cleanly |
+| P7B-6, P7C-8 | DUPLICATE of P7A-3 | same tests | |
+| P7A-3 (c) | REFUTED | C3 "P7A-3c refuted: an inherited property ..." | Kotlin reflection already substitutes inherited members: `C3Sub.u` reifies to `String?`. Enclosing-class parameters: inner classes have no codec at all |
+
+**C-4: nullable parameter with a non-null default.** 2 confirmed, 3 duplicate.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P2A-2 | CONFIRMED | absent key: matrix column "nullable default [D1]" (56 cells); unreadable value: C4 "P2A-2: an unreadable value falls back to the default ..." | contradicts slumber.md:188 and "Default parameter fallback"; an explicit null stays null (pinned in C4) |
+| P2B-3, P7B-4, D1 | DUPLICATE of P2A-2 | as above | |
+| D11 | CONFIRMED (smell) | step A M15/M15c; the C-4 mutation below | `nullables` is redundant today, and a D1 fix must drop it (reordering alone leaves D1) |
+
+**C-15 (decision): a malformed value under a nullable or optional type becomes null or the default.** 5 decision, 1 duplicate.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P1B-1 | DECISION | C15 "malformed scalar ...", "unknown enum constant ..."; matrix `WrongTypeAwakeSpec` nullable and optional columns | recorded: slumber.md "Nullable vs non-nullable errors"; DataClassAwakerSpec "nullable field and wrong data sent" |
+| P2B-2 | DECISION | C15 "missing required key drops the whole optional section", "one unreadable element drops the whole optional list" | recorded: slumber.md "Default parameter fallback"; DataClassAwakerSpec "optional field and wrong data sent". Section 6 decision 6 |
+| P2B-7 | DECISION | C15 "P2B-7: a nullable data-class field absorbs a wrong shape but reports a bad nested value" | `{}` and `"x"` give null, `{zip: null}` throws: contradicts slumber.md:792 either way. Related: matrix A-4 |
+| P3B-8 | DECISION | C15 "P3B-8 P3C-6: an unknown or missing identifier ..." | recorded: KDoc of `PolymorphicParentUtil.getDefaultType`; `List<C15Shape?>` gets null elements |
+| P3C-6 | DUPLICATE of P3B-8 | same test | |
+| P5C-6 | DECISION | C15 "P5C-6: a zone unknown to this JVM ..." | recorded: `DateAwakersMalformedInputSpec` ("in a nullable box: null") |
+| P1C-F1 | not this cluster | | input budgets: goes with C-9 |
+
+**ULTRA-00163 section D, the other open rows.** D3, D4, D6 (the slumber cache) are left to C-8.
+
+| ID | Verdict | Evidence | Note |
+|---|---|---|---|
+| D2 | CONFIRMED | matrix pin "A null value class over a nullable inner comes back as N(null) [D2]" | |
+| D5 | CONFIRMED | probe: slumber a data class holding a data class holding a `Thread` | the nested failure is a raw `IllegalStateException` naming only `java.lang.Thread`, no path |
+| D7 | CONFIRMED (design) | matrix D7 cells (15 probes) | |
+| D8 | REFUTED | probe: an inner class has no codec ("no known way to awake"); `DataClassAwaker(type)` built directly returns null | only an inner class ctor has a nameless parameter, so no input reaches the key mismatch |
+| D9 | CONFIRMED (smell, public factory only) | probe: `DataClassAwaker(typeOf<Interface>())` returns null with the "misses parameters" log; the codec raises "no known way to awake" | dispatch never builds it without a ctor |
+| D10 | CONFIRMED (allocation); growth REFUTED | probe: `Lookup.awakers` 4 entries before and after 1,000 awakes | `withNullability` gives equal KTypes, which hit the same Lookup entry |
+| D12 | DUPLICATE of C2 (ULTRA-00163) and A-6 | probe: a value class over a sealed interface round-trips | the divergence shows only where the runtime class has no slumberer (enum with a body, BigDecimal under Number) |
+| D13 | CONFIRMED (smell) | probe: `EnumCodec(typeOf<String>())` throws `NullPointerException` "getEnumConstants(...) must not be null" | dispatch guards it |
+| D14 | CONFIRMED (smell) by reading | `NonNullAwaker.kt:12`, `NonNullSlumberer.kt:9`; workaround in `codegen/.../TsModelValidator.kt:270` | |
+
+**Mutation samples** (the marker must turn RED with "fixed"; `cp` backup, mutate, run, restore, `cmp` identical every time):
+
+| Cluster | Stand-in fix | Result |
+|---|---|---|
+| C-2 | `PolymorphicAwaker` awakes the child with the parent's type arguments when the counts match (`BuiltInModule` passes the declared type) | all 7 polymorphic markers RED "fixed"; the non-polymorphic B7 marker stays green, as it should |
+| C-3 | `DataClassAwaker` tests the reified type's nullability in both `when` blocks | 5 markers RED "fixed" (P1A-4 x2, P2B-4 x2, P7A-2); the star-projection markers stay (they need `ReifiedKType`) |
+| C-4 | D1 fix: absent key and optional leaves the parameter out, explicit null on nullable stays null, `nullables` dropped | P2A-2 marker RED "fixed"; 56 matrix "nullable default [D1]" cells RED; the explicit-null pin stays green |
+| C-15 | an unknown polymorphic identifier throws `AwakerException` | the P3B-8 pin RED |
+
+**Decision questions (run D1):**
+
+1. C-15: Should a present but unreadable value under a nullable or optional type throw (a strict mode), instead of becoming null or the default? If strict is opt-in, for which callers (REST bodies, Karango/Monko reads, `AppConfig.of`)? If lenient stays the default, should each substitution at least be logged in the tracking context?
+2. C-15 (P3B-8): Should a present but unknown polymorphic identifier throw even for a nullable or optional target, with an absent discriminator keeping today's behaviour?
+3. C-15 (P2B-7): A nullable data-class field absorbs a wrong shape but reports a bad nested value. Which side wins: absorb both (as slumber.md:792 says) or report both?
+4. C-4 (decision 7): An absent key and an unreadable value on a nullable parameter with a default give the default, an explicit null stays null. Confirm (the C4 spec encodes this)?
+5. C-2: When a child's type parameter cannot be bound from the parent's type arguments, fail at resolution or keep the upper-bound approximation?
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
@@ -741,3 +825,5 @@ Owed and open:
   limit (resets Dec 11) stopped four runs; the maintainer chose "Finish C on Opus high" for them.
 - 2026-12-08: C-1 confirmed and fixed ahead of step D (section "C-1 fast fix"); gate on Opus high, clean in round 1;
   merged `552130fc`. A Fable high second opinion is owed after Dec 11.
+- 2026-12-08: step D run D1 (C-2, C-3, C-4, C-15, ULTRA-00163 section D) in "Step D ledger": 26 tests in four specs in
+  `adjudication/`, four mutation samples, five decision questions.

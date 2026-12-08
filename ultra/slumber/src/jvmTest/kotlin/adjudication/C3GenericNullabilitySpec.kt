@@ -1,0 +1,107 @@
+package io.peekandpoke.ultra.slumber.adjudication
+
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.core.spec.style.StringSpec
+import io.peekandpoke.ultra.common.slumber.Slumber
+import io.peekandpoke.ultra.reflection.ReifiedKType
+import io.peekandpoke.ultra.slumber.AwakerException
+import io.peekandpoke.ultra.slumber.Codec
+import io.peekandpoke.ultra.slumber.awake
+import io.peekandpoke.ultra.slumber.matrix.shouldEqualStrictly
+import kotlin.reflect.typeOf
+
+// ULTRA-00340 step D, cluster C-3: a generic data class reads nullability from the declared T, and
+// ReifiedKType maps a star projection to non-null Any instead of the upper bound.
+
+data class C3Box<T>(val v: T)
+
+@Suppress("UNCHECKED_CAST")
+data class C3DefaultBox<T>(val v: T = "default" as T)
+
+data class C3Outer(val box: C3Box<String?> = C3Box("default"))
+
+data class C3NumBox<T : Number>(val v: T)
+
+data class C3StarHolder(val box: C3Box<*>)
+
+data class C3NumStarHolder(val box: C3NumBox<*>)
+
+open class C3Base<U> {
+    @Slumber.Field
+    val u: U? = null
+}
+
+class C3Sub : C3Base<String>()
+
+/** Step D of ULTRA-00340, cluster C-3. Each test states the correct behaviour behind a [knownDefect] marker. */
+class C3GenericNullabilitySpec : StringSpec({
+
+    val codec = Codec.default
+
+    "P1A-4 P2A-1 P7A-2: C3Box<String?> awakes an explicit null" {
+        knownDefect("P1A-4", AwakerException::class) {
+            codec.awake(typeOf<C3Box<String?>>(), mapOf("v" to null)) shouldEqualStrictly C3Box<String?>(null)
+        }
+    }
+
+    "P1A-4 P2A-1 P2B-4: the KClass overload (C3Box<Any?>) awakes an explicit null" {
+        knownDefect("P1A-4", AwakerException::class) {
+            codec.awake(C3Box::class, mapOf("v" to null)) shouldEqualStrictly C3Box(null)
+        }
+    }
+
+    "P2B-4: Pair<String, Int?> with a null second round-trips" {
+        val type = typeOf<Pair<String, Int?>>()
+        val pair: Pair<String, Int?> = "a" to null
+
+        codec.slumber(type, pair) shouldEqualStrictly mapOf("first" to "a", "second" to null)
+
+        knownDefect("P2B-4", AwakerException::class) {
+            codec.awake(type, codec.slumber(type, pair)) shouldEqualStrictly pair
+        }
+    }
+
+    "P2B-4: under an optional field the generic null does not turn into the default" {
+        knownDefect("P2B-4") {
+            codec.awake(C3Outer::class, mapOf("box" to mapOf("v" to null))) shouldEqualStrictly
+                    C3Outer(C3Box(null))
+        }
+    }
+
+    "P7A-2: a stored null in a T field with a default awakes to null, not the default" {
+        knownDefect("P7A-2") {
+            codec.awake(typeOf<C3DefaultBox<String?>>(), mapOf("v" to null)) shouldEqualStrictly
+                    C3DefaultBox<String?>(null)
+        }
+    }
+
+    "P7A-3a P7B-6 P2A-1: C3Box<*> awakes an explicit null (the bound of T is Any?)" {
+        knownDefect("P7A-3", AwakerException::class) {
+            codec.awake(typeOf<C3Box<*>>(), mapOf("v" to null)) shouldEqualStrictly C3Box(null)
+        }
+        knownDefect("P7A-3", AwakerException::class) {
+            codec.awake(typeOf<C3StarHolder>(), mapOf("box" to mapOf("v" to null))) shouldEqualStrictly
+                    C3StarHolder(C3Box(null))
+        }
+    }
+
+    "P7A-3b P7C-8 P7B-6: C3NumBox<*> refuses a non-Number with an AwakerException" {
+        // Today: AnyAwaker passes the String through and callBy throws a raw IllegalArgumentException.
+        knownDefect("P7C-8") {
+            shouldThrow<AwakerException> { codec.awake(typeOf<C3NumBox<*>>(), mapOf("v" to "x")) }
+        }
+        knownDefect("P7C-8") {
+            shouldThrow<AwakerException> {
+                codec.awake(typeOf<C3NumStarHolder>(), mapOf("box" to mapOf("v" to mapOf("a" to 1))))
+            }
+        }
+        // The KClass overload approximates T by its bound (Number) and already refuses cleanly.
+        shouldThrow<AwakerException> { codec.awake(C3NumBox::class, mapOf("v" to "x")) }
+    }
+
+    "P7A-3c refuted: an inherited property of C3Base<U> reifies to the argument of the subclass" {
+        val (_, type) = ReifiedKType(typeOf<C3Sub>()).allPropertiesToTypes.single()
+
+        type.toString() shouldEqualStrictly "kotlin.String?"
+    }
+})
