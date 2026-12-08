@@ -984,6 +984,141 @@ Elsewhere: B7 in run D1 (C-2). P1A-11 (per-value resolution cost) is not in this
 4. C-9 (P1C-F1): Input budgets: which defaults (depth, elements, key length), and where (`SlumberConfig`, the REST
    seam, or both)?
 
+### Run D4: C-10, C-11, C-12, C-13 and ULTRA-00163 sections F, G, H and I (2026-12-08)
+
+Specs: `C10NumbersSpec` (11 tests), `C11MapKeysSpec` (3), `C12DatetimeSpec` (12), `C13KotlinxInteropSpec` (8). Two
+measurements added to the tagged `AdjudicationProbeSpec` ("C-10 P4C-8", "C-13 P6A-2 P6C-3"). `:ultra:slumber:jvmTest`
+(XML): 100 files, 2,903 tests, 0 failures, 0 errors. Two probes outside the module were run once and deleted: in
+`funktor/rest` (`SlumberRestCodec.deserialize` then `serialize`) and in `monko/core` (`Document(slumbered)` encoded with
+`MongoClientSettings.getDefaultCodecRegistry()`, the registry the driver writes with; no server round trip). Verdicts
+are counted per row.
+
+**C-10: numbers.** 16 confirmed, 0 refuted, 4 decision, 7 duplicate.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P4A-13, P4B-3, P4C-2, P7C-1 | CONFIRMED | C10 "P4A-13 P4B-3 P4C-2 P7C-1 G4: ...", "P4B-3 P4C-2 P7C-1: a value awoken from a body can be written back as JSON"; funktor/rest probe | `"NaN"`, `"Infinity"`, `"1e999"` into Double, `1e39` and `"1e39"` into Float, `"NaN"` into Number all awake. REST: `{"price":"NaN"}`, `"Infinity"`, `1e999`, unquoted `NaN` and Float `{"w":1e39}` deserialize; `serialize` of the result throws "Response contains non-finite number(s)" (a 500). The `SlumberRestCodec` KDoc "a NaN reaching a response is a division by zero upstream" is wrong |
+| P4C-2, P7C-1 (storage leg) | CONFIRMED by probe (Monko) | monko/core probe | a NaN field encodes as `{"$numberDouble": "NaN"}`, so it is stored and served again. Arango not probed |
+| non-finite Number input (stored) | DECISION | matrix "Double <- NaN", "Float <- NaN", "Number <- NaN" | a NaN that is already a Double passes through; refusing it makes such stored documents unreadable |
+| G4 | CONFIRMED | matrix "Float <- Double.MAX_VALUE [G4]" | |
+| P4A-1, P4B-1 | CONFIRMED | C10 "P4A-1 P4B-1 P4C-5 G3: Long map keys above 2^53 stay distinct", "P4A-1 P4B-1 G3: Long from a String is exact ..."; matrix "Long <- "9007199254740993" [G3]" | two snowflake-size keys give `{1234567890123456768=b}`; `"9223372036854775806"` and `"9223372036854775808"` give `Long.MAX_VALUE` |
+| P4A-3, P4B-9 (NaN), G2 | CONFIRMED | matrix "Int/Short/Byte <- NaN [G2]"; C10 "P4A-3 P4B-9 P4C-5 G2: Int and Short refuse the string NaN" | the body route: the string `"NaN"` gives 0; Long refuses it |
+| P4A-3, P4B-9 (BigInteger, BigDecimal) | CONFIRMED | C10 "P4A-3 P4A-4 P4B-9 P4C-5: Int and Long refuse a BigInteger or BigDecimal beyond their range" | 2^64+1 awakes as Int 1 (both types); 2^63+1 as Long -9223372036854775807 |
+| P4A-4 | CONFIRMED | matrix "Long <- 2^63 as Double [G3]" | |
+| P4C-5 | DUPLICATE of P4A-1, P4A-3, P4A-4 | same tests | |
+| P4A-3 (grammar), P4B-10, G5 | DECISION | C10 "P4A-3 P4B-10 P4C-5 G5 pin (decision): ..."; matrix G5 cells | `" 7 "`, `"+5"`, `"1e3"`, `"12f"`, `"0x1p4"` read as integers, `".9"` and `1.9` truncate, a String from `1e21` is `"1.0E21"`. The KDocs say best-effort and truncated |
+| P4A-5, P4B-4, P4B-11, P4C-6, G1 (strings, fractions) | DECISION | C10 "P4A-5 P4B-4 P4B-11 P4C-6 G1 pin (decision): ..."; matrix G1 cells | pinned by `BooleanCodecSpec` (`"stuff"`, `0.9999` give false). `Boolean?` from `"yes"` is false, never null; `"1.0"` is false, `1.0` true |
+| G1 (2^32) | CONFIRMED | matrix "Boolean <- 4294967296 [G1]" | not pinned anywhere as intended: a plain defect |
+| P4C-7, P4B-8, F3 | CONFIRMED | C10 "P4C-7 P4B-8 P4A-F5 F3: distinct raw keys that awake to one key are refused"; matrix two [F3] pins | four aliases of 1 give `{1=d}`, the input order picks the winner. Also seen: with a nullable key type every unreadable key collapses onto `null` |
+| P4C-8 | CONFIRMED (measured) | probe "C-10 P4C-8" | `Set` of a value class over String, all hash codes equal: 4,096 / 8,192 / 16,384 elements take 83 / 397 / 1,973 ms (x4.8, x5.0 per doubling: quadratic); random strings 0 to 2 ms; a `Set<String>` of the same strings 1 to 4 ms. 16,384 such elements are about 520 KB of JSON |
+| P4A-8, P1A-11 (c) | CONFIRMED | C10 "P4A-8 P1A-11c: the fast pass does not render map keys as text" | 100 data-class keys: 200 `toString()` calls, all thrown away |
+| P4A-9, P4A-10, P1A-11 (a, b, d, e), F9 (C15) | CONFIRMED BY READING (performance) | `CollectionAwaker.kt:41,47,114,126`, `MapAwaker.kt:42`, `Codec.kt:149-157` | three lists per List, two maps per Map, one resolution per element. Magnitude: step B rows |
+| P4A-14 | CONFIRMED (test defect) by reading | `CollectionAwakerSpec.kt:249-263` builds `forList`; `:69-113` repeat the List tests; the Set tests use `TypeRef.Int.list` | |
+| P4A-12, F4 | DUPLICATE of P1C-6 | run D3 | |
+| P4A-6, P4B-6 (List, Set, Array), F1 | DUPLICATE of F1 | run D2, matrix [F1] | |
+| P4A-7, P4B-6 (Map), F2, F7 | DUPLICATE of P4A-7 and F2 | run D2 | |
+| P4A-11, P4B-7, P4A-F1 | DUPLICATE of P1B-3 and P1A-2(c) | run D2 | |
+| P4B-5, F9 (C12) | DUPLICATE of P1B-1 | run D1 (C-15) | |
+| F6 | CONFIRMED | C10 "F6 (ULTRA-00163) P4A cross-part note: ..." | `awake(Array<String>::class, listOf("a"))` throws a raw `ClassCastException` (`Object[]` to `String[]`) at the call site. The argument-less array KType half by reading |
+| F5 | CONFIRMED BY READING (design) | `CollectionAwaker.kt:67-99` | null safety of primitive-array elements rests on each module's `wrapIfNonNull` |
+| F8 | DUPLICATE of P1C-2 and P1C-5 | run D3 | |
+| F9 (C13) | CONFIRMED BY READING (smell) | `CollectionAwaker.kt:133-137`, `CollectionSlumberer.kt:32-36` | `readArrayElements` twice |
+| F9 (C14), P4A-F2, P4B-F4 | DECISION | matrix row "ByteArray" | a List of numbers, also kotlinx's default |
+| P4A-F3 to F5, P4B-F1 to F3, F5 to F7, P4C-F1 to F4 | feature | | no spec |
+
+**C-11: map keys.** 3 confirmed, 0 refuted, 1 decision, 1 duplicate.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P4A-2, P4B-2, P6A-1, P6B-1, P7B-3 | CONFIRMED | C11 "P4A-2 P4B-2 P6A-1 P6B-1 P7B-3: ..."; funktor/rest probe; monko/core probe | Int, Long, Boolean and Char keys stay typed and `toJsonElement` throws `ClassCastException`. REST: `serialize(mapOf(1 to "a"))` and a DTO with `Map<Int, Int>` throw it (a 500), while `{"perYear":{"2026":1}}` deserializes. Monko: the encode throws the same `ClassCastException`, so the insert fails (PLAUSIBLE settled). Karango (Jackson) not probed |
+| P6A-1 (null key) | CONFIRMED | C11 "P6A-1 pin: ..." | a raw `NullPointerException` from `JsonObjectBuilder.put` |
+| P4B-2 (structured keys), F9 (C11), P5B-F3 | DECISION | matrix [F9] cells of the "as Map key" column | a date or data-class key slumbers to a Map used as a key |
+| I2 | CONFIRMED | matrix "JsonElement <- {1: "abc"} [I2]", "JsonObject <- {1: "abc"} [I2]" | the awake side: a raw `ClassCastException` |
+| P4C-4, F8 (raw key echoed) | DUPLICATE of P1C-5 and P1C-2 | run D3 | |
+
+**C-12: datetime.** 10 confirmed, 1 refuted, 7 decision, 4 duplicate.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P5A-1, P5B-1 | CONFIRMED | C12 "P5A-1 P5B-1: a ZoneId holding an offset zone round-trips" | `Z`, `+02:00`, `UTC+02:00`, `UT` are written and refused; under `ZoneId?` silently null |
+| H4, P5A-1 (ZoneOffset), P5B-8 (a) | CONFIRMED | matrix row "j.t.ZoneOffset" [H4] | |
+| P5B-6 | DUPLICATE of P5A-1 and P5A-6 | | |
+| P5C-1 | CONFIRMED | C12 "P5C-1: an MpZonedDateTime outside the range of JS dates is refused"; the JS side by reading: `TimezoneEngineJs.kt:83`, and ultra/datetime `MpLocalTimeSlotOnDateSpec.kt:209` pins the JS `IllegalArgumentException` | the JVM awakes `ts` 9e15 in Berlin as the year 287168. No jsTest probe: browser-only target |
+| P5A-4, P5B-5, P5C-4 (wrap, saturation, NaN) | CONFIRMED | C12 "P5A-4 P5B-5 P5C-4: a ts outside the Long range is refused ..."; matrix [ts-NaN] cells (11 types) | BigInteger 2^64+5 gives 5 ms, BigDecimal 1e100 gives 0, `1e300` and Infinity give `Long.MAX_VALUE`; MpLocalTime from Infinity is 07:12:55.807 |
+| P5A-4, P5C-4 (fractions) | DECISION | C12 "P5A-4 P5C-4 pin (decision): a fractional ts is truncated" | |
+| P5A-2, P5B-4 | CONFIRMED | C12 "P5A-2 P5B-4: slumbering a java.time value ...", "P5A-2 P5B-4: an Mp or kotlinx date ..." | `Instant.MAX`, `LocalDate.MAX`: a raw `ArithmeticException` "long overflow", nested too. `MpLocalDate.of(999999999, 12, 31)` writes `ts` `Long.MAX_VALUE`; kotlinx `LocalDate(300000000, 1, 1)` reads back as +292278994-08-17 (kotlinx half was PLAUSIBLE) |
+| P5C-3 | CONFIRMED | C12 "P5C-3: ..." | `ts` `Long.MIN_VALUE` awakes as -292275055-05-16; slumbering it throws `ArithmeticException` |
+| P5A-3 | CONFIRMED | C12 "P5A-3: ..."; matrix "j.t.LocalTime <- NaN [A-5]" | `-0.9` gives 00:00 against the KDoc; `86399.9` to 23:59:59 is the G5 truncation |
+| P5A-6, P5C-2, H7 (MpTimezone) | DECISION | C12 "P5A-6 P5C-2 H7 pin (decision): ..."; matrix [H7] | parked in ULTRA-00294 (validating makes stored records unreadable); `.kotlinx` then throws `IllegalTimeZoneException` |
+| P5A-7, P5B-9, P5C-5 (b), H6 | CONFIRMED (smell) | C12 "P5A-7 P5B-9 P5C-5b H6: ..."; matrix row "j.u.Date" [H6] | Berlin JVM `Tue Apr 05 02:00:00 CEST 2022`, UTC JVM `Tue Apr 05 00:00:00 UTC 2022`, both beside `timezone: "UTC"` |
+| P5C-5 (a) | DECISION | C12 "P5C-5a pin (decision): ..."; `DateAwakersMalformedInputSpec` ("SYSTEM" reads) | |
+| P5A-5, P5B-8 (b) | DUPLICATE of P5A-5 | run D2 | |
+| P5A-8 | CONFIRMED BY READING (performance) | `MpLocalDateCodec.kt:44-48`, `common.kt:43-45` | |
+| P5A-9 | CONFIRMED BY READING (style, dead code) | `common.kt:13` referenced nowhere; `JavaTimeModule.kt:23,59` fully qualified `java.util.Date`; `LocalTimeCodecSpec` "Slumbering a ZoneId must work" slumbers a LocalTime | |
+| H7 (dead `format`) | DUPLICATE of P5A-9 | | |
+| `human` unread (P5A, P5B, P5C SURPLUS) | DECISION | reading: no awaker reads it; it is on the wire contract (`MpDateTimeRawData`, zod) | |
+| P5B-2, P5B-3, A-2 | DECISION | matrix rows "j.t.LocalTime" [H2,A-2] and the A-2 rows | the KDocs say seconds and millis |
+| H2 (units) | DECISION | matrix rows "j.t.LocalTime", "MpLocalTime" [H2] | seconds as Int against millis as Long |
+| H2 (no range validation on MpLocalTime) | REFUTED | ultra/datetime `MpLocalTimeSerializerSpec` "De-Serialize wraps values outside the day" | wrapping is the type's documented normalisation, the same in its kotlinx serializer; the non-finite inputs are P5C-4 |
+| P5B-7, H7 (family drift) | DECISION | C12 "P5B-7 H7 pin (decision): ..." | one document: java 2023-12-31, kotlinx and Mp 2024-01-01; zone `42`: kotlinx UTC, Mp refuses |
+| P5B-10, P5C-6 | DUPLICATE of P5C-6 | run D1 (C-15) | |
+| H7 (kotlinx covers 2 of 5), P5A-F1 to F5, P5B-F1 to F4, P5C-F1 to F4 | feature | | no spec |
+
+**C-13: kotlinx interop.** 14 confirmed, 2 refuted, 2 decision, 1 duplicate.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P6A-4, P6B-4, P6C-1 | CONFIRMED | C13 "P6A-4 P6B-4 P6C-1: unwrap refuses a number that is not finite"; funktor/rest probe (C-10) | `[1e999]` gives Infinity, the entry of the C-10 poison pill |
+| P6A-3, P6B-3, P6C-4, P7C-4, I3 (S1) | CONFIRMED (was PLAUSIBLE) | C13 "P6A-3 P6B-3 P6C-4 P7C-4 I3 (S1): ..."; funktor/rest probe | `abc` gives null, `TRUE` true, `NaN` NaN, `1d` 1.0, `0x1p3` 8.0, `007` 7. REST: `{"note": foo, "limit": bar}` gives `note = null, limit = 10` (the default) instead of "not valid JSON". The comment at `JsonUtil.kt:37` is wrong |
+| P6B-5, P6C-5, P6A-F2, I1 | CONFIRMED | C13 "P6B-5 P6C-5 P6A-F2 I1: ..." | `12345678901234567890` becomes `1.2345678901234567E19`, also through a `JsonElement` field; a String field gets `"1.2345678901234567E19"` (C10 decision pin) |
+| P6A-2, P6C-3 | CONFIRMED (measured, worse than estimated) | probe "C-13 P6A-2 P6C-3" | 300,000 numbers: parse 12 ms; `unwrap` of `1.5` 1,672 ms median, of `5` 14 ms (x120); 1,566 MB allocated against 135 MB. About 5.6 µs and 5 KB per fractional number: a 1.2 MB body costs 1.7 s of one core. The exception path inside kotlinx by measurement only (no bytecode tool here) |
+| P6A-5, P6B-2 | CONFIRMED | C13 "P6A-5 P6B-2: ..." | written as null, refused on read |
+| P6A-6, P6B-6 (typed root) | CONFIRMED | C13 "P6A-6 P6B-6: ..." | |
+| P6A-7, P6B-6 (`JsonElement?` null), A-1 | DECISION | matrix pin [A-1]; `KotlinxJsonCodecSpec.kt:255-273` | |
+| P6A-8, P6B-7 | CONFIRMED | C13 "P6A-8 P6B-7: ..." | `setOf(1, 2)` gives the string `"[1, 2]"`, an IntArray `"[I@..."` |
+| P6C-6 | DECISION | C13 "P6C-6 pin (decision): ..." | documented in the KDoc; no built-in slumberer reaches it |
+| P6A-9 | CONFIRMED | C13 "P6A-9: ..." | `plain == c2s` true, `c2s == plain` false |
+| P6B-8 | CONFIRMED BY READING (latent) | `Polymorphic.kt:91-104` against kotlinx's `serialName` | no caller of the bridge in the repo |
+| P6A-10, P6C-F2 | CONFIRMED BY READING (design, performance) | `SlumberRestCodec.kt:61,162` | two trees per body and per response |
+| P6C-2, P6A-F1 | DUPLICATE of P7C-2 | run D3 | kotlinx parse overflows on nested arrays from 2,128, `unwrap` from 7,853 |
+| I3 (S2 dead casts) | CONFIRMED BY READING (smell) | `KotlinXJsonArrayCodec.kt:32`, `KotlinXJsonPrimitiveCodec.kt:33` | |
+| I3 (S3 untested helpers) | CONFIRMED BY READING | `slumber_helpers.kt:13,23` "TODO: Test me"; no caller in the repo | |
+| I3 (S4 shadowed type parameter) | CONFIRMED BY READING (smell) | `slumber_helpers.kt`: `Builder<T>.with` declares its own `<T : Any>` | |
+| I3 (S5 wildcard import in Slumber.kt) | REFUTED | `ultra/common/.../slumber/Slumber.kt` imports explicitly | fixed since July |
+| I3 (DS1 empty `@Target`) | REFUTED | `Slumber.kt` KDoc: "`@Target()` is empty, so [Slumber] itself cannot be applied" | a deliberate namespace |
+| I3 (DS2 multiplatform surface) | CONFIRMED BY READING (smell) | `commonMain` holds `JsonUtil`, `Polymorphic`, `slumber_helpers`; the engine is `jvmMain` | |
+| P6B-F1 to F4, P6C-F1, P6C-F3 | feature | | no spec |
+
+Fixed before this run, not re-adjudicated: H1, H3 (ULTRA-00294), H5.
+
+**Mutation samples** (`cp` backup, mutate, full `:ultra:slumber:jvmTest`, restore, `cmp` identical both times; C-10 with
+C-12, then C-11 with C-13, 5 of 2,903 failed in each run):
+
+| Cluster | Stand-in fix | Result |
+|---|---|---|
+| C-10 | `DoubleAwaker`, `NumberAwaker` drop a non-finite result from a String; `FloatAwaker` from a String or a Number | both C10 P4C-2 markers RED "known defect P4C-2 is fixed"; matrix "Float <- NaN" and "Float <- Double.MAX_VALUE [G4]" RED (the stand-in also drops a Double NaN) |
+| C-12 | `ZoneIdAwaker` returns `javaZoneOrNull(data)` | C12 "P5A-1 P5B-1" RED "known defect P5A-1 is fixed"; nothing else |
+| C-11 | `JsonUtil.toJsonElement` writes every map key as `toString()` | C11 "P4A-2 ..." RED "known defect P4A-2 is fixed"; the null-key pin RED; matrix "JsonElement <- {1: "abc"} [I2]" RED (the element codec goes through `toJsonElement`; the JsonObject codec keeps its own cast) |
+| C-13 | `unwrap` requires a finite double | C13 "P6A-4 ..." RED "known defect P6C-1 is fixed"; the unquoted-token marker holds (its block meets `abc` first), its `NaN` pin RED |
+
+**Decision questions (run D4):**
+
+1. C-10: A NaN or Infinity that arrives as a Double (stored in Mongo, or from `unwrap`): refuse it everywhere, or only in request bodies (strict REST, tolerant DB codecs)?
+2. C-10 (P4A-3, P4B-10, G5): Keep reading integers with the Java floating-point grammar and truncating (`" 7 "`, `"1e3"`, `"0x1p4"`, `1.9` to 1), or accept only exact integers?
+3. C-10 (P4B-4, P4C-6, G1): A Boolean from a String that is neither a boolean nor an integer: keep `false` (pinned by `BooleanCodecSpec`), or null, so the field is refused?
+4. C-10 (F9 C14): Keep a ByteArray as a List of numbers (kotlinx's default), or add an opt-in base64 form?
+5. C-11 (P4B-2, F9): A map key that slumbers to a Map or List (dates, data classes): refuse at slumber, or define a string form per key type?
+6. C-12 (P5C-1): Which `ts` range does every awaker accept (the JS `Date` range is ±8.64e15 ms), and what happens to stored documents beyond it?
+7. C-12 (P5A-4, P5C-4): Keep truncating a fractional `ts`, or refuse it?
+8. C-12 (P5A-6, P5C-2, H7): Validate `MpTimezone` on awake (an unknown stored zone makes its document unreadable), or keep accepting any string (parked in ULTRA-00294)?
+9. C-12 (P5C-5a): Refuse the zone "SYSTEM" in input instead of resolving it to the server's zone?
+10. C-12 (`human`): Keep writing `human` on every date (read by nobody, part of `MpDateTimeRawData`), make it optional for the DB codecs, or drop it?
+11. C-12 (P5B-2, P5B-3, A-2, H2): Keep java.time `LocalTime` in whole seconds and every `ts` in millis (and document the loss), or store finer precision? Keep seconds for `LocalTime` against millis for `MpLocalTime`?
+12. C-12 (P5B-7): One rule for the `timezone` of a `{ts, timezone}` document read as a local type (java ignores it, kotlinx treats it as optional, Mp requires it): which?
+13. C-13 (I1, fix shape): An integer beyond `Long` in a body: refuse it (400), or carry it exactly as a BigInteger?
+14. C-13 (P6A-7, A-1): An explicit null for `JsonElement?`: `JsonNull` (pinned by `KotlinxJsonCodecSpec`) or Kotlin `null`, as kotlinx decodes it?
+15. C-13 (P6C-6): Should `toJsonElement` throw on an unknown type instead of writing its `toString()`?
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
@@ -1017,3 +1152,5 @@ Elsewhere: B7 in run D1 (C-2). P1A-11 (per-value resolution cost) is not in this
   in `adjudication/`, two mutation samples, six decision questions.
 - 2026-12-08: step D run D3 (C-7, C-8, C-9, ULTRA-00163 sections A and B) in "Step D ledger": 33 tests in three
   specs in `adjudication/` plus the tagged `AdjudicationProbeSpec`, four mutation samples, four decision questions.
+- 2026-12-08: step D run D4 (C-10, C-11, C-12, C-13, ULTRA-00163 sections F, G, H, I) in "Step D ledger": 34 tests
+  in four specs in `adjudication/` plus two tagged measurements, four mutation samples, fifteen decision questions.

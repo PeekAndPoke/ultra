@@ -73,6 +73,10 @@ data class ProbeReq(val items: List<ProbeItem>, val must: String)
 /** P4C-1 shape. */
 data class ProbeTags(val tags: Map<String, List<Int>>)
 
+/** P4C-8: a set element that is not Comparable, so a colliding HashMap bin cannot be searched as a tree. */
+@JvmInline
+value class ProbeId(val v: String)
+
 /**
  * Measurements for ULTRA-00340 step D run D3 (C-7, C-9). Not part of the normal run: timing, concurrency and stack
  * depth. Run: `KOTEST_TAGS=SlumberAdjudicationProbe console/wt-gradle.sh :ultra:slumber:jvmTest`; the numbers land
@@ -428,6 +432,64 @@ class AdjudicationProbeSpec : StringSpec({
         report(
             "escalation: outcomes=$outcomes firstSuccessDepth=$firstSuccess shallowAwakeAfter=$after " +
                     "freshConfigAfter=$afterFresh ProbeEscLeaf.table=$table"
+        )
+    }
+
+    "C-10 P4C-8: awaking a Set of non-Comparable elements with equal hash codes".config(timeout = 5.minutes) {
+        val codec = Codec.default
+
+        /** All 2^[blocks] strings made of "Aa" and "BB" blocks; they share one String.hashCode. */
+        fun colliding(blocks: Int): List<String> = (0 until (1 shl blocks)).map { bits ->
+            (0 until blocks).joinToString("") { if ((bits shr it) and 1 == 0) "Aa" else "BB" }
+        }
+
+        fun random(n: Int, length: Int): List<String> {
+            val rnd = Random(4711)
+            return List(n) { (0 until length).map { 'a' + rnd.nextInt(26) }.joinToString("") }
+        }
+
+        // warm-up
+        repeat(3) { codec.awake(typeOf<Set<ProbeId>>(), colliding(8)) }
+
+        listOf(12, 13, 14).forEach { blocks ->
+            val bad = colliding(blocks)
+            val good = random(bad.size, blocks * 2)
+            val badMs = (0 until 3).map { timeMs { codec.awake(typeOf<Set<ProbeId>>(), bad) } }.sorted()
+            val goodMs = (0 until 3).map { timeMs { codec.awake(typeOf<Set<ProbeId>>(), good) } }.sorted()
+            val stringMs = (0 until 3).map { timeMs { codec.awake(typeOf<Set<String>>(), bad) } }.sorted()
+
+            report("P4C-8 n=${bad.size} collidingIdMs=$badMs randomIdMs=$goodMs collidingStringMs=$stringMs")
+        }
+    }
+
+    "C-13 P6A-2 P6C-3: JsonUtil.unwrap of fractional numbers against integers".config(timeout = 5.minutes) {
+        fun body(n: Int, token: String) = "[" + List(n) { token }.joinToString(",") + "]"
+
+        val n = 300_000
+        val fractions = Json.parseToJsonElement(body(n, "1.5"))
+        val integers = Json.parseToJsonElement(body(n, "5"))
+
+        // warm-up
+        repeat(3) {
+            fractions.unwrap()
+            integers.unwrap()
+        }
+
+        val parseMs = (0 until 3).map { timeMs { Json.parseToJsonElement(body(n, "1.5")) } }.sorted()
+        val fractionMs = (0 until 5).map { timeMs { fractions.unwrap() } }.sorted()
+        val integerMs = (0 until 5).map { timeMs { integers.unwrap() } }.sorted()
+
+        val start = threadBean.getThreadAllocatedBytes(Thread.currentThread().id)
+        fractions.unwrap()
+        val fractionMb = (threadBean.getThreadAllocatedBytes(Thread.currentThread().id) - start) / 1_000_000
+
+        val start2 = threadBean.getThreadAllocatedBytes(Thread.currentThread().id)
+        integers.unwrap()
+        val integerMb = (threadBean.getThreadAllocatedBytes(Thread.currentThread().id) - start2) / 1_000_000
+
+        report(
+            "P6C-3 n=$n parse(1.5)Ms=$parseMs unwrap(1.5)Ms=$fractionMs unwrap(5)Ms=$integerMs " +
+                    "alloc(1.5)MB=$fractionMb alloc(5)MB=$integerMb"
         )
     }
 })
