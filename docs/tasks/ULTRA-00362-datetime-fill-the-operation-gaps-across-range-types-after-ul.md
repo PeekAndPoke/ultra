@@ -1,6 +1,9 @@
 # ULTRA-00362: Datetime: fill the operation gaps across range types (after ULTRA-00343)
 
 > **Status (2026-11-26): NOT STARTED.** 
+>
+> **Part of:** ULTRA-00255 (Epic: Ultra libraries (module scans and defects))
+> **Plan:** ULTRA-00316 (close the open epics from the foundation upwards), datetime track
 
 ## Why this exists
 

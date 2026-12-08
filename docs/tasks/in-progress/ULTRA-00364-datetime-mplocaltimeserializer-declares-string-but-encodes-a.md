@@ -26,3 +26,7 @@ wrong. The maintainer: a separate ticket.
 
 - 2026-11-26: created.
 - 2026-12-08: IN PROGRESS.
+- 2026-12-08: started as batch 1 of the datetime track. Scope decided by the maintainer ("Go as planned"): all five
+  serializers get a descriptor that matches what they write. `MpLocalTime` writes a Long; `MpInstant`,
+  `MpZonedDateTime`, `MpLocalDateTime` and `MpLocalDate` declare STRING but write an `MpDateTimeRawData` object. The
+  JSON stays byte for byte the same, pinned by tests.

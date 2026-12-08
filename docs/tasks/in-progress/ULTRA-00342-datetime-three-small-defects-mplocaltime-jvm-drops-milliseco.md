@@ -32,3 +32,6 @@ Three small defects in `ultra/datetime` that track A found and left out of its b
 
 - 2026-11-14: created on the maintainer's word.
 - 2026-12-08: IN PROGRESS.
+- 2026-12-08: started as batch 1 of the datetime track (maintainer: "yes, go with the datetime track"). On master
+  item 2 is already fixed (`MpLocalTime.kt:41` names MpLocalTime) and item 3 was settled with ULTRA-00343; this batch
+  fixes item 1 and checks that 2 and 3 are pinned by tests.
