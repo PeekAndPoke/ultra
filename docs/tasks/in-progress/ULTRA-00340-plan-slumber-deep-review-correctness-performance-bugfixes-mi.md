@@ -1443,8 +1443,11 @@ integer outside the target's range, `Number` keeps the exact value).
 
 **QUESTION** (readings chosen closest to the decision's words; please confirm):
 
-1. Integer text accepts what `toLongOrNull` accepts: an optional `+` and leading zeros (`"+5"`, `"007"`). Refuse them
-   as lenient grammar?
+1. The final text grammar (gate round 1, R1-10). Integer targets (Byte, Short, Int, Long) and digit text for Number:
+   `[+-]?[0-9]+`, ASCII digits only, so `"+5"`, `"-0"` and leading zeros (`"007"`) pass. Double, Float and decimal
+   text for Number: `[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?`, so `"+1.5"`, `"01.5"`, `"1."`, `".5"`,
+   `"1e3"` pass; whitespace, hex, type suffixes, `NaN`, `Infinity` and non-ASCII digits are refused. Refuse the leading
+   `+`, leading zeros, `"1."` and `".5"` as lenient grammar?
 2. `"0.0"` and `"2.0"` as text are refused for integer targets (only digit text), while the number `2.0` is accepted.
 3. Float from a Double accepts the Float whose shortest decimal text reads back as that Double (`4.2` gives `4.2f`),
    and refuses other rounding (`0.123456789`). Without this every Float field read from JSON would break. Decimal
@@ -1455,6 +1458,15 @@ integer outside the target's range, `Number` keeps the exact value).
    character.
 6. Number from digit text now gives a Long (was Double): `"42"` is `42L`, not `42.0`.
 7. Numeric text over 2,000 characters is refused even when exact (a cap of my choosing, against the quadratic parse).
+8. (Gate round 1, R1-3; the coordinator's reading of decision 2.) Into Double and Float one rule holds for every
+   source type (Long, BigInteger, BigDecimal, String, other Numbers): accept when the input equals the target value
+   exactly OR equals the target's shortest decimal representation; refuse otherwise. A Double input counts as its
+   exact value and its shortest decimal. Examples, computed: the Long `1152921504606847000` (2^60 as JavaScript prints
+   it) gives 2^60; `10^23` gives `1.0E23`; `"1234567890123456800"` is ACCEPTED (the shortest form of the nearest Double
+   is `1.2345678901234568E18`, exactly that number), `"1234567890123456790"` is refused; Long `16777217` into Float is
+   refused. Added by me: the target's own `toString()` is also accepted, because before JDK 19 it is not shortest
+   (JDK 17 prints 2^60 as `1.15292150460684698E18` and `Double.MIN_VALUE` as `4.9E-324`) and Slumber's text forms
+   (e.g. `Map<Double, *>` keys rendered as text) must read back. Confirm the rule?
 
 **BLOCKED:** none. The REST half of decision 3 (`SlumberRestCodec` refusing a non-finite number in a body) and
 `JsonUtil.unwrap` keeping big integers (F2) are not in this batch.
@@ -1493,13 +1505,65 @@ the change: `:ultra:vault:jvmTest` 398/0, `:karango:core:test` 1,714/0, `:monko:
 `slumber.md` ("a `List<Int>` will coerce string values") should say lossless only: no truncation, rounding,
 NaN to 0, lenient text; Boolean only from true/false.
 
+**Gate round 1 ledger** (three Opus high reviewers, no shell; every claim verified by a test before acting):
+
+| Round | Sev | path:line | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 1 | MAJOR | `ExactNumbers.kt:40` | R1-1: `toLongOrNull` accepts any Unicode decimal digit ("٤٢", "４２") for Byte/Short/Int/Long; Number and Double refuse them; KDoc :14 wrong | FIX | ASCII guard, KDoc corrected, refused rows for Int/Long and a `Map<Long, *>` key |
+| 1 | MAJOR | `ExactNumbers.kt:116/:127` | R1-2: the shortest-decimal check uses `Double.toString`/`Float.toString`, shortest only from JDK 19 (JDK-4511638); the toolchain is 17 | FIX | a JDK-independent shortest computation; tests with literal JS-style strings |
+| 1 | MAJOR | `ExactNumbers.kt:59` vs `:60-64` | R1-3: Long into Double is binary-exact while String/BigInteger/BigDecimal use the shortest-decimal reading; a JS client sending 2^60 as `1152921504606847000` gets a 400 | FIX | one rule for every source into Double and Float: exact value or the target's shortest decimal; QUESTION 8 |
+| 1 | MINOR | `ExactNumbers.kt:41/:66` | R1-4: unknown Number subclasses refused even when exact; `double.kt:8` KDoc false | FIX | generic `is Number` branch through the capped decimal text of `toString()` (Decimal128 only if bson is already a dependency) |
+| 1 | MINOR | `int.kt:13` | R1-5: Int input re-boxed through Long | FIX | fast paths return the input as-is |
+| 1 | MINOR | `ExactNumbers.kt:64` | R1-6: `"-0.0"` text reads as +0.0 | FIX | keep the sign |
+| 1 | MINOR | `ExactNumbers.kt:60` | R1-7: BigInteger into Double has no size guard | FIX | `bitLength() > 1024` gives null before BigDecimal |
+| 1 | MINOR | 6 primitive specs | R1-8: blank line in the import block | FIX | removed |
+| 1 | MINOR | CHANGELOG draft | R1-9: says `AwakerException` for non-null types; until strict mode (decision 1, F3) a defaulted parameter silently takes its default | FIX | wording; F6 must not be released without F3 |
+| 1 | MINOR | QUESTION 1 | R1-10: framed on incomplete facts | FIX | reworded with the final grammar |
+
+**Gate round 1 fixes (2026-12-08).** Each claim was first checked by a probe spec on the toolchain JDK
+(`java.version=17.0.17`); all ten survived. Probe output before the fix: `Math.pow(2.0, 60.0).toString()` =
+`1.15292150460684698E18`; DoubleAwaker on `"1152921504606847000"`, on the Long `1152921504606847000`, on `"5e-324"` and
+on `"1e23"`: refused; on the Long `1152921504606846976`: 2^60; Int from Arabic-Indic `42`: 42; Long from fullwidth
+`42`: 42; Number from Arabic-Indic `42`: refused; Double from `"-0.0"`: `0.0`; Long from `AtomicLong(5)`: refused.
+`"1e23"` was refused for a second reason: `BigDecimal.doubleValue` is not correctly rounded on JDK 17, so the
+conversion now goes through `Double.parseDouble` of the decimal text.
+
+- R1-1: integer text must be ASCII digits (a loop, no regex); KDoc says ASCII.
+- R1-2: `shortestOf` computes the shortest decimal by rounding the exact value to 1..17 digits (1..9 for Float) and
+  taking the first that parses back; no use of `Double.toString` for it. Tests use literal strings.
+- R1-3: one rule for every source into Double and Float (QUESTION 8), plus the target's own `toString()`: without
+  that, JDK 17's text forms (`"4.9E-324"`, `"1.15292150460684698E18"`) no longer read back, which turned two existing
+  `DoubleAwakerSpec`/`FloatAwakerSpec` samples RED. Computed, not assumed: `"1234567890123456800"` is accepted.
+- R1-4: slumber does not depend on bson, so no Decimal128 branch; unknown Number types go through the capped decimal
+  text of `toString()` (AtomicLong, AtomicInteger, a custom Number tested).
+- R1-5: Byte/Short/Int/Long/Double/Float awakers return an input of their type as the same instance (return type
+  `Any?`).
+- R1-6: the text keeps the sign of zero (`1.0 / awake("-0.0")` is `-Infinity` for Double, Float and Number).
+- R1-7: a BigInteger wider than 1,024 bits is refused before any decimal conversion (test with a 3 s timeout on
+  2^20,000,000).
+- R1-8: blank import lines removed. R1-9, R1-10: CHANGELOG wording, release constraint, QUESTION 1 reworded.
+
+Round-1 mutants (same protocol; an unmutated baseline run first, green): drop the ASCII guard RED (1); shortest from
+JDK `Double.toString` RED (1); Float shortest from `Float.toString` RED (1); Long into Double binary only RED (1); no
+shortest check for decimal into Double RED (1); no generic Number branch RED (1); Int fast path removed RED (1); zero
+sign lost RED (1); no BigInteger size guard RED (1, the timeout); JVM `toString` not accepted RED (3).
+
+Counts after round 1 (XML): `:ultra:slumber:jvmTest` 3,017/0; `:ultra:vault:jvmTest` 398/0; `:karango:core:test`
+1,714/0; `:monko:core:test` 440/0; `:funktor:rest:jvmTest` 134/0; `:funktor:core:jvmTest` 789/0 (2 skipped).
+
+**Release constraint (R1-9):** F6 must not be released without decision 1 (strict mode, batch F3) in the same
+release. Alone, F6 turns a refused value under a defaulted parameter into a silent default (a stored `1` in
+`locked: Boolean = false` reads `false` instead of `true`).
+
 **Proposed CHANGELOG entries:**
 
-- Breaking: Slumber primitive awakers convert losslessly only. Refused (an `AwakerException` for a non-null type,
-  null for a nullable one): fractions into integers (`1.9`), out-of-range values (2^63, big BigInteger/BigDecimal),
-  NaN into integers, lenient text (`" 7 "`, `"1e3"`, `"0x1p4"`, `"12d"`), `"NaN"`/`"Infinity"`/overflowing text,
-  Doubles beyond or rounded by Float. Boolean reads only `true`/`false` and `"true"`/`"false"` (no numbers). Char
-  reads only a one-character String. `Number` from digit text is a `Long` (or `BigInteger`), no longer a `Double`.
+- Breaking: Slumber primitive awakers convert losslessly only. Refused: fractions into integers (`1.9`), out-of-range
+  values (2^63, big BigInteger/BigDecimal), NaN into integers, lenient or non-ASCII text into integers (`" 7 "`,
+  `"1e3"`, `"0x1p4"`, `"12d"`), `"NaN"`/`"Infinity"`/overflowing text, values a Double or Float would round. Boolean
+  reads only `true`/`false` and `"true"`/`"false"` (no numbers). Char reads only a one-character String. `Number` from
+  digit text is a `Long` (or `BigInteger`), no longer a `Double`. A refused value is an `AwakerException` for a
+  non-null type without a default and null for a nullable one; until strict mode (decision 1, batch F3) a parameter
+  with a default silently takes its default, so a stored `1` in `locked: Boolean = false` now reads `false`.
 - Breaking: primitive slumberers no longer coerce; a value of another type is refused.
 - Fixes: `Long` from text is exact above 2^53 (snowflake IDs and `Map<Long, *>` keys no longer collide); NaN no
   longer reads as 0; BigInteger/BigDecimal no longer wrap into Int or Long; a Double beyond Float no longer becomes
@@ -1550,3 +1614,5 @@ NaN to 0, lenient text; Boolean only from true/false.
   in plan order, every gate as written. Worktree `slumber-adjudicate` removed (merged).
 - 2026-12-08: fix batch F6 (primitives) on `wt/slumber-fixes` (section "Fix batch F6"): decisions 2, 3 (codec
   part) and 5 (awaker part) applied, 13 of 14 mutants RED (one equivalent), seven QUESTIONs; review gate pending.
+- 2026-12-08: F6 gate round 1 not clean (3 MAJOR, 7 MINOR, all confirmed by probe and fixed); ledger, fixes,
+  QUESTION 8 and 10 new mutants in section "Fix batch F6"; round 2 pending.
