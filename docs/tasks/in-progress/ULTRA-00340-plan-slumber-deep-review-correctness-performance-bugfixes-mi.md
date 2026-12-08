@@ -1,6 +1,6 @@
 # ULTRA-00340: Plan: Slumber deep review (correctness, performance, bugfixes, missing features)
 
-> **Status (2026-11-14): DESIGNED.** 
+> **Status (2026-12-08): IN PROGRESS.**
 >
 > **Part of:** ULTRA-00255 (Epic: Ultra libraries (module scans and defects))
 
@@ -352,3 +352,10 @@ Track ownership per ULTRA-00316: the Slumber track owns `ultra/slumber` and `ult
   read-only planning agent; not yet confirmed.
 - 2026-11-29: ULTRA-00300 removed the input value from the `AwakerException` message (`Awaker.kt`); `input` stays
   a property. The briefing's point 2 bullet on the 8,192 characters describes the code before that.
+- 2026-12-08: the maintainer started steps A and B ("Start A and B now, C after"), with the extra budget of the week.
+  Decided for these steps: decision 1, the whole module in one pass; decision 12, round C blind, ULTRA-00163 merged in
+  step D; decision 13, the benchmark as a tagged spec in `ultra/slumber` (no build change). Step C starts after A and
+  B are merged, on that snapshot, at a reviewer level the maintainer picks then. The other decisions of section 6 come
+  to the maintainer one at a time after step D, before any fix. A and B run in two worktrees, in parallel with the
+  datetime track.
+- 2026-12-08: IN PROGRESS.
