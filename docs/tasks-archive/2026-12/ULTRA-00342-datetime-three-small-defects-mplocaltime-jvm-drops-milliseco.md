@@ -1,6 +1,6 @@
 # ULTRA-00342: datetime: three small defects (MpLocalTime.jvm drops milliseconds, parse message names MpLocalDate, numberOfDays past Doomsday)
 
-> **Status (2026-12-08): IN PROGRESS.**
+> **Status (2026-12-08): DONE.**
 >
 > **Part of:** ULTRA-00255 (Epic: Ultra libraries (module scans and defects))
 
@@ -93,3 +93,18 @@ Gate round 1 (standard, level 1, three charters): CLEAN, 0 CRITICAL, 0 MAJOR. No
 - 2026-12-08: started as batch 1 of the datetime track (maintainer: "yes, go with the datetime track"). On master
   item 2 is already fixed (`MpLocalTime.kt:41` names MpLocalTime) and item 3 was settled with ULTRA-00343; this batch
   fixes item 1 and checks that 2 and 3 are pinned by tests.
+- 2026-12-08: DONE.
+
+## Archive (2026-12-08)
+
+Merged as `2b17bb91` (wt/datetime-fixes, datetime batch 1 with ULTRA-00342, ULTRA-00363 and ULTRA-00364). Gate,
+standard tier: round 1 at level 1 (three charters, `reviewer-opus-high`) CLEAN with MINORs; the MINOR batch touched
+production code, so a delta round at level 1 followed, CLEAN with MINORs; the last small batch (`18373f53`) was checked
+by the coordinator, no further round. Mutation checks: every fix killed by its tests (see the Batch 1 sections). Full
+suite on `18373f53`: 21178 tests, 0 failures, 0 errors, 4 skipped. CHANGELOG entries written on master.
+
+Decisions: the maintainer chose the breaking descriptor change (ULTRA-00364) and the reverse `LocalTime.mp` fix
+(ULTRA-00342); the coordinator decided the empty and reversed range rule (ULTRA-00363), after the security reviewer's
+validity-window scenario. Open for the maintainer, not changed: a zoned range with ends in different zones can give 0
+days (ULTRA-00363 notes). Docs were updated inside the batch (`ranges.astro`, `mp-local-time.astro`, the LLM mirror);
+no separate DOCS ticket, the datetime API is settled.
