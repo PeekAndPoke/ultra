@@ -357,7 +357,7 @@ defects included; a pinned defect is not the wanted behaviour, and its cell chan
 |---|---|
 | `MatrixFixtures.kt` | Fixture types (one sealed child per row, `MxBox`, `MxDefault`, `MxNullDefault`), the row model (`Res`, `Cell`, `Dim`, `Pin`, `MatrixRow`), `normalize`, `shouldEqualStrictly` |
 | `RoundTripMatrixSpec.kt` | 56 rows x 11 columns = 616 cells, plus 7 pins beyond the matrix: 623 tests |
-| `WrongTypeAwakeSpec.kt` | 56 rows x 15 probes = 840 cells (each checks non-null, nullable and optional field), a coverage test, 6 resolution pins: 847 tests |
+| `WrongTypeAwakeSpec.kt` | 56 rows x 15 probes = 840 cells (each checks non-null, nullable and optional field), a coverage test, 11 pins for types outside the set: 852 tests |
 
 **Columns** of the round-trip matrix: non-null, nullable, null as nullable, null as non-null, default, nullable default,
 in List, in Map value, as Map key, in data class, under a sealed parent. Each cell slumbers the input and compares;
@@ -377,7 +377,8 @@ MpZonedDateTime, MpTimezone.
 **Left out, and why:** `Nothing` (no values; it is the stand-in class of null, covered by the two null columns);
 `MutableList`/`MutableSet`/`MutableMap` (the same KClass as List/Set/Map on the JVM, C8); declared `Collection<T>` and
 star projections (no awaker: pinned once as C3 and F1, not as rows); stdlib value classes `Duration`, `UInt` (refused
-both ways by design, pinned once); `BigDecimal`/`BigInteger` (no builtin codec, only pass through `Number`/`Any`); a
+both ways by design, pinned once); `BigDecimal`/`BigInteger` (no codec of their own: pinned once each as A-6, not as
+rows); a
 `Polymorphic.Parent` companion parent as a row (the sealed parent is the row; the companion parent is pinned for E3);
 `@Slumber.Field` and `@Slumber.As` (annotations, not types; covered by existing specs).
 
@@ -395,7 +396,7 @@ both ways by design, pinned once); `BigDecimal`/`BigInteger` (no builtin codec, 
 | D7 | `awake(typeOf<MxObject>(), "abc")` (any of the 15 probes) gives `MxObject` | minor |
 | E3 | `slumber(typeOf<MxOpenParent>(), MxUnregisteredChild(2))` gives `{n: 2, _type: null}` | major |
 | E6 | `awake(typeOf<MxParent>(), {v: {x: 1, y: 2}, _type: "Generic"})` gives `MxGenericChild(v = {x: 1, y: 2})`, a raw map | major |
-| F1 | `awake(typeOf<List<*>>(), listOf(1))` and `Set<*>` throw a raw `NullPointerException` | minor |
+| F1 | `awake(typeOf<List<*>>(), listOf(1))`, `Set<*>` and `Array<*>` throw a raw `NullPointerException` | minor |
 | F2 | `awake(typeOf<Map<String, *>>(), mapOf("a" to null))` throws `AwakerException` | minor |
 | F3 | `awake(typeOf<Map<Int, String>>(), linkedMapOf("1" to "first", 1 to "second"))` gives `{1: "second"}`; slumbering keys `listOf(1)` and `setOf(1)` keeps one entry | minor |
 | F9 (C11, C14) | every non-scalar key (dates, data classes, objects, lists, arrays, JSON) slumbers to a Map or List used as a key, fine in memory, no JSON object key; a ByteArray is a List of Bytes | design |
@@ -415,18 +416,19 @@ both ways by design, pinned once); `BigDecimal`/`BigInteger` (no builtin codec, 
 | A-3 (new) | `awake(typeOf<JsonNull>(), "abc")` (any probe) gives JsonNull | minor |
 | A-4 (new) | `awake(typeOf<MxVc?>(), listOf("abc"))` and `Redacted<String>?` throw `AwakerException` instead of null (the inner awaker is non-null) | minor |
 | A-5 (new) | NaN read as 0 outside G2: Boolean `false`, java.time LocalTime 00:00, MpLocalTime 00:00 | major |
+| A-6 (new) | `awake(typeOf<MxBox<Number>>(), mapOf("v" to BigDecimal.ONE))` passes it through, but `slumber(typeOf<MxBox<Number>>(), MxBox(BigDecimal.ONE))` and `slumber(typeOf<Any>(), BigDecimal.ONE)` throw `IllegalStateException` "no known way to slumber" (runtime-class dispatch, no codec); only a declared `Number` root slumbers it. Same for BigInteger | major |
 | risk 3 | `awake(typeOf<MxDefault<Int>>(), mapOf("key" to "Int", "v" to "abc"))` gives the default `42`, silently; pinned in all 840 cells | design (decision 6) |
 
 Pinned as by design, not defects: a null non-null value class slumbers to null (BuiltInModule comment); JsonNull is
-never NonNull-wrapped; reading `Redacted.PLACEHOLDER` throws; a Char takes the first character of a string;
+never NonNull-wrapped when slumbering, and its awaker never returns null; reading `Redacted.PLACEHOLDER` throws; a Char takes the first character of a string;
 `Duration` and `UInt` are refused.
 
-**Datetime-dependent rows.** None of the 1,470 tests uses `MpLocalTime.jvm` or `asDateRange`, so the datetime track
+**Datetime-dependent rows.** None of the 1,475 tests uses `MpLocalTime.jvm` or `asDateRange`, so the datetime track
 changes neither. The Mp rows do depend on ultra/datetime: the `human` strings of MpInstant, MpLocalDate,
 MpLocalDateTime and MpZonedDateTime come from its ISO formatting, and the MpLocalTime cells from
 `MpLocalTime.of`/`ofMilliSeconds`. If the merge changes those, these rows change with it.
 
-**Mutation checks** (35 mutants, one or more per codec family; `cp` backup, mutate, full `:ultra:slumber:jvmTest`,
+**Mutation checks** (38 mutants, one or more per codec family; `cp` backup, mutate, full `:ultra:slumber:jvmTest`,
 restore, `cmp` identical every time; failures counted from the test XML; M20 and M26 first failed to compile and were
 rewritten):
 
@@ -467,6 +469,9 @@ rewritten):
 | M31 | `datetime/mp/MpTimezoneCodec.kt` | H7 fix (validated zone) | killed (4) |
 | M32 | `SlumberConfig.kt` | unresolvable type throws IllegalArgumentException | killed (27) |
 | M33 | `SlumberModule.kt` | nullable awakers NonNull-wrapped too | killed (633) |
+| M34 | `kotlinx/KotlinXJsonObjectCodec.kt` | awakes a plain Map instead of a JsonObject | killed (9); 1 before the fix below |
+| M35 | `kotlinx/KotlinXJsonElementCodec.kt` | awakes a JSON object as a plain Map | killed (2); survived before the fix below |
+| M36 | `kotlinx/KotlinXJsonArrayCodec.kt` | awakes a plain List instead of a JsonArray | killed (8); 1 before the fix below |
 
 What the survivors meant:
 
@@ -481,9 +486,12 @@ What the survivors meant:
   fix has to change both (M15b). Input for step D.
 - **M19:** the parent slumberer writes the discriminator a second time (E11, P15), which matters only for an
   unregistered child. No row had one; the E3 pin was added and kills it.
+- **M34 to M36 (review round 1, MINOR):** a JsonObject equals a plain Map and a JsonArray a plain List of the same
+  content, so the strict comparison did not see the container type. `normalize` now tags every JSON element with its
+  class. Under the old `normalize` M35 survived and M34, M36 died in one cell each (the sealed child cast).
 
-**Test counts** (XML, `:ultra:slumber:jvmTest`, final run): 86 spec files, 2,751 tests, 0 failures, 0 errors, 0
-skipped. The two matrix specs: 623 + 847 = 1,470; the rest of the module 1,281.
+**Test counts** (XML, `:ultra:slumber:jvmTest`, final run): 86 spec files, 2,756 tests, 0 failures, 0 errors, 0
+skipped. The two matrix specs: 623 + 852 = 1,475; the rest of the module 1,281.
 
 A fixture trap met on the way: a row whose sample comes from a Java factory (`LocalDate.of`) infers `T` as a platform
 type, and `typeOf<T?>()` of it is not nullable. Those rows name their type explicitly.
@@ -503,3 +511,5 @@ type, and `typeOf<T?>()` of it is not nullable. Those rows name their type expli
 - 2026-12-08: IN PROGRESS.
 - 2026-12-08: step A done on `wt/slumber-matrix` (section "Step A"): 1,470 characterization tests, 35
   mutants; not merged yet.
+- 2026-12-08: step A review round 1 clean (no CRITICAL/MAJOR); four MINORs applied: JSON container type compared,
+  comment wording, A-6 (BigDecimal/BigInteger) pinned, `Array<*>` pin for F1. Now 1,475 tests, 38 mutants.

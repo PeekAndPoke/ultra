@@ -16,6 +16,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.math.BigDecimal
+import java.math.BigInteger
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -344,6 +346,11 @@ class WrongTypeAwakeSpec : StringSpec({
                 Res.Throws(NullPointerException::class)
     }
 
+    "Array<*> has no awaker: resolution throws a raw NullPointerException [F1]" {
+        attempt { codec.awake(typeOf<Array<*>>(), listOf(1)) }.first shouldEqualStrictly
+                Res.Throws(NullPointerException::class)
+    }
+
     "Set<*> has no awaker: resolution throws a raw NullPointerException [F1]" {
         attempt { codec.awake(typeOf<Set<*>>(), listOf(1)) }.first shouldEqualStrictly
                 Res.Throws(NullPointerException::class)
@@ -365,6 +372,25 @@ class WrongTypeAwakeSpec : StringSpec({
     "UInt is refused both ways (stdlib value class, by design)" {
         attempt { codec.slumber(typeOf<UInt>(), 1u) }.first shouldEqualStrictly Res.Throws(IllegalStateException::class)
         attempt { codec.awake(typeOf<UInt>(), 1) }.first shouldEqualStrictly Res.Throws(IllegalStateException::class)
+    }
+
+    // A Number field awakes a BigDecimal or BigInteger (pass-through), but slumbering dispatches on the runtime class,
+    // which has no slumberer: only a declared Number root slumbers it (A-6).
+    listOf<Number>(BigDecimal.ONE, BigInteger.ONE).forEach { big ->
+        val name = big::class.simpleName
+
+        "$name in a Number field awakes but cannot slumber [A-6]" {
+            codec.awake(typeOf<MxBox<Number>>(), mapOf("v" to big)) shouldEqualStrictly MxBox(big)
+            attempt { codec.slumber(typeOf<MxBox<Number>>(), MxBox(big)) }.first shouldEqualStrictly
+                    Res.Throws(IllegalStateException::class)
+        }
+
+        "$name as Any cannot slumber, as a Number root it passes through [A-6]" {
+            attempt { codec.slumber(typeOf<Any>(), big) }.first shouldEqualStrictly
+                    Res.Throws(IllegalStateException::class)
+            codec.slumber(typeOf<Number>(), big) shouldEqualStrictly big
+            codec.awake(typeOf<Number>(), big) shouldEqualStrictly big
+        }
     }
 
     "A bare Any() recurses until StackOverflowError [C7]" {

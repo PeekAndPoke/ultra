@@ -328,12 +328,13 @@ fun attempt(block: () -> Any?): Pair<Res, Throwable?> = try {
 
 /**
  * A comparable form: arrays become their class name plus elements, matrix containers their class plus
- * payload, collections are normalized element-wise. kotlinx JSON elements stay as they are, although
- * `JsonObject` is a Map and `JsonArray` a List, so that their type is compared too.
+ * payload, collections are normalized element-wise. kotlinx JSON elements are tagged with their class:
+ * `JsonObject` equals a plain Map and `JsonArray` a plain List of the same content, so without the tag a codec
+ * returning a plain Map or List would pass.
  */
 fun normalize(x: Any?): Any? = when {
     x == null -> null
-    x is JsonElement -> x
+    x is JsonElement -> listOf(x::class.simpleName, x)
     x is MxDefault<*> -> listOf("MxDefault", x.key, normalize(x.v))
     x is MxNullDefault<*> -> listOf("MxNullDefault", x.key, normalize(x.v))
     x is MxHasV -> listOf(x::class.simpleName, normalize(x.v))

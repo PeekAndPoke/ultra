@@ -93,7 +93,7 @@ val matrixRows: List<MatrixRow> = listOf(
         ),
     ),
     // kotlinx JSON ///////////////////////////////////////////////////////////////////////////////////////////
-    // A null awakes to JsonNull for every JSON type, nullable or not: null -> JsonNull -> null (A-1).
+    // JsonElement and JsonNull awake a null to JsonNull, nullable or not: null -> JsonNull -> null (A-1).
     mxRow<JsonElement>(
         "JsonElement", JsonPrimitive("el"), rt("el"), ::MxJsonElementChild,
         pins = listOf(
@@ -113,7 +113,8 @@ val matrixRows: List<MatrixRow> = listOf(
         pins = listOf(nonScalarKey),
     ),
     mxRow("JsonPrimitive", JsonPrimitive(true), rt(true), ::MxJsonPrimitiveChild),
-    // JsonNull slumbers to null and is never NonNull-wrapped (BuiltInModule), so null is fine as non-null too.
+    // JsonNull is never NonNull-wrapped when slumbering, and its awaker never returns null (BuiltInModule), so
+    // null is fine as non-null too.
     mxRow(
         "JsonNull", JsonNull, rt(null), ::MxJsonNullChild,
         pins = listOf(
