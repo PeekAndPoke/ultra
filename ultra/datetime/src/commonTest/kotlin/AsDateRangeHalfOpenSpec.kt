@@ -1,5 +1,6 @@
 package io.peekandpoke.ultra.datetime
 
+import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 
@@ -144,5 +145,90 @@ class AsDateRangeHalfOpenSpec : StringSpec({
         zoned.asListOfDates() shouldBe emptyList()
         MpZonedDateTimeRange.Partial(from = midnight.atZone(utc), to = midnight.atZone(utc)).asDateRange()
             .asValidRange() shouldBe null
+    }
+
+    // Empty and reversed ranges, off midnight (ULTRA-00363 gate round 1, coordinator 2026-12-08) ///////////////////
+
+    // from, to, the expected closed range: from's date and the day before it
+    val emptyOrReversed = listOf(
+        Triple("2024-01-03T10:00:00Z", "2024-01-03T10:00:00Z", date(2024, 1, 3) to date(2024, 1, 2)), // empty
+        Triple("2024-01-03T15:00:00Z", "2024-01-03T10:00:00Z", date(2024, 1, 3) to date(2024, 1, 2)), // within a day
+        Triple("2024-01-05T10:00:00Z", "2024-01-03T10:00:00Z", date(2024, 1, 5) to date(2024, 1, 4)), // across days
+    )
+
+    "MpInstantRange.Partial: an empty or reversed range gives an invalid closed range, 0 days" {
+        emptyOrReversed.forEach { (from, to, expected) ->
+            withClue("[$from, $to)") {
+                val result = MpInstantRange.Partial(from = instant(from), to = instant(to)).asDateRange(utc)
+
+                result shouldBe MpClosedLocalDateRange.Partial(from = expected.first, to = expected.second)
+                result.asValidRange() shouldBe null
+                result.contains(date(2024, 1, 3)) shouldBe false
+            }
+        }
+    }
+
+    "MpZonedDateTimeRange: an empty or reversed range gives an invalid closed range, 0 days" {
+        emptyOrReversed.forEach { (from, to, expected) ->
+            withClue("[$from, $to)") {
+                val result = MpZonedDateTimeRange(
+                    from = instant(from).atZone(berlin),
+                    to = instant(to).atZone(berlin),
+                ).asDateRange()
+
+                result shouldBe MpClosedLocalDateRange(from = expected.first, to = expected.second)
+                result.isValid shouldBe false
+                result.numberOfDays shouldBe 0
+                result.asListOfDates() shouldBe emptyList()
+                result.contains(date(2024, 1, 3)) shouldBe false
+            }
+        }
+    }
+
+    "MpZonedDateTimeRange.Partial: an empty or reversed range gives an invalid closed range, 0 days" {
+        emptyOrReversed.forEach { (from, to, expected) ->
+            withClue("[$from, $to)") {
+                val result = MpZonedDateTimeRange.Partial(
+                    from = instant(from).atZone(berlin),
+                    to = instant(to).atZone(berlin),
+                ).asDateRange()
+
+                result shouldBe MpClosedLocalDateRange.Partial(from = expected.first, to = expected.second)
+                result.asValidRange() shouldBe null
+                result.contains(date(2024, 1, 3)) shouldBe false
+            }
+        }
+    }
+
+    "the same instant in two zones is empty: from's date in its zone, the day before" {
+        // 2024-01-03T23:30Z is 2024-01-04 00:30 in Berlin
+        val at = instant("2024-01-03T23:30:00Z")
+
+        MpZonedDateTimeRange(from = at.atZone(berlin), to = at.atZone(utc)).asDateRange() shouldBe
+                MpClosedLocalDateRange(from = date(2024, 1, 4), to = date(2024, 1, 3))
+    }
+
+    // Round trips: dates to a zoned range and back ///////////////////////////////////////////////////////////////////
+
+    "MpClosedLocalDateRange and MpLocalDateRange survive toZonedTimeRange(tz).fromMorningToEvening.asDateRange()" {
+        // Santiago 2022-09-11: midnight is in a DST gap, the day starts at 01:00
+        val santiago = MpTimezone.of("America/Santiago")
+
+        listOf(berlin, santiago).forEach { zone ->
+            withClue(zone.id) {
+                listOf(
+                    MpClosedLocalDateRange(from = date(2024, 1, 1), to = date(2024, 1, 3)),
+                    MpClosedLocalDateRange(from = date(2024, 1, 1), to = date(2024, 1, 1)),
+                    MpClosedLocalDateRange(from = date(2022, 9, 9), to = date(2022, 9, 10)),
+                    MpClosedLocalDateRange(from = date(2022, 9, 10), to = date(2022, 9, 11)),
+                    MpClosedLocalDateRange(from = date(2022, 9, 11), to = date(2022, 9, 12)),
+                ).forEach { closed ->
+                    closed.toZonedTimeRange(zone).fromMorningToEvening.asDateRange() shouldBe closed
+
+                    val open = closed.asOpenRange
+                    open.toZonedTimeRange(zone).fromMorningToEvening.asDateRange() shouldBe open.asClosedRange
+                }
+            }
+        }
     }
 })

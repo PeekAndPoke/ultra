@@ -314,6 +314,7 @@ val fromPeriod = MpZonedDateTimeRange.of(zonedStart, MpDateTimePeriod(months = 1
 
 // Conversions
 range.asDateRange()         // MpClosedLocalDateRange; to is excluded: an end at midnight ends on the day before
+                            // an empty or reversed range gives an invalid one, 0 days
 range.toInstantRange()      // MpInstantRange (drops timezone)
 range.atZone(otherTimezone) // re-zone to different timezone
 range.asPartialRange()      // Partial(from, to)

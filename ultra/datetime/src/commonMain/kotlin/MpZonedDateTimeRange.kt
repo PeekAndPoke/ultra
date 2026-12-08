@@ -87,12 +87,19 @@ data class MpZonedDateTimeRange(
         /**
          * The closed date range this half-open range touches, each end in its own zone: [to] is excluded, so the last
          * date is that of the last instant before [to] (an end at midnight ends on the day before). A null end stays
-         * null. An empty range at midnight gives an invalid closed range: 0 days.
+         * null. An empty or reversed range gives an invalid closed range, 0 days: it ends the day before [from]'s date.
          */
-        fun asDateRange() = MpClosedLocalDateRange.Partial(
-            from = from?.toLocalDate(),
-            to = to?.lastDateBefore(),
-        )
+        fun asDateRange(): MpClosedLocalDateRange.Partial {
+            val fromDate = from?.toLocalDate()
+
+            val toDate = when {
+                to == null -> null
+                fromDate != null && !isInOrder -> fromDate.minusDays(1)
+                else -> to.lastDateBefore()
+            }
+
+            return MpClosedLocalDateRange.Partial(from = fromDate, to = toDate)
+        }
 
         /** Converts to the given [timezone]; a null end stays null. */
         fun atZone(timezone: TimeZone): Partial = atZone(timezone.mp)
@@ -197,13 +204,17 @@ data class MpZonedDateTimeRange(
 
     /**
      * The closed date range this half-open range touches, each end in its own zone: [to] is excluded, so the last date
-     * is that of the last instant before [to] (an end at midnight ends on the day before). An empty range at midnight
-     * gives an invalid closed range: 0 days.
+     * is that of the last instant before [to] (an end at midnight ends on the day before). An empty or reversed range
+     * gives an invalid closed range, 0 days: it ends the day before [from]'s date.
      */
-    fun asDateRange(): MpClosedLocalDateRange = MpClosedLocalDateRange(
-        from = from.toLocalDate(),
-        to = to.lastDateBefore(),
-    )
+    fun asDateRange(): MpClosedLocalDateRange {
+        val fromDate = from.toLocalDate()
+
+        return MpClosedLocalDateRange(
+            from = fromDate,
+            to = if (isNotValid) fromDate.minusDays(1) else to.lastDateBefore(),
+        )
+    }
 
     /**
      * Converts to the given [timezone].

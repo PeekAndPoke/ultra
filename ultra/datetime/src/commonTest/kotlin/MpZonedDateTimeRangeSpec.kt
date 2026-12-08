@@ -82,12 +82,16 @@ class MpZonedDateTimeRangeSpec : StringSpec({
         result?.isValid?.shouldBeTrue()
     }
 
-    "Partial.asDateRange() - converts to MpClosedLocalDateRange.Partial" {
-        val partial = MpZonedDateTimeRange.Partial(from = now, to = now.plus(1.hours))
+    "Partial.asDateRange() - converts to MpClosedLocalDateRange.Partial, the end at midnight excluded" {
+        val berlin = MpTimezone.of("Europe/Berlin")
+        val partial = MpZonedDateTimeRange.Partial(
+            from = MpLocalDateTime.of(2024, 6, 15, 10, 0).atZone(berlin),
+            to = MpLocalDateTime.of(2024, 6, 20, 0, 0).atZone(berlin),
+        )
         val dateRange = partial.asDateRange()
 
-        dateRange.from shouldBe now.toLocalDate()
-        dateRange.to shouldBe now.plus(1.hours).toLocalDate()
+        dateRange.from shouldBe MpLocalDate.of(2024, 6, 15)
+        dateRange.to shouldBe MpLocalDate.of(2024, 6, 19)
     }
 
     "plus(duration) - adds duration to range" {
@@ -480,13 +484,13 @@ class MpZonedDateTimeRangeSpec : StringSpec({
         instantRange.to shouldBe range.to.toInstant()
     }
 
-    "asDateRange() - converts MpZonedDateTimeRange to MpClosedLocalDateRange" {
-        val now = MpInstant.now().atSystemDefaultZone()
-        val range = now.toRange(3.hours)
+    "asDateRange() - converts MpZonedDateTimeRange to MpClosedLocalDateRange, the end at midnight excluded" {
+        val berlin = MpTimezone.of("Europe/Berlin")
+        val range = MpLocalDateTime.of(2024, 6, 15, 21, 0).atZone(berlin).toRange(3.hours)
         val dateRange = range.asDateRange()
 
-        dateRange.from shouldBe range.from.toLocalDate()
-        dateRange.to shouldBe range.to.toLocalDate()
+        dateRange.from shouldBe MpLocalDate.of(2024, 6, 15)
+        dateRange.to shouldBe MpLocalDate.of(2024, 6, 15)
     }
 
     "atZone() - change timezone to UTC" {
