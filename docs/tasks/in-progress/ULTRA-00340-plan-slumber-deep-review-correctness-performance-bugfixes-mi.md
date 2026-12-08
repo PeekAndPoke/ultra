@@ -654,6 +654,41 @@ library only; it sits next to the spec and is not compiled or packaged, so no bu
   slumber, 2.7 us against 11.8 us awake), but 1.3 to 1.8 times the CPU per op. Noisiest row by far. The warmed
   `Lookup` is only read here, so this says nothing about the A1/A4 races on first resolution.
 
+## Step C: blind deep review (2026-12-08)
+
+21 reviewer runs (7 parts x 3 charters), blind (no ULTRA-00163, no matrix, no sections 3, 4, A, B), read-only, on
+master `76bb0d42`. 17 ran on `reviewer-fable-high`. The Fable limit stopped four (P1C, P2C, P7A, P7B); the maintainer
+chose "Finish C on Opus high", so those four ran on `reviewer-opus-high` with the same brief. P2C reports that one
+repo-wide grep printed a few one-line hits from this ticket; it says it did not use them. The 21 reports and the brief
+are kept outside the repo in `../ultra-worktrees/_slumber-step-c-reports/` (P1A.md to P7C.md); finding IDs are
+`P<part><charter>-<k>`. Every finding is from reading only, so every one goes to step D unverified.
+
+No part is clean: each of the 21 reports has at least one MAJOR. The clusters below are the coordinator's grouping
+for step D; "reviewers" counts the independent reports that name the defect.
+
+| # | Cluster | Reviewers | Example IDs |
+|---|---|---|---|
+| C-1 | `Redacted` placeholder rejection swallowed by the optional-parameter fallback (a dumped config boots with the default secret, e.g. CSRF `CHANGE_ME`, Arango password `""`) | 4 | P1A-5, P2A-3, P2B-1, P2C-1 |
+| C-2 | Generic sealed hierarchies awake children with erased type arguments (`T` fields hold raw maps) | 6 | P1A-3, P1B-2, P3A, P3B-1, P3C-1 |
+| C-3 | Generic data class: nullability read from the declared `T`, so `Box<String?>(null)` cannot be read back; `ReifiedKType` maps a star projection to non-null `Any` | 7 | P1A-4, P2A-1, P2B-4, P7A-2, P7A-3, P7B-6, P7C-8 |
+| C-4 | A nullable parameter with a non-null default awakes to null when the key is absent (kotlinx clients omit defaults) | 3 | P2A-2, P2B-3, P7B-4 |
+| C-5 | Polymorphism: scalar children (enum, value class) lose the discriminator; discriminator name differs between write and read; `_type: null` overwrite; open parent stack overflow; duplicate identifiers last-wins; discriminator overwrites a property; non-data child writable but not readable | 3 to 6 each | P3A, P3B-2 to P3B-9, P3C-4/5, P1B-4/5, P2B-5/12 |
+| C-6 | Dispatch: a data class that is `Iterable`/`Map`, and ranges, written as a bare list; enum constant with a body not slumberable; `Unit` awakes to null; declared `Collection`/`ArrayList`/`HashMap` have no awaker | 2 to 4 each | P1A-2, P1B-3, P4A-11, P2A-6, P2B-6, P1A-13 |
+| C-7 | Concurrency: `Lookup` and `class2typeCache` are plain maps written by every request thread | 4 | P1A-1, P1C-7, P7A-1, P7B note |
+| C-8 | Slumber cache: keyed by `equals` though output differs (`HttpStatusCode`, on by default in funktor-rest); shared `Lookup` across configs decides caching; one lock and deep hashing per node | 5 | P2A-4, P2A-5, P7B-2, P7A-6, P2C-6 |
+| C-9 | Hostile input: quadratic tracking pass (shared log joined per caught exception); path copied per step with raw map keys; no depth limit (stack overflow, 500); no body size limit; map key with a newline defeats the REST message filter | 3 to 6 each | P1C-1/2/3/5, P2C-2, P3C-2, P3C-X1, P4C-1/3/4, P7C-2/3 |
+| C-10 | Numbers: NaN/Infinity accepted from bodies then `render` fails on every later response; `Long` from a String through `Double` (loss above 2^53); Int NaN to 0; 2^63 saturation; Boolean garbage to false | 3 to 5 each | P4A-1/3/4/5/13, P4B, P4C-2/5/6, P7C-1, P6 |
+| C-11 | Map keys: non-String scalar keys written as numbers, `ClassCastException` in the REST writer (500) | 4 | P4A-2, P4B, P6, P7B-3 |
+| C-12 | Datetime: offset `ZoneId` written but unreadable; `ts` unbounded (JS clients throw on decode); `MpTimezone` accepts any string; `ts` coerced by bare `toLong()` in 13 places | 2 to 3 each | P5A-1/4/6, P5B, P5C-1/2/4 |
+| C-13 | kotlinx interop (part 6): non-String map keys, non-finite numbers, unbounded recursion, integers beyond `Long` to `Double`, `JsonPrimitive`/`JsonNull` round trips | 3 | P6A, P6B, P6C |
+| C-14 | Callers (part 7, consumer-owned): `String` body not JSON-decoded; `Ref<T>` ignores `T`; nested `Stored<T>` awakes to null; `Storable<T>` field never round-trips | 2 each | P7A-5, P7B-1/5/7/9, P7C-5/6 |
+| C-15 | Decision, not defect: a malformed value under a nullable or optional type becomes null or the default silently (data loss on resave); asked for as a strict mode by 6 reports | 6 | P1B-1, P2B-2, P3B-8, P3C-6, P5C-6, P1C-F1 |
+
+Recurring SURPLUS: dead code in `DataClassSlumberer` (`primaryCtor`, accessibility `init`), `DataClassAwaker.nullables`,
+`index_common.kt`, the two `contract {}` blocks, `KarangoCodec`/`MonkoCodec` duplicated, `human` written but never read,
+the slumber second pass. Recurring missing features: strict mode, input limits (depth, size, length), structured
+`AwakerException` path, codecs for `Duration`/`UUID`/`BigDecimal`, property-level `@SerialName`/`@Transient`.
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
@@ -677,3 +712,5 @@ library only; it sits next to the spec and is not compiled or packaged, so no bu
   "Step B: baseline".
 - 2026-12-08: steps A and B merged (`a7753fe3`, `76bb0d42`). The maintainer chose the level of step C: "Fable high,
   as planned": 21 `reviewer-fable-high` runs, blind, on master `76bb0d42`.
+- 2026-12-08: step C done (section "Step C"). 21 reports, every part has MAJORs; 15 clusters for step D. The Fable
+  limit (resets Dec 11) stopped four runs; the maintainer chose "Finish C on Opus high" for them.
