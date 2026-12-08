@@ -689,6 +689,31 @@ Recurring SURPLUS: dead code in `DataClassSlumberer` (`primaryCtor`, accessibili
 the slumber second pass. Recurring missing features: strict mode, input limits (depth, size, length), structured
 `AwakerException` path, codecs for `Duration`/`UUID`/`BigDecimal`, property-level `@SerialName`/`@Transient`.
 
+## C-1 fast fix (2026-12-08)
+
+The maintainer chose "C-1 first, fast fix" ahead of the rest of step D. Confirmed: four of five new cases in
+`RedactedCodecSpec` failed on master (optional, optional nullable, required under an optional ancestor, list with a
+default); a probe against the real `FunktorConfig` printed `csrfSecret=CHANGE_ME csrfTtlMillis=0` before the fix and
+threw after it. Fix: `AwakerException.recoverable` (default `true`); `RedactedAwaker` throws with `false`; the
+optional-parameter catch in `DataClassAwaker` rethrows it. Four mutants killed (rethrow removed, flag true at the
+throw, placeholder check dropped, rethrow everything). `:ultra:slumber:jvmTest` 2,763 green; `:funktor:core` and
+`:karango:core` green.
+
+Gate: strict, but Fable was out until Dec 11, so by the maintainer's decision ("Opus high now, Fable later") round 1
+ran three `reviewer-opus-high` charters: all clean (0 CRITICAL, 0 MAJOR). MINORs applied in `efbac9df` (KDoc for
+nullable optionals, test KDoc, guard note); `@JvmOverloads` not added (no binary-compatibility policy, lockstep
+versions), the binary break is in the CHANGELOG. Merged as `552130fc`.
+
+Owed and open:
+- One `reviewer-fable-high` review of the merged C-1 change after Dec 11, 12:00 Berlin, as a second opinion.
+- Regression test through the real `AppConfig.of` in funktor/core (consumer-owned; for the funktor track).
+- `RandomDataStorage.load` (funktor/cluster) turns any `AwakerException`, the placeholder included, into null.
+- The Codec second pass returns success for a one-shot `Iterable` input after a failed first pass (existing TODO);
+  the only remaining way to absorb the placeholder. Not reachable from HOCON, JSON or the drivers.
+- kotlinx `RedactedSerializer` (ultra/common) compares the decoded value, Slumber the raw node: for a `Redacted<T>`
+  with a string-backed `T` kotlinx accepts the placeholder. No in-repo `Redacted` other than `Redacted<String>`.
+- ULTRA-00175: this answers its "refuse to boot?" scenario for the optional-default case.
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
@@ -714,3 +739,5 @@ the slumber second pass. Recurring missing features: strict mode, input limits (
   as planned": 21 `reviewer-fable-high` runs, blind, on master `76bb0d42`.
 - 2026-12-08: step C done (section "Step C"). 21 reports, every part has MAJORs; 15 clusters for step D. The Fable
   limit (resets Dec 11) stopped four runs; the maintainer chose "Finish C on Opus high" for them.
+- 2026-12-08: C-1 confirmed and fixed ahead of step D (section "C-1 fast fix"); gate on Opus high, clean in round 1;
+  merged `552130fc`. A Fable high second opinion is owed after Dec 11.

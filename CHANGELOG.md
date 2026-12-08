@@ -4,6 +4,14 @@
 
 ### Breaking changes
 
+- `ultra/slumber`, behaviour change (no compile signal): reading `Redacted.PLACEHOLDER` into a `Redacted` now fails
+  also where that field, or any field above it, is optional. Before, the optional-parameter fallback absorbed the
+  rejection: a config rebuilt from a dump booted with `FunktorConfig`'s defaults (`csrfSecret` "CHANGE_ME",
+  `csrfTtlMillis` 0) or an empty `ArangoDbConfig.password`, and a nullable optional `Redacted` became null. Now config
+  loading throws `ConfigError`, a REST body is a 400, and a stored document holding the placeholder there can no
+  longer be read. Every other awake failure under an optional parameter still falls back to the default.
+  `AwakerException` has a new constructor parameter `recoverable` (default `true`); code compiled against the old
+  constructor must be recompiled (ULTRA-00340).
 - `karango/core`: `KarangoQueryException(query, errorNum, responseCode, message)` replaces `(query, message, cause)`.
   It no longer chains the `ArangoDBException`: read `e.errorNum` and `e.responseCode` instead of `e.cause`. Its message
   no longer carries the server's error text, and raw AQL (`AqlTypedQuery.of`) is left out of it. Build one with
