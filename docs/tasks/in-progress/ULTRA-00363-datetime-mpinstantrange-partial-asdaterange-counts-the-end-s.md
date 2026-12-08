@@ -66,7 +66,7 @@ the fix: 7 of 10 failed on JVM. After: JVM 10/10, JS (jsBrowserTest) 10/10, linu
 A repo-wide grep for a range end turned into a date (`.to.toLocalDate`, `.to?.toLocalDate`) found nothing outside
 datetime but one test.
 
-**Noted:** an empty range `[x, x)` follows the rule: with `x` at midnight it gives a closed range that ends the day
+**Noted (superseded by gate round 1, MINOR batch):** an empty range `[x, x)` follows the rule: with `x` at midnight it gives a closed range that ends the day
 before it starts (invalid, 0 days), elsewhere a one-day range, as before. Decided in round 2, below. A range ending at the platform's
 very first instant would ask for an instant one nanosecond before it.
 
@@ -76,8 +76,10 @@ very first instant would ask for an instant one nanosecond before it.
   longer counts the end's date when the end is the first instant of that day: `[2024-01-01T00:00Z, 2024-01-03T00:00Z)`
   gives `[2024-01-01..2024-01-02]`, was `..2024-01-03`. The last date is that of the last instant before `to`, in the
   zone of the conversion (the zoned range: the zone of `to`). An empty or reversed range (both ends set, `from` not
-  before `to`) gives an invalid closed range, 0 days, ending the day before `from`'s date; it was a one-day range or
-  more, depending on the time of day. (ULTRA-00363)
+  before `to`) now gives an invalid closed range, 0 days, ending the day before `from`'s date. In the last release,
+  which took `to`'s own date, it was a one-day range when both ends fell on the same date, and an already invalid
+  range ending on `to`'s date otherwise. Such a range with `from` on the platform's first date (-999999999-01-01) now
+  throws `DateTimeArithmeticException`: there is no day before. (ULTRA-00363)
 
 ### Batch 1, round 2
 
@@ -89,7 +91,7 @@ consistent with isValid / asValidRange / empty asListOfDates)".
   `Partial(2024-01-03, 2024-01-02)` and `asValidRange()` null; the zoned range gives `isValid` false, `numberOfDays` 0,
   `asListOfDates()` empty; the zoned Partial's `asValidRange()` null. `AsDateRangeHalfOpenSpec` now 11 tests: JVM,
   JS, linuxX64 11/11.
-- **Point for the gate:** an empty range off midnight, e.g. `[2024-01-03T10:00Z, 2024-01-03T10:00Z)`, still gives the
+- **Point for the gate (superseded by gate round 1, MINOR batch):** an empty range off midnight, e.g. `[2024-01-03T10:00Z, 2024-01-03T10:00Z)`, still gives the
   one-day range `[2024-01-03..2024-01-03]`, as before this ticket. Left as it is.
 
 ### Batch 1, gate round 1 and MINOR batch
@@ -119,6 +121,27 @@ granted the whole day).
 **For the maintainer (reviewers' note, not changed):** a zoned range whose ends are in different zones takes `from`'s
 date in `from`'s zone and `to`'s date in `to`'s zone, so a non-empty range can give 0 days. Example: `from` 2024-01-04
 00:30 Europe/Berlin (2024-01-03T23:30Z), `to` 2024-01-03T23:45Z in UTC: 15 minutes long, dates `[01-04..01-03]`.
+
+**For the maintainer (domain reviewer's note, not changed, predates this branch):** a zone whose local date jumps
+backwards (America/Juneau, America/Sitka, October 1867, the switch from Russian to American time) can also give 0 days
+for a short non-empty range whose ends straddle the jump.
+
+### Batch 1, delta round and last batch
+
+Delta review (level 1, three charters): CLEAN. Its MINORs, applied (coordinator, 2026-12-08; no further review round,
+the coordinator checks the diff):
+
+- The "same instant in two zones" test could not fail. Fixture swapped (`from` in UTC, `to` in Berlin, the same
+  instant 2024-01-03T23:30Z: without the guard `to`'s date is 2024-01-04), expected `(2024-01-03, 2024-01-02)`, with a
+  row for `MpZonedDateTimeRange.Partial`. Mutants: guard removed in the range, killed (3 tests, the two-zone test among
+  them); guard removed in the Partial, killed (3, the same); guard comparing by local time instead of instant, in the
+  range and in the Partial, each killed by the two-zone test.
+- The platform's first date: one KDoc clause on the three `asDateRange` (throws `DateTimeArithmeticException` when
+  `from` is on the first date), `asDateRange` added to the edge-throw sentences of `ranges.astro` and
+  `llms/datetime.md`, and a test pinning the throw for all three (`from = to` = -999999999-01-01T12:00Z, UTC). Passes
+  on JVM, JS and linuxX64.
+- CHANGELOG text above corrected (the old behaviour) and given the edge throw.
+- `AsDateRangeHalfOpenSpec` now 17: JVM, JS, linuxX64 17/17. Module: JVM 3114, JS 2454, linuxX64 2446, 0 failures.
 
 ## History
 

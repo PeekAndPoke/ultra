@@ -1,8 +1,11 @@
 package io.peekandpoke.ultra.datetime
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
+import kotlinx.datetime.DateTimeArithmeticException
+import kotlin.time.Duration.Companion.hours
 
 /**
  * ULTRA-00363: a half-open `[from, to)` range turned into a closed date range ends on the date of the last instant
@@ -201,11 +204,28 @@ class AsDateRangeHalfOpenSpec : StringSpec({
     }
 
     "the same instant in two zones is empty: from's date in its zone, the day before" {
-        // 2024-01-03T23:30Z is 2024-01-04 00:30 in Berlin
+        // 2024-01-03T23:30Z is 2024-01-04 00:30 in Berlin: without the guard, to's date would be 2024-01-04
         val at = instant("2024-01-03T23:30:00Z")
 
-        MpZonedDateTimeRange(from = at.atZone(berlin), to = at.atZone(utc)).asDateRange() shouldBe
-                MpClosedLocalDateRange(from = date(2024, 1, 4), to = date(2024, 1, 3))
+        MpZonedDateTimeRange(from = at.atZone(utc), to = at.atZone(berlin)).asDateRange() shouldBe
+                MpClosedLocalDateRange(from = date(2024, 1, 3), to = date(2024, 1, 2))
+
+        MpZonedDateTimeRange.Partial(from = at.atZone(utc), to = at.atZone(berlin)).asDateRange() shouldBe
+                MpClosedLocalDateRange.Partial(from = date(2024, 1, 3), to = date(2024, 1, 2))
+    }
+
+    "an empty or reversed range from the platform's first date throws: there is no day before" {
+        val first = MpLocalDate.of(-999_999_999, 1, 1).atStartOfDay(utc).toInstant().plus(12.hours)
+
+        shouldThrow<DateTimeArithmeticException> {
+            MpInstantRange.Partial(from = first, to = first).asDateRange(utc)
+        }
+        shouldThrow<DateTimeArithmeticException> {
+            MpZonedDateTimeRange(from = first.atZone(utc), to = first.atZone(utc)).asDateRange()
+        }
+        shouldThrow<DateTimeArithmeticException> {
+            MpZonedDateTimeRange.Partial(from = first.atZone(utc), to = first.atZone(utc)).asDateRange()
+        }
     }
 
     // Round trips: dates to a zoned range and back ///////////////////////////////////////////////////////////////////

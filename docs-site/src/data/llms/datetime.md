@@ -294,7 +294,8 @@ The same rules on every range type:
   `Int.MAX_VALUE` dates: with user input, check `size` before `map` / `toList()`.
 - `MpClosedLocalDateRange.asOpenRange` on a `to` of 999999999-12-31 and `MpLocalDateRange.asClosedRange` on a `to` of
   -999999999-01-01 throw `DateTimeArithmeticException` (no day after / before); so do their Partials, the closed
-  range's `asDatePeriod` and `fromMorningToEvening`. The predicates, `numberOfDays` and `asListOfDates()` work there.
+  range's `asDatePeriod` and `fromMorningToEvening`, and `asDateRange` of an empty or reversed instant or zoned range
+  whose `from` is on -999999999-01-01. The predicates, `numberOfDays` and `asListOfDates()` work there.
 
 ### MpLocalTimeSlot
 

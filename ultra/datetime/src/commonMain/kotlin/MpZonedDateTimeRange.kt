@@ -87,7 +87,8 @@ data class MpZonedDateTimeRange(
         /**
          * The closed date range this half-open range touches, each end in its own zone: [to] is excluded, so the last
          * date is that of the last instant before [to] (an end at midnight ends on the day before). A null end stays
-         * null. An empty or reversed range gives an invalid closed range, 0 days: it ends the day before [from]'s date.
+         * null. An empty or reversed range gives an invalid closed range, 0 days: it ends the day before [from]'s date,
+         * so it throws `DateTimeArithmeticException` when [from] is on the platform's first date.
          */
         fun asDateRange(): MpClosedLocalDateRange.Partial {
             val fromDate = from?.toLocalDate()
@@ -205,7 +206,8 @@ data class MpZonedDateTimeRange(
     /**
      * The closed date range this half-open range touches, each end in its own zone: [to] is excluded, so the last date
      * is that of the last instant before [to] (an end at midnight ends on the day before). An empty or reversed range
-     * gives an invalid closed range, 0 days: it ends the day before [from]'s date.
+     * gives an invalid closed range, 0 days: it ends the day before [from]'s date, so it throws
+     * `DateTimeArithmeticException` when [from] is on the platform's first date.
      */
     fun asDateRange(): MpClosedLocalDateRange {
         val fromDate = from.toLocalDate()
