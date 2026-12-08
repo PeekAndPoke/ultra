@@ -1,6 +1,6 @@
 # ULTRA-00342: datetime: three small defects (MpLocalTime.jvm drops milliseconds, parse message names MpLocalDate, numberOfDays past Doomsday)
 
-> **Status (2026-11-14): NOT STARTED.** 
+> **Status (2026-12-08): IN PROGRESS.**
 >
 > **Part of:** ULTRA-00255 (Epic: Ultra libraries (module scans and defects))
 
@@ -31,3 +31,4 @@ Three small defects in `ultra/datetime` that track A found and left out of its b
 ## History
 
 - 2026-11-14: created on the maintainer's word.
+- 2026-12-08: IN PROGRESS.

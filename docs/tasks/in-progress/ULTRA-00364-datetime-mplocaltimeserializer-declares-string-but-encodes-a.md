@@ -1,6 +1,9 @@
 # ULTRA-00364: Datetime: MpLocalTimeSerializer declares STRING but encodes a Long
 
-> **Status (2026-11-26): NOT STARTED.** 
+> **Status (2026-12-08): IN PROGRESS.**
+>
+> **Part of:** ULTRA-00255 (Epic: Ultra libraries (module scans and defects))
+> **Plan:** ULTRA-00316 (close the open epics from the foundation upwards), datetime track
 
 ## Why this exists
 
@@ -22,3 +25,4 @@ wrong. The maintainer: a separate ticket.
 ## History
 
 - 2026-11-26: created.
+- 2026-12-08: IN PROGRESS.
