@@ -884,6 +884,106 @@ markers in every test, then the mutant gave the result above.
 5. C-5 (E12): Keep the qualified class name as the default identifier (renames break stored data, the layout is on the wire), or require an explicit identifier for persisted hierarchies?
 6. C-5 (E13): Keep ClassIndex-fed `childTypes` (an open allow-list), or restrict to sealed and explicit lists?
 
+### Run D3: C-7, C-8, C-9 and ULTRA-00163 sections A and B (2026-12-08)
+
+Specs: `C7ConcurrencySpec` (4 tests), `C8SlumberCacheSpec` (9), `C9HostileInputSpec` (20). The timing, concurrency
+and stack-depth experiments are in `AdjudicationProbeSpec`, tagged and out of the normal run
+(`KOTEST_TAGS=SlumberAdjudicationProbe console/wt-gradle.sh :ultra:slumber:jvmTest`; numbers in its XML
+`system-out`). `:ultra:slumber:jvmTest` (XML): 96 files, 2,869 tests, 0 failures, 0 errors. A temporary probe in
+`funktor/rest` (`SlumberRestCodec.deserialize`) was run once and deleted.
+
+**C-7: concurrency of the resolution caches.** 4 confirmed, 0 refuted, 0 decision, 1 duplicate.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P1A-1, A1, P7A-1 | CONFIRMED (worse than claimed) | C7 "P1A-1 P1C-7 P7A-1 A1 ..." (structural marker); probe "C-7 P1A-1": 8 threads resolve 1,600 fresh `Pair<A, B>` types on one fresh config, about 15 runs of 5 rounds, 15 to 60 ms each | in 2 runs a resolving thread got `ClassCastException: LinkedHashMap$Entry cannot be cast to HashMap$TreeNode` from `HashMap.treeifyBin` (once 10 calls in one round); in every round measured for it the `LinkedHashMap` order list was corrupt (iteration yields 2 to 1,596 distinct keys, `keys.toList()` threw `ArrayIndexOutOfBoundsException` in 4 rounds), `size` wrong (1,578 to 3,089); a type resolved up to 5 times (18 to 1,520 of 1,600). Lookups by key still found every key |
+| P1C-7, P7B note | DUPLICATE of P1A-1 | | |
+| A4 | CONFIRMED BY READING | C7 "A4 ..." (structural marker); probe "C-7 A4": 1,370 JDK classes, 8 threads | the race showed nothing in seconds (1 ms, no error, no key lost). ClassLoader pinning by reading |
+| A5 | CONFIRMED (smell) | C7 "A5 pin ..." | two configs from the same modules are never equal; `Lookup` maps are public and mutable |
+| A6 | CONFIRMED (smell) | C7 "A6 pin ..." | an unresolvable type is resolved again per call; the `IllegalStateException` half is P1A-8 |
+
+**C-8: the slumber cache and the config derivations that feed it.** 8 confirmed, 0 refuted, 1 decision, 4 duplicate.
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P2A-4 | CONFIRMED | C8 "P2A-4 P7B-2 P2B-14 D3: two equal instances ..." | `C8Status` has the equality of the in-repo `HttpStatusCode` (`ultra/remote/.../HttpStatusCode.kt:163-171`, `value` only, read); funktor excludes only `ApiResponse` and `Insights`. The second instance gets the first one's `description` |
+| P7B-2, P2B-14, D3 (equality) | DUPLICATE of P2A-4 | same test | |
+| D3 (context) | CONFIRMED (latent) | C8 "D3: one cache shared by two configs ..." | config with an Int-as-String module and a plain config sharing one cache: the plain one gets `{v: "1"}`. No in-repo caller shares a cache across module sets |
+| A3, P2A-5 | CONFIRMED | C8 two tests "A3 P1A-6 P2A-5 ..." | both directions: a cached config resolved after its base never caches the type; the base fills a cache it was not given |
+| P1A-6 | DUPLICATE of A3 | | also: `SlumberModule` KDoc "ONCE per KType per config" is per `Lookup` |
+| A2, P1A-7 | CONFIRMED (latent) | C8 "A2 P1A-7 P1B-9 ..." | both reset the attributes to `TypedAttributes.empty`, the cache and any `DatabaseKey` gone |
+| P1B-9 | DUPLICATE of A2 | | |
+| D4 | CONFIRMED | C8 "D4 P2A-4 ..." | mutating a cached result changes every later result (`{v: 99}`) |
+| P7A-6 | CONFIRMED (performance) | C8 "P7A-6 P2C-6 D3 ..." | hashCode calls for one cached slumber of a chain: 135,650 at depth 200, 541,300 at depth 400 (quadratic). The single lock by reading (`FastCache` `sync`) |
+| P2C-6 | DUPLICATE of P7A-6 (hashing) and P7C-7 (retention) | | |
+| P7C-7 | DECISION | C8 "P7C-7 pin (decision) ..." | `cache.keys` holds `C8Login("S3CR3T")` after the slumber |
+| D6 | CONFIRMED (smell, no consequence) | C8 "D6 pin ..." | `remove` reaches the wrapped cache for an excluded class |
+| P2A-4 (FastCache sub-claim) | CONFIRMED BY READING | `FastCache.kt:1366-1371`, `:507` | a key mutated after insertion: `containsKey` misses, eviction reports `ABSENT`, the behaviour drops it, the entry stays. ultra/cache, mutable keys only |
+
+**C-9: hostile input and the error machinery.** 23 confirmed, 1 refuted, 1 decision, 9 duplicate; input budgets are a
+feature (no spec).
+
+| IDs | Verdict | Evidence | Note |
+|---|---|---|---|
+| P1C-1 | CONFIRMED (measured) | C9 "P1C-1 P2C-2 P3C-X1 P1A-10e ..." (message size marker); probe "C-9 P1C-1 P2C-2" | rejected body of 1,000 / 2,000 / 4,000 / 8,000 pairs (P2C-2 shape): 53 / 124 / 370 / 1,344 ms median (x2.3, x3.0, x3.6 per doubling); the same body accepted: 8 / 14 / 26 / 52 ms. Message 100,679 to 810,679 chars. 8,000 pairs is about 200 KB of JSON |
+| P2C-2, P3C-X1, P1A-10(e) | DUPLICATE of P1C-1 | | |
+| P1C-2 | CONFIRMED (measured) | C9 "P1C-2 P4C-1 P4C-4 ..."; probe "C-9 P1C-2 P4C-1" | 10,000 elements under one key, tracking pass allocation: key 1 char 2 MB, 1,000 chars 12 MB, 10,000 chars 102 MB (8 ms); linear in key x elements. The 1 MB x 1M case not run |
+| P4C-1 | DUPLICATE of P1C-2 | | |
+| P1C-3 | CONFIRMED | C9 "P1C-3 P2C-3 P4C-3: a deep body on a recursive data class ..."; probe | `StackOverflowError` from depth 2,047 on the kotest thread |
+| P2C-3 | DUPLICATE of P1C-3 | | |
+| P1C-3, P3C-2, P7C-2 (escalation: a class left unusable) | REFUTED (not reproduced) | probe "C-9 P1C-3 escalation" | 38 attempts in single-level steps across the overflow boundary, the first meeting of a class with a static initializer at the bottom: 37 overflows, then success; the class and a fresh config awake it fine afterwards |
+| P3C-2 | CONFIRMED | C9 "P3C-2: a deep body on a recursive sealed type ..." | |
+| P4C-3 | CONFIRMED | C9 "P4C-3: slumbering a deep Map<String, Any?> value ..."; probe | awake of `Map<String, Any?>` never overflows (`AnyAwaker`, tried to 1,000,000), slumber overflows from 897 nested lists: about 2 KB of body, accepted, then a 500 on the way out |
+| P1A-F1, P2A-F3 (cycle) | CONFIRMED | C9 "P1A-F1 P2A-F3: slumbering a cyclic graph ..." | |
+| P7C-2 | CONFIRMED (probe) | funktor/rest probe; C9 "P7C-2: JsonUtil.unwrap ..." | `deserialize` at depth 1,000 fine; at 3,000 (arrays, objects, a recursive data class) `StackOverflowError` leaves `deserialize`. kotlinx `parseToJsonElement` itself overflows on nested arrays from 2,128 (C-13), not on objects (1,000,000); `unwrap` from 7,853 |
+| P1C-5 | CONFIRMED | C9 "P1C-5 P4C-4 P7A-4 P7C-3 ..."; funktor/rest probe | message line 2 is `Root Type: forged[VAL]' must not be null`; REST: `{"attrs":{"Secret-Marker-4711\nRoot Type: forged":null}}` answers `... Value at path 'root.attrs.Secret-Marker-4711`, the map guard bypassed |
+| P4C-4, P7A-4, P7C-3 | DUPLICATE of P1C-5 | | |
+| P2C-4 | CONFIRMED | C9 "P2C-4 ..." | `.input` is `{region=eu, key=S3CR3T}` |
+| P2C-5 | DECISION | C9 "P2C-5 pin (decision) ..." | `C9Email(v=no-at-sign)` built past its factory; `DataClassAwakerSpec` pins awaking through a private ctor (`DataClassWithPrivateCtor`) |
+| B1, P1A-8 (Throwable) | CONFIRMED | C9 "B1 P1A-8 P1C-4 ..." | live: `BackgroundJobQueued.kt:36` `catch (_: Exception)` |
+| B8, P1A-8 (no cause) | CONFIRMED | C9 "B8 P1A-8 ..." | |
+| P1C-4 (stack trace for control flow) | CONFIRMED BY READING (performance) | inside the P1C-1 numbers | every swallowed optional fallback fills a stack trace, both passes |
+| P2A-7 | CONFIRMED | C9 "P2A-7 P2B-11 ..." | raw `InvocationTargetException`, no path |
+| P2B-11 | DUPLICATE of P2A-7 | | |
+| P1A-12 | CONFIRMED | C9 "P1A-12 P1B-10 ..." | `AwakerErrorReportingSpec` "Wrong parameters ..." pins today's wording and changes with the fix |
+| P1B-10 | DUPLICATE of P1A-12 | | the structured path is a feature |
+| P1A-9, B2 | CONFIRMED | C9 "P1A-9 P1B-8 B2 pin ..." | the PLAUSIBLE half settled: `val v: Any = codec.awake(typeOf<Int?>(), "abc")` compiles and holds null. Removing the contract breaks the compile of this pin, which is the signal |
+| P1A-15, B3 | CONFIRMED | C9 "B3 P1A-15 P1B-8 pin ..." | `ClassCastException`; the `Any()` half is matrix [C7] |
+| P1B-8 | DUPLICATE of P1A-9 and B3 | | |
+| B11 | CONFIRMED (smell, documented) | `codec_helpers.kt` KDoc of the reified `awake` | |
+| P1C-6 | CONFIRMED (was PLAUSIBLE) | C9 "P1C-6 P4A-12 P1A-10c B5 ..." | `C9W(items = [])` returned for `["x"]` |
+| P4A-12, P1A-10(c), B5 | DUPLICATE of P1C-6 | | B5's re-run: next row |
+| P1A-10(a) | CONFIRMED (design) | C9 "P1A-10a B5 pin ..." | a rejected list of 3 constructs its 2 good objects twice |
+| B4, P1A-10(d) | CONFIRMED (smell) | C9 "B4 P1A-10d pin ..." | an `AwakerException` thrown by a slumberer runs it twice |
+| P2A-11 | CONFIRMED | C9 "P2A-11 D5 B10 ..." | `root.mid.bad` reported as `root` |
+| D5, B10 | DUPLICATE of P2A-11 | | B10's missing logs and root type by reading |
+| B6 | CONFIRMED BY READING (smell) | `Codec.kt` `as? T?` in both `*Internal` | |
+| B9 | CONFIRMED BY READING (smell) | `Awaker.kt` `reportNullError(input, context)` | `context` never read |
+| P1C-F1, P4C-F1, P7C-F1 | feature | | depth, size, element and key-length budgets; no spec |
+
+Elsewhere: B7 in run D1 (C-2). P1A-11 (per-value resolution cost) is not in this run's list.
+
+**Mutation samples** (`cp` backup, mutate, full `:ultra:slumber:jvmTest`, restore, `cmp` identical every time):
+
+| Cluster | Stand-in fix | Result |
+|---|---|---|
+| C-7 | `Lookup` maps and `class2typeCache` as `ConcurrentHashMap` | both C7 markers RED "fixed"; 55 other failures are the stand-in's NPE on the null entries of unresolvable types (the A6 pin among them), as expected of a stand-in |
+| C-8 | `appendModules`/`prependModules` pass `attributes` | C8 "A2 ..." RED "known defect A2/P1A-7 is fixed"; nothing else |
+| C-9 | `awakeInternal` rethrows the first-pass exception after the second pass; `SlumberException : Exception` | C9 "P1C-6 ..." and "B1 ..." RED "fixed"; nothing else |
+| C-9 | `RedactedAwaker` rethrows an inner `AwakerException` with `input = null` | C9 "P2C-4" RED "fixed"; nothing else |
+
+**Decision questions (run D3):**
+
+1. C-8 (P7C-7): The funktor response cache keeps every slumbered response object (secrets and request-scoped `Ref`
+   closures included) until memory pressure. Keep it on by default, make it opt-in per type, add a TTL, or drop it?
+2. C-9 (P2C-5): Should `DataClassAwaker` refuse a non-public primary constructor unless the class opts in (breaks
+   `DataClassWithPrivateCtor`, pinned in `DataClassAwakerSpec`), or keep calling it and document that factory
+   validation is skipped?
+3. C-9 (B1, P1A-8): `SlumberException` becomes a `RuntimeException` with a `cause`: code that catches `Exception`
+   then catches Slumber errors (e.g. `BackgroundJobQueued.calcHash` falls back to `Hash(data)`). Confirm?
+4. C-9 (P1C-F1): Input budgets: which defaults (depth, elements, key length), and where (`SlumberConfig`, the REST
+   seam, or both)?
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
@@ -915,3 +1015,5 @@ markers in every test, then the mutant gave the result above.
   `adjudication/`, four mutation samples, five decision questions.
 - 2026-12-08: step D run D2 (C-5, C-6, ULTRA-00163 sections C and E) in "Step D ledger": 46 tests in two specs
   in `adjudication/`, two mutation samples, six decision questions.
+- 2026-12-08: step D run D3 (C-7, C-8, C-9, ULTRA-00163 sections A and B) in "Step D ledger": 33 tests in three
+  specs in `adjudication/` plus the tagged `AdjudicationProbeSpec`, four mutation samples, four decision questions.
