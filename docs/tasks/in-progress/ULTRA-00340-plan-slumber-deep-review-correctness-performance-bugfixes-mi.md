@@ -394,8 +394,42 @@ at the start; each run lifts the load to 5 or 6 (8 benchmark threads plus the ot
 explain it. The variation is between JVMs, not within one: a slow run is slow on most rows, and awake bytes/op
 switches between two values from one JVM to the next (flat 888 or 944, nested 25,968 or 28,936), which points to
 different JIT compilation per fork, on a machine shared with other builds. A longer run inside one JVM cannot remove
-that. Only the rejected rows and cold awake are under 10 % in all six runs of rounds 2 and 3. Open: a quiet machine, or
-several JVM forks per run (what JMH does). That is decision 13 again and goes to the maintainer.
+that. Only the rejected rows and cold awake are under 10 % in all six runs of rounds 2 and 3.
+
+**Decided (maintainer, 2026-12-08): "Compare back to back, 5 JVMs".** The tagged spec stays (no build change). Today's
+numbers below stand as a rough baseline with their spread recorded. Every later comparison runs the old and the new
+code alternately (old, new, old, new, ...), 5 JVMs each, while no other track builds, and compares the medians per
+shape.
+
+**Comparison procedure** (helper: `ultra/slumber/src/jvmTest/kotlin/benchmark/slumber_bench.py`, Python 3, standard
+library only; it sits next to the spec and is not compiled or packaged, so no build change):
+
+1. Two checkouts side by side. NEW is the track's worktree with the change, committed. OLD is a second worktree of
+   the code before the change: `console/worktree-new.sh <track>-base` (from master, so it is the old code as long as
+   the change is not merged; for another base commit, create the worktree from that commit instead). Both need the
+   same `SlumberBenchmarkSpec.kt`: if the change touched the spec, copy the new spec into OLD (uncommitted).
+2. Make sure no other track builds (ask the coordinator), and that neither checkout has a Gradle run going.
+3. Compile both once, so the first measured run does not also compile:
+   `console/wt-gradle.sh :ultra:slumber:compileTestKotlinJvm` in each.
+4. From either checkout's root, run the alternating series (about 2.5 minutes per JVM, so 25 minutes for 5 + 5):
+
+   ```
+   python3 ultra/slumber/src/jvmTest/kotlin/benchmark/slumber_bench.py run \
+     --old ../ultra-worktrees/<track>-base --new ../ultra-worktrees/<track> --out <dir> --jvms 5
+   ```
+
+   Each run is `KOTEST_TAGS=SlumberBenchmark console/wt-gradle.sh :ultra:slumber:jvmTest` inside that checkout. After
+   each run the script copies the `SLUMBER-BENCH` lines from the spec's XML
+   (`.build-claude/ultra/slumber/test-results/jvmTest/TEST-io.peekandpoke.ultra.slumber.benchmark.SlumberBenchmarkSpec.xml`)
+   into `<dir>/old-<n>.table` or `<dir>/new-<n>.table`, and appends `uptime` before and after to `<dir>/loads.txt`.
+   It deletes the XML before each run, so a failed run cannot leave a stale table. `slumber_bench.py collect <xml>
+   <table>` does the extraction alone, for a run started by hand.
+5. `python3 ultra/slumber/src/jvmTest/kotlin/benchmark/slumber_bench.py compare --out <dir>` prints a Markdown table:
+   per row the median over the JVMs of each side for ns/op, cpu ns/op and bytes/op, the change of the median ns/op in
+   %, and each side's spread ((max - min) / min of ns/op).
+6. Read it: a change smaller than the larger of the two spreads is noise. bytes/op is the steadier signal (exact
+   for slumber; for awake it can take one of two values per JVM, see above). Put the table and `loads.txt` into the
+   ticket of the change.
 
 **Round 3, the final code** (spread = (max - min) / min):
 
@@ -485,3 +519,5 @@ several JVM forks per run (what JMH does). That is decision 13 again and goes to
 - 2026-12-08: IN PROGRESS.
 - 2026-12-08: step B, the baseline benchmark spec (tagged, out of the normal run) and three runs; spread above 10 %
   for most rows on the shared machine, see "Step B: baseline".
+- 2026-12-08: the maintainer decided "Compare back to back, 5 JVMs"; the procedure and `slumber_bench.py` are in
+  "Step B: baseline".
