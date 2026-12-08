@@ -46,7 +46,6 @@ private data class OptionalList(val keys: List<Redacted<String>> = emptyList())
 /** A required Redacted under a nullable but NOT optional parent. */
 private data class NullableParent(val security: Security?)
 
-
 /**
  * The Slumber half of `Redacted`. Config loading goes through this and nothing else — HOCON only
  * produces a `Map<String, Any?>`, and `Codec.awake` does all the typing
@@ -142,7 +141,7 @@ class RedactedCodecSpec : StringSpec({
 
     // ULTRA-00340 C-1: the placeholder rejection must never be absorbed by the optional-parameter fallback
 
-    /** Awakes [data] as [T], expecting the placeholder rejection rather than any other failure. */
+    /** Runs [block], expecting the placeholder rejection rather than any other failure. */
     fun <T> rejectsPlaceholder(block: () -> T) {
         val e = shouldThrow<AwakerException> { block() }
 
@@ -171,6 +170,7 @@ class RedactedCodecSpec : StringSpec({
         }
     }
 
+    // Guard only: this already threw before the C-1 fix (no optional parameter, so no fallback).
     "C-1 (e): a required Redacted under a nullable, non-optional parent throws" {
         rejectsPlaceholder {
             codec.awake<NullableParent>(

@@ -20,7 +20,8 @@ import kotlin.reflect.jvm.javaMethod
  * Keys with no matching parameter are ignored. A parameter whose key is missing and
  * which is neither nullable nor optional makes the whole object awake to `null`, with the offending
  * names written to [Awaker.Context.log].
- * An optional parameter whose value fails to awake falls back to its default, unless the
+ * An optional parameter whose value fails to awake falls back to its default (to `null` when the
+ * parameter is nullable, see the TODO below), unless the
  * [AwakerException] is not [AwakerException.recoverable] (the redaction placeholder): that one propagates.
  */
 interface DataClassAwaker : Awaker {
