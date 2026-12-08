@@ -52,7 +52,7 @@ JVM XML: 3 tests, 0 failures.
 
 - `ofNanoOfDay(...)` back to `ofSecondOfDay(ms / 1000)`: killed by ".jvm keeps the milliseconds, Max is 23:59:59.999".
 
-**Open, not changed (outside the decided scope):** the reverse, `java.time.LocalTime.mp`, also drops the milliseconds
+**Was open, fixed in round 2 (below):** the reverse, `java.time.LocalTime.mp`, also drops the milliseconds
 (`1000 * (hour * 3600 + minute * 60 + second)`), and `MpLocalTimeEndOfDayJvmSpec` pins `LocalTime.MAX.mp` as
 23:59:59. So `MpLocalTime.of(12, 0, 0, 500).jvm.mp` is 12:00:00.000. Same defect, other direction; it needs the
 maintainer's word (fixing it makes `LocalTime.MAX.mp` 23:59:59.999, which is `Max`).
@@ -61,6 +61,26 @@ maintainer's word (fixing it makes `LocalTime.MAX.mp` 23:59:59.999, which is `Ma
 
 - datetime: `MpLocalTime.jvm` keeps the milliseconds. `MpLocalTime.Max.jvm` is 23:59:59.999, was 23:59:59.
   `MpLocalTime.EndOfDay.jvm` stays `LocalTime.MAX`. (ULTRA-00342)
+- datetime: `java.time.LocalTime.mp` keeps the milliseconds and truncates below them (not rounded).
+  `LocalTime.MAX.mp` is `MpLocalTime.Max`, 23:59:59.999, was 23:59:59; `t.jvm.mp == t` for every `MpLocalTime` but
+  `EndOfDay`. (ULTRA-00342)
+
+### Batch 1, round 2
+
+Maintainer, 2026-12-08, on the reverse direction: "Fix it in batch 1".
+
+- `java.time.LocalTime.mp` is `MpLocalTime.ofMilliSeconds((toNanoOfDay() / 1_000_000).toInt())`: milliseconds kept,
+  the part below a millisecond truncated. KDoc says so.
+- Tests (`MpLocalTimeEndOfDayJvmSpec`, now 5): the pin flipped to `LocalTime.MAX.mp == MpLocalTime.Max`; 789 ms,
+  789_999_999 ns gives 789 ms, 999_999 ns gives 00:00:00.000, 1_000_000 ns gives 1 ms; the round trip `t.jvm.mp == t`
+  over 11 edge values and 12 spread over the day. JVM XML: 5 tests, 0 failures. The fix went in with the tests; the
+  mutants below are the RED evidence.
+- Mutants: back to whole seconds, killed by 3 tests (the MAX pin, truncation, round trip); rounding to the nearest
+  millisecond instead of truncating, killed by 2 tests (the MAX pin, truncation).
+- The other java.time to Mp conversions in `conversion.kt`, checked: `Instant.mp` (`toEpochMilli()`),
+  `LocalDateTime.mp` (`nano / 1_000_000`), `OffsetDateTime.mp` (through `Instant.mp`), `ZonedDateTime.mp` (nanos cut
+  to whole ms) all keep the milliseconds and truncate below; clean. `LocalDate.mp`, `Month.mp`, `DayOfWeek.mp`,
+  `ZoneId.mp` carry no time of day; clean.
 
 ## History
 

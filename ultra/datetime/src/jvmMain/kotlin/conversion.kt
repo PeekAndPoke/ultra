@@ -118,11 +118,11 @@ val ZonedDateTime.mp: MpZonedDateTime
     }
 
 /**
- * Converts a [java.time.LocalTime] into an [MpLocalTime]
+ * Converts a [java.time.LocalTime] into an [MpLocalTime], milliseconds included; the part below a millisecond is
+ * truncated, so [LocalTime.MAX] gives [MpLocalTime.Max].
  */
 val LocalTime.mp: MpLocalTime
-    get() =
-        MpLocalTime.ofMilliSeconds(milliSecondsOfDay = 1000 * (hour * 60 * 60 + minute * 60 + second))
+    get() = MpLocalTime.ofMilliSeconds(milliSecondsOfDay = (toNanoOfDay() / 1_000_000).toInt())
 
 /**
  * Converts an [MpLocalTime] into a [java.time.LocalTime], milliseconds included. [MpLocalTime.EndOfDay], which it cannot
