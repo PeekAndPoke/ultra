@@ -269,7 +269,9 @@ fromMarch.asValidRange()                        // null unless both ends are set
   `intersects(partial)`; ends in the wrong order contain nothing, no exception. The zoned Partial compares by instant and
   has `contains(MpLocalDateTime, zone)`.
 - Conversions keep a null end null: `atZone` (instant, zoned Partial), `toInstantRange()` (zoned), `asClosedRange` /
-  `asOpenRange` (date Partials); `asDateRange(tz)` / `asDateRange()` give a `MpClosedLocalDateRange.Partial`. The two
+  `asOpenRange` (date Partials); `asDateRange(tz)` / `asDateRange()` give a `MpClosedLocalDateRange.Partial` whose last
+  date is that of the last instant before `to` (an end at midnight ends on the day before); an empty or reversed
+  range gives an invalid one, 0 days. The two
   date Partials do not query each other: convert with `asOpenRange`.
 - A Partial has no arithmetic and no length (`plus`, `mergeWith`, `cutAway`, `numberOfDays`, `asListOfDates`,
   `duration` are on the two-ended ranges).
@@ -292,7 +294,8 @@ The same rules on every range type:
   `Int.MAX_VALUE` dates: with user input, check `size` before `map` / `toList()`.
 - `MpClosedLocalDateRange.asOpenRange` on a `to` of 999999999-12-31 and `MpLocalDateRange.asClosedRange` on a `to` of
   -999999999-01-01 throw `DateTimeArithmeticException` (no day after / before); so do their Partials, the closed
-  range's `asDatePeriod` and `fromMorningToEvening`. The predicates, `numberOfDays` and `asListOfDates()` work there.
+  range's `asDatePeriod` and `fromMorningToEvening`, and `asDateRange` of an empty or reversed instant or zoned range
+  whose `from` is on -999999999-01-01. The predicates, `numberOfDays` and `asListOfDates()` work there.
 
 ### MpLocalTimeSlot
 
