@@ -20,7 +20,8 @@ wrong. The maintainer: a separate ticket.
 
 ## Acceptance
 
-- [ ] Descriptor kind matches the encoding for every datetime serializer; wire format unchanged (pinned by a test).
+- [x] Descriptor kind matches the encoding for every datetime serializer; wire format unchanged (pinned by a test)
+  except map keys of the four object types, as decided (option a), pinned in their new form.
 
 ## Batch 1
 
@@ -75,7 +76,8 @@ Breaking:
   `{{"ts":1649116800000,"timezone":"UTC","human":"2022-04-05T00:00:00.000Z"}:1}`, which is not valid JSON; it now
   throws a `SerializationException` on encode and on decode of that old text. Migrate by setting
   `allowStructuredMapKeys = true` (written as `[{"ts":...},1]`, key and value in an array; old text must be
-  rewritten), or by keying the map by a String (for example the ISO date). (ULTRA-00364)
+  rewritten), or by keying the map by a String (for example the ISO date). A value class wrapping one of the four
+  types, used as a map key, breaks the same way. (ULTRA-00364)
 
 Fixed:
 
@@ -102,6 +104,19 @@ Maintainer, 2026-12-08: option (a), "Change it, breaking".
   tests built on it (4). The exact-JSON pins stay green under every mutant, as they should.
 - Docs: no datetime page or LLM mirror mentions serializer kinds or map keys; no change.
 - Descriptor consumers: as in round 1, none; `ultra:codegen` 331/331 and slumber JVM 1281/1281 green after the change.
+
+### Batch 1, gate round 1 and MINOR batch
+
+Gate round 1 (standard, level 1, three charters): CLEAN, 0 CRITICAL, 0 MAJOR. MINORs (coordinator, 2026-12-08):
+
+- Opt-in check: `console/wt-gradle.sh :ultra:datetime:compileKotlinJvm --rerun` compiled the four serializer files with
+  no "opt-in" or "Experimental" warning (0 matches in the output; the build prints other `w:` lines, so warnings are
+  shown), and no project-wide opt-in for `ExperimentalSerializationApi` exists in `buildSrc` or the build scripts.
+  `SerialDescriptor(String, SerialDescriptor)` needs no opt-in in 1.11.0; no `@OptIn` added.
+- Value classes: test "as a map key inside a value class, the same": a `@JvmInline` value class around `MpLocalDate`
+  as a map key is refused by plain Json and written as an array with `allowStructuredMapKeys`. Killed by `MpLocalDate`
+  back to STRING (with the other 4 tests). `SerializerWireFormatSpec` now 14: JVM, JS, linuxX64 14/14.
+- Breaking entry extended with value classes; Acceptance reworded (map keys excepted, as decided) and ticked.
 
 ## History
 

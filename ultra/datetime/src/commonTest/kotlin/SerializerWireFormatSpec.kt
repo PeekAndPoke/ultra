@@ -6,6 +6,7 @@ import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -13,6 +14,12 @@ import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.StructureKind
 import kotlinx.serialization.descriptors.elementNames
 import kotlinx.serialization.json.Json
+import kotlin.jvm.JvmInline
+
+/** A value class around one of the four object types, as a map key. */
+@Serializable
+@JvmInline
+value class DateKeyForSerializerWireFormatSpec(val date: MpLocalDate)
 
 /** ULTRA-00364: each datetime serializer's exact JSON, and descriptors that match what is written. */
 @Suppress("unused")
@@ -159,5 +166,17 @@ class SerializerWireFormatSpec : StringSpec({
         shouldThrow<SerializationException> {
             structuredKeys.decodeFromString(dateKeyed, old)
         }.message shouldContain "Expected start of the array"
+    }
+
+    "as a map key inside a value class, the same: plain Json refuses to encode" {
+        val serializer = MapSerializer(DateKeyForSerializerWireFormatSpec.serializer(), Int.serializer())
+        val map = mapOf(DateKeyForSerializerWireFormatSpec(MpLocalDate.of(2022, 4, 5)) to 1)
+
+        shouldThrow<SerializationException> {
+            json.encodeToString(serializer, map)
+        }.message shouldContain "can't be used in JSON as a key in the map"
+
+        structuredKeys.encodeToString(serializer, map) shouldBe
+                """[{"ts":1649116800000,"timezone":"UTC","human":"2022-04-05T00:00:00.000Z"},1]"""
     }
 })

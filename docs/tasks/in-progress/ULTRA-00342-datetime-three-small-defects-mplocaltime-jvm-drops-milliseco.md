@@ -82,6 +82,10 @@ Maintainer, 2026-12-08, on the reverse direction: "Fix it in batch 1".
   to whole ms) all keep the milliseconds and truncate below; clean. `LocalDate.mp`, `Month.mp`, `DayOfWeek.mp`,
   `ZoneId.mp` carry no time of day; clean.
 
+### Batch 1, gate round 1
+
+Gate round 1 (standard, level 1, three charters): CLEAN, 0 CRITICAL, 0 MAJOR. No MINOR for this ticket.
+
 ## History
 
 - 2026-11-14: created on the maintainer's word.
