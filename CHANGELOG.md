@@ -149,6 +149,26 @@
 - `ultra/vault`: `Repository.canonicalId(id): String?` is new (identity by default; null means no shared cache
   entry); a repository whose ids have several spellings overrides it. `MonkoDriver.toBsonId` (internal) is replaced by
   the public `idFilter`, `idSort`, `idNotIn`, `keyOf` and `objectIdOrNull` (ULTRA-00376).
+- `ultra/datetime`: the kotlinx serializers of `MpInstant`, `MpZonedDateTime`, `MpLocalDateTime` and `MpLocalDate`
+  declare a structured descriptor (the shape of `MpDateTimeRawData`) instead of a STRING. A single value or a property
+  is written byte for byte as before. Maps keyed by these types change: plain `Json` used to write the object as the
+  key, `{{"ts":1649116800000,"timezone":"UTC","human":"2022-04-05T00:00:00.000Z"}:1}`, which is not valid JSON; it now
+  throws a `SerializationException` on encode and on decode of that old text. Migrate by setting
+  `allowStructuredMapKeys = true` (written as `[{"ts":...},1]`, key and value in an array; old text must be
+  rewritten), or by keying the map by a String (for example the ISO date). A value class wrapping one of the four
+  types, used as a map key, breaks the same way (ULTRA-00364).
+- `ultra/datetime`, behaviour change (no compile signal): `asDateRange` on `MpInstantRange.Partial`,
+  `MpZonedDateTimeRange` and `MpZonedDateTimeRange.Partial` no longer counts the end's date when the end is the first
+  instant of that day: `[2024-01-01T00:00Z, 2024-01-03T00:00Z)` gives `[2024-01-01..2024-01-02]`, was `..2024-01-03`.
+  The last date is that of the last instant before `to`, in the zone of the conversion (the zoned range: the zone of
+  `to`). An empty or reversed range (both ends set, `from` not before `to`) now gives an invalid closed range, 0 days,
+  ending the day before `from`'s date; it was a one-day range when both ends fell on the same date, and an already
+  invalid range ending on `to`'s date otherwise. Such a range with `from` on the platform's first date
+  (-999999999-01-01) now throws `DateTimeArithmeticException`: there is no day before (ULTRA-00363).
+- `ultra/datetime`, behaviour change (no compile signal): `MpLocalTime.jvm` keeps the milliseconds;
+  `MpLocalTime.Max.jvm` is 23:59:59.999, was 23:59:59. `MpLocalTime.EndOfDay.jvm` stays `LocalTime.MAX`.
+  `java.time.LocalTime.mp` keeps the milliseconds and truncates below them (not rounded); `LocalTime.MAX.mp` is
+  `MpLocalTime.Max`, was 23:59:59; `t.jvm.mp == t` for every `MpLocalTime` but `EndOfDay` (ULTRA-00342).
 
 ### New
 
@@ -329,6 +349,8 @@
 - `funktor/auth`, security: a duplicate auth realm id now stops the start (the `AuthError` was only logged). The
   session store, realm, collector key and route checks fail closed: a check that throws is logged and is a start
   error. `EnsureRepositoriesOnAppStarting` writes nothing when a start-up check found an error (ULTRA-00379).
+- `ultra/datetime`: `MpLocalTimeSerializer` declares `PrimitiveKind.LONG`, matching the milliseconds of the day it
+  writes. JSON unchanged (ULTRA-00364).
 
 ### Docs
 

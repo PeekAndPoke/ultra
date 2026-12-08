@@ -346,6 +346,156 @@ Track ownership per ULTRA-00316: the Slumber track owns `ultra/slumber` and `ult
 - The model and effort of the ULTRA-00163 scan; the ticket does not record them, and its verbatim agent reports were in a session scratchpad that is not committed.
 - The remaining "Open" list of ULTRA-00148 in full; I read the findings tables and the done table, not every later section.
 
+## Step A (characterization matrix, 2026-12-08)
+
+Branch `wt/slumber-matrix`. Tests only, no production change. Every expectation is what master 3f65d071 does today,
+defects included; a pinned defect is not the wanted behaviour, and its cell changes when step F fixes it.
+
+**Files** (`ultra/slumber/src/jvmTest/kotlin/matrix/`):
+
+| File | What |
+|---|---|
+| `MatrixFixtures.kt` | Fixture types (one sealed child per row, `MxBox`, `MxDefault`, `MxNullDefault`), the row model (`Res`, `Cell`, `Dim`, `Pin`, `MatrixRow`), `normalize`, `shouldEqualStrictly` |
+| `RoundTripMatrixSpec.kt` | 56 rows x 11 columns = 616 cells, plus 7 pins beyond the matrix: 623 tests |
+| `WrongTypeAwakeSpec.kt` | 56 rows x 15 probes = 840 cells (each checks non-null, nullable and optional field), a coverage test, 11 pins for types outside the set: 852 tests |
+
+**Columns** of the round-trip matrix: non-null, nullable, null as nullable, null as non-null, default, nullable default,
+in List, in Map value, as Map key, in data class, under a sealed parent. Each cell slumbers the input and compares;
+then awakes the EXPECTED slumbered value and compares, so the two sides are checked independently.
+
+**Probes** of the wrong-type table: `"abc"`, `"42"`, `""`, `42`, `4.2`, `NaN`, `true`, `["abc"]`, `{x: "abc"}`,
+`{1: "abc"}`, `Double.MAX_VALUE`, `2^63` as Double, `2^32` as Long, `"9007199254740993"`, `{ts: NaN, timezone: "UTC"}`.
+The optional-field check pins risk 3 of section 4 in every cell: an unreadable value silently becomes the default.
+
+**Types covered (56 rows):** Boolean, Byte, Short, Int, Long, Float, Double, Char, String, Number; Any, Serializable,
+Unit; JsonElement, JsonObject, JsonArray, JsonPrimitive, JsonNull; List, Iterable, Set, Map, `Array<T>` and the eight
+primitive arrays; enum, enum constant with a body, object, data class, no-arg class, sealed parent, user value class,
+`Redacted<T>`; `java.util.Date`, java.time LocalDate, LocalDateTime, LocalTime, Instant, ZonedDateTime, ZoneId,
+ZoneOffset; kotlinx LocalDate, LocalDateTime; MpInstant, MpLocalDate, MpLocalDateTime, MpLocalTime, MpLocalTimeSlot,
+MpZonedDateTime, MpTimezone.
+
+**Left out, and why:** `Nothing` (no values; it is the stand-in class of null, covered by the two null columns);
+`MutableList`/`MutableSet`/`MutableMap` (the same KClass as List/Set/Map on the JVM, C8); declared `Collection<T>` and
+star projections (no awaker: pinned once as C3 and F1, not as rows); stdlib value classes `Duration`, `UInt` (refused
+both ways by design, pinned once); `BigDecimal`/`BigInteger` (no codec of their own: pinned once each as A-6, not as
+rows); a
+`Polymorphic.Parent` companion parent as a row (the sealed parent is the row; the companion parent is pinned for E3);
+`@Slumber.Field` and `@Slumber.As` (annotations, not types; covered by existing specs).
+
+**Defects pinned** (ID, one-line reproduction against `Codec.default`, severity guess):
+
+| ID | Reproduction | Severity |
+|---|---|---|
+| C1 | `slumber(typeOf<MxVcParent>(), MxVcLeaf("leaf"))` is `"leaf"` (no discriminator); awaking `"leaf"` as the parent throws `AwakerException` | major |
+| C2 | `slumber(typeOf<List<MxBodyEnum>>(), listOf(MxBodyEnum.WithBody))` throws `IllegalStateException` "no known way to slumber"; fine only as a declared root | major |
+| C3 | `Collection<Int>` slumbers to `[1]`; `awake(typeOf<Collection<Int>>(), listOf(1))` throws `IllegalStateException` | minor |
+| C6, B2 | `awake(typeOf<Unit>(), "abc")` and `slumber(typeOf<Unit>(), null)` give null for a non-null type; `awake(typeOf<MxBox<Unit>>(), mapOf("v" to null))` throws `AwakerException` | minor |
+| C7 | `codec.slumber(Any())` throws `StackOverflowError` | minor |
+| D1 | `awake(typeOf<MxNullDefault<Int>>(), mapOf("key" to "Int"))` gives `v = null`, not the default; holds for all 56 rows | major |
+| D2 | `awake(typeOf<MxVcNullableHolder>(), mapOf("x" to null))` gives `MxVcNullableHolder(MxVcNullable(null))`, not `x = null` | major |
+| D7 | `awake(typeOf<MxObject>(), "abc")` (any of the 15 probes) gives `MxObject` | minor |
+| E3 | `slumber(typeOf<MxOpenParent>(), MxUnregisteredChild(2))` gives `{n: 2, _type: null}` | major |
+| E6 | `awake(typeOf<MxParent>(), {v: {x: 1, y: 2}, _type: "Generic"})` gives `MxGenericChild(v = {x: 1, y: 2})`, a raw map | major |
+| F1 | `awake(typeOf<List<*>>(), listOf(1))`, `Set<*>` and `Array<*>` throw a raw `NullPointerException` | minor |
+| F2 | `awake(typeOf<Map<String, *>>(), mapOf("a" to null))` throws `AwakerException` | minor |
+| F3 | `awake(typeOf<Map<Int, String>>(), linkedMapOf("1" to "first", 1 to "second"))` gives `{1: "second"}`; slumbering keys `listOf(1)` and `setOf(1)` keeps one entry | minor |
+| F9 (C11, C14) | every non-scalar key (dates, data classes, objects, lists, arrays, JSON) slumbers to a Map or List used as a key, fine in memory, no JSON object key; a ByteArray is a List of Bytes | design |
+| G1 | Boolean from `"abc"`, `""`, `"9007199254740993"`, `4294967296L` is `false`; BooleanArray from `["abc"]` is `[false]` | major |
+| G2 | Byte, Short, Int from `NaN` are `0` | major |
+| G3 | Long from `9.223372036854775807E18` is `Long.MAX_VALUE`; from `"9007199254740993"` is `9007199254740992` | major |
+| G4 | Float from `Double.MAX_VALUE` is `Infinity` | minor |
+| G5 | Byte/Short/Int/Long and LocalTime/MpLocalTime from `4.2` truncate; Number from `"42"` is `42.0` | design |
+| H2 | java.time LocalTime writes seconds (`37230`), MpLocalTime millis (`37230123L`); MpLocalTime from `Double.MAX_VALUE` or `2^63` is 07:12:55.807, from `2^32` is 17:02:47.296 | major |
+| H4 | ZoneOffset slumbers to `"+02:00"`; every awake (non-null, nullable, optional field) throws `IllegalStateException`, which escapes the optional-field fallback | major |
+| H6 | `j.u.Date` writes `human = Date.toString()` (JVM zone) next to `timezone: "UTC"` | smell |
+| H7 | MpTimezone from `"abc"`, `""`, `"42"` awakes | minor |
+| I2 | JsonElement or JsonObject from `{1: "abc"}` throws a raw `ClassCastException`, also as nullable and as an optional field | minor |
+| ts-NaN (ULTRA-00211) | `{ts: NaN, timezone: "UTC"}` awakes to 1970-01-01 for Date, java.time LocalDate/LocalDateTime/Instant/ZonedDateTime, kotlinx LocalDate/LocalDateTime, MpInstant/MpLocalDate/MpLocalDateTime/MpZonedDateTime | major |
+| A-1 (new) | `awake(typeOf<JsonElement?>(), null)` and `JsonNull?` give `JsonNull`, so a null field comes back as JsonNull | smell |
+| A-2 (new) | below a millisecond is dropped silently for java.time LocalDateTime, Instant, ZonedDateTime and kotlinx LocalDateTime; java.time LocalTime drops below a second (`10:20:30.123456789` comes back `10:20:30`) | design |
+| A-3 (new) | `awake(typeOf<JsonNull>(), "abc")` (any probe) gives JsonNull | minor |
+| A-4 (new) | `awake(typeOf<MxVc?>(), listOf("abc"))` and `Redacted<String>?` throw `AwakerException` instead of null (the inner awaker is non-null) | minor |
+| A-5 (new) | NaN read as 0 outside G2: Boolean `false`, java.time LocalTime 00:00, MpLocalTime 00:00 | major |
+| A-6 (new) | `awake(typeOf<MxBox<Number>>(), mapOf("v" to BigDecimal.ONE))` passes it through, but `slumber(typeOf<MxBox<Number>>(), MxBox(BigDecimal.ONE))` and `slumber(typeOf<Any>(), BigDecimal.ONE)` throw `IllegalStateException` "no known way to slumber" (runtime-class dispatch, no codec); only a declared `Number` root slumbers it. Same for BigInteger | major |
+| risk 3 | `awake(typeOf<MxDefault<Int>>(), mapOf("key" to "Int", "v" to "abc"))` gives the default `42`, silently; pinned in all 840 cells | design (decision 6) |
+
+Pinned as by design, not defects: a null non-null value class slumbers to null (BuiltInModule comment); JsonNull is
+never NonNull-wrapped when slumbering, and its awaker never returns null; reading `Redacted.PLACEHOLDER` throws; a Char takes the first character of a string;
+`Duration` and `UInt` are refused.
+
+**Datetime-dependent rows.** None of the 1,475 tests uses `MpLocalTime.jvm` or `asDateRange`, so the datetime track
+changes neither. The Mp rows do depend on ultra/datetime: the `human` strings of MpInstant, MpLocalDate,
+MpLocalDateTime and MpZonedDateTime come from its ISO formatting, and the MpLocalTime cells from
+`MpLocalTime.of`/`ofMilliSeconds`. If the merge changes those, these rows change with it.
+
+**Mutation checks** (38 mutants, one or more per codec family; `cp` backup, mutate, full `:ultra:slumber:jvmTest`,
+restore, `cmp` identical every time; failures counted from the test XML; M20 and M26 first failed to compile and were
+rewritten):
+
+| Mutant | File | Change | Result |
+|---|---|---|---|
+| M01 | `primitive/boolean.kt` | `toInt() != 0` to `== 0` | killed (6) |
+| M02 | `primitive/byte.kt` | String branch returns null | killed (1) |
+| M03 | `primitive/int.kt` | G2 fix (NaN rejected) | killed (1) |
+| M04 | `primitive/long.kt` | G3 fix (`< 2^63`) | killed (1) |
+| M05 | `primitive/float.kt` | G4 fix (Infinity rejected) | killed (1) |
+| M06 | `primitive/char.kt` | only one-character strings | killed (4) |
+| M07 | `primitive/string.kt` | Boolean branch removed | killed (3) |
+| M08 | `primitive/number.kt` | `"42"` read as Long first | survived, then killed (2) after the fix below |
+| M09 | `collections/CollectionAwaker.kt` | Set built as List | killed (8) |
+| M10 | `collections/CollectionSlumberer.kt` | arrays slumber to null | killed (81) |
+| M11 | `collections/MapAwaker.kt` | F2 fix (`TypeRef.AnyNull`) | killed (1) |
+| M12 | `collections/MapSlumberer.kt` | keys not slumbered | killed (42) |
+| M13 | `objects/EnumCodec.kt` | name lower-cased | killed (11) |
+| M14 | `objects/ObjectInstanceCodec.kt` | D7 fix (Map only) | killed (12) |
+| M15 | `objects/DataClassAwaker.kt` | D1 fix, absent-key order only | survived: equivalent, see below |
+| M15b | `objects/DataClassAwaker.kt` | D1 fix, order plus no `nullables` pre-map | killed (56) |
+| M15c | `objects/DataClassAwaker.kt` | no `nullables` pre-map only | survived: equivalent, see below |
+| M16 | `objects/DataClassSlumberer.kt` | keys upper-cased | killed (232) |
+| M17 | `objects/ValueClassAwaker.kt` | inner String upper-cased | killed (10) |
+| M18 | `polymorphism/PolymorphicChildSlumberer.kt` | no discriminator | killed (7) |
+| M19 | `polymorphism/PolymorphicParentSlumberer.kt` | no discriminator | survived, then killed (1) by the E3 pin added for it |
+| M20 | `polymorphism/PolymorphicAwaker.kt` | identifier lower-cased | killed (55) |
+| M21 | `model/RedactedCodec.kt` | placeholder check off | killed (7) |
+| M22 | `kotlinx/KotlinXJsonObjectCodec.kt` | Map branch returns null | killed (10) |
+| M23 | `kotlinx/KotlinXJsonNullCodec.kt` | A-3 fix (null only) | killed (15) |
+| M24 | `commonMain/JsonUtil.kt` | integers unwrapped as Double | killed (9) |
+| M25 | `datetime/javatime/LocalTimeCodec.kt` | seconds + 1 | killed (9) |
+| M26 | `datetime/javatime/ZonedDateTimeCodec.kt` | zone written as UTC | killed (9) |
+| M27 | `datetime/javatime/JavaTimeModule.kt` | H4 fix (ZoneOffset awaker) | killed (24) |
+| M28 | `datetime/kotlinx/LocalDateTimeCodec.kt` | ts + 1 | killed (9) |
+| M29 | `datetime/mp/MpInstantCodec.kt` | `ts` must be a Long | killed (1) |
+| M30 | `datetime/mp/MpLocalTimeCodec.kt` | H2 range check | killed (4) |
+| M31 | `datetime/mp/MpTimezoneCodec.kt` | H7 fix (validated zone) | killed (4) |
+| M32 | `SlumberConfig.kt` | unresolvable type throws IllegalArgumentException | killed (27) |
+| M33 | `SlumberModule.kt` | nullable awakers NonNull-wrapped too | killed (633) |
+| M34 | `kotlinx/KotlinXJsonObjectCodec.kt` | awakes a plain Map instead of a JsonObject | killed (9); 1 before the fix below |
+| M35 | `kotlinx/KotlinXJsonElementCodec.kt` | awakes a JSON object as a plain Map | killed (2); survived before the fix below |
+| M36 | `kotlinx/KotlinXJsonArrayCodec.kt` | awakes a plain List instead of a JsonArray | killed (8); 1 before the fix below |
+
+What the survivors meant:
+
+- **M08: the comparison was too weak.** kotest 6.2.6 `shouldBe` treats numbers of different types as equal. One-command
+  experiment: `42L shouldBe 42.0`, `7.toByte() shouldBe 7`, `Res.Is(42L) shouldBe Res.Is(42.0)`, `listOf(42L) shouldBe
+  listOf(42.0)` and the same in a Map all pass (5 of 5). The matrix now compares with plain Kotlin equality
+  (`shouldEqualStrictly`). M01 to M07 ran before that change and were killed already; a stricter comparison only
+  adds failures. M08 and every later mutant ran under it. The existing primitive specs compare with
+  `shouldBe`, so they do not check the number type of a result; that is a trap for `.claude/skills/testing/`.
+- **M15 and M15c: D11 is half true.** The `nullables` pre-map is redundant in today's code (M15c is equivalent), but it
+  also forces null for an absent nullable parameter on its own, so reordering the `when` (M15) does not fix D1. A D1
+  fix has to change both (M15b). Input for step D.
+- **M19:** the parent slumberer writes the discriminator a second time (E11, P15), which matters only for an
+  unregistered child. No row had one; the E3 pin was added and kills it.
+- **M34 to M36 (review round 1, MINOR):** a JsonObject equals a plain Map and a JsonArray a plain List of the same
+  content, so the strict comparison did not see the container type. `normalize` now tags every JSON element with its
+  class. Under the old `normalize` M35 survived and M34, M36 died in one cell each (the sealed child cast).
+
+**Test counts** (XML, `:ultra:slumber:jvmTest`, final run): 86 spec files, 2,756 tests, 0 failures, 0 errors, 0
+skipped. The two matrix specs: 623 + 852 = 1,475; the rest of the module 1,281.
+
+A fixture trap met on the way: a row whose sample comes from a Java factory (`LocalDate.of`) infers `T` as a platform
+type, and `typeOf<T?>()` of it is not nullable. Those rows name their type explicitly.
+
 ## Step B: baseline
 
 Benchmark spec: `ultra/slumber/src/jvmTest/kotlin/benchmark/SlumberBenchmarkSpec.kt` (2026-12-08, branch
@@ -517,6 +667,10 @@ library only; it sits next to the spec and is not compiled or packaged, so no bu
   to the maintainer one at a time after step D, before any fix. A and B run in two worktrees, in parallel with the
   datetime track.
 - 2026-12-08: IN PROGRESS.
+- 2026-12-08: step A done on `wt/slumber-matrix` (section "Step A"): 1,470 characterization tests, 35
+  mutants; merged to master as `a7753fe3`.
+- 2026-12-08: step A review round 1 clean (no CRITICAL/MAJOR); four MINORs applied: JSON container type compared,
+  comment wording, A-6 (BigDecimal/BigInteger) pinned, `Array<*>` pin for F1. Now 1,475 tests, 38 mutants.
 - 2026-12-08: step B, the baseline benchmark spec (tagged, out of the normal run) and three runs; spread above 10 %
   for most rows on the shared machine, see "Step B: baseline".
 - 2026-12-08: the maintainer decided "Compare back to back, 5 JVMs"; the procedure and `slumber_bench.py` are in

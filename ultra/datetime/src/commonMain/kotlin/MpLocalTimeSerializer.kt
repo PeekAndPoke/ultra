@@ -9,8 +9,9 @@ import kotlinx.serialization.encoding.Encoder
 
 object MpLocalTimeSerializer : KSerializer<MpLocalTime> {
 
+    // LONG: what serialize writes, the milliseconds of the day. The serial name stays as it was.
     override val descriptor: SerialDescriptor =
-        PrimitiveSerialDescriptor("MpTimeSerializer", PrimitiveKind.STRING)
+        PrimitiveSerialDescriptor("MpTimeSerializer", PrimitiveKind.LONG)
 
     override fun serialize(encoder: Encoder, value: MpLocalTime) {
         // Still written as a Long: the wire format does not change with the Int storage.

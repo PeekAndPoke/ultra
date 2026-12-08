@@ -4,6 +4,7 @@ import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.TimeZone
 import kotlinx.serialization.Serializable
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.nanoseconds
 
 @Suppress("Detekt:TooManyFunctions")
 @Serializable
@@ -65,10 +66,23 @@ data class MpInstantRange(
             false -> null
         }
 
-        fun asDateRange(timezone: MpTimezone) = MpClosedLocalDateRange.Partial(
-            from = from?.toLocalDate(timezone),
-            to = to?.toLocalDate(timezone),
-        )
+        /**
+         * The closed date range in [timezone] that this half-open range touches: [to] is excluded, so the last date is
+         * that of the last instant before [to] (an end at midnight ends on the day before). A null end stays null.
+         * An empty or reversed range gives an invalid closed range, 0 days: it ends the day before [from]'s date, so
+         * it throws `DateTimeArithmeticException` when [from] is on the platform's first date.
+         */
+        fun asDateRange(timezone: MpTimezone): MpClosedLocalDateRange.Partial {
+            val fromDate = from?.toLocalDate(timezone)
+
+            val toDate = when {
+                to == null -> null
+                fromDate != null && !isInOrder -> fromDate.minusDays(1)
+                else -> to.lastInstantBefore().toLocalDate(timezone)
+            }
+
+            return MpClosedLocalDateRange.Partial(from = fromDate, to = toDate)
+        }
 
         /** Converts into an [MpZonedDateTimeRange.Partial] at the given [timezone]; a null end stays null. */
         fun atZone(timezone: TimeZone): MpZonedDateTimeRange.Partial = atZone(timezone.mp)
@@ -361,3 +375,9 @@ data class MpInstantRange(
         return plus(-value, unit, timezone)
     }
 }
+
+/** The last instant before this one, one nanosecond earlier: where a half-open range ending here last touches. */
+internal fun MpInstant.lastInstantBefore(): MpInstant = minus(1.nanoseconds)
+
+/** The date, in this value's zone, of the last instant before it: the last date a half-open range ending here has. */
+internal fun MpZonedDateTime.lastDateBefore(): MpLocalDate = toInstant().lastInstantBefore().toLocalDate(timezone)
