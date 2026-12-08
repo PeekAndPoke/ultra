@@ -551,16 +551,16 @@ class MpInstantRangeSpec : StringSpec({
 
     // Partial.asDateRange /////////////////////////////////////////////////////////////////////////
 
-    "Partial.asDateRange converts to MpClosedLocalDateRange.Partial" {
+    "Partial.asDateRange converts to MpClosedLocalDateRange.Partial, the end at midnight excluded" {
         val from = MpInstant.parse("2024-06-15T10:00:00Z")
-        val to = MpInstant.parse("2024-06-20T10:00:00Z")
+        val to = MpInstant.parse("2024-06-20T00:00:00Z")
         val timezone = MpTimezone.UTC
 
         val partial = MpInstantRange.Partial(from, to)
         val dateRange = partial.asDateRange(timezone)
 
-        dateRange.from shouldBe from.toLocalDate(timezone)
-        dateRange.to shouldBe to.toLocalDate(timezone)
+        dateRange.from shouldBe MpLocalDate.of(2024, 6, 15)
+        dateRange.to shouldBe MpLocalDate.of(2024, 6, 19)
     }
 
     "Partial.asDateRange with null values produces null dates" {

@@ -215,7 +215,8 @@ closed.cutAway(otherClosed)`} lang="kotlin" theme="vitesse-dark"/>
     <p><code>asOpenRange</code> needs the day after <code>to</code>, and <code>MpLocalDateRange.asClosedRange</code> the
         day before: on the last (999999999-12-31) and the first (-999999999-01-01) date the platform has, they throw
         <code>DateTimeArithmeticException</code>, also on the Partials; so do <code>asDatePeriod</code> of the closed
-        range and <code>fromMorningToEvening</code>, which need the day after as well. The predicates,
+        range and <code>fromMorningToEvening</code>, which need the day after as well, and <code>asDateRange</code> of an
+        empty or reversed instant or zoned range whose <code>from</code> is on the first date. The predicates,
         <code>numberOfDays</code> and <code>asListOfDates()</code> work on those dates.</p>
 
     <h2>MpInstantRange</h2>
@@ -313,7 +314,8 @@ val fromDuration = MpZonedDateTimeRange.of(zonedStart, 2.hours)
 val fromPeriod = MpZonedDateTimeRange.of(zonedStart, MpDateTimePeriod(months = 1))
 
 // Conversions
-range.asDateRange()         // MpClosedLocalDateRange
+range.asDateRange()         // MpClosedLocalDateRange; to is excluded: an end at midnight ends on the day before
+                            // an empty or reversed range gives an invalid one, 0 days
 range.toInstantRange()      // MpInstantRange (drops timezone)
 range.atZone(otherTimezone) // re-zone to different timezone
 range.asPartialRange()      // Partial(from, to)
