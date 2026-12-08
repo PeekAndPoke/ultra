@@ -24,14 +24,14 @@ wrong. The maintainer: a separate ticket.
 
 ## Batch 1
 
-Worktree `wt/datetime-fixes`, 2026-12-08. **Stopped half way, on the maintainer's word needed.**
+Worktree `wt/datetime-fixes`, 2026-12-08. Stopped half way for the maintainer's word; continued in round 2.
 
 **Done**
 
 - `MpLocalTimeSerializer` declares `PrimitiveKind.LONG`; the serial name stays `MpTimeSerializer`.
 - `MpTimezoneSerializer` checked: writes a String, declares STRING. Stays.
 
-**Stopped: the four object serializers** (`MpInstant`, `MpZonedDateTime`, `MpLocalDateTime`, `MpLocalDate`). A
+**Was stopped (round 1): the four object serializers** (`MpInstant`, `MpZonedDateTime`, `MpLocalDateTime`, `MpLocalDate`). A
 structured descriptor would change kotlinx JSON output for maps keyed by these types. Json picks the map-key mode from
 the key descriptor's kind. Today (STRING) `Json.encodeToString(Map<MpLocalDate, Int>)` writes the object as the key,
 `{{"ts":1649116800000,"timezone":"UTC","human":"2022-04-05T00:00:00.000Z"}:1}`: not valid JSON, but kotlinx Json reads
@@ -67,8 +67,41 @@ changes). JVM, JS (jsBrowserTest) and linuxX64: 10/10.
 
 **Proposed CHANGELOG**
 
+Breaking:
+
+- datetime: the kotlinx serializers of `MpInstant`, `MpZonedDateTime`, `MpLocalDateTime` and `MpLocalDate` declare a
+  structured descriptor (the shape of `MpDateTimeRawData`) instead of a STRING. A single value or a property is
+  written byte for byte as before. Maps keyed by these types change: plain `Json` used to write the object as the key,
+  `{{"ts":1649116800000,"timezone":"UTC","human":"2022-04-05T00:00:00.000Z"}:1}`, which is not valid JSON; it now
+  throws a `SerializationException` on encode and on decode of that old text. Migrate by setting
+  `allowStructuredMapKeys = true` (written as `[{"ts":...},1]`, key and value in an array; old text must be
+  rewritten), or by keying the map by a String (for example the ISO date). (ULTRA-00364)
+
+Fixed:
+
 - datetime: `MpLocalTimeSerializer` declares `PrimitiveKind.LONG`, matching the milliseconds of the day it writes.
   JSON unchanged. (ULTRA-00364)
+
+### Batch 1, round 2
+
+Maintainer, 2026-12-08: option (a), "Change it, breaking".
+
+- `MpInstantSerializer`, `MpZonedDateTimeSerializer`, `MpLocalDateTimeSerializer`, `MpLocalDateSerializer`:
+  `SerialDescriptor("<own serial name>", MpDateTimeRawData.serializer().descriptor)`, a one-line KDoc each. Serial names
+  unchanged.
+- Tests (`SerializerWireFormatSpec`, now 13): the exact-JSON pins of all six types kept and green; a descriptor test
+  for the four (kind CLASS, own serial name, elements `ts` LONG, `timezone` STRING, `human` STRING and optional), with
+  the LONG test of `MpLocalTime` that makes five; plain Json refuses a map keyed by each of the four
+  (`SerializationException`, "can't be used in JSON as a key in the map"); `allowStructuredMapKeys` writes
+  `[{"ts":1649116800000,"timezone":"UTC","human":"2022-04-05T00:00:00.000Z"},1]` and reads it back; the old
+  `{{...}:1}` text fails to decode with both settings (`SerializationException`, plain: the key-kind message;
+  structured: "Expected start of the array"). The public type is asserted: kotlinx's `JsonEncodingException` /
+  `JsonDecodingException` are internal. JVM, JS, linuxX64: 13/13.
+- Mutants, each serializer back to `PrimitiveKind.STRING`: `MpInstant`, `MpZonedDateTime`, `MpLocalDateTime` each
+  killed by the descriptor test and the plain-Json map-key test; `MpLocalDate` killed by those two and both map-key
+  tests built on it (4). The exact-JSON pins stay green under every mutant, as they should.
+- Docs: no datetime page or LLM mirror mentions serializer kinds or map keys; no change.
+- Descriptor consumers: as in round 1, none; `ultra:codegen` 331/331 and slumber JVM 1281/1281 green after the change.
 
 ## History
 
