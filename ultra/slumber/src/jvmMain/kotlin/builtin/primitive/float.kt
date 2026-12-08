@@ -9,7 +9,11 @@ import io.peekandpoke.ultra.slumber.Slumberer
  * decimal text. A Double beyond the Float range (`1e39`) or one that would be rounded gives `null`.
  */
 object FloatAwaker : Awaker {
-    override fun awake(data: Any?, context: Awaker.Context): Float? = ExactNumbers.toFloat(data)
+    // Any? return: a Float input is returned as-is, not unboxed and boxed again.
+    override fun awake(data: Any?, context: Awaker.Context): Any? = when (data) {
+        is Float -> data
+        else -> ExactNumbers.toFloat(data)
+    }
 }
 
 /** Slumberer for [Float] values: a [Float] as itself, anything else `null` (no coercion). */
