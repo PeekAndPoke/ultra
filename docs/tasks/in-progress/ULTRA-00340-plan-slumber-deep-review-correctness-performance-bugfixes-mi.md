@@ -675,3 +675,5 @@ library only; it sits next to the spec and is not compiled or packaged, so no bu
   for most rows on the shared machine, see "Step B: baseline".
 - 2026-12-08: the maintainer decided "Compare back to back, 5 JVMs"; the procedure and `slumber_bench.py` are in
   "Step B: baseline".
+- 2026-12-08: steps A and B merged (`a7753fe3`, `76bb0d42`). The maintainer chose the level of step C: "Fable high,
+  as planned": 21 `reviewer-fable-high` runs, blind, on master `76bb0d42`.
