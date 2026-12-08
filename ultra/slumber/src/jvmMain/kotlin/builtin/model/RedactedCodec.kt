@@ -35,6 +35,10 @@ class RedactedAwaker(private val innerType: KType) : Awaker {
         // This also covers the read-modify-write shape in general — a REST DTO or a stored entity
         // holding a Redacted, fetched and PUT back — which is why the check lives here, at the single
         // point every awake path goes through, rather than in a per-secret boot guard.
+        //
+        // NOT recoverable: an optional parameter on the way up (the field itself or any ancestor) would
+        // otherwise swallow this and silently take its default, e.g. a placeholder `csrfSecret` booting
+        // with "CHANGE_ME" (ULTRA-00340 C-1). DataClassAwaker rethrows it instead.
         if (data == Redacted.PLACEHOLDER) {
             throw AwakerException(
                 message = "Value at path '${context.path}' is the redaction placeholder, not a secret. " +
@@ -42,6 +46,7 @@ class RedactedAwaker(private val innerType: KType) : Awaker {
                 logs = emptyList(),
                 rootType = null,
                 input = null, // deliberately not echoed
+                recoverable = false,
             )
         }
 

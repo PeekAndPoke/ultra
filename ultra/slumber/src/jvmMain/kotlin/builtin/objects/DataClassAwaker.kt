@@ -20,6 +20,8 @@ import kotlin.reflect.jvm.javaMethod
  * Keys with no matching parameter are ignored. A parameter whose key is missing and
  * which is neither nullable nor optional makes the whole object awake to `null`, with the offending
  * names written to [Awaker.Context.log].
+ * An optional parameter whose value fails to awake falls back to its default, unless the
+ * [AwakerException] is not [AwakerException.recoverable] (the redaction placeholder): that one propagates.
  */
 interface DataClassAwaker : Awaker {
 
@@ -87,12 +89,15 @@ interface DataClassAwaker : Awaker {
                     val bit = when (param.isOptional) {
                         false -> context.stepInto(paramName).awake(type, raw)
                         // For optional parameter we fall back to the default value or the parameter
-                        // even when the inner object has a deserialization problem.
+                        // even when the inner object has a deserialization problem, unless the failure
+                        // is not recoverable (ULTRA-00340 C-1): then it propagates, from any depth.
                         // TODO(scan): withNullability(true) allocates a fresh KType per field per call,
                         //   and every one of them is memoized in SlumberConfig.Lookup.
                         else -> try {
                             context.stepInto(paramName).awake(type.withNullability(true), raw)
-                        } catch (_: AwakerException) {
+                        } catch (e: AwakerException) {
+                            if (!e.recoverable) throw e
+
                             null
                         }
                     }
