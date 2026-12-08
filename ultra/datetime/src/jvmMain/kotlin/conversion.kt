@@ -125,14 +125,14 @@ val LocalTime.mp: MpLocalTime
         MpLocalTime.ofMilliSeconds(milliSecondsOfDay = 1000 * (hour * 60 * 60 + minute * 60 + second))
 
 /**
- * Converts an [MpLocalTime] into a [java.time.LocalTime]. [MpLocalTime.EndOfDay], which it cannot hold, gives
- * [LocalTime.MAX].
+ * Converts an [MpLocalTime] into a [java.time.LocalTime], milliseconds included. [MpLocalTime.EndOfDay], which it cannot
+ * hold, gives [LocalTime.MAX].
  */
 val MpLocalTime.jvm: LocalTime
     get() = when (this) {
         // java.time cannot hold 24:00: the last instant of the day keeps the order
         MpLocalTime.EndOfDay -> LocalTime.MAX
-        else -> LocalTime.ofSecondOfDay((inWholeMilliSeconds() / 1000).toLong())
+        else -> LocalTime.ofNanoOfDay(inWholeMilliSeconds() * 1_000_000L)
     }
 
 /**

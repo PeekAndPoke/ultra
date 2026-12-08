@@ -144,7 +144,7 @@ time.format("HH:mm")   // "14:30"`} lang="kotlin" theme="vitesse-dark"/>
     <h2>JVM interop</h2>
 
     <Code code={`// MpLocalTime -> java.time.LocalTime
-val javaTime: java.time.LocalTime = mpTime.jvm
+val javaTime: java.time.LocalTime = mpTime.jvm  // milliseconds kept; EndOfDay gives LocalTime.MAX
 
 // java.time.LocalTime -> MpLocalTime
 val mpTime: MpLocalTime = javaTime.mp`} lang="kotlin" theme="vitesse-dark"/>
