@@ -19,12 +19,15 @@ open class SlumberException(message: String) : Throwable(message)
  * Raised by [Awaker.Context.reportNullError], i.e. by [NonNullAwaker] when an inner awaker yields null
  * for a non-nullable type. [logs] holds the second-pass diagnostic trail, empty on the first pass.
  * [input] is the value that failed; the message never quotes it, as it may be a stored secret.
+ * [recoverable] `false` exempts it from the default fallback of an optional parameter (see `DataClassAwaker`),
+ * at any depth; `RedactedAwaker` sets it for the redaction placeholder.
  */
 class AwakerException(
     message: String,
     val logs: List<String>,
     val rootType: KType?,
     val input: Any?,
+    val recoverable: Boolean = true,
 ) : SlumberException(message)
 
 /**

@@ -4,6 +4,7 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.peekandpoke.ultra.common.model.Redacted
 import io.peekandpoke.ultra.common.model.RedactedSerializer
@@ -24,6 +25,26 @@ private data class Conf(
 )
 
 private data class Nullable(val maybe: Redacted<String>?)
+
+// The in-repo shapes of ULTRA-00340 C-1, mirrored locally (slumber cannot depend on funktor or karango).
+
+/** KarangoConfig.password: an optional Redacted with a default. */
+private data class OptionalWithDefault(val name: String = "n", val password: Redacted<String> = Redacted("d"))
+
+/** KtorConfig: an optional nullable Redacted. */
+private data class OptionalNullable(val secret: Redacted<String>? = null)
+
+/** UltraSecurityConfig: a REQUIRED Redacted. */
+private data class Security(val csrfSecret: Redacted<String>, val csrfTtlMillis: Long)
+
+/** FunktorConfig.security: the required Redacted sits under an OPTIONAL ancestor. */
+private data class OptionalAncestor(val security: Security = Security(Redacted("CHANGE_ME"), 0L))
+
+/** A list of secrets with an empty default. */
+private data class OptionalList(val keys: List<Redacted<String>> = emptyList())
+
+/** A required Redacted under a nullable but NOT optional parent. */
+private data class NullableParent(val security: Security?)
 
 /**
  * The Slumber half of `Redacted`. Config loading goes through this and nothing else — HOCON only
@@ -116,6 +137,56 @@ class RedactedCodecSpec : StringSpec({
 
     "a null stays null rather than becoming a wrapper around nothing" {
         codec.awake<Nullable>(mapOf("maybe" to null))!!.maybe shouldBe null
+    }
+
+    // ULTRA-00340 C-1: the placeholder rejection must never be absorbed by the optional-parameter fallback
+
+    /** Runs [block], expecting the placeholder rejection rather than any other failure. */
+    fun <T> rejectsPlaceholder(block: () -> T) {
+        val e = shouldThrow<AwakerException> { block() }
+
+        e.message shouldContain "redaction placeholder"
+    }
+
+    "C-1 (a): an optional Redacted with a default does not fall back on the placeholder" {
+        rejectsPlaceholder { codec.awake<OptionalWithDefault>(mapOf("password" to Redacted.PLACEHOLDER)) }
+    }
+
+    "C-1 (b): an optional nullable Redacted does not become null on the placeholder" {
+        rejectsPlaceholder { codec.awake<OptionalNullable>(mapOf("secret" to Redacted.PLACEHOLDER)) }
+    }
+
+    "C-1 (c): a required Redacted under an optional ancestor does not fall back to the ancestor's default" {
+        rejectsPlaceholder {
+            codec.awake<OptionalAncestor>(
+                mapOf("security" to mapOf("csrfSecret" to Redacted.PLACEHOLDER, "csrfTtlMillis" to 1))
+            )
+        }
+    }
+
+    "C-1 (d): a placeholder inside an optional List does not fall back to the empty default" {
+        rejectsPlaceholder {
+            codec.awake<OptionalList>(mapOf("keys" to listOf("real", Redacted.PLACEHOLDER)))
+        }
+    }
+
+    // Guard only: this already threw before the C-1 fix (no optional parameter, so no fallback).
+    "C-1 (e): a required Redacted under a nullable, non-optional parent throws" {
+        rejectsPlaceholder {
+            codec.awake<NullableParent>(
+                mapOf("security" to mapOf("csrfSecret" to Redacted.PLACEHOLDER, "csrfTtlMillis" to 1))
+            )
+        }
+    }
+
+    "C-1: every OTHER AwakerException under an optional ancestor still falls back to the default" {
+        // The lenient default is a recorded decision; only the placeholder is exempt from it. A null for the
+        // non-null csrfSecret THROWS (NonNullAwaker), so this reaches the catch, unlike a merely unreadable value.
+        val out = codec.awake<OptionalAncestor>(
+            mapOf("security" to mapOf("csrfSecret" to null, "csrfTtlMillis" to 1)),
+        )!!
+
+        out.security shouldBe Security(Redacted("CHANGE_ME"), 0L)
     }
 
     "nothing else is disturbed — the branch claims Redacted and only Redacted" {
