@@ -1409,6 +1409,102 @@ Numbered as in "Step D ledger", Summary. Each answer is the maintainer's word in
 28. The zone "SYSTEM": **"Refuse on read"**. "SYSTEM" in input is refused like an unknown zone; the pin in
     `DateAwakersMalformedInputSpec` changes. P5C-5a.
 
+## Fix batch F6 (2026-12-08)
+
+Primitives (`builtin/primitive`), gate standard, on `wt/slumber-fixes`. Commit `214ba54e`. Not yet through the
+review gate.
+
+**Fixed** (known-defect markers removed in `C10NumbersSpec`, assertions kept as regression tests): P4A-3/G2 (NaN to
+0, BigInteger and BigDecimal wrap; with P4B-9), P4A-1 (Long through Double; with P4B-1, G3), P4A-4 (2^63; with G3),
+G4 (Float overflow), G1 (2^32), P4C-5 (duplicate), and the codec part of P4C-2/P4A-13/P4B-3 (no non-finite value
+from finite input). The decision rows P4A-3 grammar, P4B-10, G5, P4A-5, P4B-4, P4B-11, P4C-6 are applied as decided.
+
+**Decisions applied:** 2 (lossless only), 3 (codec part: never create a non-finite value), 5 (awaker part: refuse an
+integer outside the target's range, `Number` keeps the exact value).
+
+**What the code does now.** One shared helper, `ExactNumbers.kt`, for Byte/Short/Int/Long/Float/Double/Number:
+
+- Integers: from a Number only when it holds an integer within the range (`2.0` gives 2; `1.9`, NaN, 2^63 as a
+  Double, a BigInteger or BigDecimal beyond the range are refused); from a String only digits with an optional sign,
+  parsed directly (never through Double).
+- Double: a Double or Float passes as itself, a stored NaN or Infinity included; any other input only when finite
+  and held exactly (as binary value or as the Double's shortest decimal text). Text must be a plain decimal
+  (`"NaN"`, `"Infinity"`, `"1e999"`, `"0x1p4"`, `"1.5d"`, `" 1.5"` refused).
+- Float: as Double; a finite Double must become a finite Float that holds it (binary or shortest decimal text, so the
+  Double `4.2` read from JSON gives `4.2f`); `1e39`, `1e-50`, `0.123456789`, `16777217` are refused. A non-finite
+  Double gives the same non-finite Float (stored data).
+- Number: a Number as itself; digit text as a Long, or a BigInteger beyond the Long range; decimal text as an exact
+  finite Double.
+- Numeric text longer than 2,000 characters is refused before the BigDecimal/BigInteger parse, which is quadratic
+  (measured: 1,000,000 digits take about 11 s on JDK 11). Every finite Double is exact in fewer characters.
+- Boolean: `true`, `false`, `"true"`, `"false"` only. Char: a Char or a one-character String. String: a String; a
+  Number, Char or Boolean as `toString()` (kept, lossless).
+- Every primitive slumberer is identity-or-null: it no longer coerces (an Int slumberer given a Long refuses it).
+
+**QUESTION** (readings chosen closest to the decision's words; please confirm):
+
+1. Integer text accepts what `toLongOrNull` accepts: an optional `+` and leading zeros (`"+5"`, `"007"`). Refuse them
+   as lenient grammar?
+2. `"0.0"` and `"2.0"` as text are refused for integer targets (only digit text), while the number `2.0` is accepted.
+3. Float from a Double accepts the Float whose shortest decimal text reads back as that Double (`4.2` gives `4.2f`),
+   and refuses other rounding (`0.123456789`). Without this every Float field read from JSON would break. Decimal
+   text to Double: the shortest-decimal reading likewise (`"0.1"` passes, `"0.10000000000000000001"` is refused).
+4. Boolean strings are case-sensitive (`"TRUE"` refused). `BooleanCodecSpec` expected 1/0, `"1"`/`"0"` and
+   `"stuff"` to read; the decision's words win, the spec now refuses them.
+5. Char: a String longer than one character is refused (dropping the rest is lossy); `CharCodecSpec` pinned the first
+   character.
+6. Number from digit text now gives a Long (was Double): `"42"` is `42L`, not `42.0`.
+7. Numeric text over 2,000 characters is refused even when exact (a cap of my choosing, against the quadratic parse).
+
+**BLOCKED:** none. The REST half of decision 3 (`SlumberRestCodec` refusing a non-finite number in a body) and
+`JsonUtil.unwrap` keeping big integers (F2) are not in this batch.
+
+**Changed pins:** `WrongTypeAwakeSpec` primitive rows (Boolean, Byte, Short, Int, Long, Float, Double, Char, Number,
+BooleanArray, CharArray), with the decision numbers in comments; the primitive codec specs split into awake and
+slumber samples; `C10NumbersSpec` G5 and G1 pins rewritten as decision 2 tests. The F5 marker P4C-7 in
+`C10NumbersSpec` stays a known defect, but its aliases changed from `"1.0"`, `" 1"`, `"1e0"` (now refused) to
+`"+1"`, `"01"`, `"001"`, which still collapse onto 1.
+
+**Mutants** (each backed up with `cp`, restored and `cmp`-verified; counts from the XML, 3,010 tests each run):
+
+| Mutant | Result |
+|---|---|
+| M1 NaN passes the integer check | RED (21) |
+| M2 fractions truncate | RED (21) |
+| M3 BigInteger 2^63 accepted (wraps) | RED (3) |
+| M4 BigDecimal `toLong()` (wraps) | RED (9) |
+| M5 Long text through Double | RED (48) |
+| M6 2^63 as Double accepted | RED (4) |
+| M7 drop the `!f.isFinite()` guard in `floatOf` | survived: equivalent (both exactness checks already fail for Infinity) |
+| M7b Double narrowed to Float unchecked | RED (11) |
+| M8 Boolean from numbers | RED (23) |
+| M9 Double from any `toDoubleOrNull` text | RED (31) |
+| M10 Int slumberer coerces | RED (6) |
+| M11 no length cap | RED (1) |
+| M12 stored NaN refused | RED (2) |
+| M13 Char takes the first character | RED (10) |
+
+**Tests** (from the XML): `:ultra:slumber:jvmTest` 3,010, 0 failures (was 2,903 before the batch). Consumers, after
+the change: `:ultra:vault:jvmTest` 398/0, `:karango:core:test` 1,714/0, `:monko:core:test` 440/0,
+`:funktor:rest:jvmTest` 134/0, `:funktor:core:jvmTest` 789/0 (2 skipped).
+
+**Docs** (for the docs track; nothing there is false yet, but it is incomplete): `slumber/getting-started.astro` and
+`data/llms/slumber.md` "Type coercion" ("Works for all numeric types") and `slumber/collections.astro` /
+`slumber.md` ("a `List<Int>` will coerce string values") should say lossless only: no truncation, rounding,
+NaN to 0, lenient text; Boolean only from true/false.
+
+**Proposed CHANGELOG entries:**
+
+- Breaking: Slumber primitive awakers convert losslessly only. Refused (an `AwakerException` for a non-null type,
+  null for a nullable one): fractions into integers (`1.9`), out-of-range values (2^63, big BigInteger/BigDecimal),
+  NaN into integers, lenient text (`" 7 "`, `"1e3"`, `"0x1p4"`, `"12d"`), `"NaN"`/`"Infinity"`/overflowing text,
+  Doubles beyond or rounded by Float. Boolean reads only `true`/`false` and `"true"`/`"false"` (no numbers). Char
+  reads only a one-character String. `Number` from digit text is a `Long` (or `BigInteger`), no longer a `Double`.
+- Breaking: primitive slumberers no longer coerce; a value of another type is refused.
+- Fixes: `Long` from text is exact above 2^53 (snowflake IDs and `Map<Long, *>` keys no longer collide); NaN no
+  longer reads as 0; BigInteger/BigDecimal no longer wrap into Int or Long; a Double beyond Float no longer becomes
+  Infinity. No stored or wire shape changes; a stored NaN or Infinity still reads.
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
@@ -1452,3 +1548,5 @@ Numbered as in "Step D ledger", Summary. Each answer is the maintainer's word in
   decisions (section "Step E decisions"; 26 follows from 2).
 - 2026-12-08: the maintainer chose "Wait for Fable": the fix batches F1 to F8 start on Dec 11 (after 12:00 Berlin)
   in plan order, every gate as written. Worktree `slumber-adjudicate` removed (merged).
+- 2026-12-08: fix batch F6 (primitives) on `wt/slumber-fixes` (section "Fix batch F6"): decisions 2, 3 (codec
+  part) and 5 (awaker part) applied, 13 of 14 mutants RED (one equivalent), seven QUESTIONs; review gate pending.
