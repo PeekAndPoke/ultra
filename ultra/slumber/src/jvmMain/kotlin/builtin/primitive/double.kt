@@ -3,25 +3,16 @@ package io.peekandpoke.ultra.slumber.builtin.primitive
 import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.Slumberer
 
-/** Awaker for [Double] values. */
-object DoubleAwaker : Awaker {
-    override fun awake(data: Any?, context: Awaker.Context) = map(data)
-}
-
-/** Slumberer for [Double] values. */
-object DoubleSlumberer : Slumberer {
-    override fun slumber(data: Any?, context: Slumberer.Context) = map(data)
-}
-
 /**
- * Best-effort conversion to [Double]: any [Number] widens via `toDouble()` and a [String] is
- * parsed via [String.toDoubleOrNull]; anything else maps to `null`.
+ * Awaker for [Double] values, lossless only: a [Double] or [Float] as itself (a stored NaN or Infinity included);
+ * any other [Number] or a plain decimal String only when the result is finite and holds the value exactly.
+ * `"NaN"`, `"Infinity"`, `"1e999"`, hex and suffixed text give `null`.
  */
-private fun map(data: Any?): Double? = when (data) {
+object DoubleAwaker : Awaker {
+    override fun awake(data: Any?, context: Awaker.Context): Double? = ExactNumbers.toDouble(data)
+}
 
-    is Number -> data.toDouble()
-
-    is String -> data.toDoubleOrNull()
-
-    else -> null
+/** Slumberer for [Double] values: a [Double] as itself, anything else `null` (no coercion). */
+object DoubleSlumberer : Slumberer {
+    override fun slumber(data: Any?, context: Slumberer.Context): Double? = data as? Double
 }

@@ -5,33 +5,70 @@ import io.peekandpoke.ultra.reflection.TypeRef
 import io.peekandpoke.ultra.slumber.builtin.AwakerSpecHelper
 import io.peekandpoke.ultra.slumber.builtin.SlumbererSpecHelper
 
+import java.math.BigDecimal
+import java.math.BigInteger
+
 class NumberAwakerSpec : AwakerSpecHelper(
-    type = TypeRef.Number, nonNullSamples = nonNull, nullableSamples = nullable
+    type = TypeRef.Number, nonNullSamples = awakeNonNull, nullableSamples = awakeNullable
 )
 
 class NumberSlumberSpec : SlumbererSpecHelper(
-    type = TypeRef.Number, nonNullSamples = nonNull, nullableSamples = nullable
+    type = TypeRef.Number, nonNullSamples = slumberNonNull, nullableSamples = slumberNullable
 )
 
 /**
- * Samples that map properly. These must be converted correctly to Number and to Number?
+ * Samples that awake losslessly (ULTRA-00340 decision 2). These must be converted correctly to Number and to Number?
  */
-private val nonNull = listOf(
+private val awakeNonNull = listOf(
     tuple(0, 0),
     tuple(0.toByte(), 0.toByte()),
     tuple(0.toShort(), 0.toShort()),
-    tuple(0.toLong(), 0.toLong()),
+    tuple(0L, 0L),
     tuple(0.0, 0.0),
     tuple(0.0f, 0.0f),
-
-    tuple("0", 0.0),
-    tuple(0.0.toString(), 0.0)
+    tuple(BigInteger.TWO.pow(64), BigInteger.TWO.pow(64)),
+    tuple(BigDecimal("0.10"), BigDecimal("0.10")),
+    tuple("0", 0L),
+    tuple("9007199254740993", 9007199254740993L),
+    tuple("18446744073709551616", BigInteger.TWO.pow(64)),
+    tuple("0.0", 0.0),
+    tuple("4.5", 4.5)
 )
 
 /**
- * Samples that map to null. Converting to Number must throw. Converting to Number? must not throw.
+ * Samples that are refused. Awaking a Number must throw. Awaking a Number? must give null.
  */
-private val nullable = listOf(
+private val awakeNullable = listOf(
+    "NaN",
+    "Infinity",
+    "1e999",
+    "0x10",
+    " 1",
+    "12d",
+    null,
+    false,
+    true,
+    'a',
+    "",
+    emptyList<Any>(),
+    emptyMap<Any, Any>()
+)
+
+/**
+ * The slumberer does not coerce: only a Number passes, as itself.
+ */
+private val slumberNonNull = listOf(
+    tuple(0, 0),
+    tuple(0L, 0L),
+    tuple(0.5, 0.5),
+    tuple(BigInteger.TWO.pow(64), BigInteger.TWO.pow(64))
+)
+
+/**
+ * Everything that is not a Number is refused by the slumberer, lossless conversions included.
+ */
+private val slumberNullable = listOf(
+    "0",
     null,
     false,
     true,

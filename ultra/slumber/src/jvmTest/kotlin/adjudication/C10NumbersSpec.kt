@@ -8,7 +8,6 @@ import io.peekandpoke.ultra.slumber.JsonUtil.toJsonElement
 import io.peekandpoke.ultra.slumber.awake
 import io.peekandpoke.ultra.slumber.matrix.shouldEqualStrictly
 import io.peekandpoke.ultra.slumber.slumber
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import java.math.BigDecimal
@@ -45,32 +44,41 @@ class C10NumbersSpec : StringSpec({
     // Non-finite numbers /////////////////////////////////////////////////////////////////////////////////////////
 
     "P4A-13 P4B-3 P4C-2 P7C-1 G4: Double, Float and Number refuse a non-finite value made from finite input" {
-        knownDefect("P4C-2") {
-            shouldThrow<AwakerException> { codec.awake(typeOf<C10Price>(), mapOf("price" to "NaN")) }
-            shouldThrow<AwakerException> { codec.awake(typeOf<C10Price>(), mapOf("price" to "Infinity")) }
-            shouldThrow<AwakerException> { codec.awake(typeOf<C10Price>(), mapOf("price" to "1e999")) }
-            shouldThrow<AwakerException> { codec.awake(typeOf<C10Ratio>(), mapOf("ratio" to 1e39)) }
-            shouldThrow<AwakerException> { codec.awake(typeOf<C10Ratio>(), mapOf("ratio" to "1e39")) }
-            shouldThrow<AwakerException> { codec.awake(typeOf<C10Amount>(), mapOf("amount" to "NaN")) }
-        }
+        shouldThrow<AwakerException> { codec.awake(typeOf<C10Price>(), mapOf("price" to "NaN")) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<C10Price>(), mapOf("price" to "Infinity")) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<C10Price>(), mapOf("price" to "1e999")) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<C10Ratio>(), mapOf("ratio" to 1e39)) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<C10Ratio>(), mapOf("ratio" to "1e39")) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<C10Amount>(), mapOf("amount" to "NaN")) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<C10Amount>(), mapOf("amount" to "Infinity")) }
+        // A BigDecimal beyond Double (decision 3).
+        shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), BigDecimal("1e999")) }
+    }
 
-        // Today: every one of them awakes.
-        codec.awake(typeOf<C10Price>(), mapOf("price" to "NaN")) shouldEqualStrictly C10Price(Double.NaN)
-        codec.awake(typeOf<C10Price>(), mapOf("price" to "1e999")) shouldEqualStrictly C10Price(Double.POSITIVE_INFINITY)
-        codec.awake(typeOf<C10Ratio>(), mapOf("ratio" to 1e39)) shouldEqualStrictly C10Ratio(Float.POSITIVE_INFINITY)
-        codec.awake(typeOf<C10Amount>(), mapOf("amount" to "NaN")) shouldEqualStrictly C10Amount(Double.NaN)
+    "decision 3: a genuine non-finite Double or Float reads as itself (stored data)" {
+        codec.awake(typeOf<C10Price>(), mapOf("price" to Double.NaN)) shouldEqualStrictly C10Price(Double.NaN)
+        codec.awake(typeOf<C10Price>(), mapOf("price" to Double.NEGATIVE_INFINITY)) shouldEqualStrictly
+                C10Price(Double.NEGATIVE_INFINITY)
+        codec.awake(typeOf<C10Price>(), mapOf("price" to Float.POSITIVE_INFINITY)) shouldEqualStrictly
+                C10Price(Double.POSITIVE_INFINITY)
+        codec.awake(typeOf<C10Ratio>(), mapOf("ratio" to Double.NaN)) shouldEqualStrictly C10Ratio(Float.NaN)
+        codec.awake(typeOf<C10Ratio>(), mapOf("ratio" to Float.NEGATIVE_INFINITY)) shouldEqualStrictly
+                C10Ratio(Float.NEGATIVE_INFINITY)
+        codec.awake(typeOf<C10Amount>(), mapOf("amount" to Double.NaN)) shouldEqualStrictly C10Amount(Double.NaN)
     }
 
     "P4B-3 P4C-2 P7C-1: a value awoken from a body can be written back as JSON" {
-        knownDefect("P4C-2", SerializationException::class) {
+        listOf("NaN", "Infinity", "-Infinity", "1e999").forEach { text ->
             val awoken = try {
-                codec.awake(typeOf<C10Price>(), mapOf("price" to "NaN"))
+                codec.awake(typeOf<C10Price>(), mapOf("price" to text))
             } catch (_: AwakerException) {
                 // refusing the input is a correct outcome
-                return@knownDefect
+                null
             }
 
-            Json.encodeToString(JsonElement.serializer(), codec.slumber(awoken).toJsonElement())
+            if (awoken != null) {
+                Json.encodeToString(JsonElement.serializer(), codec.slumber(awoken).toJsonElement())
+            }
         }
     }
 
@@ -79,83 +87,126 @@ class C10NumbersSpec : StringSpec({
     "P4A-1 P4B-1 P4C-5 G3: Long map keys above 2^53 stay distinct" {
         val input = linkedMapOf("1234567890123456789" to "a", "1234567890123456790" to "b")
 
-        knownDefect("P4A-1") {
-            codec.awake(typeOf<Map<Long, String>>(), input) shouldEqualStrictly
-                    mapOf(1234567890123456789L to "a", 1234567890123456790L to "b")
-        }
-
-        // Today: both keys round through Double to the same Long, the last value wins.
-        codec.awake(typeOf<Map<Long, String>>(), input) shouldEqualStrictly mapOf(1234567890123456768L to "b")
+        codec.awake(typeOf<Map<Long, String>>(), input) shouldEqualStrictly
+                mapOf(1234567890123456789L to "a", 1234567890123456790L to "b")
     }
 
     "P4A-1 P4B-1 G3: Long from a String is exact, and refuses a string beyond its range" {
-        knownDefect("P4A-1") {
-            codec.awake(typeOf<Long>(), "9223372036854775806") shouldEqualStrictly 9223372036854775806L
-            shouldThrow<AwakerException> { codec.awake(typeOf<Long>(), "9223372036854775808") }
-        }
-
-        // Today: both are Long.MAX_VALUE.
-        codec.awake(typeOf<Long>(), "9223372036854775806") shouldEqualStrictly Long.MAX_VALUE
-        codec.awake(typeOf<Long>(), "9223372036854775808") shouldEqualStrictly Long.MAX_VALUE
+        codec.awake(typeOf<Long>(), "9223372036854775806") shouldEqualStrictly 9223372036854775806L
+        codec.awake(typeOf<Long>(), "-9223372036854775808") shouldEqualStrictly Long.MIN_VALUE
+        shouldThrow<AwakerException> { codec.awake(typeOf<Long>(), "9223372036854775808") }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Long>(), "-9223372036854775809") }
     }
 
     "P4A-3 P4B-9 P4C-5 G2: Int and Short refuse the string NaN" {
-        knownDefect("P4A-3") {
-            shouldThrow<AwakerException> { codec.awake(typeOf<Int>(), "NaN") }
-            shouldThrow<AwakerException> { codec.awake(typeOf<Short>(), "NaN") }
-        }
-
-        // Today: 0, while Long refuses it.
-        codec.awake(typeOf<Int>(), "NaN") shouldEqualStrictly 0
+        shouldThrow<AwakerException> { codec.awake(typeOf<Int>(), "NaN") }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Short>(), "NaN") }
         shouldThrow<AwakerException> { codec.awake(typeOf<Long>(), "NaN") }
+        // A NaN number as well (G2).
+        shouldThrow<AwakerException> { codec.awake(typeOf<Byte>(), Double.NaN) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Short>(), Double.NaN) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Int>(), Float.NaN) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Long>(), Double.NaN) }
     }
 
     "P4A-3 P4A-4 P4B-9 P4C-5: Int and Long refuse a BigInteger or BigDecimal beyond their range" {
         val twoPow64Plus1 = BigInteger.TWO.pow(64) + BigInteger.ONE
         val twoPow63Plus1 = BigInteger.TWO.pow(63) + BigInteger.ONE
 
-        knownDefect("P4A-3/P4A-4") {
-            shouldThrow<AwakerException> { codec.awake(typeOf<Int>(), twoPow64Plus1) }
-            shouldThrow<AwakerException> { codec.awake(typeOf<Int>(), BigDecimal(twoPow64Plus1)) }
-            shouldThrow<AwakerException> { codec.awake(typeOf<Long>(), twoPow63Plus1) }
-        }
-
-        // Today: the low 64 bits are kept.
-        codec.awake(typeOf<Int>(), twoPow64Plus1) shouldEqualStrictly 1
-        codec.awake(typeOf<Int>(), BigDecimal(twoPow64Plus1)) shouldEqualStrictly 1
-        codec.awake(typeOf<Long>(), twoPow63Plus1) shouldEqualStrictly -9223372036854775807L
+        shouldThrow<AwakerException> { codec.awake(typeOf<Int>(), twoPow64Plus1) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Int>(), BigDecimal(twoPow64Plus1)) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Long>(), twoPow63Plus1) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Long>(), BigInteger.TWO.pow(63)) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Long>(), BigDecimal(twoPow63Plus1)) }
+        // In range and without a fraction they are exact (decision 2).
+        codec.awake(typeOf<Long>(), BigInteger.TWO.pow(63) - BigInteger.ONE) shouldEqualStrictly Long.MAX_VALUE
+        codec.awake(typeOf<Long>(), BigInteger.TWO.pow(63).negate()) shouldEqualStrictly Long.MIN_VALUE
+        codec.awake(typeOf<Int>(), BigDecimal("42.000")) shouldEqualStrictly 42
+        shouldThrow<AwakerException> { codec.awake(typeOf<Int>(), BigDecimal("42.5")) }
     }
 
-    "P4A-3 P4B-10 P4C-5 G5 pin (decision): an integer is read with the Java floating-point grammar and truncated" {
-        codec.awake(typeOf<Int>(), " 7 ") shouldEqualStrictly 7
-        codec.awake(typeOf<Int>(), "+5") shouldEqualStrictly 5
-        codec.awake(typeOf<Int>(), "1e3") shouldEqualStrictly 1000
-        codec.awake(typeOf<Int>(), "12f") shouldEqualStrictly 12
-        codec.awake(typeOf<Int>(), "12d") shouldEqualStrictly 12
-        codec.awake(typeOf<Int>(), "0x1p4") shouldEqualStrictly 16
-        codec.awake(typeOf<Int>(), ".9") shouldEqualStrictly 0
-        codec.awake(typeOf<Int>(), 1.9) shouldEqualStrictly 1
-        // A String from a Number is Kotlin's formatting, not the source text.
+    "P4A-4 G3: Long refuses 2^63 as a Double, and Long.MIN_VALUE as a Double is exact" {
+        shouldThrow<AwakerException> { codec.awake(typeOf<Long>(), 9.223372036854775807E18) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Long>(), 9.223372036854775807E18.toFloat()) }
+        codec.awake(typeOf<Long>(), -9.223372036854775808E18) shouldEqualStrictly Long.MIN_VALUE
+        codec.awake(typeOf<Long>(), 2.0) shouldEqualStrictly 2L
+    }
+
+    "P4A-3 P4B-10 P4C-5 G5, decision 2: an integer is read exactly, never truncated or with a lenient grammar" {
+        codec.awake(typeOf<Int>(), "42") shouldEqualStrictly 42
+        codec.awake(typeOf<Int>(), "-42") shouldEqualStrictly -42
+        codec.awake(typeOf<Int>(), 2.0) shouldEqualStrictly 2
+        codec.awake(typeOf<Int>(), 2.0f) shouldEqualStrictly 2
+        codec.awake(typeOf<Short>(), 7L) shouldEqualStrictly 7.toShort()
+
+        listOf(" 7 ", "1e3", "12f", "12d", "0x1p4", ".9", "0.0", "", "4 2").forEach { text ->
+            shouldThrow<AwakerException> { codec.awake(typeOf<Int>(), text) }
+        }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Int>(), 1.9) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Int>(), -0.5f) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Byte>(), 128) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Short>(), 32768) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Int>(), 2147483648L) }
+        // A Double or Float only when it is finite and holds the value exactly.
+        codec.awake(typeOf<Double>(), "0.1") shouldEqualStrictly 0.1
+        codec.awake(typeOf<Double>(), "1.0E21") shouldEqualStrictly 1e21
+        codec.awake(typeOf<Double>(), 9007199254740992L) shouldEqualStrictly 9.007199254740992E15
+        shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), 9007199254740993L) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), Long.MAX_VALUE) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), "0x1p4") }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), " 1.5") }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), "1.5d") }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), "0.10000000000000000001") }
+        codec.awake(typeOf<Float>(), 4.2) shouldEqualStrictly 4.2f
+        codec.awake(typeOf<Float>(), 4.2f.toDouble()) shouldEqualStrictly 4.2f
+        codec.awake(typeOf<Float>(), 16777216) shouldEqualStrictly 16777216f
+        shouldThrow<AwakerException> { codec.awake(typeOf<Float>(), 16777217) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Float>(), 0.123456789) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Float>(), 1e-50) }
+        // A Number keeps the exact value: digits are a Long or a BigInteger, never a Double (decision 5).
+        codec.awake(typeOf<Number>(), "42") shouldEqualStrictly 42L
+        codec.awake(typeOf<Number>(), "9007199254740993") shouldEqualStrictly 9007199254740993L
+        codec.awake(typeOf<Number>(), "18446744073709551617") shouldEqualStrictly
+                BigInteger("18446744073709551617")
+        codec.awake(typeOf<Number>(), "4.5") shouldEqualStrictly 4.5
+        codec.awake(typeOf<Number>(), BigInteger.TWO.pow(64)) shouldEqualStrictly BigInteger.TWO.pow(64)
+        // A String from a Number is Kotlin's formatting of the value, not the source text: lossless, kept.
         codec.awake(typeOf<String>(), 1e21) shouldEqualStrictly "1.0E21"
         codec.awake(typeOf<String>(), 1.2345678901234567E19) shouldEqualStrictly "1.2345678901234567E19"
     }
 
+    "F6: numeric text too long to be a Double is refused before the quadratic BigDecimal parse" {
+        // Exact values, so only the length cap refuses them (a 1,000,000-digit BigDecimal parse takes seconds).
+        val longHalf = "0.5" + "0".repeat(1_000_000)
+        val longInteger = "1" + "0".repeat(1_000_000)
+
+        shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), longHalf) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Float>(), longHalf) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Number>(), longHalf) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Number>(), longInteger) }
+        // Within the cap the same shapes are exact.
+        codec.awake(typeOf<Double>(), "0.5" + "0".repeat(1_000)) shouldEqualStrictly 0.5
+        codec.awake(typeOf<Number>(), "1" + "0".repeat(1_000)) shouldEqualStrictly BigInteger("1" + "0".repeat(1_000))
+    }
+
     // Boolean ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-    "P4A-5 P4B-4 P4B-11 P4C-6 G1 pin (decision): a Boolean from a string that is not a boolean is false, never null" {
-        codec.awake(typeOf<Boolean>(), "yes") shouldEqualStrictly false
-        codec.awake(typeOf<Boolean?>(), "yes") shouldEqualStrictly false
-        codec.awake(typeOf<Boolean>(), "2147483648") shouldEqualStrictly false
-        // The String and the Number path disagree on the same value.
-        codec.awake(typeOf<Boolean>(), "1.0") shouldEqualStrictly false
-        codec.awake(typeOf<Boolean>(), 1.0) shouldEqualStrictly true
-        codec.awake(typeOf<Boolean>(), 0.5) shouldEqualStrictly false
+    "P4A-5 P4B-4 P4B-11 P4C-6 G1, decision 2: a Boolean only from true, false and the strings \"true\", \"false\"" {
+        codec.awake(typeOf<Boolean>(), true) shouldEqualStrictly true
+        codec.awake(typeOf<Boolean>(), "true") shouldEqualStrictly true
+        codec.awake(typeOf<Boolean>(), "false") shouldEqualStrictly false
+        codec.awake(typeOf<Boolean?>(), "yes") shouldEqualStrictly null
+
+        listOf<Any>("yes", "", "TRUE", "1", "0", "2147483648", "1.0", 1, 0, 1.0, 0.5, 4294967296L, Double.NaN).forEach {
+            shouldThrow<AwakerException> { codec.awake(typeOf<Boolean>(), it) }
+        }
     }
 
     // Map keys ///////////////////////////////////////////////////////////////////////////////////////////////////
 
     "P4C-7 P4B-8 P4A-F5 F3: distinct raw keys that awake to one key are refused" {
-        val aliases = linkedMapOf("1" to "a", "1.0" to "b", " 1" to "c", "1e0" to "d")
+        // Aliases that still read as 1 after batch F6 (decision 2 refuses "1.0", " 1" and "1e0").
+        val aliases = linkedMapOf("1" to "a", "+1" to "b", "01" to "c", "001" to "d")
 
         knownDefect("P4C-7") {
             shouldThrow<AwakerException> { codec.awake(typeOf<Map<Int, String>>(), aliases) }

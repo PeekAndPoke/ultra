@@ -119,55 +119,39 @@ private const val TS_NAN = "ts-NaN (ULTRA-00211)"
  */
 val wrongTyped: Map<String, Map<Probe, Dev>> = mapOf(
     // Primitives /////////////////////////////////////////////////////////////////////////////////////////
+    // Lossless only (ULTRA-00340 decision 2, batch F6): no truncation, wrap-around, NaN to 0 or lenient grammar.
     "Boolean" to mapOf(
-        Probe.Text to gives(false, "G1"),
-        Probe.NumericText to gives(true),
-        Probe.EmptyText to gives(false, "G1"),
-        Probe.IntNumber to gives(true),
-        Probe.DoubleNumber to gives(true),
-        Probe.NaN to gives(false, "A-5"),
         Probe.Bool to gives(true),
-        Probe.DoubleMax to gives(true),
-        Probe.TwoPow63 to gives(true),
-        Probe.TwoPow32 to gives(false, "G1"),
-        Probe.BigLongText to gives(false, "G1"),
     ),
     "Byte" to mapOf(
         Probe.NumericText to gives(42.toByte()),
         Probe.IntNumber to gives(42.toByte()),
-        Probe.DoubleNumber to gives(4.toByte(), "G5"),
-        Probe.NaN to gives(0.toByte(), "G2"),
     ),
     "Short" to mapOf(
         Probe.NumericText to gives(42.toShort()),
         Probe.IntNumber to gives(42.toShort()),
-        Probe.DoubleNumber to gives(4.toShort(), "G5"),
-        Probe.NaN to gives(0.toShort(), "G2"),
     ),
     "Int" to mapOf(
         Probe.NumericText to gives(42),
         Probe.IntNumber to gives(42),
-        Probe.DoubleNumber to gives(4, "G5"),
-        Probe.NaN to gives(0, "G2"),
     ),
+    // A digit string is exact, never through Double (decision 2); 2^63 is out of range (decision 5).
     "Long" to mapOf(
         Probe.NumericText to gives(42L),
         Probe.IntNumber to gives(42L),
-        Probe.DoubleNumber to gives(4L, "G5"),
-        Probe.TwoPow63 to gives(Long.MAX_VALUE, "G3"),
         Probe.TwoPow32 to gives(4_294_967_296L),
-        Probe.BigLongText to gives(9_007_199_254_740_992L, "G3"),
+        Probe.BigLongText to gives(9_007_199_254_740_993L),
     ),
+    // A stored NaN reads as itself; a finite Double beyond the Float range is refused (decision 3).
     "Float" to mapOf(
         Probe.NumericText to gives(42f),
         Probe.IntNumber to gives(42f),
         Probe.DoubleNumber to gives(4.2f),
         Probe.NaN to gives(Float.NaN),
-        Probe.DoubleMax to gives(Float.POSITIVE_INFINITY, "G4"),
         Probe.TwoPow63 to gives(9.223372E18f),
         Probe.TwoPow32 to gives(4.2949673E9f),
-        Probe.BigLongText to gives(9.0071993E15f),
     ),
+    // "9007199254740993" is not a Double: it would round (decision 2).
     "Double" to mapOf(
         Probe.NumericText to gives(42.0),
         Probe.IntNumber to gives(42.0),
@@ -176,25 +160,20 @@ val wrongTyped: Map<String, Map<Probe, Dev>> = mapOf(
         Probe.DoubleMax to gives(Double.MAX_VALUE),
         Probe.TwoPow63 to gives(9.223372036854776E18),
         Probe.TwoPow32 to gives(4.294967296E9),
-        Probe.BigLongText to gives(9.007199254740992E15),
     ),
-    // The first character of any non-empty string; the rest is dropped (as its KDoc says).
-    "Char" to mapOf(
-        Probe.Text to gives('a'),
-        Probe.NumericText to gives('4'),
-        Probe.BigLongText to gives('9'),
-    ),
+    // Only a one-character string; dropping the rest is lossy (decision 2).
+    "Char" to emptyMap(),
     "String" to stringCoercions.mapValues { (_, v) -> gives(v) },
-    // A numeric string is always a Double (G5, F9 in ULTRA-00163), whatever its digits.
+    // The exact value: a digit string is a Long, a decimal one a Double (decisions 2 and 5).
     "Number" to mapOf(
-        Probe.NumericText to gives(42.0, "G5"),
+        Probe.NumericText to gives(42L),
         Probe.IntNumber to gives(42),
         Probe.DoubleNumber to gives(4.2),
         Probe.NaN to gives(Double.NaN),
         Probe.DoubleMax to gives(Double.MAX_VALUE),
         Probe.TwoPow63 to gives(9.223372036854776E18),
         Probe.TwoPow32 to gives(4_294_967_296L),
-        Probe.BigLongText to gives(9.007199254740992E15, "G5"),
+        Probe.BigLongText to gives(9_007_199_254_740_993L),
     ),
     // Any, Serializable, Unit ///////////////////////////////////////////////////////////////////////////////
     "Any" to allProbes("") { it.value },
@@ -226,9 +205,9 @@ val wrongTyped: Map<String, Map<Probe, Dev>> = mapOf(
         Probe.TsNaN to rejectsNested(),
     ),
     "Array" to mapOf(Probe.ListOfText to gives(arrayOf("abc"))),
-    "BooleanArray" to mapOf(Probe.ListOfText to gives(booleanArrayOf(false), "G1")),
+    "BooleanArray" to mapOf(Probe.ListOfText to rejectsNested()),
     "ByteArray" to mapOf(Probe.ListOfText to rejectsNested()),
-    "CharArray" to mapOf(Probe.ListOfText to gives(charArrayOf('a'))),
+    "CharArray" to mapOf(Probe.ListOfText to rejectsNested()),
     "ShortArray" to mapOf(Probe.ListOfText to rejectsNested()),
     "IntArray" to mapOf(Probe.ListOfText to rejectsNested()),
     "LongArray" to mapOf(Probe.ListOfText to rejectsNested()),

@@ -3,37 +3,17 @@ package io.peekandpoke.ultra.slumber.builtin.primitive
 import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.Slumberer
 
-/** Awaker for [Short] values. */
-object ShortAwaker : Awaker {
-    override fun awake(data: Any?, context: Awaker.Context) = map(data)
-}
-
-/** Slumberer for [Short] values. */
-object ShortSlumberer : Slumberer {
-    override fun slumber(data: Any?, context: Slumberer.Context) = map(data)
-}
-
 /**
- * Best-effort conversion to [Short]: an existing [Short] is returned as-is, a [Byte] widens
- * directly, other [Number]s are range-checked and truncated, and a [String] is parsed as a
- * [Double] and converted the same way. Out-of-range values and anything else map to `null`.
+ * Awaker for [Short] values, lossless only: an integer within the [Short] range from a [Number] that holds it exactly
+ * (`2.0` gives `2`) or from a String of decimal digits with an optional sign (`"42"`). Fractions, out-of-range
+ * values, NaN and any other text (`" 7 "`, `"1e3"`) give `null`.
  */
-private fun map(data: Any?): Short? = when (data) {
+object ShortAwaker : Awaker {
+    override fun awake(data: Any?, context: Awaker.Context): Short? =
+        ExactNumbers.toLongIn(data, Short.MIN_VALUE.toLong(), Short.MAX_VALUE.toLong())?.toShort()
+}
 
-    is Short -> data
-
-    is Byte -> data.toShort()
-
-    // TODO(scan): Double.toLong() returns 0 for NaN, so a NaN input (e.g. the string "NaN") passes the range check and silently becomes 0 instead of null.
-    is Number -> data.toLong().let {
-        if (it >= Short.MIN_VALUE && it <= Short.MAX_VALUE) {
-            data.toShort()
-        } else {
-            null
-        }
-    }
-
-    is String -> map(data.toDoubleOrNull())
-
-    else -> null
+/** Slumberer for [Short] values: a [Short] as itself, anything else `null` (no coercion). */
+object ShortSlumberer : Slumberer {
+    override fun slumber(data: Any?, context: Slumberer.Context): Short? = data as? Short
 }
