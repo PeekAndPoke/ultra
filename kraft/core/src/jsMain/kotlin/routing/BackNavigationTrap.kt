@@ -1,6 +1,7 @@
 package io.peekandpoke.kraft.routing
 
 import io.peekandpoke.kraft.components.Component
+import io.peekandpoke.kraft.components.getAttributeRecursiveOrNull
 import io.peekandpoke.kraft.utils.SimpleAsyncQueue
 import kotlinx.browser.window
 import org.w3c.dom.PopStateEvent
@@ -13,6 +14,7 @@ import org.w3c.dom.events.Event
  * decides whether to [TrapResult.Stop] the navigation or [TrapResult.Continue].
  *
  * A popstate that lands on the trap's own entry is ignored: it comes from a trap or route stacked above going back.
+ * So is an in-page fragment navigation (an `href="#section"` link): the route stays, nothing navigates away.
  */
 class BackNavigationTrap(
     private val component: Component<*>,
@@ -63,12 +65,33 @@ class BackNavigationTrap(
         // Landed on our own entry: a trap stacked above us went back (e.g. a modal on top closed). Not a back past us.
         if (event.state == data) return@handler
 
+        // An in-page anchor: the browser pushed a fragment-only entry, the page stays
+        if (isFragmentNavigation()) return@handler
+
         when (block()) {
             // The user navigated away: deactivate immediately without going back
             TrapResult.Continue -> deactivateInternal { }
             // If not we have to push the state again
             TrapResult.Stop -> pushState()
         }
+    }
+
+    /**
+     * True when the location moved off the address the trap pushed by its fragment only, and the router keeps its route.
+     *
+     * Back out of the trap lands on the entry before it, whose address is the one the trap pushed, so the two cannot
+     * be confused. Under hash routing the fragment is the route, and the router has not followed it yet at popstate.
+     */
+    private fun isFragmentNavigation(): Boolean {
+        val pushed = pushedHref ?: return false
+        val href = window.location.href
+
+        if (href == pushed || href.substringBefore('#') != pushed.substringBefore('#')) return false
+
+        val router = component.getAttributeRecursiveOrNull(Router.key) ?: return true
+
+        return router.strategy.getUriFromWindowLocation().substringBefore('#') ==
+            router.current().uri.substringBefore('#')
     }
 
     /** Activates the trap by pushing a history state and listening for popstate events. */
