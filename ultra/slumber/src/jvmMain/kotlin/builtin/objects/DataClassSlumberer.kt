@@ -2,8 +2,6 @@ package io.peekandpoke.ultra.slumber.builtin.objects
 
 import io.peekandpoke.ultra.cache.Cache
 import io.peekandpoke.ultra.cache.FastCache
-import io.peekandpoke.ultra.common.TypedAttributes
-import io.peekandpoke.ultra.common.TypedKey
 import io.peekandpoke.ultra.common.slumber.Slumber
 import io.peekandpoke.ultra.reflection.ReifiedKType
 import io.peekandpoke.ultra.reflection.hasAnyAnnotationOnPropertyDefinedOnSuperTypes
@@ -21,73 +19,42 @@ import kotlin.reflect.jvm.javaMethod
  * property carrying [Slumber.Field].
  *
  * `null` input slumbers to `null`; a surrounding `NonNullSlumberer` turns that into a
- * `SlumbererException` for a non-nullable declared type.
- *
- * A [SlumberCache] put into the [SlumberConfig] attributes (see `withSlumberCache`) makes the
- * results memoizable — see the TODOs on `Cached` for what that currently costs.
+ * `SlumbererException` for a non-nullable declared type. Every call builds a new map: nothing is cached.
  */
 interface DataClassSlumberer : Slumberer {
 
     companion object {
-        private val slumberCacheKey = TypedKey<SlumberCache>("DataClassSlumber.ValueCache")
+        /** Creates a [DataClassSlumberer] for the given [type]. */
+        operator fun invoke(type: KType): DataClassSlumberer = Default(type)
 
-        // TODO(scan): the cache is read once, when the slumberer is built, and SlumberConfig.Lookup
-        //   memoizes that slumberer per KType across copy() - so whichever config resolved a type
-        //   FIRST decides, for every config sharing the Lookup, whether it caches at all.
-        /** Creates a [DataClassSlumberer] for the given [type], optionally backed by a [SlumberCache]. */
-        operator fun invoke(type: KType, attributes: TypedAttributes): DataClassSlumberer {
-            val default = Default(type)
-
-            return when (val cache = attributes.getSlumberCache()) {
-                null -> default
-                else -> Cached(default, cache)
-            }
-        }
-
-        /** Installs a [SlumberCache] built by [builder], excluding no classes. */
+        /** Does nothing: Slumber no longer caches slumbered values (ULTRA-00340 decision 17). */
+        @Deprecated("Slumber no longer caches slumbered values; this returns the config unchanged. Remove the call.")
+        @Suppress("UNUSED_PARAMETER")
         fun SlumberConfig.withSlumberCache(
             builder: FastCache.Builder<Any?, Any?>.() -> Unit,
-        ): SlumberConfig = withSlumberCache(excludedClasses = emptySet(), builder)
+        ): SlumberConfig = this
 
-        /**
-         * Installs a [SlumberCache] built by [builder] that never caches instances of [excludedClasses].
-         *
-         * An empty [builder] yields a cache with no eviction behaviour at all, i.e. one that grows
-         * without bound — pass at least `maxEntries` or `maxMemoryUsage`.
-         */
+        /** Does nothing: Slumber no longer caches slumbered values (ULTRA-00340 decision 17). */
+        @Deprecated("Slumber no longer caches slumbered values; this returns the config unchanged. Remove the call.")
+        @Suppress("UNUSED_PARAMETER")
         fun SlumberConfig.withSlumberCache(
             excludedClasses: Set<KClass<*>>,
             builder: FastCache.Builder<Any?, Any?>.() -> Unit,
-        ): SlumberConfig {
-            val cache = FastCache.Builder<Any?, Any?>().apply(builder).build()
+        ): SlumberConfig = this
 
-            return withSlumberCache(
-                SlumberCache(
-                    wrapped = cache,
-                    excludedClasses = excludedClasses,
-                )
-            )
-        }
-
-        // TODO(scan): appendModules/prependModules do not carry attributes over, so calling either
-        //   AFTER this silently drops the cache again.
-        /** Installs the given [cache] into the config's attributes. */
-        fun SlumberConfig.withSlumberCache(cache: SlumberCache): SlumberConfig {
-            return copy(
-                attributes = attributes.plus(slumberCacheKey, cache)
-            )
-        }
-
-        /** Returns the [SlumberCache] installed by `withSlumberCache`, or `null` when there is none. */
-        fun TypedAttributes.getSlumberCache(): Cache<Any?, Any?>? = this[slumberCacheKey]
+        /** Does nothing: Slumber no longer caches slumbered values (ULTRA-00340 decision 17). */
+        @Deprecated("Slumber no longer caches slumbered values; this returns the config unchanged. Remove the call.")
+        @Suppress("UNUSED_PARAMETER", "DEPRECATION")
+        fun SlumberConfig.withSlumberCache(cache: SlumberCache): SlumberConfig = this
     }
 
     /**
-     * Cache wrapper that delegates to [wrapped] and refuses to cache instances of [excludedClasses].
+     * Unused by Slumber since ULTRA-00340 decision 17: no slumberer reads it. Kept until its last caller is gone.
      *
-     * Exclusion matches the key's EXACT runtime class, not subtypes: excluding a sealed parent does
-     * not exclude its children.
+     * A cache wrapper that delegates to [wrapped] and refuses instances of [excludedClasses] (the exact runtime
+     * class, not subtypes) and `null`.
      */
+    @Deprecated("Slumber no longer caches slumbered values; nothing reads this cache. Remove it.")
     class SlumberCache(
         val wrapped: Cache<Any?, Any?>,
         val excludedClasses: Set<KClass<*>> = emptySet(),
@@ -101,58 +68,22 @@ interface DataClassSlumberer : Slumberer {
             wrapped.clear()
         }
 
-        override fun get(key: Any?): Any? {
-            if (key == null || key::class in excludedClasses) {
-                return null
-            }
+        override fun get(key: Any?): Any? = if (isExcluded(key)) null else wrapped.get(key)
 
-            return wrapped.get(key)
-        }
-
-        override fun has(key: Any?): Boolean {
-            if (key == null || key::class in excludedClasses) {
-                return false
-            }
-
-            return wrapped.has(key)
-        }
+        override fun has(key: Any?): Boolean = !isExcluded(key) && wrapped.has(key)
 
         override fun put(key: Any?, value: Any?) {
-            if (key == null || key::class in excludedClasses) {
-                return
-            }
-
-            wrapped.put(key, value)
-        }
-
-        override fun getOrPut(key: Any?, producer: () -> Any?): Any? {
-            if (key == null || key::class in excludedClasses) {
-                return producer()
-            }
-
-            return wrapped.getOrPut(key, producer)
-        }
-
-        // TODO(scan): the only override that skips the null / excludedClasses guard the other four honour.
-        override fun remove(key: Any?): Any? {
-            return wrapped.remove(key)
-        }
-    }
-
-    private class Cached(
-        private val wrapped: DataClassSlumberer,
-        private val cache: Cache<Any?, Any?>,
-    ) : DataClassSlumberer {
-
-        // TODO(scan): keyed on `data` alone. Three consequences: (1) `context` is ignored, so one cache
-        //   instance shared by two configs serves each other's shapes; (2) equality is the key, so two
-        //   data-class instances that are equals() but differ in a @Slumber.Field non-ctor property get
-        //   the same map; (3) keys are held strongly and hashed deeply on every call.
-        override fun slumber(data: Any?, context: Slumberer.Context): Any? {
-            return cache.getOrPut(data) {
-                wrapped.slumber(data, context)
+            if (!isExcluded(key)) {
+                wrapped.put(key, value)
             }
         }
+
+        override fun getOrPut(key: Any?, producer: () -> Any?): Any? =
+            if (isExcluded(key)) producer() else wrapped.getOrPut(key, producer)
+
+        override fun remove(key: Any?): Any? = if (isExcluded(key)) null else wrapped.remove(key)
+
+        private fun isExcluded(key: Any?): Boolean = key == null || key::class in excludedClasses
     }
 
     private class Default(type: KType) : DataClassSlumberer {
@@ -191,8 +122,6 @@ interface DataClassSlumberer : Slumberer {
 
         // TODO(scan): no context.stepInto(prop.name) here, unlike the collection and map slumberers, so
         //   a SlumbererException from a nested field always reports the path as 'root'.
-        // TODO(scan): returns a live MutableMap; once Cached hands the same instance out repeatedly, a
-        //   caller that mutates the result corrupts the cache entry.
         override fun slumber(data: Any?, context: Slumberer.Context): Map<String, Any?>? {
             if (data == null) {
                 return null

@@ -24,10 +24,19 @@ open class Codec(
     val config: SlumberConfig,
 ) {
     companion object {
-        // TODO(scan): process-wide, unsynchronized and unbounded. `mutableMapOf` is a LinkedHashMap and
-        //  `createType()` runs once per value in every slumbered object graph, on every request thread.
-        //  It also strongly retains every KClass it ever saw, pinning their ClassLoaders forever.
-        private val class2typeCache = mutableMapOf<KClass<*>, KType>()
+        /**
+         * The approximated [KType] per class. A [ClassValue]: safe for concurrent use, and it holds no class
+         * strongly, so it pins no ClassLoader.
+         */
+        private val class2type = object : ClassValue<KType>() {
+            override fun computeValue(type: Class<*>): KType {
+                val cls = type.kotlin
+
+                return cls.createType(
+                    cls.typeParameters.map { KTypeProjection.invariant(it.upperBounds[0]) }
+                )
+            }
+        }
 
         /** Default codec: primitives, collections, data classes, datetime, enums and polymorphism. */
         val default = Codec(
@@ -40,11 +49,8 @@ open class Codec(
          *
          * Only an approximation: any call site that has the real type arguments should pass a [KType].
          */
-        internal fun KClass<*>.createType() = class2typeCache.getOrPut(this) {
-            this.createType(
-                typeParameters.map { KTypeProjection.invariant(it.upperBounds[0]) }
-            )
-        }
+        // `Nothing::class.java` is `Void`, whose KClass equals `Nothing::class`, so `Nothing` needs no special case.
+        internal fun KClass<*>.createType(): KType = class2type.get(this.java)
     }
 
     /** Attributes handed to every [Awaker.Context] / [Slumberer.Context] this codec creates. */

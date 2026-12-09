@@ -199,7 +199,7 @@ class AdjudicationProbeSpec : StringSpec({
         }
     }
 
-    "C-7 A4: 8 threads fill class2typeCache with about 3,000 JDK classes".config(timeout = 2.minutes) {
+    "C-7 A4: 8 threads approximate the types of about 3,000 JDK classes".config(timeout = 2.minutes) {
         val jrt = FileSystems.getFileSystem(URI.create("jrt:/"))
         val names = Files.walk(jrt.getPath("/modules/java.base/java")).use { paths ->
             paths.map { it.toString() }
@@ -219,11 +219,9 @@ class AdjudicationProbeSpec : StringSpec({
             }
         }.take(3_000)
 
-        val field = Codec::class.java.getDeclaredField("class2typeCache").also { it.isAccessible = true }
-
-        @Suppress("UNCHECKED_CAST")
-        val cache = field.get(null) as MutableMap<KClass<*>, KType>
-        val before = cache.size
+        // Since ULTRA-00340 batch F1 the cache is a ClassValue: no size to read, so the probe checks the results.
+        val results = ConcurrentHashMap<KClass<*>, KType>()
+        val conflicts = AtomicInteger()
 
         val errors = Collections.synchronizedList(mutableListOf<Throwable>())
         val start = CountDownLatch(1)
@@ -232,7 +230,8 @@ class AdjudicationProbeSpec : StringSpec({
                 start.await()
                 classes.shuffled(Random(t.toLong())).forEach { cls ->
                     try {
-                        cls.createType()
+                        val type = cls.createType()
+                        if (results.putIfAbsent(cls, type).let { it != null && it != type }) conflicts.incrementAndGet()
                     } catch (e: Throwable) {
                         errors.add(e)
                     }
@@ -245,11 +244,9 @@ class AdjudicationProbeSpec : StringSpec({
             threads.forEach { it.join(60_000) }
         }
 
-        val missing = classes.count { it !in cache.keys }
         report(
-            "A4 classes=${classes.size} before=$before ms=$ms errors=${errors.size} " +
-                    "${errors.map { it::class.simpleName }.distinct()} size=${cache.size} " +
-                    "iterated=${cache.entries.count()} missing=$missing"
+            "A4 classes=${classes.size} ms=$ms errors=${errors.size} " +
+                    "${errors.map { it::class.simpleName }.distinct()} results=${results.size} conflicts=$conflicts"
         )
     }
 

@@ -1880,6 +1880,122 @@ Mutants (same protocol): duration read with a truncating `toLong()` RED (4); the
     Second amendment after ULTRA-00383 round 3 (the maintainer, 2026-12-09: "Null reads, present loud"): a stored
     null under a declared type without a codec reads as null in a nullable slot; a present value stays loud.
 
+## Fix batch F1 (2026-12-09)
+
+Concurrency and caching (`SlumberConfig.kt`, `Codec.kt`, `SlumberModule.kt`, `DataClassSlumberer.kt`; `Cache.kt` in
+ultra/cache), gate STRICT (Fable, Dec 11), on `wt/slumber-fixes`. Not yet through the review gate;
+stays on the branch until then (decision 31).
+
+**Fixed** (known-defect markers removed in `C7ConcurrencySpec` and `C8SlumberCacheSpec`, assertions kept as
+regression tests):
+
+- P1A-1 (A1, P1C-7, P7A-1): the `Lookup` maps are `ConcurrentHashMap`s, read with `get` and written with
+  `putIfAbsent` (never `computeIfAbsent`, which refuses a recursive update), so two threads racing on one type both
+  get the instance the `Lookup` kept. Evidence, a stress test in the normal run ("8 threads resolving 1,600 types"):
+  8 threads, 1,600 `Pair<A, B>` types, 5 rounds per run. With the `LinkedHashMap` back (mutant M1) it was RED in 5 of
+  5 runs, every time on duplicate keys in the iteration (a corrupted map); the baseline probe of step D measured the
+  same corruption in 5 of 5 rounds before the fix (keys iterated: between 8 and 1,596 of 1,600 types missing, once an
+  `ArrayIndexOutOfBoundsException`). With `put` instead of `putIfAbsent` (M8) RED in 3 of 3 runs on "a caller got an
+  instance the Lookup did not keep".
+- A4: `class2typeCache` is a `ClassValue` (`class2type`): safe for concurrent use and it pins no ClassLoader. The
+  step D probe measured no failure for A4 before the fix either (confirmed by reading), so the regression test is
+  structural; the computation it moved is guarded by behaviour tests (M3).
+- A2 (P1A-7, P1B-9): `appendModules` and `prependModules` keep the attributes.
+- A5: `SlumberConfig` equality is `modules` and `attributes`; the `Lookup` takes no part (`equals`/`hashCode`
+  overridden). The `Lookup` maps are `internal` (no longer public and mutable).
+- A6: a type no module can slumber is stored in the `Lookup` as a private `NoSlumberer` marker, so the modules are
+  asked once; it still throws `IllegalStateException` on every call (that half is P1A-8, decision 18, not this
+  batch). The awaker half was fixed by ULTRA-00383 (decision 49); its test is kept.
+- Decision 17, the Slumber half: Slumber no longer caches slumbered values. `DataClassSlumberer.Cached` is gone,
+  `DataClassSlumberer(type)` always builds a fresh map, `getSlumberCache` is gone. This settles P2A-4, P7B-2, P2B-14,
+  D3 (equality and context), D4, P7A-6 and P2C-6 (hashing: 0 `hashCode` calls for a chain of 200, was 135,650),
+  P7C-7 (nothing retained) and A3 / P2A-5 / P1A-6 (no built-in module reads `attributes` at resolution any more, so
+  `plusAttributes` keeping the `Lookup` is right; `SlumberModule`'s KDoc says the `attributes` parameter is
+  deprecated, decision 43).
+- D6: the deprecated `SlumberCache.remove` honours the exclusion guard like the other four members.
+- P2A-4, FastCache sub-claim (ultra/cache): measured first (probe, deleted): with `maxEntries(2)`, a key mutated
+  after insertion stayed in the cache through 20 more puts, unreachable (`get`, `has`, `remove` miss it), and kept its
+  slot against the bound; `clear()` frees it. Fixed by contract, as for any hash map: `Cache`'s KDoc states that keys
+  must keep `equals` and `hashCode` while cached and what happens otherwise. No runtime guard (see QUESTION 2).
+
+**Decisions applied:** 17 (Slumber half), 43 (`SlumberModule` `attributes` deprecated in KDoc; A5 break), 49 kept.
+
+**BLOCKED:**
+
+1. Decision 17, deleting the API: `SlumberCache` and the three `withSlumberCache` overloads stay as `@Deprecated`
+   inert shims (`withSlumberCache` returns the config unchanged; nothing reads a `SlumberCache`), because
+   `funktor/rest/src/jvmMain/kotlin/index_jvm.kt:20,65-88` builds a `SlumberCache` and calls `withSlumberCache`.
+   Change needed there (ULTRA-00381): delete `rawCache`, `slumberCache` and `.withSlumberCache(slumberCache)`, the
+   `FastCache` and `withSlumberCache` imports, and the comment at `:57-62` (the `Lookup` is now thread-safe and
+   attributes no longer steer resolution, so the hand-made fresh `Lookup` at `:63` is no longer needed either). Then
+   Slumber deletes the shims and the D6 test. Until then funktor-rest's response cache is OFF (by design of decision
+   17): every response is slumbered.
+2. A5, `lookup` out of the primary constructor: kept as a constructor parameter, because funktor-rest calls
+   `codecConfig.copy(lookup = SlumberConfig.Lookup())` (`index_jvm.kt:63`). Equality and the public maps are fixed;
+   removing the parameter waits for the same ULTRA-00381 change.
+
+**QUESTION:**
+
+1. Decision 17 with decision 43 ("hard breaks without a deprecation cycle"): the inert deprecated shims are a
+   transition only because the consumer is read-only here (BLOCKED 1), not a deprecation cycle. Reading closest to the
+   words: the behaviour is removed now, the names go with ULTRA-00381 in the same release. Confirm.
+2. FastCache mutable keys: contract only (KDoc). A runtime guard is possible (on `Eviction.ABSENT`, an identity scan
+   of the map removes the entry by its stored node), but the behaviours' own tracking maps, keyed by the same key,
+   have the same blind spot, so it reaches into every behaviour of a module that is otherwise settled. Leave it at
+   the contract?
+
+**Changed pins:** `C7ConcurrencySpec` "A5 pin" (configs never equal) is now "A5: ... equal, whatever their Lookup";
+"A6 pin" keeps its assertions, a slumberer test added. `C8SlumberCacheSpec`: every former marker and pin restated
+under decision 17 (A3 tests: the cache stays empty, it was "the cached config caches"; P7C-7 pin: nothing retained;
+D6 pin: `remove` refuses an excluded key). `SlumberBenchmarkSpec` (tagged): the two "SlumberCache" rows and the
+same-instance check removed. `AdjudicationProbeSpec` (tagged) "C-7 A4": reads results instead of the removed map.
+
+**Mutants** (each backed up with `cp`, restored and `cmp`-verified identical; full `:ultra:slumber:jvmTest`, counts
+from the XML, 3,048 tests each run, the failing cases read from the console):
+
+| Mutant | Result |
+|---|---|
+| M1 `Lookup.awakers` back to `mutableMapOf()` (get/put) | RED (2: the structural test and the stress test at its duplicate-key line), 5 of 5 runs |
+| M2 the "no slumberer" marker not stored | RED (1: A6 slumberer) |
+| M3 `Nothing` special case in `createType` dropped | survived: equivalent. `Nothing::class.java` is `Void` and `Void::class == Nothing::class` (probe), so the special case was removed from the code |
+| M3b `createType` projects onto `*` instead of the upper bound | RED (2: C10 `Array<String>`, C2 P1A-3 bounded parameter) |
+| M4 equality includes the `Lookup` identity | RED (1: A5) |
+| M5 `prependModules` drops the attributes | RED (1: A2) |
+| M6 `DataClassSlumberer` memoises its map per instance | RED (3: P2A-4, D4, P7A-6) |
+| M7 `SlumberCache.remove` without the guard | RED (1: D6) |
+| M8 `put` instead of `putIfAbsent` for awakers | RED (1: stress test, "instance the Lookup kept" line), 3 of 3 runs |
+
+**Tests** (from the XML, after the change): `:ultra:slumber:jvmTest` 3,048, 0 failures (3,046 before: the stress test
+and the A6 slumberer test added, no test removed); `:ultra:cache:jvmTest` 295/0;
+`:ultra:vault:jvmTest` 398/0; `:karango:core:test` 1,714/0; `:monko:core:test` 440/0; `:funktor:rest:jvmTest` 134/0
+(two deprecation warnings at `index_jvm.kt:71,88`, BLOCKED 1); `:funktor:core:jvmTest` 789/0 (2 skipped).
+
+**Docs** (for the docs track; not edited here): `pages/ultra/slumber/custom-modules.astro:92-122` and
+`data/llms/slumber.md:999-1033` ("Passing context via attributes": "Modules receive `TypedAttributes` ... Use this to
+pass runtime context") should say the module's `attributes` parameter is deprecated and context is read from the
+`Awaker.Context` / `Slumberer.Context` only (the example already does). No page mentions `withSlumberCache` or the
+response cache. Missing, not false: the cache pages do not state that keys must not change while cached, and no
+Slumber page states that a `Codec` is safe to share between threads (it now is, resolution included).
+
+**Not done here:** the step-5 benchmark re-run after F1 (the cache rows are gone; the cold-resolution and 8-thread
+rows are the ones to compare).
+
+**Proposed CHANGELOG entries:**
+
+- Breaking: Slumber no longer caches slumbered values (ULTRA-00340 decision 17). `withSlumberCache` returns the config
+  unchanged and `SlumberCache` is unused, both deprecated and removed with funktor-rest's call (ULTRA-00381);
+  `getSlumberCache` is removed. funktor-rest's response cache is off. Fixes equal-but-different values getting another
+  value's output (for example `HttpStatusCode` descriptions), shared caches serving another config's shape, a mutated
+  result changing later results, quadratic hashing of deep graphs and the retention of every response object.
+- Breaking: `SlumberConfig` equality ignores its `Lookup`; `Lookup.awakers` and `Lookup.slumberers` are internal.
+- Breaking (deprecation, no compile change): `SlumberModule.getAwaker` / `getSlumberer` must not depend on their
+  `attributes` parameter; read request-scoped values from the context.
+- Fixes: `SlumberConfig`'s resolution caches and the per-class type cache are safe for concurrent use (a burst of
+  first resolutions on several threads could corrupt the shared map); the type cache no longer pins ClassLoaders.
+- Fixes: `appendModules` and `prependModules` keep the config's attributes.
+- Fixes: a type no module can slumber is resolved once per `Lookup`, not on every call.
+- Fixes (ultra/cache): `Cache` documents that keys must keep `equals` and `hashCode` while cached.
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
@@ -1949,3 +2065,7 @@ Mutants (same protocol): duration read with a truncating `toLong()` RED (4); the
   errors) recorded and implemented there; P2B-15 row and the C-1 owed list updated; round 2 pending.
 - 2026-12-09: ULTRA-00384 gate round 2 NOT clean (R2-1 MAJOR, contextual string-backed `T` on non-JSON formats);
   R2-1 to R2-5 fixed there; round 3 pending.
+- 2026-12-09: fix batch F1 (concurrency and caching) on `wt/slumber-fixes` (section "Fix batch F1"): P1A-1, A4, A2,
+  A5, A6, D6 fixed, decision 17 applied on the Slumber side (settles P2A-4, D3, D4, P7A-6, A3), the FastCache key
+  contract documented; 8 of 9 mutants RED (one equivalent); two BLOCKED on ULTRA-00381, two QUESTIONs; strict gate
+  on Dec 11.

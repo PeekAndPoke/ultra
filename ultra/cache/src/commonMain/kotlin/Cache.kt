@@ -10,6 +10,10 @@ import kotlinx.coroutines.SupervisorJob
  * Implementations provide thread-safe storage with optional eviction behaviours
  * such as TTL-based expiration, max-entries limits, and memory-usage caps.
  *
+ * Keys must keep their `equals` and `hashCode` while cached. A key mutated in place is lost to [FastCache], as to
+ * any hash map: [get], [has] and [remove] miss it, no behaviour can evict it, and its entry keeps its place
+ * (and counts against any bound) until [clear].
+ *
  * @param K the type of cache keys
  * @param V the type of cache values
  */

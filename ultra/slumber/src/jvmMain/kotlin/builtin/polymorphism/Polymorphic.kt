@@ -1,6 +1,5 @@
 package io.peekandpoke.ultra.slumber.builtin.polymorphism
 
-import io.peekandpoke.ultra.common.TypedAttributes
 import io.peekandpoke.ultra.slumber.AdditionalSerialName
 import io.peekandpoke.ultra.slumber.Polymorphic
 import io.peekandpoke.ultra.slumber.builtin.objects.DataClassSlumberer
@@ -29,7 +28,7 @@ object PolymorphicChildUtil {
      * The discriminator NAME is resolved from the child's polymorphic parent (see
      * [PolymorphicParentUtil.getParent]), so a child always writes the field its parent reads.
      */
-    fun createChildSlumberer(type: KType, attributes: TypedAttributes): PolymorphicChildSlumberer {
+    fun createChildSlumberer(type: KType): PolymorphicChildSlumberer {
 
         val cls = type.classifier as KClass<*>
 
@@ -42,7 +41,7 @@ object PolymorphicChildUtil {
         return PolymorphicChildSlumberer(
             discriminator = discriminator,
             identifier = identifier,
-            childSlumberer = DataClassSlumberer(type, attributes)
+            childSlumberer = DataClassSlumberer(type)
         )
     }
 

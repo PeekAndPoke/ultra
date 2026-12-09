@@ -247,14 +247,14 @@ object BuiltInModule : SlumberModule {
                         PolymorphicParentUtil.createParentSlumberer(cls)
 
                     PolymorphicChildUtil.isPolymorphicChild(cls) ->
-                        PolymorphicChildUtil.createChildSlumberer(type, attributes)
+                        PolymorphicChildUtil.createChildSlumberer(type)
                     // Singleton Object instance
                     cls.objectInstance != null -> ObjectInstanceCodec(cls.objectInstance!!) as Slumberer
                     // Data classes
-                    cls.isData -> DataClassSlumberer(type, attributes)
+                    cls.isData -> DataClassSlumberer(type)
                     // No param ctor (objects)
                     primaryCtor != null && primaryCtor.parameters.isEmpty() ->
-                        DataClassSlumberer(type, attributes)
+                        DataClassSlumberer(type)
                     // Type cannot be handled by this module
                     else -> null
                 }?.let {
