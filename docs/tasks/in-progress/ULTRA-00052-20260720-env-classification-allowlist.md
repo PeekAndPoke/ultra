@@ -1,7 +1,6 @@
 # ULTRA-00052: Environment classification must fail closed on unknown environments
 
-> **Status (2026-07-22): NOT STARTED.** 2026-11-10: `isQa` is no longer a prefix match. The maintainer chose `qa`,
-> `qa-<name>` and `qa<digits>` (ULTRA-00225); the code quoted below with `startsWith("qa")` predates that.
+> **Status (2026-12-09): IN PROGRESS.** IN REVIEW: implemented on wt/routes (ULTRA-00052 with ULTRA-00056), waiting for the review gate
 >
 > **Part of:** ULTRA-00250 (Route auth and error disclosure epic)
 
@@ -304,6 +303,84 @@ unilateral decisions here:
 - [ ] End-to-end: not required (pure config logic, no storage)
 - [ ] Full test command(s) run + green: `./gradlew :funktor:core:jvmTest :funktor:rest:jvmTest :funktor:messaging:jvmTest`
 
+## Implementation (2026-12-09, wt/routes, together with ULTRA-00056)
+
+Option A, plus the maintainer's refuse-to-start rule. No sealed type (Option B): the decision of 2026-12-09
+settles what Option B was for.
+
+- `funktor/core/src/jvmMain/kotlin/config/ktor/KtorConfig.kt`: `isProduction = !isDevelopment`,
+  `isNotProduction = isDevelopment`. The `live`/`prod`/`production` list is gone; `isDevelopment` (`dev`, `test`,
+  `isQa`) is the one allow-list. New `requireValidEnvironment()` throws `ConfigError` for a blank value or one that
+  contains `${...}`.
+- `funktor/core/src/jvmMain/kotlin/config/AppConfig.kt`: `AppConfig.of(type, map)`, the path of `App.run` and of
+  `TestBed.createTestBed`, calls `requireValidEnvironment()` after Slumber built the config, outside the
+  try/catch, so the message reaches the operator unwrapped.
+- `respond.kt` and `ApiStatusPages.kt` need no code change: they read `isNotProduction` and inherit the fix.
+- Not done here: the `respond.kt` switch to a null-safe `kontainerOrNull` lookup (Implementation notes above).
+  ULTRA-00053 rewrites that 401 disclosure boundary under model C; it goes there.
+- The `senders.kt` regression test (Test evidence) no longer applies: `senders.kt` does not read `isTest` any more.
+  Test mode is decided in `Funktor_Messaging` (`funktor/messaging/src/jvmMain/kotlin/index_jvm.kt:82`) and guarded
+  by `MailingTestModeGuardSpec`; `isTest` itself is unchanged. funktor/messaging is outside this track anyway.
+- Open questions of the analysis: (1) file name vs. in-file environment: not done, `TestBed` already requires
+  `environment = test` for `env = "test"`; (2) Option B: settled by the maintainer decision; (3) the stale `local`
+  reference: not a requirement. `local` is now production like any unknown name.
+
+### QUESTIONs
+
+- QUESTION: the refusal sits at the loading boundary (`AppConfig.of(type, map)`), not in the `KtorConfig`
+  constructor. So `KtorConfig(Deployment(environment = ""))` and `AppConfig.of(ktor = ...)` built in code still
+  construct and classify as production; only a loaded config refuses to start. A constructor check would also
+  break `InsightsEnvironmentSpec` (funktor/insights, another track's module), which builds `""` and `${ENV}`.
+  Closest to "refuses to start" without reaching outside the track. Should the constructor refuse too?
+- QUESTION: "unresolved `${...}`" is read as any `${` ... `}` inside the value (`prod-${REGION}` refuses too);
+  `$ENV` without braces is a name and counts as production. An unquoted unresolved HOCON `${ENV}` already fails in
+  `resolve()`, and `${?ENV}` drops the key so the default `prod` applies; the check catches the quoted or
+  templated leftovers.
+
+### Test evidence
+
+- `KtorConfigSpec` (9): development names not production; unknown names (`staging`, `prd`, `preprod`,
+  `production-eu`, `production-mirror`, `prod-clone`, `not-live`, ` prod `, `dev `, `testing`, `qatar`, `${ENV}`,
+  `""`) are production and not `isNotProduction`; blank, whitespace, tab, `${ENV}`, `${?DEPLOY_ENV}`,
+  `prod-${REGION}` refuse; named environments (also `$ENV`, `{ENV}`) are accepted. The two old tests that asserted
+  `staging`, `""`, `preprod` etc. are NOT production were replaced (item 6).
+- `AppConfigEnvironmentSpec` (2, new): loading HOCON through `AppConfig.of<T>(config)` refuses `""`, `"  "`,
+  `"${ENV}"`, `"prod-${REGION}"` with `ConfigError`; `staging` loads as production.
+- `ApiStatusPagesSpec` (7): "environments that merely look like production" inverted to "unknown environments must
+  not expose stack traces" (`staging`, `preprod`, `prod-clone`, `production-mirror`, `prd`, ` dev`, `qatar`,
+  `${ENV}`, `""`).
+- RED before: the new specs do not compile against the old code (`requireValidEnvironment` is new), so the RED
+  evidence is the mutants below, each putting one piece of the old behaviour back.
+- Mutation check (cp backup, mutate, run, restore, cmp), all RED for the right test:
+  - `isProduction` back to the `live/prod/production` list → red (`KtorConfigSpec` unknown environments,
+    `AppConfigEnvironmentSpec` staging is production; core 798 tests, 2 failures)
+  - `isNotProduction` back to "not in the prod list" → red (`ApiStatusPagesSpec` unknown environments; rest 134
+    tests, 1 failure)
+  - placeholder check dropped → red (`KtorConfigSpec` refuses, `AppConfigEnvironmentSpec` refuses; 2 failures)
+  - blank check dropped → red (same two; 2 failures)
+  - `AppConfig.of` does not call `requireValidEnvironment` → red (`AppConfigEnvironmentSpec` refuses; 1 failure)
+- Green after restore, via `console/wt-gradle.sh`: `:funktor:core:jvmTest` 798 tests, 0 failures, 0 errors,
+  2 skipped; `:funktor:rest:jvmTest` 134 / 0 / 0; `:funktor-demo:server:test` 57 / 0 / 0 (boots through
+  `AppSpec` from `application.test.conf`, so the loading check runs on the real path).
+- End to end: the demo suite above loads its config through `AppConfig.of(type, map)` with the check in place.
+  No e2e for a refusal: booting `AppSpec` with a broken config file needs a second test config in a module
+  outside this track; the loading boundary is covered by `AppConfigEnvironmentSpec`.
+
+### Proposed CHANGELOG
+
+- Breaking: funktor-core: environment classification fails closed. Only `dev`, `test`, `qa`, `qa-<name>` and
+  `qa<digits>` are development; every other name (`staging`, `prd`, `local`, `ci`, a typo) is production: no stack
+  traces in error answers, no failed auth rules in 401s, no fixtures. (ULTRA-00052)
+- Breaking: funktor-core: a blank `ktor.deployment.environment`, or one holding an unresolved `${...}`, refuses to
+  start with a `ConfigError` from `AppConfig.of`. (ULTRA-00052)
+
+### Docs statements
+
+- `docs-site/src/pages/ultra/funktor/core.astro:84-86` lists `fixtures:install` and `fixtures:list` as built-in
+  commands without saying they exist only on `dev`, `test` and `qa*` (from ULTRA-00056).
+- `docs-site/src/pages/ultra/funktor/core.astro:129-130` ("never in production") stays true.
+- No page or LLM mirror names `isProduction`, `isNotProduction` or `isDevelopment`.
+
 ## Review record (filled by /feature-review)
 
 | Reviewer | Verdict | Confirmed findings |
@@ -324,3 +401,4 @@ Fixes applied: ...
 
 - 2026-10-21: numbered ULTRA-00052 (was `docs/tasks/20260720-env-classification-allowlist.md`).
 - 2026-11-10: `isQa` tightened to `qa(-[a-z0-9-]+|[0-9]+)?`, any case (maintainer decision in ULTRA-00225).
+- 2026-12-09: implemented on wt/routes with ULTRA-00056 (fail-closed classification, refuse-to-start check in `AppConfig.of`); IN REVIEW.

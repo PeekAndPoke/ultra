@@ -101,11 +101,16 @@ interface AppConfig {
          */
         @Throws(ConfigError::class)
         fun <T : AppConfig> of(type: TypeRef<T>, config: Map<String, Any?>): T {
-            return try {
+            val typed = try {
                 Codec.default.awake(type = type, data = config)!!
             } catch (t: Throwable) {
                 throw ConfigError(message = "Cannot create AppConfig of type $type", cause = t)
             }
+
+            // A blank or unresolved environment refuses to start (ULTRA-00052)
+            typed.ktor.requireValidEnvironment()
+
+            return typed
         }
 
         /**
