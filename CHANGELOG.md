@@ -178,6 +178,32 @@
   `java.time.LocalTime.mp` keeps the milliseconds and truncates below them (not rounded); `LocalTime.MAX.mp` is
   `MpLocalTime.Max`, was 23:59:59; `t.jvm.mp == t` for every `MpLocalTime` but `EndOfDay` (ULTRA-00342).
 
+- `funktor/core`, behaviour change (no compile signal): environment classification fails closed. Only `dev`,
+  `test`, `qa`, `qa-<name>` and `qa<digits>` are development; every other name (`staging`, `prd`, `local`, `ci`, a
+  typo) is production: no stack traces in error answers, no failed auth rules in 401s, no fixtures. `KtorConfig.isProduction`
+  is now `!isDevelopment` and `isNotProduction` equals `isDevelopment`: app code that turns on real side effects
+  (payments, mail, push, webhooks) with `isProduction`, or sandboxes them with `isNotProduction`, now does the
+  production thing on `staging`, `local`, `ci` and any unknown name. Audit those reads. A blank
+  `ktor.deployment.environment`, or one holding an unresolved `${...}`, refuses to start when the config is loaded
+  (`App.run`, `TestBed`, `AppConfig.of(type, config)`) with a `ConfigError`; a `KtorConfig` built in code is not
+  checked and counts as production (ULTRA-00052).
+- `funktor/core`: fixtures install only on development environments (`dev`, `test`, `qa*`); elsewhere the
+  `NullFixtureInstaller` and no `fixtures:*` CLI commands. `SimpleFixtureInstaller` takes `config: AppConfig` and
+  refuses `clear`, `install` and `installSelected` outside development. In `funktor/testing`,
+  `installAllFixturesBeforeSpec` / `installFixturesBeforeSpec` fail the spec when the environment is not development,
+  instead of running without fixtures (ULTRA-00056).
+- `funktor/rest`, behaviour change (no compile signal): `forCall` estimates `Partial` unless given an `estimateFn`. A
+  route guarded by it now reads `canFullyAccess == false` and `canPartiallyAccess == true` in the access matrix
+  (`canAccess` is unchanged); a caller-only `forCall` ("is admin") passes `estimateFn` to say `Granted` (ULTRA-00229).
+- `funktor/rest`, behaviour change (no compile signal): every request that is not GET, HEAD or OPTIONS must declare
+  `Content-Type: application/json`, with a body or without; otherwise 415. Hand-written clients that send a bodiless
+  POST, PUT, PATCH or DELETE without the header must add it; the Kotlin `ApiClient`, the generated TS SDK and
+  `AppUnderTest` send it. Regenerate the TS SDK and deploy frontends before or with the server: old bundles get 415
+  on bodiless unsafe requests, sign-out included, which then fails silently and leaves the server session alive. A
+  bodiless unsafe request now lists `content-type` in its CORS preflight, so a cross-origin server needs
+  `allowHeader(HttpHeaders.ContentType)`. `multipart/form-data` and `application/x-www-form-urlencoded` POSTs to API
+  routes, third-party form callbacks included, are refused with 415, with no opt-out (ULTRA-00299).
+
 ### New
 
 - `kraft/addons/pixijs`: `Application.renderer` (after `init`) with `resize(width, height, resolution?)`, to size the
@@ -221,6 +247,10 @@
 - `funktor/core`: `AppStartFindings` (`error`, `warning`, `hasErrors`) and `ExecutionOrder.StartChecks`: an app adds
   its own start check as an `OnAppStarting` hook at `StartChecks` and sees every start-up problem at once; warnings are
   logged once in a summary (ULTRA-00379).
+
+- `funktor/testing`: `AppUnderTest.client` is public. `AppUnderTest` requests (typed and the raw
+  `request(method, url)`) declare `application/json` on every method but GET, HEAD and OPTIONS, and bodiless requests
+  send `{}`, before `setup`, which can override with `contentType(...)` (ULTRA-00299).
 
 ### Changed
 
@@ -359,6 +389,9 @@
   error. `EnsureRepositoriesOnAppStarting` writes nothing when a start-up check found an error (ULTRA-00379).
 - `ultra/datetime`: `MpLocalTimeSerializer` declares `PrimitiveKind.LONG`, matching the milliseconds of the day it
   writes. JSON unchanged (ULTRA-00364).
+
+- `funktor/rest`, security: a plain (bodiless) POST route was reachable by a cross-site simple request with no CORS
+  preflight; it now needs `Content-Type: application/json` (ULTRA-00299).
 
 ### Docs
 

@@ -1,6 +1,6 @@
 # ULTRA-00052: Environment classification must fail closed on unknown environments
 
-> **Status (2026-12-09): IN PROGRESS.** IN REVIEW: implemented on wt/routes (ULTRA-00052 with ULTRA-00056), waiting for the review gate
+> **Status (2026-12-09): DONE.** IN REVIEW: implemented on wt/routes (ULTRA-00052 with ULTRA-00056), waiting for the review gate
 >
 > **Part of:** ULTRA-00250 (Route auth and error disclosure epic)
 
@@ -438,3 +438,5 @@ Fixes applied: ...
 - 2026-12-09: gate round 1 (1 MAJOR, 5 MINOR) fixed on wt/routes; see Review ledger.
 - 2026-12-09: gate round 2 clean; MINOR batch done (ledger above).
 - 2026-12-09: full runs with MongoDB up (items 1 to 3): funktor-all 701 / 0 / 0, funktor-demo server 57 / 0 / 0 (fixtures through `AppSpec` on the real path), core 800 / 0 / 0, rest 138 / 0 / 0, testing 4 / 0 / 0, codegen 331 / 0 / 0.
+- 2026-12-09: DONE.
+- 2026-12-09: merged to master (6f293441d), CHANGELOG entry written, archived. DOCS follow-up: proposed to the maintainer (a new ticket only after asking).

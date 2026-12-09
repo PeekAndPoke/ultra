@@ -1,6 +1,6 @@
 # ULTRA-00299: funktor-rest: every POST needs Content-Type application/json, with a body or without
 
-> **Status (2026-12-09): IN PROGRESS.** IN REVIEW: implemented on wt/routes, waiting for the review gate
+> **Status (2026-12-09): DONE.** IN REVIEW: implemented on wt/routes, waiting for the review gate
 >
 > **Part of:** ULTRA-00251 (Epic: Funktor framework)
 
@@ -197,3 +197,5 @@ Round 1 (2026-12-09):
 - 2026-12-09: implemented on wt/routes (gate on the method, TS client, test harness, e2e); IN REVIEW.
 - 2026-12-09: review round 1 (1 MAJOR, 5 MINOR) fixed; IN REVIEW for round 2.
 - 2026-12-09: review round 2 CLEAN; MINORs M1 to M4 fixed.
+- 2026-12-09: DONE.
+- 2026-12-09: merged to master (6f293441d), CHANGELOG entry written, archived. DOCS follow-up: proposed to the maintainer (a new ticket only after asking).
