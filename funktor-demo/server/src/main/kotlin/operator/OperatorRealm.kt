@@ -10,6 +10,7 @@ import io.peekandpoke.funktor.auth.model.AuthSignInResponse
 import io.peekandpoke.funktor.auth.model.RealmId
 import io.peekandpoke.funktor.auth.provider.EmailAndPasswordAuth
 import io.peekandpoke.funktor.demo.common.OperatorUserModel
+import io.peekandpoke.funktor.demo.server.FunktorDemoConfig
 import io.peekandpoke.funktor.demo.server.operator.OperatorUsersRepo.Companion.asApiModel
 import io.peekandpoke.ultra.datetime.Kronos
 import io.peekandpoke.ultra.datetime.jvm
@@ -31,6 +32,7 @@ import kotlin.time.Duration.Companion.hours
  */
 class OperatorRealm(
     deps: Lazy<AuthSystem.Deps>,
+    config: FunktorDemoConfig,
     operatorUsersRepo: Lazy<OperatorUsersRepo>,
     emailAndPassword: Lazy<EmailAndPasswordAuth.Factory>,
 ) : AuthRealm<OperatorUser> {
@@ -46,7 +48,7 @@ class OperatorRealm(
     override val id: RealmId = REALM
 
     override val messaging: AuthRealm.Messaging<OperatorUser> = AuthRealm.DefaultMessaging(
-        senderEmail = "treore@jointhebase.co",
+        senderEmail = config.mailing.senderEmail,
         senderName = "Funktor Operators",
         applicationName = "Funktor Ops",
         realm = this,

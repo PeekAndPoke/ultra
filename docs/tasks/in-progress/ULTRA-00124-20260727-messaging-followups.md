@@ -131,6 +131,119 @@ covers the demo's use of it.
 - (4) The demo sender address stays as it is and moves into demo config.
 - Item 5 struck (superseded by ULTRA-00128).
 
+## Implementation (2026-12-09, wt/kraft-msg)
+
+The epic ULTRA-00251 has no "Maintainer decisions" section; the ones above are applied as written.
+
+- **(1) Boot check.** `MessagingStartCheck` (funktor:messaging), a `StartChecks` hook reporting to `AppStartFindings`:
+  - outside test and dev, no `useSender` call: ERROR `NO_SENDER`; opt-out `useSender { NullEmailSender() }` (no new API);
+  - dev (`isLocalDev`) without a `MailingDevConfig`: ERROR `DEV_WITHOUT_DEV_CONFIG`; opt-out
+    `funktorMessaging { allowDevWithoutDevConfig() }` (new builder method);
+  - test: one WARN `TEST_MODE` (mail captured in memory, full bodies); logged once by the start gate.
+  Every message names its fix. The module now needs `AppStartFindings` in the kontainer (funktorCore registers it;
+  hand-built test kontainers must add `singleton(AppStartFindings::class)`).
+- **(2) Redaction.** `EmailStoring.WithContent.redacting(vararg secrets)` / `redacting(Collection)`: each non-blank
+  secret, raw, HTML-escaped and URL-encoded, becomes `#redacted` in the stored subject and body; composes with
+  `anonymizeLinks()` in either order. KDoc of `EmailStoring` says refs, tags, attachments (and the subject under
+  `WithoutContent`) are stored as given; `anonymizeLinks` / `withAnonymizedContent` say they cover links only.
+- **(3) `Email.sourceName: String?`** (last parameter, default null). SES: simple request `Source` becomes
+  `InternetAddress(source, name, UTF-8).toString()` (quoted, MIME-encoded when not ASCII); raw message `From` the same
+  address object; no name means the address goes through unchanged as before. SendGrid: `Email(source, name)`.
+  Stored: `SentMessageModel.Content.EmailContent.sourceName: String? = null`, written by `StoringEmailHook` for both
+  policies. **The AuthRealm half is BLOCKED** (funktor/auth is outside this track): `DefaultMessaging` still sends
+  `senderName` only in the sign-off. The fix there is one line, e.g. `built.copy(sourceName = senderName)` in
+  `sendAuthEmail`, or `sourceName = senderName` in `authEmail(...)` of `AuthEmailTemplates.kt`.
+- **(4) Demo sender address** unchanged, moved to demo config: `mailing.senderEmail` in `application.common.conf`,
+  `FunktorDemoConfig.MailingConfig`; the four realms inject `FunktorDemoConfig` and read it.
+- **(6) Provider tests.** `SendgridSender.prepare(email)` and `AwsSesSender.prepareWithoutAttachments` are now
+  `internal` and tested (`SendgridSenderSpec`, `AwsSesMimeSpec`: recipients to/cc/bcc, body part, attachment, From).
+  **Bug found and fixed:** SendGrid attachments were built as `Attachments.Builder(mimeType, base64)`, but the builder
+  takes `(fileName, content)`: every attachment went out named like its MIME type and with no type. Now
+  `Builder(filename, base64).withType(mimeType)`.
+- **(7) Demo mail flow.** `MessagingDemoTest`: a password reset in each of the four realms is captured from the
+  configured address, and the stored copy (tag `password-reset`) holds `#anonymized`, no reset link; the test-mode
+  warning is reported. `MessagingDevWithoutOverridesTest`: the demo in dev without overrides does not start and names
+  the fix. `MessagingDevWithOverridesTest`: with overrides it starts and `disableEmails` reaches the chain.
+  **Bug found and fixed:** `dev.overrides.conf.tpl` said `devOverrides.messaging { ignoredDomains }`, which config
+  loading ignores, so a developer who copied the template got no dev config at all. Now `mailing { ignoreDomains }`,
+  pinned by a test that parses the template.
+- **(8)** `Mailing` KDoc and the composition comment: registering an own `Mailing` is unsupported.
+  `MailingOverride.None` removed. **RealmId KDoc item BLOCKED:** the inaccurate sentence ("Shared deliberately by
+  every id type") is in `ultra/common/src/commonMain/kotlin/strings.kt`, outside this track.
+
+### Test evidence
+
+- `:funktor:messaging:jvmTest` 96 tests, 0 failures (XML). `:funktor-demo:server:test` 66 tests, 0 failures (XML).
+- RED before the change: every new assertion was red with the change reverted, shown by the mutants below (each is a
+  revert of one part). The SendGrid attachment and template tests are red on the old code as such.
+- Mutants (cp backup, mutate, run, restore, cmp), messaging suite, 96 tests each:
+
+| Mutant | Killed by |
+|---|---|
+| M1 SendGrid attachment builder args as before | SendgridSenderSpec (1) |
+| M2 SES raw From ignores the name | AwsSesMimeSpec (1) |
+| M3 SES simple Source ignores the name | AwsSesMimeSpec (2) |
+| M4 SendGrid from ignores the name | SendgridSenderSpec (1) |
+| M5 storing hook drops sourceName | FunktorMessagingBuilderSpec (1) |
+| M6 `sourceName` without default | SURVIVED: equivalent, Slumber reads a missing nullable as null (the strip test is effective: T1, T2) |
+| M7 redacting without the HTML-escaped form | EmailStoringSpec (1) |
+| M8 redacting without the URL-encoded form | EmailStoringSpec (1) |
+| M9 redacting keeps blank secrets | EmailStoringSpec (1) |
+| M10 redacting drops the previous policy | EmailStoringSpec (1) |
+| M11 `useSender` not recorded | MessagingStartCheckSpec (1) |
+| M12 dev opt-out ignored | MessagingStartCheckSpec (1) |
+| M13 no test-mode warning | MessagingStartCheckSpec (1) |
+| M14 dev check off | MessagingStartCheckSpec (1) |
+| M15 hook does not apply the policy to the subject | FunktorMessagingBuilderSpec (1) |
+| T1 / T2 the raw strip in the old-record test is a no-op (Karango / Monko) | the storage spec of that backend (1 each) |
+
+Demo suite (66 tests each): D1 start check not registered: killed by MessagingDevWithoutOverridesTest and
+MessagingDemoTest (2); D2 template keys as before: MessagingDemoTest (1); D3 b2b realm ignores the config address:
+MessagingDemoTest (1).
+
+### QUESTIONs
+
+- QUESTION (1): "production without a sender" is read as every environment that is not `test` or `dev` (prod, qa,
+  staging, ...), since in all of them the provider is consulted and mail would vanish. Narrower would be
+  `KtorConfig.isProduction` (live, prod, production) only.
+- QUESTION (1): dev without a devConfig is an error even when no sender is configured (nothing would be delivered).
+  Read literally from the decision.
+- QUESTION (1): the opt-out name `allowDevWithoutDevConfig()`, and `useSender { NullEmailSender() }` as the
+  "no sender" opt-out instead of a new method.
+- QUESTION (2): `#redacted` as the marker ("blanks"), like `#anonymized`; and `WithoutContent` still stores the
+  subject as given, the debug log hook logs the subject, `CapturedEmails` keeps everything (test mode only).
+- QUESTION (8): `MailingOverride.None` removed outright (public, no callers), not deprecated.
+
+### Outside this track
+
+- BLOCKED: `funktor/all` `StartCheckInsightsEnvironmentE2eSpec` boots `createBlueprint` in `prod` without a sender, so
+  it now gets 2 errors and its `shouldNameOneErrorFrom(Insights)` fails. Fix in funktor/all: add
+  `useSender { NullEmailSender() }` to the `messaging` block of `createBlueprint` in `index_testJvm.kt` (test mode
+  never constructs it). Not run here.
+- BLOCKED: AuthRealm `sourceName = senderName` (3), RealmId KDoc in ultra:common (8).
+- A home for an AppSpec E2E of `NO_SENDER` is funktor/all (its own blueprint); covered here at kontainer level.
+
+### Proposed CHANGELOG
+
+- Breaking: funktor messaging stops the start outside test and dev without `useSender` (opt-out
+  `useSender { NullEmailSender() }`), and in dev without a `MailingDevConfig` (opt-out `allowDevWithoutDevConfig()`).
+  Test mode logs one warning. Hand-built kontainers with `funktorMessaging` need `AppStartFindings`.
+- Breaking: `MailingOverride.None` removed.
+- Features: `Email.sourceName`, the display name of the `From` header, for SES and SendGrid; stored with the sent
+  message. `EmailStoring.WithContent.redacting(secrets)` blanks given secrets in the stored subject and body.
+- Fixes: SendGrid attachments kept their file name and MIME type swapped (named like the type, no type).
+  funktor-demo: the dev overrides template used keys that config loading ignored.
+
+### Docs made false (docs-site not edited)
+
+- `docs-site/src/pages/ultra/funktor/messaging.astro` "Dev overrides" Aside: "Without a dev config the real sender is
+  used directly": in dev that now stops the start unless `allowDevWithoutDevConfig()`. No word on the start check,
+  `sourceName`, or `redacting`.
+- same page, "Sent message storage": `withAnonymizedContent` "strips every link so a live token never reaches the
+  database": links only; a non-URL secret needs `redacting`.
+- `docs-site/src/data/llms/funktor.md` "Sent-message storage and anonymization": same "never holds a live ... token".
+- A DOCS follow-up should wait until the AuthRealm half of (3) lands.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00124 (was `docs/tasks/20260727-messaging-followups.md`).

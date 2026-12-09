@@ -1,7 +1,7 @@
 devOverrides {
-messaging {
+mailing {
 disableEmails = false
 destination = ""
-ignoredDomains = ["example.com"]
+ignoreDomains = ["example.com"]
 }
 }

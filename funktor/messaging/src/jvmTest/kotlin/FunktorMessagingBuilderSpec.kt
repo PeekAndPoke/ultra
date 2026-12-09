@@ -6,6 +6,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldStartWith
 import io.peekandpoke.funktor.core.config.AppConfig
 import io.peekandpoke.funktor.core.config.ktor.KtorConfig
+import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.funktor.messaging.api.EmailAttachment
 import io.peekandpoke.funktor.messaging.api.EmailBody
 import io.peekandpoke.funktor.messaging.api.EmailDestination
@@ -80,6 +81,7 @@ class FunktorMessagingBuilderSpec : StringSpec({
         messaging: FunktorMessagingBuilder.() -> Unit,
     ): KontainerBlueprint = kontainer {
         instance(config(environment))
+        singleton(AppStartFindings::class)
         ultraLogging()
         funktorMessaging(config(environment), messaging)
         if (storage != null) {
@@ -259,5 +261,40 @@ class FunktorMessagingBuilderSpec : StringSpec({
 
         blueprint.create().get(CapturedEmails::class).captured.map { it.subject } shouldBe
                 listOf("from-kontainer-1", "from-kontainer-2")
+    }
+
+    "the storing hook persists the sourceName (ULTRA-00124 item 3)" {
+        val storage = RecordingStorage()
+
+        val subject = blueprint("dev", storage = storage) { useSender { DeliveringSpy() } }.create()
+
+        subject.get(Mailing::class).send(
+            mail().copy(sourceName = "Acme Support").store(EmailStoring.withContent())
+        )
+        subject.get(Mailing::class).send(
+            mail().copy(sourceName = "Acme Audit").store(EmailStoring.withoutContent())
+        )
+
+        storage.stored.map { it.sourceName } shouldBe listOf("Acme Support", "Acme Audit")
+    }
+
+    "a redacted secret is blanked in the stored subject and body, not in what is sent (ULTRA-00124 item 2)" {
+        val storage = RecordingStorage()
+        val provider = DeliveringSpy()
+
+        val subject = blueprint("dev", storage = storage) { useSender { provider } }.create()
+
+        val policy = (EmailStoring.withContent() as EmailStoring.WithContent).redacting("481516")
+
+        subject.get(Mailing::class).send(
+            mail(subject = "Your code 481516").copy(body = EmailBody.Text("Type 481516")).store(policy)
+        )
+
+        storage.stored.single().let {
+            it.subject shouldBe "Your code #redacted"
+            (it.body as EmailBody.Text).content shouldBe "Type #redacted"
+        }
+
+        provider.delivered.single().subject shouldBe "Your code 481516"
     }
 })

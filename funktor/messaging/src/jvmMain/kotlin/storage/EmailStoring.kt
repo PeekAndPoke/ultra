@@ -2,8 +2,14 @@ package io.peekandpoke.funktor.messaging.storage
 
 import io.peekandpoke.funktor.messaging.Email
 import io.peekandpoke.ultra.common.TypedKey
+import io.peekandpoke.ultra.common.encodeUriComponent
 
-/** Controls how a sent email is persisted: without content, with content, or with anonymized links. */
+/**
+ * Controls how a sent email is persisted: without content, with content, or with anonymized links.
+ *
+ * Only the subject and the body go through a policy. Refs, tags and attachments are stored as given, and
+ * [WithoutContent] stores the subject as given: keep secrets out of them.
+ */
 sealed class EmailStoring {
     companion object {
         val emailStoringKey = TypedKey<EmailStoring>("storing")
@@ -18,6 +24,7 @@ sealed class EmailStoring {
         fun withContent(refs: Set<String> = emptySet(), tags: Set<String> = emptySet()): EmailStoring =
             WithContent(refs, tags)
 
+        /** [withContent] with every link stripped, see [WithContent.anonymizeLinks] for what that does NOT cover. */
         fun withAnonymizedContent(refs: Set<String> = emptySet(), tags: Set<String> = emptySet()): EmailStoring =
             WithContent(refs, tags).anonymizeLinks()
     }
@@ -34,6 +41,9 @@ sealed class EmailStoring {
     ) : EmailStoring() {
         companion object {
             private const val ANONYMIZED = "#anonymized"
+
+            /** What [redacting] puts in place of a secret. */
+            const val REDACTED = "#redacted"
 
             /** `[^"]*` rather than a lazy `.*?`, which would not match across a newline. */
             private val hrefAttributeRegex = "href=\"[^\"]*\"".toRegex(RegexOption.IGNORE_CASE)
@@ -59,6 +69,9 @@ sealed class EmailStoring {
          * its link is a bare URL. The same is true of an HTML mail that also prints the URL as text
          * for copy-paste, which is a routine thing to do precisely for the mails that carry tokens.
          * Anonymizing only the attribute would have stored those tokens verbatim.
+         *
+         * Links only. A secret that is not a URL (a 6-digit code) and the tail of a URL wrapped across lines are
+         * stored verbatim: pass the secret itself to [redacting].
          */
         fun anonymizeLinks() = copy(
             modifyContent = {
@@ -69,5 +82,35 @@ sealed class EmailStoring {
                     .let { withoutHrefs -> bareUrlRegex.replace(withoutHrefs, ANONYMIZED) }
             }
         )
+
+        /**
+         * Blanks each of [secrets] in the subject and body before the mail is persisted, as [REDACTED].
+         *
+         * Takes the values the caller already holds instead of guessing them from patterns, so a code printed as
+         * text is caught too. Each secret is also matched HTML-escaped and URL-encoded, the forms a template writes
+         * it in; a secret the template itself splits (wraps across lines) is not. Blank secrets are ignored.
+         */
+        fun redacting(vararg secrets: String): WithContent = redacting(secrets.asList())
+
+        /** @see redacting */
+        fun redacting(secrets: Collection<String>): WithContent {
+            val forms = secrets.filter { it.isNotBlank() }
+                .flatMap { listOf(it, it.escapeHtml(), it.encodeUriComponent()) }
+                .distinct()
+                // the longest first, so a form containing a shorter one is replaced whole
+                .sortedByDescending { it.length }
+
+            if (forms.isEmpty()) return this
+
+            return copy(
+                modifyContent = {
+                    forms.fold(modifyContent(it)) { acc, form -> acc.replace(form, REDACTED) }
+                }
+            )
+        }
+
+        /** The four characters kotlinx.html escapes in text and attributes. */
+        private fun String.escapeHtml(): String =
+            replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
     }
 }

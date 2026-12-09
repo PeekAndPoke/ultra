@@ -4,6 +4,7 @@ import io.ktor.server.application.ApplicationCall
 import io.ktor.server.routing.RoutingContext
 import io.peekandpoke.funktor.core.config.AppConfig
 import io.peekandpoke.funktor.core.kontainer
+import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.funktor.messaging.fixtures.SentMessagesFixtures
 import io.peekandpoke.funktor.messaging.api.EmailResult
 import io.peekandpoke.funktor.messaging.senders.CapturedEmails
@@ -63,7 +64,13 @@ val Funktor_Messaging = module { config: AppConfig, builder: FunktorMessagingBui
     // Apply external configuration
     val messaging = FunktorMessagingBuilder(kontainer = this).apply(builder)
 
-    // Mailing — THE composition site, and deliberately the only one.
+    // Mail that goes nowhere, or to real people from a dev box, stops the start
+    singleton(MessagingStartCheck::class) { findings: AppStartFindings ->
+        MessagingStartCheck(ktor = config.ktor, builder = messaging, findings = findings)
+    }
+
+    // Mailing — THE composition site, and deliberately the only one. An app that registers its own `Mailing`
+    // replaces all of this, which is unsupported: see the KDoc of `Mailing`.
     //
     // Everything an app used to chain by hand now happens here: dev config, the storing hook, the
     // debug log. An app supplies a provider and nothing else, so there is no line to forget.
@@ -110,6 +117,12 @@ class FunktorMessagingBuilder internal constructor(
 ) {
     /** Read by the [Mailing] factory, so builder methods may be called in any order. */
     internal var devConfig: MailingDevConfig? = null
+
+    /** Whether [useSender] was called; read by [MessagingStartCheck]. */
+    internal var senderConfigured: Boolean = false
+
+    /** Set by [allowDevWithoutDevConfig]; read by [MessagingStartCheck]. */
+    internal var devWithoutDevConfigAllowed: Boolean = false
 
     internal val extraHooks = mutableListOf<EmailHooks.OnAfterSend>()
 
@@ -159,10 +172,20 @@ class FunktorMessagingBuilder internal constructor(
         // conditional block, a second module — would otherwise silently drop dev-mode redirection and
         // start mailing real addresses from a dev box.
         devConfig?.let { this.devConfig = it }
+        senderConfigured = true
 
         with(kontainer) {
             singleton(ConfiguredEmailSender::class) { ConfiguredEmailSender(provider) }
         }
+    }
+
+    /**
+     * Lets the app start in dev without a [MailingDevConfig], so mail from this dev box goes to the real recipients.
+     *
+     * Without this, [MessagingStartCheck] stops such a start: a missing dev overrides file must not be what decides it.
+     */
+    fun allowDevWithoutDevConfig() {
+        devWithoutDevConfigAllowed = true
     }
 
     fun useKarango(

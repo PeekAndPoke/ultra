@@ -77,12 +77,20 @@ class AwsSesSender(private val client: SesAsyncClient) : EmailSender {
         }
     }
 
-    private fun prepareWithoutAttachments(email: Email, body: Body.Builder.() -> Unit): SendEmailRequest {
+    /** Builds the simple request. Internal so the envelope can be tested. */
+    internal fun prepareWithoutAttachments(email: Email, body: Body.Builder.() -> Unit): SendEmailRequest {
 
         val destination = email.destination
 
         return SendEmailRequest.builder()
-            .source(email.source)
+            .source(
+                // SES takes the display name inside the Source string; InternetAddress quotes it and MIME-encodes
+                // anything that is not ASCII. Without a name the address goes through exactly as given.
+                when (email.sourceName.isNullOrBlank()) {
+                    true -> email.source
+                    false -> email.fromAddress().toString()
+                }
+            )
             .destination {
                 it.toAddresses(destination.toAddresses)
                     .ccAddresses(destination.ccAddresses)
@@ -137,7 +145,7 @@ class AwsSesSender(private val client: SesAsyncClient) : EmailSender {
 
         // Add subject, from and to lines.
         message.setSubject(email.subject, "UTF-8")
-        message.setFrom(InternetAddress(email.source))
+        message.setFrom(email.fromAddress())
 
         with(email.destination) {
             message.setRecipients(Message.RecipientType.TO, toAddresses.map { InternetAddress(it) }.toTypedArray())
@@ -194,5 +202,10 @@ class AwsSesSender(private val client: SesAsyncClient) : EmailSender {
         }
 
         return message
+    }
+
+    private fun Email.fromAddress(): InternetAddress = when (sourceName.isNullOrBlank()) {
+        true -> InternetAddress(source)
+        false -> InternetAddress(source, sourceName, Charsets.UTF_8.name())
     }
 }

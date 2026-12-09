@@ -22,6 +22,8 @@ data class Email(
     val attachments: List<EmailAttachment> = emptyList(),
     /** Attributes */
     val attributes: TypedAttributes = TypedAttributes.empty,
+    /** The display name shown with [source] in the `From` header, e.g. "Acme Support"; `null` for the bare address. */
+    val sourceName: String? = null,
 ) {
     companion object {
         val emailIdempotencyKey = TypedKey<String>("idempotencyKey")

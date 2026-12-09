@@ -11,6 +11,7 @@ import io.peekandpoke.funktor.auth.provider.EmailAndPasswordAuth
 import io.peekandpoke.funktor.auth.provider.GithubSsoAuth
 import io.peekandpoke.funktor.auth.provider.GoogleSsoAuth
 import io.peekandpoke.funktor.demo.common.AdminUserModel
+import io.peekandpoke.funktor.demo.server.FunktorDemoConfig
 import io.peekandpoke.funktor.demo.server.admin.AdminUsersRepo.Companion.asApiModel
 import io.peekandpoke.ultra.datetime.Kronos
 import io.peekandpoke.ultra.datetime.jvm
@@ -27,6 +28,7 @@ import kotlin.time.Duration.Companion.hours
 
 class AdminUserRealm(
     deps: Lazy<AuthSystem.Deps>,
+    config: FunktorDemoConfig,
     appUserRepo: Lazy<AdminUsersRepo>,
     emailAndPassword: Lazy<EmailAndPasswordAuth.Factory>,
     googleSso: Lazy<GoogleSsoAuth.Factory>,
@@ -49,7 +51,7 @@ class AdminUserRealm(
     override val id: RealmId = REALM
 
     override val messaging: AuthRealm.Messaging<AdminUser> = AuthRealm.DefaultMessaging(
-        senderEmail = "treore@jointhebase.co",
+        senderEmail = config.mailing.senderEmail,
         senderName = "Treore Xnefgra",
         applicationName = "Funktor Demo Admin",
         realm = this,

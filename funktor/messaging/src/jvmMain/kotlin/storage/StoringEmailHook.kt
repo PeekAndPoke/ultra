@@ -27,6 +27,7 @@ class StoringEmailHook(
                         subject = email.subject,
                         destination = email.destination,
                         source = email.source,
+                        sourceName = email.sourceName,
                         body = EmailBody.Text("n/a"),
                         result = result,
                     ),
@@ -51,6 +52,7 @@ class StoringEmailHook(
                         subject = storing.modifyContent(email.subject),
                         destination = email.destination,
                         source = email.source,
+                        sourceName = email.sourceName,
                         body = when (val body = email.body) {
                             is EmailBody.Text -> body.copy(
                                 content = storing.modifyContent(body.content)

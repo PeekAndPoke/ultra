@@ -19,11 +19,17 @@ data class FunktorDemoConfig(
     val api: ApiConfig,
     val aws: AwsConfig,
     val sendgrid: SendgridConfig,
+    val mailing: MailingConfig,
     val devOverrides: DevOverrides? = null,
 ) : AppConfig {
 
     data class DevOverrides(
         val mailing: MailingDevConfig? = null,
+    )
+
+    /** The identity the auth realms send their mail from. */
+    data class MailingConfig(
+        val senderEmail: String,
     )
 
     data class ApiConfig(

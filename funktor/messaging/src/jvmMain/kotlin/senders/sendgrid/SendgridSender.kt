@@ -78,7 +78,22 @@ class SendgridSender(private val client: SendGridClientV3) : EmailSender {
     }
 
     override suspend fun send(email: LibEmail): EmailResult {
-        val from = Email(email.source)
+        val mail = prepare(email)
+
+        return try {
+            client.send(mail = mail, idempotencyKey = email.getIdempotencyKey())
+        } catch (e: IOException) {
+            EmailResult.ofError(e)
+        }
+    }
+
+    /** Builds the SendGrid [Mail]. Internal so the mapping can be tested without a request. */
+    internal fun prepare(email: LibEmail): Mail {
+        // SendGrid takes the display name as a field of its own, never inside the address string
+        val from = when (email.sourceName.isNullOrBlank()) {
+            true -> Email(email.source)
+            false -> Email(email.source, email.sourceName)
+        }
 
         val personalization = Personalization().apply {
             email.destination.toAddresses.forEach { addTo(Email(it)) }
@@ -86,31 +101,24 @@ class SendgridSender(private val client: SendGridClientV3) : EmailSender {
             email.destination.bccAddresses.forEach { addBcc(Email(it)) }
         }
 
-        val subject = email.subject
-
         val content = when (email.body) {
             is EmailBody.Text -> Content("text/plain", email.body.content)
             is EmailBody.Html -> Content("text/html", email.body.content)
         }
 
-        val attachments = email.attachments.map { attachment ->
-            Attachments.Builder(attachment.mimeType, attachment.dataBase64)
-        }
-
-        val mail = Mail().apply {
+        return Mail().apply {
             setFrom(from)
             addPersonalization(personalization)
-            setSubject(subject)
+            setSubject(email.subject)
             addContent(content)
-            attachments.forEach {
-                addAttachments(it.build())
+            email.attachments.forEach { attachment ->
+                // The builder takes (fileName, base64 content); the MIME type goes in withType
+                addAttachments(
+                    Attachments.Builder(attachment.filename, attachment.dataBase64)
+                        .withType(attachment.mimeType)
+                        .build()
+                )
             }
-        }
-
-        return try {
-            client.send(mail = mail, idempotencyKey = email.getIdempotencyKey())
-        } catch (e: IOException) {
-            EmailResult.ofError(e)
         }
     }
 }

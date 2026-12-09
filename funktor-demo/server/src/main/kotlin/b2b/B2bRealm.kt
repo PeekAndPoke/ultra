@@ -12,6 +12,7 @@ import io.peekandpoke.funktor.auth.model.AuthSignInResponse
 import io.peekandpoke.funktor.auth.model.RealmId
 import io.peekandpoke.funktor.auth.provider.EmailAndPasswordAuth
 import io.peekandpoke.funktor.demo.common.B2bUserModel
+import io.peekandpoke.funktor.demo.server.FunktorDemoConfig
 import io.peekandpoke.funktor.demo.server.accessibleActiveOrgs
 import io.peekandpoke.funktor.demo.server.b2b.B2bUsersRepo.Companion.asApiModel
 import io.peekandpoke.funktor.demo.server.buildVettedOrgPermissions
@@ -42,6 +43,7 @@ import kotlin.time.Duration.Companion.hours
  */
 class B2bRealm(
     deps: Lazy<AuthSystem.Deps>,
+    config: FunktorDemoConfig,
     b2bUsersRepo: Lazy<B2bUsersRepo>,
     orgs: Lazy<OrgsStorage>,
     orgMembers: Lazy<OrgMembersStorage>,
@@ -63,7 +65,7 @@ class B2bRealm(
     override val orgPolicy: OrgPolicy = OrgPolicy.Required
 
     override val messaging: AuthRealm.Messaging<B2bUser> = AuthRealm.DefaultMessaging(
-        senderEmail = "treore@jointhebase.co",
+        senderEmail = config.mailing.senderEmail,
         senderName = "Funktor B2B",
         applicationName = "Funktor B2B",
         realm = this,
