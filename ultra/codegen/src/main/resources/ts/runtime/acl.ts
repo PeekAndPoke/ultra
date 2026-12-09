@@ -115,9 +115,8 @@ export class ApiAcl {
      * handler enforces `userId == caller`.
      *
      * Rarely what a view wants: use [canAccess] for "should this appear", destructive actions
-     * included. `'Granted'` means only that no auth rule REPORTED an argument check — a `forCall`
-     * rule estimates `Granted` unless it is given an `estimateFn`, so an ownership check written with
-     * it reads as full access too.
+     * included. `'Granted'` means only that no auth rule REPORTED an argument check: a `forCall`
+     * rule given an `estimateFn` of `Granted` reports none, even when its check reads the arguments.
      *
      * **Deliberately does NOT short-circuit on `isPublic`**, unlike [canAccess]. For an anonymous
      * visitor with no matrix the honest answer is no, and widening it would leave the strict
@@ -129,12 +128,9 @@ export class ApiAcl {
      * Callable, but the server applies a further check on the ARGUMENTS — typically that an id in the
      * path is the caller's own, as with `/users/{id}/update`.
      *
-     * **Reads false for every funktor route today.** No framework rule produces `Partial`: the DSL
-     * leaves all yield `Granted` or `Denied`, and `and`/`or` fold with `maxOf`/`minOf`, so the level
-     * cannot appear unless a rule estimates it — `forCall(..., estimateFn = { Partial })` or an
-     * `AccessLevelCheck { Partial }`. Kept because it mirrors the Kotlin enum and because
-     * argument-scoped rules are expected to start reporting it — but do NOT gate on it today
-     * expecting the branch to run.
+     * Only a rule that estimates `Partial` produces it: a `forCall` rule by default (its check reads
+     * the arguments), or an `AccessLevelCheck { Partial }`. The other DSL leaves yield `Granted` or
+     * `Denied`. The matrix cannot evaluate the check; the caller supplies the equivalent condition.
      */
     readonly canPartiallyAccess = (route: RouteRef): boolean =>
         this.getAccessLevel(route) === 'Partial'

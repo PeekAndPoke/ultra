@@ -38,8 +38,10 @@ ownership check written with it therefore reads as full access: `canFullyAccess`
   or funktor-demo. So no call site needed an explicit `estimateFn`, and no live route's matrix entry changes.
 - `funktor/rest/src/commonMain/kotlin/acl/ApiAcl.kt`: the `canFullyAccess` and `canPartiallyAccess` KDoc rewritten
   (`forCall` now yields `Partial` by default; `Granted` from it only with an explicit `estimateFn`).
-- NOT done, outside this track: `ultra/codegen/src/main/resources/ts/runtime/acl.ts` (BLOCKED for this track;
-  ultra/codegen is not ours), `docs-site` page and LLM mirror (listed below for the docs follow-up).
+- `ultra/codegen/src/main/resources/ts/runtime/acl.ts` (KDoc only, coordinator's go of 2026-12-09):
+  `canFullyAccess` and `canPartiallyAccess` no longer say `forCall` estimates `Granted` or that `Partial` "reads
+  false for every funktor route today".
+- NOT done: the `docs-site` page and LLM mirror (listed below for the docs follow-up).
 
 ### Test evidence
 
@@ -55,11 +57,25 @@ ownership check written with it therefore reads as full access: `canFullyAccess`
   - `AuthRuleBuilder.forCall` default back to `Granted` → red (the ownership route and the forAny/forAll tests;
     2 failures)
 - Green after restore: `:funktor:rest:jvmTest` 138 tests, 0 failures, 0 errors.
-- End to end over HTTP (the spec's "access-matrix e2e shows an ownership route as Partial"): NOT done, BLOCKED for
-  this track. The matrix endpoint is `AuthUserApi.getMyApiAccess` (funktor/auth) answered by
-  `ApiAccessDescriptor` (funktor/inspect), and its e2e lives in `funktor/all/src/jvmTest/kotlin/AuthApiSpec.kt`.
-  It needs a `forCall` route in that test app, in funktor/all or funktor-demo, neither of which this track owns.
-  funktor/rest has no `AppSpec` harness.
+- End to end over HTTP (coordinator's go of 2026-12-09 for funktor/all test sources): the funktor/all test app
+  registers `AccessMatrixProbeFeature` (`funktor/all/src/jvmTest/kotlin/AccessMatrixProbeApi.kt`): an ownership
+  route `authorize { forCall("owns the thing") { ... } }` and a caller-only `forCall` with an explicit
+  `estimateFn`, both behind an `authenticated()` floor. `AuthApiSpec` asks `GET /auth/my-api-access`:
+  - regular user: the ownership route is `Partial`, the caller-only one is `Denied` (filtered out);
+  - super user: every entry `Granted` except the ownership route, which is `Partial` (the old "all Granted"
+    assertion now excludes exactly that route);
+  - super user: the caller-only `forCall` with `estimateFn` is `Granted`.
+- Mutation on the e2e (cp backup, mutate, run, restore, cmp), `--tests io.peekandpoke.funktor.AuthApiSpec`, the
+  XML holding only `AuthApiSpec`:
+  - `AuthRuleBuilder.forCall` default back to `Granted` → red (25 tests, 2 failures: the super user and the
+    regular user ownership tests)
+  - `AuthRule.forCall` default back to `Granted` → green, as expected: the `authorize {}` DSL passes the builder's
+    own default, so this mutant is not visible over HTTP; `ForCallEstimateSpec` kills it (mutant 1 above).
+- `:ultra:codegen:test` 331 tests, 0 failures, 0 errors.
+- `:funktor:all:jvmTest`, full module: 304 tests, 35 failures, all in 17 Monko specs ("Before Spec Error",
+  `MongoTimeoutException` / "Connection refused" on localhost:27017, `ensureRepositories failed`): the local
+  MongoDB went down during the run and is still down (no docker access to restart it). Every spec with a failure
+  names Mongo in its XML; no failure elsewhere. `AuthApiSpec` 25 / 0 / 0. Needs a rerun with Mongo up.
 
 ### Proposed CHANGELOG
 
@@ -76,8 +92,6 @@ ownership check written with it therefore reads as full access: `canFullyAccess`
 - `docs-site/src/pages/ultra/funktor/auth.astro:477-479` ("`forCall` given an `estimateFn` ... the built-in rules
   never do, so do not gate on `canPartiallyAccess`") and `:482-485` ("A `forCall` rule estimates `Granted` unless it
   is given an `estimateFn`").
-- `ultra/codegen/src/main/resources/ts/runtime/acl.ts:118-120` (same sentence) and `:131-138` ("Reads false for
-  every funktor route today. No framework rule produces `Partial`").
 - `CHANGELOG.md:1780` describes the old default; history, leave it.
 
 ### QUESTIONs
