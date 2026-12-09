@@ -7,25 +7,29 @@ import kotlin.reflect.KClass
 /**
  * Intended as the implementation of [Polymorphic.Parent.childTypes] for a COMPANION object: it resolves
  * the class declaring that companion and returns the `KClass.indexedSubClasses` of it.
+ *
+ * Deprecated (ULTRA-00340 decision 16): the index is built per compilation unit, so a module that never ran the
+ * classindex processor contributes no children. A failure is no longer swallowed: a receiver that is not a
+ * companion object throws an [IllegalStateException], and an error of the index propagates.
  */
-// TODO(scan): swallows every Throwable into an empty set (and prints a stack trace to stderr). Two ways
-//  this misfires: a Polymorphic.Parent that is not a companion has a null `declaringClass`, so `.kotlin`
-//  NPEs; and a module that never ran the classindex processor simply indexes nothing. Both degrade to
-//  "hierarchy has no children", which surfaces far away as an unrelated "must not be null".
-@Suppress("Detekt.TooGenericExceptionCaught")
-fun Polymorphic.Parent.indexedSubClasses() = try {
-    this::class.java.declaringClass.kotlin.indexedSubClasses
-} catch (e: Throwable) {
-    e.printStackTrace()
-    emptySet()
+@Deprecated("Make the hierarchy sealed, or list its children in childTypes explicitly.")
+fun Polymorphic.Parent.indexedSubClasses(): Set<KClass<*>> {
+    val declaring = this::class.java.declaringClass
+        ?: error(
+            "indexedSubClasses() needs a companion object of the parent class, but ${this::class.qualifiedName} " +
+                    "is not one"
+        )
+
+    return declaring.kotlin.indexedSubClasses
 }
 
 /**
- * A set of sub-classes indexed by [ClassIndex]
+ * A set of sub-classes indexed by [ClassIndex], looked up through the class loader of the parent class.
  *
  * To make this work, the parent class needs to be annotated with [IndexSubclasses], AND every module
  * that declares sub-classes must run the classindex annotation processor — the index is built per
- * compilation unit, so an un-processed module contributes nothing and fails silently.
+ * compilation unit, so an un-processed module contributes nothing and fails silently. Read once per resolution;
+ * a `childTypes` getter that calls it re-reads the index each time, `by lazy` avoids that.
  */
 internal val <T : Any> KClass<T>.indexedSubClasses
-    get(): Set<KClass<out T>> = ClassIndex.getSubclasses(java).map { it.kotlin }.toSet()
+    get(): Set<KClass<out T>> = ClassIndex.getSubclasses(java, java.classLoader).map { it.kotlin }.toSet()

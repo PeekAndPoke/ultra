@@ -1,6 +1,5 @@
 package io.peekandpoke.ultra.slumber
 
-import io.peekandpoke.ultra.slumber.Polymorphic.Companion.defaultDiscriminator
 import kotlin.reflect.KClass
 
 /**
@@ -25,13 +24,15 @@ interface Polymorphic {
      * To use it, let the companion object of the polymorphic parent implement this interface.
      *
      * ```
-     * open class MyParent {
+     * abstract class MyParent {
      *     companion object : Polymorphic.Parent {
      *         override val discriminator = "_field"
      *         override val childTypes = setOf(MyChild::class)
      *     }
      * }
      * ```
+     *
+     * An instance of the parent class itself cannot be written: a parent is not one of its own children.
      */
     interface Parent {
         companion object {
@@ -48,17 +49,22 @@ interface Polymorphic {
         }
 
         /**
-         * The name of the data field which acts as the discriminator, defaulting to [defaultDiscriminator]
+         * The name of the data field which acts as the discriminator, defaulting to
+         * [Polymorphic.defaultDiscriminator].
          *
-         * The discriminator is used to tell which child class needs to be de-serialized.
+         * The discriminator is used to tell which child class needs to be de-serialized. Sealed classes below the
+         * parent inherit it. A class under two parents that name different discriminators, or a child with a
+         * property of this name, is an error when its codec is built.
          */
-        val discriminator get(): String = defaultDiscriminator
+        val discriminator get(): String = Polymorphic.defaultDiscriminator
 
         /**
          * The default type for deserialization, or null.
          *
          * When set, an object of this type is created whenever the discriminator field is missing
-         * from the data OR holds an identifier that maps to no known child.
+         * from the data OR holds an identifier that maps to no known child. It must be a concrete subclass of the
+         * parent that is not a polymorphic parent itself, checked when the codec is built. Classes below the parent
+         * use it when it is a subclass of theirs.
          */
         val defaultType get(): KClass<*>? = null
 
@@ -66,8 +72,9 @@ interface Polymorphic {
          * Extra child types, for hierarchies that are not (only) sealed.
          *
          * Sealed subclasses are picked up automatically and need not be listed here. Entries are
-         * expanded transitively, and entries that are not subclasses of the parent are dropped.
-         * Identifiers are taken from the child types themselves.
+         * expanded transitively; an entry that is not a proper subclass of the parent, or two children with the
+         * same identifier, is an error when the codec is built. Identifiers are taken from the child types
+         * themselves. Read when a codec is built; a getter that computes the set should be `by lazy`.
          *
          * @see Child
          */

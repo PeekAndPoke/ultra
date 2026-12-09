@@ -61,7 +61,9 @@ class AwakerErrorReportingSpec : StringSpec({
         println("ULTRA-00300 experiment C2 (_type removed):\n${ex.stackTraceToString()}")
 
         ex.stackTraceToString() shouldNotContain secret
-        ex.message shouldBe "Cannot read root: expected ReportedRecord, got Map"
+        // Names the discriminator and the known identifiers since ULTRA-00340 F4 (E9); still never the input.
+        ex.message shouldBe "Cannot read root: the discriminator '_type' is missing (known identifiers: " +
+                "'${ReportedRecord.Password::class.qualifiedName}')"
         ex.input shouldBe stored
     }
 

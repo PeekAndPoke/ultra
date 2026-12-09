@@ -13,6 +13,7 @@ import io.peekandpoke.ultra.datetime.MpZonedDateTime
 import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
 import io.peekandpoke.ultra.slumber.SlumbererException
+import io.peekandpoke.ultra.slumber.slumber
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -300,18 +301,31 @@ class RoundTripMatrixSpec : StringSpec({
 
     // Pins beyond the matrix: shapes a row cannot express ////////////////////////////////////////////////////
 
-    "A generic sealed child awoken through its parent loses its type argument [E6]" {
+    "A generic sealed child awoken through its parent keeps its type argument [E6]" {
         val child = MxGenericChild(MxPoint(1, 2))
-        val slumbered = mapOf("v" to mapOf("x" to 1, "y" to 2), "_type" to "Generic")
+        val slumbered = mapOf("_type" to "Generic", "v" to mapOf("x" to 1, "y" to 2))
 
-        codec.slumber(typeOf<MxParent>(), child) shouldEqualStrictly slumbered
-        // v is awoken as Any?, so it stays the raw map instead of becoming MxPoint(1, 2)
-        codec.awake(typeOf<MxParent>(), slumbered) shouldEqualStrictly MxGenericChild(mapOf("x" to 1, "y" to 2))
+        codec.slumber(typeOf<MxGenericParent<MxPoint>>(), child) shouldEqualStrictly slumbered
+        // Fixed in batch F4 (P1A-3): v is awoken as MxPoint, it was the raw map.
+        codec.awake(typeOf<MxGenericParent<MxPoint>>(), slumbered) shouldEqualStrictly child
     }
 
-    "A value class child of a sealed parent slumbers without discriminator and cannot awake [C1]" {
-        codec.slumber(typeOf<MxVcParent>(), MxVcLeaf("leaf")) shouldEqualStrictly "leaf"
-        codec.slumber(typeOf<List<MxVcParent>>(), listOf(MxVcLeaf("leaf"))) shouldEqualStrictly listOf("leaf")
+    "A generic child whose type parameter the parent cannot bind is an error when the parent is read (decision 10)" {
+        val slumbered = mapOf("_type" to "Unbindable", "v" to 1)
+
+        codec.slumber(typeOf<MxUnbindableParent>(), MxUnbindableChild(1)) shouldEqualStrictly slumbered
+        attempt { codec.awake(typeOf<MxUnbindableParent>(), slumbered) }.first shouldEqualStrictly
+                Res.Throws(IllegalStateException::class)
+        // The child read as itself keeps the upper-bound approximation (ULTRA-00383), not decision 10.
+        codec.awake(typeOf<MxUnbindableChild<*>>(), slumbered) shouldEqualStrictly MxUnbindableChild(1)
+    }
+
+    "A value class child of a sealed parent is refused on write, it has no discriminator [C1]" {
+        // Decision 12, batch F4: was written as the bare "leaf", which no awaker could read back.
+        attempt { codec.slumber(typeOf<MxVcParent>(), MxVcLeaf("leaf")) }.first shouldEqualStrictly
+                Res.Throws(SlumbererException::class)
+        attempt { codec.slumber(typeOf<List<MxVcParent>>(), listOf(MxVcLeaf("leaf"))) }.first shouldEqualStrictly
+                Res.Throws(SlumbererException::class)
         attempt { codec.awake(typeOf<MxVcParent>(), "leaf") }.first shouldEqualStrictly
                 Res.Throws(AwakerException::class)
     }
@@ -323,12 +337,17 @@ class RoundTripMatrixSpec : StringSpec({
         codec.awake(typeOf<MxVcNullableHolder>(), slumbered) shouldEqualStrictly MxVcNullableHolder(MxVcNullable(null))
     }
 
-    "An unregistered child slumbered as its parent gets a null discriminator [E3]" {
+    "An unregistered child is refused on write, its parent could not read it back [E3]" {
         codec.slumber(typeOf<MxOpenParent>(), MxRegisteredChild(1)) shouldEqualStrictly
                 mapOf("n" to 1, "_type" to "registered")
-        // The child slumberer writes "unregistered"; the parent slumberer overwrites it with null.
-        codec.slumber(typeOf<MxOpenParent>(), MxUnregisteredChild(2)) shouldEqualStrictly
-                mapOf("n" to 2, "_type" to null)
+        // Batch F4: was written with "_type" null as its parent, and as "unregistered" on its own.
+        attempt { codec.slumber(typeOf<MxOpenParent>(), MxUnregisteredChild(2)) }.first shouldEqualStrictly
+                Res.Throws(IllegalStateException::class)
+        attempt { codec.slumber(MxUnregisteredChild(2)) }.first shouldEqualStrictly
+                Res.Throws(IllegalStateException::class)
+        // Stored before: read on its own it still awakes.
+        codec.awake(typeOf<MxUnregisteredChild>(), mapOf("n" to 2, "_type" to null)) shouldEqualStrictly
+                MxUnregisteredChild(2)
     }
 
     "Map<String, *> refuses a null value [F2]" {

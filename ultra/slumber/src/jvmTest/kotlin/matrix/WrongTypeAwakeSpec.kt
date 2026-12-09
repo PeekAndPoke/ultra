@@ -207,7 +207,8 @@ val wrongTyped: Map<String, Map<Probe, Dev>> = mapOf(
     "DataClass" to mapOf(Probe.MapOfText to rejectsNested()),
     // Any Map makes an instance: a no-arg class has no parameters to miss, and unknown keys are ignored.
     "NoArgClass" to listOf(Probe.MapOfText, Probe.MapWithIntKey, Probe.TsNaN).associateWith { gives(MxNoArg()) },
-    "SealedParent" to emptyMap(),
+    // Refused for the nullable type too: not a map, or no known identifier (decision 1 (a), batch F4).
+    "SealedParent" to Probe.entries.associateWith { rejectsNested("decision 1") },
     // The inner awaker is non-null even for a nullable use site: unreadable input throws, never null (A-4).
     "ValueClass" to stringCoercions.mapValues { (_, v) -> gives(MxVc(v)) } +
             listAndMapProbes.associateWith { rejectsNested("A-4") },

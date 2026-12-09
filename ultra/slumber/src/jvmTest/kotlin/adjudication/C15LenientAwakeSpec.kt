@@ -60,17 +60,22 @@ class C15LenientAwakeSpec : StringSpec({
         codec.awake(C15Doc::class, mapOf("status" to "Archived")) shouldEqualStrictly C15Doc(null)
     }
 
-    "P3B-8 P3C-6: an unknown or missing identifier becomes null (nullable) or the default (optional)" {
+    "P3B-8 P3C-6: an unknown or missing identifier is an error under a nullable type (decision 1 (a), batch F4)" {
+        shouldThrow<AwakerException> {
+            codec.awake(C15Shapes::class, mapOf("payload" to mapOf("_type" to "old.Foo", "r" to 1)))
+        }
+
+        shouldThrow<AwakerException> { codec.awake(C15Shapes::class, mapOf("payload" to mapOf("r" to 1))) }
+
+        shouldThrow<AwakerException> {
+            codec.awake(C15ShapeList::class, mapOf("shapes" to listOf(mapOf("_type" to "old.Foo"))))
+        }
+
+        // Today: an optional field still swallows it and takes its default; strict mode (decision 1) is batch F3.
         codec.awake(
             C15Shapes::class,
-            mapOf("payload" to mapOf("_type" to "old.Foo", "r" to 1), "other" to mapOf("_type" to "typo")),
+            mapOf("payload" to null, "other" to mapOf("_type" to "typo")),
         ) shouldEqualStrictly C15Shapes(payload = null, other = C15None)
-
-        codec.awake(C15Shapes::class, mapOf("payload" to mapOf("r" to 1))) shouldEqualStrictly
-                C15Shapes(payload = null)
-
-        codec.awake(C15ShapeList::class, mapOf("shapes" to listOf(mapOf("_type" to "old.Foo")))) shouldEqualStrictly
-                C15ShapeList(listOf(null))
     }
 
     "P2B-2: a missing required key drops the whole optional section to its default" {

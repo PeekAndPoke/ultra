@@ -29,6 +29,7 @@ import io.peekandpoke.ultra.slumber.builtin.objects.ValueClassAwaker
 import io.peekandpoke.ultra.slumber.builtin.objects.ValueClassSlumberer
 import io.peekandpoke.ultra.slumber.builtin.polymorphism.PolymorphicChildUtil
 import io.peekandpoke.ultra.slumber.builtin.polymorphism.PolymorphicParentUtil
+import io.peekandpoke.ultra.slumber.builtin.polymorphism.ScalarChildSlumberer
 import io.peekandpoke.ultra.slumber.builtin.primitive.BooleanAwaker
 import io.peekandpoke.ultra.slumber.builtin.primitive.BooleanSlumberer
 import io.peekandpoke.ultra.slumber.builtin.primitive.ByteAwaker
@@ -52,6 +53,7 @@ import io.peekandpoke.ultra.slumber.builtin.primitive.StringSlumberer
 import java.io.Serializable
 import kotlin.reflect.KClass
 import kotlin.reflect.KType
+import kotlin.reflect.full.isSubclassOf
 import kotlin.reflect.full.primaryConstructor
 
 /**
@@ -163,14 +165,17 @@ object BuiltInModule : SlumberModule {
                     cls == Map::class || cls == MutableMap::class -> MapAwaker.forMap(type)
                     // Enum
                     cls.java.isEnum -> EnumCodec(type) as Awaker
-                    // Polymorphic classes
-                    PolymorphicParentUtil.isPolymorphicParent(cls) -> PolymorphicParentUtil.createParentAwaker(cls)
+                    // Polymorphic classes, awoken with the declared type's arguments (P1A-3)
+                    PolymorphicParentUtil.isPolymorphicParent(cls) -> PolymorphicParentUtil.createParentAwaker(type)
                     // Singleton Object instance
                     cls.objectInstance != null -> ObjectInstanceCodec(cls.objectInstance!!) as Awaker
                     // Data classes
                     cls.isData -> DataClassAwaker(type)
                     // No param ctor (objects)
                     primaryCtor != null && primaryCtor.parameters.isEmpty() -> DataClassAwaker(type)
+                    // A concrete polymorphic child that is not a data class reads what its slumberer writes (P3B-5)
+                    primaryCtor != null && !cls.isAbstract && PolymorphicChildUtil.isPolymorphicChild(cls) ->
+                        DataClassAwaker(type)
                     // Type cannot be handled by this module
                     else -> null
                 }?.let {
@@ -219,11 +224,11 @@ object BuiltInModule : SlumberModule {
                 // Box(null) (a non-null box), which must slumber to null, not throw a non-null error.
                 // (Trade-off: a root-level slumber of a non-null value-class type with a null value
                 // returns null instead of reporting a non-null error — a degenerate, no-round-trip case.)
-                // TODO(scan): sits ABOVE the polymorphic-child branch, so a `@JvmInline value class`
-                //  implementing a sealed interface is emitted as a bare scalar with no discriminator and
-                //  can no longer be awoken through its parent. Before value-class support it went through
-                //  PolymorphicChildSlumberer + DataClassSlumberer and carried the discriminator.
-                cls.isUserValueClass() -> ValueClassSlumberer(type)
+                // A value class under a polymorphic parent would lose the discriminator: refused (decision 12).
+                cls.isUserValueClass() -> when (PolymorphicChildUtil.hasPolymorphicParent(cls)) {
+                    true -> ScalarChildSlumberer(cls, "a value class")
+                    false -> ValueClassSlumberer(type)
+                }
 
                 else -> when {
                     // Any, Object or Serializable type
@@ -262,12 +267,19 @@ object BuiltInModule : SlumberModule {
                     // TODO(scan): `Class.isEnum()` is FALSE for a specialized enum constant (an entry
                     //  with a body compiles to a subclass of the enum), and this side dispatches on
                     //  `data::class` -- so `enum class E { A { ... } }` never reaches this branch.
+                    // An enum (or an entry with a body) under a polymorphic parent is refused (decision 12).
+                    cls.isSubclassOf(Enum::class) && PolymorphicChildUtil.hasPolymorphicParent(cls) ->
+                        ScalarChildSlumberer(cls, "an enum")
+
                     cls.java.isEnum -> EnumCodec(type) as Slumberer
                     // Polymorphic classes
                     PolymorphicParentUtil.isPolymorphicParent(cls) ->
                         PolymorphicParentUtil.createParentSlumberer(cls)
 
-                    PolymorphicChildUtil.isPolymorphicChild(cls) ->
+                    // Only shapes the awaker can read: an object, a class with a primary ctor, or an abstract
+                    // declared type that re-dispatches on the runtime class (P3A-9b).
+                    PolymorphicChildUtil.isPolymorphicChild(cls) &&
+                            (cls.objectInstance != null || primaryCtor != null || cls.isAbstract) ->
                         PolymorphicChildUtil.createChildSlumberer(type)
                     // Singleton Object instance
                     cls.objectInstance != null -> ObjectInstanceCodec(cls.objectInstance!!) as Slumberer

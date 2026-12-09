@@ -1,14 +1,15 @@
 package io.peekandpoke.ultra.slumber.adjudication
 
 import io.kotest.assertions.throwables.shouldThrow
-import io.kotest.assertions.throwables.shouldThrowAny
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.peekandpoke.ultra.common.slumber.Slumber
 import io.peekandpoke.ultra.slumber.AdditionalSerialName
 import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
 import io.peekandpoke.ultra.slumber.Polymorphic
+import io.peekandpoke.ultra.slumber.SlumbererException
 import io.peekandpoke.ultra.slumber.awake
 import io.peekandpoke.ultra.slumber.builtin.polymorphism.BaseWithDefaultType
 import io.peekandpoke.ultra.slumber.builtin.polymorphism.ParentWithKlassIndex
@@ -178,7 +179,16 @@ sealed class C5Secondary {
 }
 
 sealed class C5Tree {
+    companion object : Polymorphic.Parent {
+        // Lists the leaf, which the root cannot otherwise see past the abstract, non-sealed Mid.
+        override val childTypes: Set<KClass<*>> = setOf(Leaf::class, OpenLeaf::class)
+    }
+
     abstract class Mid(val a: Int) : C5Tree()
+
+    open class OpenMid(val a: Int) : C5Tree()
+
+    data class OpenLeaf(val b: Int) : OpenMid(1)
 
     data class Leaf(val b: Int) : Mid(1)
 }
@@ -209,6 +219,7 @@ sealed class C5WithObject {
 // indexedSubClasses (E10) /////////////////////////////////////////////////////////////////////////////////////
 
 object C5TopLevelParent : Polymorphic.Parent {
+    @Suppress("DEPRECATION")
     override val childTypes: Set<KClass<*>> get() = indexedSubClasses()
 }
 
@@ -224,39 +235,37 @@ open class C5Flaky {
 
 data class C5FlakyChild(val n: Int) : C5Flaky()
 
-/** Step D of ULTRA-00340, cluster C-5. Each test states the correct behaviour behind a [knownDefect] marker. */
+/**
+ * Step D of ULTRA-00340, cluster C-5. Each open defect is stated behind a [knownDefect] marker; the fixed ones
+ * (batch F4) stay as regression tests, and where a decision chose a refusal the test states that refusal.
+ */
 class C5PolymorphismSpec : StringSpec({
 
     val codec = Codec.default
 
-    // Scalar-shaped children lose the discriminator ///////////////////////////////////////////////////////////
+    // Scalar-shaped children are refused on write (decision 12) /////////////////////////////////////////////////
 
-    "P1B-4 P1A-2b P2B-5 P3A-5 P3B-2: an enum child of a sealed interface round-trips in a field" {
-        knownDefect("P1B-4", AwakerException::class) {
-            codec.awake(C5KeyHolder::class, codec.slumber(C5KeyHolder(C5Color.Red))) shouldEqualStrictly
-                    C5KeyHolder(C5Color.Red)
-        }
-
-        // Today:
-        codec.slumber(C5KeyHolder(C5Color.Red)) shouldEqualStrictly mapOf("k" to "Red")
+    "P1B-4 P1A-2b P2B-5 P3A-5 P3B-2: an enum child of a sealed interface is refused on write (decision 12)" {
+        // Was written as the bare "Red", which the parent's awaker cannot read.
+        shouldThrow<SlumbererException> { codec.slumber(C5KeyHolder(C5Color.Red)) }.message shouldEqualStrictly
+                "Cannot write root.k: C5Color is an enum under a polymorphic parent; it would be written without a " +
+                "discriminator, so it cannot be written"
     }
 
-    "P1B-4 P3A-5: an enum child under a nullable field is not silently lost" {
-        knownDefect("P1B-4") {
-            codec.awake(C5NullableKeyHolder::class, codec.slumber(C5NullableKeyHolder(C5Color.Red))) shouldEqualStrictly
-                    C5NullableKeyHolder(C5Color.Red)
-        }
+    "P1B-4 P3A-5: an enum child under a nullable field is refused on write, not silently lost (decision 12)" {
+        shouldThrow<SlumbererException> { codec.slumber(C5NullableKeyHolder(C5Color.Red)) }
+        codec.slumber(C5NullableKeyHolder(null)) shouldEqualStrictly mapOf("k" to null)
     }
 
-    "P1B-4 C1 P2B-5: a value-class child of a sealed interface round-trips in a field" {
+    "P1B-4 C1 P2B-5: a value-class child of a sealed interface is refused on write (decision 12)" {
         // The matrix pins the root case: "A value class child of a sealed parent ... [C1]".
-        knownDefect("P1B-4/C1", AwakerException::class) {
-            codec.awake(C5KeyHolder::class, codec.slumber(C5KeyHolder(C5Id("u1")))) shouldEqualStrictly
-                    C5KeyHolder(C5Id("u1"))
-        }
+        shouldThrow<SlumbererException> { codec.slumber(C5KeyHolder(C5Id("u1"))) }.message shouldContain
+                "C5Id is a value class under a polymorphic parent"
+    }
 
-        // Today:
-        codec.slumber(C5KeyHolder(C5Id("u1"))) shouldEqualStrictly mapOf("k" to "u1")
+    "P1B-4: a bare scalar stored before is an error under the parent, nullable or not" {
+        shouldThrow<AwakerException> { codec.awake(C5KeyHolder::class, mapOf("k" to "Red")) }
+        shouldThrow<AwakerException> { codec.awake(C5NullableKeyHolder::class, mapOf("k" to "Red")) }
     }
 
     "P3B-2c: a sealed child that is also an Iterable round-trips in a field" {
@@ -269,170 +278,150 @@ class C5PolymorphismSpec : StringSpec({
         codec.slumber(C5ThingHolder(C5Page(listOf(1, 2), 40))) shouldEqualStrictly mapOf("t" to listOf(1, 2))
     }
 
-    // The discriminator name is resolved differently on write and read ///////////////////////////////////////
+    // The discriminator name is resolved the same way on write and read ///////////////////////////////////////
 
     "E1 P3A-4 P3B-3a: a field typed as a companion-less intermediate under a custom discriminator round-trips" {
         val holder = C5MiddleHolder(C5Root.Leaf("a"))
-        // Through the root it works; through Middle the awaker looks for "_type" while "kind" was written.
+
         codec.awake(C5RootHolder::class, codec.slumber(C5RootHolder(C5Root.Leaf("a")))) shouldEqualStrictly
                 C5RootHolder(C5Root.Leaf("a"))
 
-        knownDefect("E1/P3B-3", AwakerException::class) {
-            codec.awake(C5MiddleHolder::class, codec.slumber(holder)) shouldEqualStrictly holder
+        codec.slumber(holder) shouldEqualStrictly mapOf("m" to mapOf("kind" to C5Root.Leaf::class.qualifiedName, "v" to "a"))
+        codec.awake(C5MiddleHolder::class, codec.slumber(holder)) shouldEqualStrictly holder
+    }
+
+    "P3B-3b P3A-4: a child of two parents with different discriminators is an error (decision 13)" {
+        val message = shouldThrow<IllegalStateException> { codec.slumber(C5PlainSideHolder(C5Both(1))) }.message
+
+        message shouldContain "${C5PlainSide::class.qualifiedName} reads '_type'"
+        message shouldContain "${C5KindSide::class.qualifiedName} reads 'kind'"
+
+        // Reading through either parent is refused the same way.
+        shouldThrow<IllegalStateException> {
+            codec.awake(C5PlainSideHolder::class, mapOf("p" to mapOf("_type" to C5Both::class.qualifiedName, "v" to 1)))
         }
     }
 
-    "P3B-3b P3A-4: a child of two parents, one with a custom discriminator, round-trips through the other" {
-        knownDefect("P3B-3", AwakerException::class) {
-            codec.awake(C5PlainSideHolder::class, codec.slumber(C5PlainSideHolder(C5Both(1)))) shouldEqualStrictly
-                    C5PlainSideHolder(C5Both(1))
-        }
+    "P3B-3c: nested Parent companions with different discriminators are an error (decision 13)" {
+        val message = shouldThrow<IllegalStateException> { codec.slumber(C5TopHolder(C5Top.Leaf(1))) }.message
 
-        // Today:
-        codec.slumber(C5Both(1)) shouldEqualStrictly mapOf("v" to 1, "kind" to C5Both::class.qualifiedName)
+        message shouldContain "${C5Top.Mid::class.qualifiedName} reads 'sub'"
+        message shouldContain "${C5Top::class.qualifiedName} reads 'kind'"
+
+        // Was two stored shapes for one value: a field wrote {sub}, a root-declared slumber {sub, kind}.
+        shouldThrow<IllegalStateException> { codec.slumber(typeOf<C5Top>(), C5Top.Leaf(1)) }
+        shouldThrow<IllegalStateException> { codec.awake(C5TopHolder::class, mapOf("t" to mapOf("kind" to "x"))) }
     }
 
-    "P3B-3c: nested Parent companions with different discriminators round-trip through the root" {
-        val id = C5Top.Leaf::class.qualifiedName
+    // Children the parent cannot reach, the parent slumberer //////////////////////////////////////////////////
 
-        knownDefect("P3B-3", AwakerException::class) {
-            codec.awake(C5TopHolder::class, codec.slumber(C5TopHolder(C5Top.Leaf(1)))) shouldEqualStrictly
-                    C5TopHolder(C5Top.Leaf(1))
-        }
+    "E3 P3A-3 P3B-4a: a leaf the sealed root cannot reach is refused on write, never written with a null identifier" {
+        // The matrix pins the unregistered-child case: "An unregistered child is refused on write ... [E3]".
+        // getChildren cannot see past the abstract, non-sealed Open, so the root could not read the leaf back.
+        shouldThrow<IllegalStateException> { codec.slumber(typeOf<C5Sealed>(), C5Sealed.Leaf(1)) }.message shouldContain
+                "cannot be read back through its parent ${C5Sealed::class.qualifiedName}"
 
-        // Today: a field writes only the nearest companion's name; a root-declared slumber writes both.
-        codec.slumber(C5TopHolder(C5Top.Leaf(1))) shouldEqualStrictly mapOf("t" to mapOf("v" to 1, "sub" to id))
-        codec.slumber(typeOf<C5Top>(), C5Top.Leaf(1)) shouldEqualStrictly mapOf("v" to 1, "sub" to id, "kind" to id)
+        shouldThrow<IllegalStateException> { codec.slumber(C5Sealed.Leaf(1)) }
     }
 
-    // The parent slumberer overwrites the identifier with null ///////////////////////////////////////////////
+    "P3A-3 P3B-4a: a leaf under an abstract open intermediate is refused in a field too" {
+        shouldThrow<IllegalStateException> { codec.slumber(C5SealedHolder(C5Sealed.Leaf(1))) }
 
-    "E3 P3A-3 P3B-4a: a leaf under an abstract open intermediate keeps its identifier when slumbered as the root" {
-        // The matrix pins the unregistered-child case: "An unregistered child slumbered as its parent ... [E3]".
-        val id = C5Sealed.Leaf::class.qualifiedName
-        codec.slumber(C5Sealed.Leaf(1)) shouldEqualStrictly mapOf("x" to 1, "_type" to id)
-
-        knownDefect("E3/P3B-4") {
-            codec.slumber(typeOf<C5Sealed>(), C5Sealed.Leaf(1)) shouldEqualStrictly mapOf("x" to 1, "_type" to id)
-        }
+        // Stored before, the leaf's identifier is unknown to the root: a clear error naming the discriminator.
+        shouldThrow<AwakerException> {
+            codec.awake(C5SealedHolder::class, mapOf("s" to mapOf("x" to 1, "_type" to C5Sealed.Leaf::class.qualifiedName)))
+        }.message shouldContain "the discriminator '_type' holds an unknown identifier"
     }
 
-    "P3A-3 P3B-4a: a leaf under an abstract open intermediate round-trips through the sealed root" {
-        // getChildren does not descend into a non-sealed abstract intermediate, so the leaf is not in the allow-list.
-        knownDefect("P3A-3", AwakerException::class) {
-            val holder = C5SealedHolder(C5Sealed.Leaf(1))
-            codec.awake(C5SealedHolder::class, codec.slumber(holder)) shouldEqualStrictly holder
-        }
+    // Instantiable parents, defaultType, childTypes: errors, never a stack overflow ////////////////////////////
+
+    "E2 P3A-2 P3B-9a: an instance of an instantiable Polymorphic.Parent is refused on write, no overflow" {
+        shouldThrow<SlumbererException> { codec.slumber(C5Open(1)) }.message shouldEqualStrictly
+                "Cannot write root: C5Open is a polymorphic parent; only its children can be written"
+
+        codec.slumber(typeOf<C5Open>(), C5OpenChild(2)) shouldEqualStrictly
+                mapOf("_type" to C5OpenChild::class.qualifiedName, "m" to 2)
     }
 
-    // Instantiable parents, defaultType, childTypes ////////////////////////////////////////////////////////////
-
-    "E2 P3A-2 P3B-9a: slumbering an instance of an instantiable Polymorphic.Parent does not overflow" {
-        knownDefect("E2/P3B-9", StackOverflowError::class) {
-            (codec.slumber(C5Open(1)) as Map<*, *>)["n"] shouldEqualStrictly 1
-        }
+    "P3A-7a P3B-9b P3C-5: defaultType equal to the parent is an error when the codec is built (decision 45)" {
+        shouldThrow<IllegalStateException> {
+            codec.awake(C5SelfDefault::class, mapOf("_type" to "nope"))
+        }.message shouldContain "The defaultType ${C5SelfDefault::class.qualifiedName} of"
     }
 
-    "P3A-7a P3B-9b P3C-5: defaultType equal to the parent does not overflow on an unknown identifier" {
-        knownDefect("P3C-5", StackOverflowError::class) {
-            try {
-                codec.awake(C5SelfDefault::class, mapOf("_type" to "nope"))
-            } catch (_: AwakerException) {
-                // a clean refusal is fine
-            }
-        }
-    }
-
-    "P3A-8a P3B-9c E11: childTypes listing the parent itself does not overflow" {
-        knownDefect("P3A-8", StackOverflowError::class) {
+    "P3A-8a P3B-9c E11: childTypes listing the parent itself is an error when the codec is built" {
+        shouldThrow<IllegalStateException> {
             codec.awake(C5SelfListed::class, mapOf("_type" to C5SelfListedChild::class.qualifiedName, "m" to 1))
-        }
+        }.message shouldContain "which is not a proper subclass of it"
     }
 
-    "P3A-7b P3B-14: a defaultType outside the hierarchy is not returned as the parent" {
-        knownDefect("P3B-14") {
-            val result: Any? = try {
-                codec.awake(typeOf<C5ForeignDefault>(), mapOf("s" to "y"))
-            } catch (_: AwakerException) {
-                null
-            }
-            (result is C5Stranger) shouldEqualStrictly false
-        }
+    "P3A-7b P3B-14: a defaultType outside the hierarchy is an error when the codec is built (decision 45)" {
+        // Was returned as a C5ForeignDefault through an unchecked cast.
+        shouldThrow<IllegalStateException> {
+            codec.awake(typeOf<C5ForeignDefault>(), mapOf("s" to "y"))
+        }.message shouldContain "The defaultType ${C5Stranger::class.qualifiedName} of"
     }
 
     // Identifiers, properties and shapes ///////////////////////////////////////////////////////////////////////
 
-    "E4 P3A-6 P3B-6a: two children with the same identifier do not silently swap types" {
-        // Today the A document awakes as B.
-        knownDefect("E4/P3B-6") {
-            val result = runCatching { codec.awake(C5Dup::class, codec.slumber(C5Dup.A(1))) }.getOrNull()
-            (result is C5Dup.B) shouldEqualStrictly false
-        }
+    "E4 P3A-6 P3B-6a: two children with the same identifier are an error when the codec is built" {
+        // Was: the A document awoke as B.
+        shouldThrow<IllegalStateException> {
+            codec.awake(C5Dup::class, mapOf("_type" to "x", "n" to 1))
+        }.message shouldContain "share the identifier 'x'"
     }
 
-    "E4 P3B-6b: an alias equal to a sibling's primary identifier does not capture the sibling" {
-        knownDefect("E4/P3B-6") {
-            val result = runCatching { codec.awake(C5Alias::class, codec.slumber(C5Alias.A(1))) }.getOrNull()
-            (result is C5Alias.B) shouldEqualStrictly false
-        }
+    "E4 P3B-6b: an alias equal to a sibling's primary identifier is an error when the codec is built" {
+        shouldThrow<IllegalStateException> {
+            codec.awake(C5Alias::class, mapOf("_type" to "A", "n" to 1))
+        }.message shouldContain "share the identifier 'A'"
     }
 
-    "E7 P3A-11 P3B-7: the discriminator does not silently overwrite a property of the same name" {
-        val id = C5Shape.Custom::class.qualifiedName
+    "E7 P3A-11 P3B-7: a property named like the discriminator is an error when the codec is built (decision 45)" {
+        // Was: the qualified class name overwrote the property, Custom(type = "<fqcn>").
+        shouldThrow<IllegalStateException> { codec.slumber(C5Shape.Custom("hex", 6)) }.message shouldContain
+                "has a property 'type', the name of its discriminator"
 
-        knownDefect("E7/P3B-7") {
-            // a clean refusal is fine; a successful awake must give the value back
-            val result = runCatching { codec.awake(C5Shape::class, codec.slumber(C5Shape.Custom("hex", 6))) }
-            if (result.isSuccess) result.getOrNull() shouldEqualStrictly C5Shape.Custom("hex", 6)
-        }
-
-        // Today:
-        codec.slumber(C5Shape.Custom("hex", 6)) shouldEqualStrictly mapOf("type" to id, "sides" to 6)
+        shouldThrow<IllegalStateException> {
+            codec.awake(C5Shape::class, mapOf("type" to "hex", "sides" to 6))
+        }.message shouldContain "has a property 'type', the name of its discriminator"
     }
 
-    "P1B-5 P2B-12 P3A-9a P3B-5 P3C-4: a non-data sealed child is awakable, or refused on both sides" {
+    "P1B-5 P2B-12 P3A-9a P3B-5 P3C-4: a non-data sealed child is awakable" {
         val id = C5Plain.Leaf::class.qualifiedName
 
-        // Today the awake throws a raw IllegalStateException "no known way to awake", which funktor-rest maps to a 500.
-        knownDefect("P3B-5", IllegalStateException::class) {
-            try {
-                (codec.awake(C5Plain::class, mapOf("x" to 1, "_type" to id)) as C5Plain.Leaf).x shouldEqualStrictly 1
-            } catch (_: AwakerException) {
-                // a clean refusal is fine
-            }
-        }
-
-        // Today:
-        codec.slumber(C5Plain.Leaf(1)) shouldEqualStrictly mapOf("x" to 1, "_type" to id)
+        codec.slumber(C5Plain.Leaf(1)) shouldEqualStrictly mapOf("_type" to id, "x" to 1)
+        // Was a raw IllegalStateException "no known way to awake" (a 500 in funktor-rest).
+        (codec.awake(C5Plain::class, mapOf("x" to 1, "_type" to id)) as C5Plain.Leaf).x shouldEqualStrictly 1
     }
 
-    "P3A-9b: a sealed child with only a secondary constructor does not slumber to its identifier alone" {
-        val id = C5Secondary.Leaf::class.qualifiedName
-
-        knownDefect("P3A-9") {
-            val result = runCatching { codec.slumber(C5Secondary.Leaf(1)) }.getOrNull()
-            (result == mapOf("_type" to id)) shouldEqualStrictly false
-        }
+    "P3A-9b: a sealed child with only a secondary constructor is refused on write, as outside a hierarchy" {
+        // Was written as its identifier alone.
+        shouldThrow<IllegalStateException> { codec.slumber(C5Secondary.Leaf(1)) }.message shouldContain
+                "There is no known way to slumber"
     }
 
     "P3B-11: a root slumber declared as a non-final child writes the runtime class" {
-        knownDefect("P3B-11") {
-            codec.slumber(typeOf<C5Tree.Mid>(), C5Tree.Leaf(2)) shouldEqualStrictly codec.slumber(C5Tree.Leaf(2))
-        }
+        codec.slumber(typeOf<C5Tree.Mid>(), C5Tree.Leaf(2)) shouldEqualStrictly codec.slumber(C5Tree.Leaf(2))
+        codec.slumber(C5Tree.Leaf(2)) shouldEqualStrictly mapOf("_type" to C5Tree.Leaf::class.qualifiedName, "b" to 2)
+        // A concrete open child declared, a subclass given: the subclass is written, not the declared class.
+        codec.slumber(typeOf<C5Tree.OpenMid>(), C5Tree.OpenLeaf(3)) shouldEqualStrictly
+                mapOf("_type" to C5Tree.OpenLeaf::class.qualifiedName, "b" to 3)
     }
 
     "P3B-15: the discriminator is the first key, as kotlinx's streaming decoder wants it" {
-        knownDefect("P3B-15") {
-            (codec.slumber(C5Both(1)) as Map<*, *>).keys.first() shouldEqualStrictly "kind"
-        }
+        (codec.slumber(C5Root.Leaf("a")) as Map<*, *>).keys.first() shouldEqualStrictly "kind"
+        (codec.slumber(typeOf<C5Root>(), C5Root.Leaf("a")) as Map<*, *>).keys.first() shouldEqualStrictly "kind"
     }
 
-    "E9 P3A-12: an unknown identifier names the discriminator in the error" {
-        knownDefect("E9/P3A-12") {
-            shouldThrow<AwakerException> {
-                codec.awake(C5Root::class, mapOf("kind" to "nope"))
-            }.message shouldContain "kind"
+    "E9 P3A-12: an unknown identifier names the discriminator in the error, never the value" {
+        val e = shouldThrow<AwakerException> {
+            codec.awake(C5Root::class, mapOf("kind" to "nope-secret"))
         }
+
+        e.message shouldEqualStrictly "Cannot read root: the discriminator 'kind' holds an unknown identifier " +
+                "(known identifiers: '${C5Root.Leaf::class.qualifiedName}')"
+        e.message shouldNotContain "nope-secret"
     }
 
     "P3B-16 P2A-14 P2B-10: a plain object writes its @Slumber.Field properties, as a sealed object does" {
@@ -446,10 +435,10 @@ class C5PolymorphismSpec : StringSpec({
 
     // indexedSubClasses ////////////////////////////////////////////////////////////////////////////////////////
 
-    "E10 P3A-10a P3B-12 P3C-3: indexedSubClasses() on a non-companion Parent fails loudly" {
-        knownDefect("E10/P3B-12") {
-            shouldThrowAny { C5TopLevelParent.indexedSubClasses() }
-        }
+    "E10 P3A-10a P3B-12 P3C-3: indexedSubClasses() on a non-companion Parent fails loudly (decision 16)" {
+        @Suppress("DEPRECATION")
+        shouldThrow<IllegalStateException> { C5TopLevelParent.indexedSubClasses() }.message shouldContain
+                "needs a companion object"
     }
 
     "P3C-3 pin: an empty child set seen at first resolution stays for the life of the Lookup" {
@@ -464,30 +453,31 @@ class C5PolymorphismSpec : StringSpec({
     "E5 P3A-8b: getChildren returns each child once" {
         val children = PolymorphicParentUtil.getChildren(ParentWithKlassIndex::class)
 
-        knownDefect("E5/P3A-8") {
-            children.size shouldEqualStrictly children.distinct().size
-        }
+        children.size shouldEqualStrictly children.distinct().size
+        children.toSet() shouldEqualStrictly setOf(
+            ParentWithKlassIndex.Sub1.Deeper1::class,
+            ParentWithKlassIndex.Sub1.Deeper2::class,
+            ParentWithKlassIndex.Sub2::class,
+        )
     }
 
-    // Pinned today, for a decision or as evidence ///////////////////////////////////////////////////////////////
+    // Pinned, for a decision or as evidence /////////////////////////////////////////////////////////////////////
 
-    "P3B-13 pin (decision): the discriminator value is coerced through StringAwaker" {
-        codec.awake(C5Num::class, mapOf("_type" to 1)) shouldEqualStrictly C5Num.One()
-        codec.awake(C5Num::class, mapOf("_type" to true)) shouldEqualStrictly C5Num.Yes()
+    "P3B-13 (decision 2): the discriminator must be a String" {
+        // Was coerced through StringAwaker: 1 selected @SerialName("1"), true selected "true".
+        shouldThrow<AwakerException> { codec.awake(C5Num::class, mapOf("_type" to 1)) }.message shouldEqualStrictly
+                "Cannot read root: the discriminator '_type' must be a String, got Int"
+        shouldThrow<AwakerException> { codec.awake(C5Num::class, mapOf("_type" to true)) }
+        codec.awake(C5Num::class, mapOf("_type" to "1")) shouldEqualStrictly C5Num.One()
     }
 
-    "P3B-10 E8 pin (decision): a bare @SerialName outside any hierarchy writes a _type nobody reads" {
+    "P3B-10 E8 pin (decision 14): a bare @SerialName outside any hierarchy writes a _type nobody reads" {
         codec.slumber(C5User("x")) shouldEqualStrictly mapOf("name" to "x", "_type" to "c5user")
         codec.awake(C5User::class, mapOf("name" to "x")) shouldEqualStrictly C5User("x")
     }
 
-    "P3B-18 pin: the spec 'defaultType and _type (BaseWithDefaultType.A)' passes through the default, not the identifier" {
+    "P3B-18 pin: 'A' is not an identifier of BaseWithDefaultType (its spec now sends the real one)" {
         PolymorphicParentUtil.getIdentifiersToChildClasses(BaseWithDefaultType::class).keys.contains("A") shouldEqualStrictly
                 false
-    }
-
-    "P3A-7b P3B-14 evidence: the foreign defaultType comes back through an unchecked cast" {
-        val result: Any? = codec.awake(typeOf<C5ForeignDefault>(), mapOf("s" to "y"))
-        result shouldEqualStrictly C5Stranger("y")
     }
 })

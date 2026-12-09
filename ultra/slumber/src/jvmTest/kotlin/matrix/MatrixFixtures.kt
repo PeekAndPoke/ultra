@@ -84,9 +84,17 @@ data class MxNullDefault<T>(val key: String, override val v: T? = matrixDefault(
 /** The "under a sealed parent" column: one concrete child per row, its identifier the row name. */
 sealed interface MxParent : MxHasV
 
-/** A generic child: awoken through the parent, its type argument is lost (E6). */
+/** A generic sealed parent: its child is awoken with the parent's type argument (E6, ULTRA-00340 F4). */
+sealed interface MxGenericParent<T> : MxHasV
+
 @SerialName("Generic")
-data class MxGenericChild<T>(override val v: T) : MxParent
+data class MxGenericChild<T>(override val v: T) : MxGenericParent<T>
+
+/** A generic child of a NON-generic parent: its T cannot be bound, the parent's awaker refuses (decision 10). */
+sealed interface MxUnbindableParent
+
+@SerialName("Unbindable")
+data class MxUnbindableChild<T>(val v: T) : MxUnbindableParent
 
 @SerialName("Boolean") data class MxBooleanChild(override val v: Boolean) : MxParent
 @SerialName("Byte") data class MxByteChild(override val v: Byte) : MxParent

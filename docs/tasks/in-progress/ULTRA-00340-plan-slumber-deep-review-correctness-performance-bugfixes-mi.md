@@ -2186,6 +2186,158 @@ root.attrs["<key>"]: expected String, got null" where the spec wants no path (QU
 - Fixes: a kotlinx-bridged polymorphic child whose `serialName` differs from Slumber's identifier is refused when the
   codec is built.
 
+## Fix batch F4 (2026-12-09)
+
+Polymorphism (row F4 of the Step D ledger, with ULTRA-00154), gate STRICT (Fable, Dec 11), on `wt/slumber-fixes`.
+Not yet through the review gate; stays on the branch until then (decision 31). Files: `builtin/polymorphism/*`
+(new `ScalarChildSlumberer.kt`), `polymorphic.kt`, `BuiltInModule.kt`, `DataClassSlumberer.kt` (shared
+`slumberFields`), common `Polymorphic.kt`, `AdditionalSerialName.kt`.
+
+**Design.** One resolution path for both directions. `PolymorphicParentUtil.resolveDiscriminator(cls)` collects the
+discriminators of every polymorphic parent at or above a class (a sealed class without a Parent companion inherits
+from the companions above it, else `_type`) and throws when they differ (decision 13). `resolveDefaultType(cls)`
+takes the nearest declared `defaultType` that is a subclass of `cls` and checks every declared one (decision 45).
+The parent awaker is built from the DECLARED `KType` and stores each child's type with the parent's arguments bound
+into it; the parent slumberer only re-dispatches on the runtime class. Every misconfiguration is an
+`IllegalStateException` naming the classes when the codec for the type is built (not cached, so it repeats on each
+use); bad input is an `AwakerException`, a value that cannot be written a `SlumbererException`.
+
+**Fixed** (markers removed in `C2GenericPolymorphismSpec` and `C5PolymorphismSpec`, assertions kept or, where a
+decision chose a refusal, rewritten to the refusal):
+
+- P1A-3 (P3A-1, P1B-2, P3B-1, E6), P3C-1, the bounded parameter: children are awoken with the parent's type
+  arguments bound, also when the parameter is nested (`Many<E> : P<List<E>>`); a star leaves it to its bound; the KClass
+  overload binds to the bounds. Decision 10: a child type parameter that does not occur in its supertype for the parent
+  is an error when the parent's awaker is built (the child read as itself keeps ULTRA-00383's bound). B7 was already
+  fixed by ULTRA-00383 (tests kept).
+- E1 (P3A-4, P3B-3a), ULTRA-00154: the awaker of an intermediate reads the root's discriminator and inherits the
+  root's default when it is below the intermediate (P3B-14's second half); its child map stays the intermediate's own.
+- Decision 13 (P3B-3 b, c): two polymorphic parents with different discriminators: error at resolution naming both
+  parents and both fields.
+- E3 (P3A-3, P3B-4a) and P3A-3 open intermediate: the parent slumberer never writes a null identifier. A child that a
+  polymorphic parent above it cannot reach through `getChildren` (an unregistered child of a non-sealed parent, a leaf
+  past an abstract non-sealed intermediate) is refused when its slumberer is built: it was written and could not be
+  read back through the parent. Read as its own type it still awakes. See QUESTION 1.
+- E2 (P3A-2, P3B-9a): an instance of an instantiable `Polymorphic.Parent` is a `SlumbererException` ("only its children
+  can be written"), no overflow. The KDoc example is now an `abstract class`. See QUESTION 2.
+- P3C-5 (P3A-7a, P3B-9b), P3B-14 (P3A-7b), decision 45: a `defaultType` that is not a concrete subclass of its parent,
+  or is a polymorphic parent itself (that covers the parent), is an error at resolution.
+- P3A-8a (P3B-9c), E11 (P18): `childTypes` listing the parent or a non-subclass is an error at resolution (was a stack
+  overflow, resp. silently dropped). E11 P17 (the self-import) removed. E11 P10: the PROPERTY target of
+  `@AdditionalSerialName` stays, documented as not read yet (decision 48 feature).
+- E4 (P3A-6, P3B-6): two children sharing an identifier, primary or alias, are an error at resolution naming both.
+- E5 (P3A-8b): `getChildren` returns each child once (also for vault's and codegen's callers).
+- E7 (P3A-11, P3B-7), decision 45: a written field or a constructor parameter named like the discriminator is an error
+  at resolution, on both sides.
+- P3B-5 (P1B-5, P2B-12, P3A-9a, P3C-4): a concrete non-data polymorphic child with a primary constructor is awoken
+  by `DataClassAwaker`, the shape its slumberer writes (was a raw `IllegalStateException`, a 500).
+- P3A-9b: a polymorphic child without a primary constructor (and not an object) has no slumberer, as outside a
+  hierarchy (was written as `{_type}` alone).
+- P3B-11: a child slumberer re-dispatches a value whose runtime class is not its own (a declared abstract or open child).
+- P3B-15: the discriminator is the first key of the written map. One map copy per child instead of two (part of
+  P3A-13).
+- E9 (P3A-12), decision 1 (a), decision 2 (P3B-13): `PolymorphicAwaker` rejects itself, for a nullable type too:
+  not a map ("expected X, got Y"), discriminator missing or unknown ("the discriminator 'kind' holds an unknown
+  identifier (known identifiers: ...)", at most 10, never the input's value), discriminator not a String.
+- P3A-13: the identifier is read directly (no `StringAwaker` lookup) and the child `KType` is stored (no
+  `class2type` lookup per value). Not measured (step B's "sealed hierarchy list" row can).
+- Decision 12 (P1B-4, P1A-2b, P2B-5, P3A-5, C1): an enum (an entry with a body included) or a value class with a
+  polymorphic parent is refused on write with a `SlumbererException` naming the class; a bare scalar under the parent
+  is an `AwakerException`. The open check: kotlinx JSON 1.11.0 refuses them too (its bytecode carries "Enums cannot
+  be serialized polymorphically with 'type' parameter" and "Primitives cannot be ..."; read, not run).
+- E10 (P3A-10a, P3B-12, P3C-3), decision 16: `indexedSubClasses()` is `@Deprecated` (pointing to sealed or explicit
+  `childTypes`), throws for a receiver that is not a companion, lets index errors propagate (no stderr trace, no
+  empty set). P3A-10b: the index is read through the parent's class loader. P3A-10c: KDoc says `by lazy`. An empty
+  index is NOT an error: the fixtures (and likely apps) use `indexedSubClasses()` on sealed parents without
+  `@IndexSubclasses`.
+- P3B-18: the `PolymorphicAwakerSpec` test sends A's real identifier.
+- Decisions 14 and 15: KDoc (`isPolymorphicChild`, `getIdentifier`); no behaviour change.
+
+**Not fixed here:** P3B-2c and P3B-16 stay with F5 and F3 (markers kept). The C5 pin P3C-3 (an empty child set seen
+at first resolution is cached) stays: an empty set is not a failure.
+
+**Stored and written data** (documents written by master):
+
+- Still read: a discriminator in any key position (pinned, `PolymorphicResolutionSpec`); an intermediate-typed field
+  written with the root's discriminator (now reads; failed before); a non-data child (now reads); generic children (now
+  typed; the raw map came back before); an unregistered child read as its own type (pinned in the matrix).
+- No longer read: a document with a stale or missing identifier under a NULLABLE polymorphic field (was null, now an
+  `AwakerException`, decision 1 (a); an optional field still takes its default until F3); a non-String discriminator
+  (decision 2); every document of a hierarchy that is now refused at resolution (duplicate identifiers, disagreeing
+  discriminators, a property named like the discriminator, an invalid `defaultType`, a generic child that cannot be
+  bound). No such hierarchy exists in this repository outside test fixtures (ULTRA-00154: no Parent companion in
+  production code).
+- Written differently: the discriminator comes first (key order only; a MongoDB query that matches a whole embedded
+  document by equality is order-sensitive, ArangoDB and kotlinx are not); refused writes as listed above.
+
+**QUESTIONs** (my reading, taken as implemented; the maintainer may overrule):
+
+1. E3 / P3A-3: the step D spec stated "written with its identifier" for an unreachable leaf. I refuse the write
+   instead, because a field write (runtime dispatch) would otherwise store data the parent cannot read, and the leaf
+   cannot be found past an abstract non-sealed class. Consequence: an app that writes such a leaf and reads it only as
+   its own class can no longer write it. Alternative: delegate (write it), and refuse only through a parent-typed write.
+2. E2: an instantiable parent as its own variant (feature P3A-F1) is not supported; its instances are refused on
+   write. Decision 45 "concrete subclass of the parent" read as a proper subclass, so `defaultType = Parent::class` is
+   an error.
+3. P3B-15 changes the key order of every stored polymorphic object (see above). Kept, as the ledger lists it with no
+   decision; say if the MongoDB exact-match concern weighs more.
+
+**BLOCKED:** none. Codegen mirrors the old rules (decision 45: its own ticket after F4): `TypeWalker` uses
+`getDiscriminator(getParent(cls) ?: cls)`, not `resolveDiscriminator`, and does not know the new refusals.
+
+**Mutants** (`cp` backup, mutate, `:ultra:slumber:jvmTest`, restore, `cmp` identical; counts from the XML, 3,083
+tests each): 22 mutants, all RED. M1 binding off (11 failures), M2 awaker discriminator from `cls` only (4), M3 no
+conflict check (2), M4 no own-instance check (1, overflow), M5 no reachability check (3), M6 discriminator last (2),
+M7 no runtime-class re-dispatch (1), M8 / M8b no property check on write / read (1 / 1), M9 discriminator `toString`
+(1), M10 no "not a polymorphic parent" check on the default (1, overflow), M11 no duplicate check (2), M12 duplicate
+children (1), M13 / M13b value class / enum written bare (2 / 2), M14 `indexedSubClasses` empty on a non-companion
+(1), M15 no awaker for non-data children (1), M16 slumberer without a constructor (1), M17 non-subclass in
+`childTypes` accepted (1), M18 no default inheritance (1), M19 non-map input null (13), M20 no discriminator
+inheritance (13). In the first run M7 and M10 survived: M7 had no test with a concrete open child (added); M10 was
+equivalent (`default != parent` is implied by "not a polymorphic parent"; the redundant clause removed, the mutant
+moved to the remaining clause).
+
+**Tests:** `:ultra:slumber:jvmTest` (XML) 103 files, 3,083 tests, 0 failures, 0 errors (before F4: 102 files,
+3,069). New: `PolymorphicResolutionSpec` (8). Pins changed, with the decision named: `WrongTypeAwakeSpec`
+SealedParent row (decision 1), matrix [E6] (generic parent, plus the decision 10 pin), [C1] (decision 12), [E3],
+`C15LenientAwakeSpec` P3B-8 (decision 1 (a)), `AwakerErrorReportingSpec` (the message), `PolymorphicAwakerSpec` (two
+"must return null" tests now expect the error, decision 1 (a)). Consumer suites: one after another via
+`wt-gradle.sh`, from the XML: `:ultra:vault:jvmTest` 398/0; `:karango:core:test` 1,714/0; `:monko:core:test` 440/0;
+`:funktor:core:jvmTest` 789/0 (2 skipped); `:funktor:rest:jvmTest` 134, 4 failures, the same four `SlumberRestCodecSpec`
+message pins F2 recorded (BLOCKED there on ULTRA-00381), none polymorphic; `:ultra:codegen:test` (extra, it mirrors
+these rules) 331, 1 failure: `KotlinxJsonClaimParitySpec` "a NON-NULLABLE JsonElement holding JsonNull refuses to
+slumber", the F2 change P6A-6 (it now writes null), not F4; codegen is read-only for this track, so it goes with the
+codegen ticket of decision 45.
+
+**Docs** (for the docs track; not edited here), statements now false or incomplete:
+
+- `pages/ultra/slumber/index.astro:64-65`, `getting-started.astro:86`, `error-handling.astro:36`,
+  `data/llms/slumber.md:40,174,801`: "a nullable field receives bad data, returns null": not for a polymorphic field
+  (decision 1 (a); the rest follows with F3).
+- `polymorphism.astro:145-147` and `slumber.md:497-499` "Nested sealed hierarchies, Slumber traverses them
+  correctly": true for sealed intermediates; an abstract non-sealed intermediate hides its leaves, which are now
+  refused on write.
+- `polymorphism.astro:86` and `slumber.md:432` (default type): missing that it must be a concrete subclass and that
+  intermediates inherit it.
+- Missing, not false: decisions 10, 12, 13, 45 (errors at resolution), the deprecation of `indexedSubClasses()`, the
+  discriminator as first key, a non-data child class is supported.
+
+**Proposed CHANGELOG entries:**
+
+- Breaking: a polymorphic field (nullable too) with a missing or unknown identifier, a non-String discriminator or a
+  value that is not an object is an `AwakerException` naming the discriminator; it was null.
+- Breaking: misconfigured hierarchies fail when their codec is built: duplicate identifiers or aliases, parents with
+  different discriminators, a property named like the discriminator, a `defaultType` that is not a concrete subclass,
+  `childTypes` listing the parent or a non-subclass, a generic child whose type parameter the parent cannot bind.
+- Breaking: an enum or value class under a sealed parent, a child its parent cannot reach (unregistered, or behind an
+  abstract non-sealed class), and an instance of a `Polymorphic.Parent` class itself are refused on write.
+- Breaking: `indexedSubClasses()` is deprecated and no longer swallows failures; `PolymorphicAwaker`,
+  `PolymorphicParentSlumberer` and `PolymorphicChildSlumberer` have new constructors.
+- Breaking (written shape): the discriminator is written as the first key.
+- Fixes: generic sealed children are awoken with the parent's type arguments; a field typed as an intermediate sealed
+  class reads the root's custom discriminator and default; a non-data child class can be read back; a declared
+  open or abstract child writes the runtime class; no stack overflow for self-referencing parents or defaults.
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
@@ -2266,3 +2418,6 @@ root.attrs["<key>"]: expected String, got null" where the spec wants no path (QU
 - 2026-12-09: fix batch F2 (hostile input, error content, JsonUtil) on `wt/slumber-fixes` (section "Fix batch F2"):
   decisions 4 (Slumber half), 5, 7, 8, 18 (cause), 33 (R3-4), 42 and 44 applied, one pass and `maxDepth` 256;
   33 mutants RED; four BLOCKED on ULTRA-00381/00382, five QUESTIONs; strict gate on Dec 11.
+- 2026-12-09: fix batch F4 (polymorphism, with ULTRA-00154) on `wt/slumber-fixes` (section "Fix batch F4"): every ID
+  of the F4 row fixed, decisions 1 (a), 2 (discriminator), 10, 12, 13, 14, 15, 16 and 45 applied; 22 mutants RED;
+  three QUESTIONs, nothing BLOCKED; strict gate on Dec 11.

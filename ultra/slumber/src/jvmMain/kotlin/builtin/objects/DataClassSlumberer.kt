@@ -9,6 +9,7 @@ import io.peekandpoke.ultra.reflection.hasAnyAnnotationRecursive
 import io.peekandpoke.ultra.slumber.SlumberConfig
 import io.peekandpoke.ultra.slumber.Slumberer
 import kotlin.reflect.KClass
+import kotlin.reflect.KProperty1
 import kotlin.reflect.KType
 import kotlin.reflect.jvm.isAccessible
 import kotlin.reflect.jvm.javaConstructor
@@ -93,17 +94,8 @@ interface DataClassSlumberer : Slumberer {
         /** Gets the primary Ctor */
         val primaryCtor = reified.ctor
 
-        /** Ctor-backed properties plus every property annotated with [Slumber.Field], de-duplicated. */
-        val allSlumberFields = reified.ctorFields2Types
-            .plus(
-                reified.allPropertiesToTypes.filter { (prop, _) ->
-                    // Include all fields for serialization that have the @Slumber.Field directly
-                    prop.hasAnyAnnotationRecursive { it is Slumber.Field } ||
-                            // Also include fields that have the @Slumber.Field defined in a parent
-                            prop.hasAnyAnnotationOnPropertyDefinedOnSuperTypes(reified.cls) { it is Slumber.Field }
-                }
-            )
-            .distinctBy { (prop, _) -> prop }
+        /** The fields written, see [slumberFields]. */
+        val allSlumberFields = slumberFields(reified)
 
         init {
             // We need to make all constructors accessible.
@@ -137,3 +129,15 @@ interface DataClassSlumberer : Slumberer {
         }
     }
 }
+
+/** The fields a [DataClassSlumberer] writes: ctor-backed properties plus every property with [Slumber.Field]. */
+internal fun slumberFields(reified: ReifiedKType): List<Pair<KProperty1<Any, *>, KType>> = reified.ctorFields2Types
+    .plus(
+        reified.allPropertiesToTypes.filter { (prop, _) ->
+            // Include all fields for serialization that have the @Slumber.Field directly
+            prop.hasAnyAnnotationRecursive { it is Slumber.Field } ||
+                    // Also include fields that have the @Slumber.Field defined in a parent
+                    prop.hasAnyAnnotationOnPropertyDefinedOnSuperTypes(reified.cls) { it is Slumber.Field }
+        }
+    )
+    .distinctBy { (prop, _) -> prop }
