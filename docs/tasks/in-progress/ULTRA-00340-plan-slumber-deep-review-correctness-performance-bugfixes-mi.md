@@ -1654,6 +1654,117 @@ release. Alone, F6 turns a refused value under a defaulted parameter into a sile
   longer reads as 0; BigInteger/BigDecimal no longer wrap into Int or Long; a Double beyond Float no longer becomes
   Infinity; `"NaN"` and `"1e999"` text no longer make a non-finite Double. No stored or wire shape changes.
 
+## Fix batch F7 (2026-12-09)
+
+Datetime (`builtin/datetime`), gate standard, on `wt/slumber-fixes`. Commit `c12db0c2`. Not yet through the review gate.
+
+**Fixed** (known-defect markers removed in `C12DatetimeSpec`, assertions kept as regression tests and widened to
+every date type): P5A-1 (with P5B-1, P5B-6: a `ZoneId` holding an offset round-trips), H4 (with P5B-8 a: a field
+declared `ZoneOffset` has an awaker), P5A-4 (with P5B-5, P5C-4: a `ts` outside the Long range, NaN, Infinity or a
+fraction is refused, no wrap or saturation), P5A-2 (with P5B-4: values beyond the range are a `SlumbererException`,
+never a raw `ArithmeticException` or a saturated `ts`), P5C-3 (the lowest Long `ts` is refused on read), P5A-3
+(java.time `LocalTime` whole seconds only), P5A-7 (with P5B-9, P5C-5 b, H6: `java.util.Date`'s `human` is ISO-8601
+in UTC), P5A-8 (each zoned value built once per write; a `"UTC"` fast path and one shared `MpTimezone` UTC instance on
+read), P5A-9 (dead `format` removed, `java.util.Date` imported, `isAssignableFrom` instead of `isSuperclassOf`, the
+`LocalTimeCodecSpec` test renamed). Also P5C-1 (decision 25) and the decision pins of C-12 (P5A-6, P5C-2, H7, P5C-5 a,
+P5B-7, the fractional `ts` pin), rewritten as decision tests.
+
+**Decisions applied:** 21, 22 (KDoc states the precision per type), 23, 25, 26, 27, 28.
+
+**What the code does now.** One shared reader in `common.kt`:
+
+- `tsOrNull`: the `ts` entry only as a Number holding a whole value (F6's `ExactNumbers.toLong`, unchanged) within
+  +/-8.64e15 ms (the JavaScript `Date` range); a fraction, NaN, Infinity, a BigInteger or BigDecimal beyond the range
+  give null, so the awaker refuses. A numeric String stays refused, as before. Used by all eleven map-reading awakers.
+- `wholeOrNull`: the same whole-number rule for java.time `LocalTime` (seconds, then `0..86399`) and `MpLocalTime`
+  (millis; exactly 86,400,000 is `EndOfDay`, every other whole number wraps into the day as before). `MpLocalTimeSlot`
+  reads its `from` and `to` through `MpLocalTimeAwaker`, so a fractional `from` refuses the slot.
+- `checkedTs`: every slumberer that writes `ts` checks it against the same range and throws a `SlumbererException`
+  naming the path (the java.time `ArithmeticException` of `toEpochMilli` is caught and mapped there).
+- Zones: one text check for every zone reader: a String of at most 64 characters (as `TimezoneEngine`), not
+  `"SYSTEM"`. `ZoneId` reads what `ZoneId.of` reads (region and offset ids); `ZoneOffset` reads offset ids;
+  `MpTimezone` and `MpZonedDateTime` read zones kotlinx knows.
+- Local types (`MpLocalDate`, `MpLocalDateTime`, kotlinx and java.time `LocalDate`/`LocalDateTime`) never read the
+  `timezone` entry; zoned types (`ZonedDateTime`, `MpZonedDateTime`) keep their zone.
+
+**QUESTION** (pick of the reading closest to the words, built as described):
+
+1. Decision 26, `MpLocalTime`: "a fractional, NaN or out-of-range number refused". I read "out-of-range" as beyond
+   the Long range (Double.MAX_VALUE, 2^63 as a Double), because the H2 row "no range validation on MpLocalTime" was
+   REFUTED in step D (wrapping is the type's own normalisation, also in its kotlinx serializer). So `-1000` still
+   reads 23:59:59 and 2^32 still wraps. Should whole numbers outside `0..86_400_000` be refused instead?
+2. Decision 23 makes Slumber's `MpLocalDate` and `MpLocalDateTime` ignore `timezone`, while ultra/datetime's kotlinx
+   serializers (`MpLocalDateSerializer`, `MpLocalDateTimeSerializer`, read-only here) still compute in the stored
+   zone. Both write `"UTC"`, so only foreign documents differ. Align the serializers (datetime track)?
+3. `MpLocalTimeSlot`'s `duration` still saturates and still truncates a fraction (its own documented rule, not a
+   `ts` and not named in decision 26). Leave it, or apply decision 2 there too?
+
+**BLOCKED:** none.
+
+**Changed pins** (each with the decision number in a comment): `WrongTypeAwakeSpec` rows for every date type (the
+`ts`-NaN probe, ULTRA-00211, is now refused; `LocalTime` and `MpLocalTime` refuse 4.2 and NaN, `MpLocalTime` refuses
+Double.MAX_VALUE and 2^63; `ZoneOffset` refuses every probe instead of the raw `IllegalStateException`; `MpTimezone`
+refuses unknown strings); `RoundTripMatrixSpec` rows "j.u.Date" (`human`) and "j.t.ZoneOffset" (a plain round trip,
+no pins); `DateAwakersMalformedInputSpec` (local types no longer refuse a missing or unknown zone; "SYSTEM" and a
+65-character id are unknown zones; the "valid zones" test reads through the zoned types, plus a local-types test);
+`MpLocalDateCodecSpec`, `MpLocalDateTimeCodecSpec`, kotlinx `LocalDateTimeCodecSpec` (a Bucharest or US/Pacific
+document reads in UTC); `MpLocalTimeEndOfDayCodecSpec` (86,400,000.5 is refused, wrapped to 00:00 before).
+
+**Mutants** (each backed up with `cp`, restored and `cmp`-verified identical; full `:ultra:slumber:jvmTest`, counts
+from the XML, 3,028 tests each run, the failing cases read from the console):
+
+| Mutant | Result |
+|---|---|
+| M1 `ts` range check dropped on read | RED (2: P5C-1, P5C-3) |
+| M2 whole check replaced by a truncating `toLong()` | RED (9) |
+| M3 write range check dropped | RED (2: both P5A-2 tests) |
+| M4 `"SYSTEM"` accepted | RED (3) |
+| M5 zone length cap dropped | survived: equivalent in behaviour. No id over 64 characters is a valid zone, so the cap only saves the lookup cost (`ZoneId.of` and `TimeZone.of` are linear in the length); kept because decision 27 names it |
+| M6 `"UTC"` fast path gives null | RED (1) |
+| M7 `Date` `human` via `toString()` | RED (10) |
+| M8 `ZoneIdAwaker` region whitelist again | RED (1: P5A-1) |
+| M9 `ZoneOffset` awaker unregistered | RED (25) |
+| M10 `MpTimezone` unvalidated | RED (6) |
+| M11 `MpLocalDate` honours the zone | RED (3) |
+| M12 kotlinx `LocalDateTime` honours the zone | RED (3) |
+| M13 `LocalTime` truncates | RED (3) |
+| M14 `MpLocalTime` truncates | RED (6) |
+| M15 java.time overflow mapped into the range | RED (1) |
+
+**Tests** (from the XML): `:ultra:slumber:jvmTest` 3,028, 0 failures (3,025 before the batch). Consumers, after the
+change: `:ultra:vault:jvmTest` 398/0, `:karango:core:test` 1,714/0, `:monko:core:test` 440/0, `:funktor:rest:jvmTest`
+134/0, `:funktor:core:jvmTest` 789/0 (2 skipped).
+
+**Docs** (for the docs track; not edited here): `pages/ultra/slumber/datetime.astro:26` and `data/llms/slumber.md:649`
+"deserialization uses only `ts` and `timezone`" is now false for the local types, which read only `ts` (decision 23).
+Incomplete, not false: neither page names the `ts` range (+/-8.64e15 ms, refused both ways), that `ts`, `LocalTime`
+seconds and `MpLocalTime` millis must be whole numbers, that `ZoneOffset` is supported (the java.time type lists at
+`datetime.astro:61` and `slumber.md:687`), that `"SYSTEM"` and unknown zones are refused for `MpTimezone`, and the
+per-type precision (decision 22: millis for `ts`, whole seconds for java.time `LocalTime`).
+
+**Proposed CHANGELOG entries:**
+
+- Breaking: every Slumber date codec reads and writes `ts` only within +/-8.64e15 ms (the JavaScript `Date` range).
+  Stored documents with a `ts` beyond it (for example `Long.MAX_VALUE` written for `MpLocalDate.of(999999999, 12, 31)`
+  or kotlinx far-future dates, which saturated) no longer load; slumbering such a value (also `Instant.MAX`,
+  `LocalDate.MAX`) is a `SlumbererException` instead of a raw `ArithmeticException` or a silently saturated `ts`.
+- Breaking: `ts` must be a whole number: a stored fractional `ts`, NaN or Infinity no longer loads (a NaN read as
+  1970-01-01, a fraction was truncated, a huge BigInteger wrapped). java.time `LocalTime` (seconds) and `MpLocalTime`
+  (millis, also the `from`/`to` of `MpLocalTimeSlot`) likewise refuse fractions and NaN; `MpLocalTime` still wraps a
+  whole number into the day.
+- Breaking: the local types (`MpLocalDate`, `MpLocalDateTime`, kotlinx and java.time `LocalDate`/`LocalDateTime`)
+  ignore the stored `timezone` and read `ts` in UTC. Slumber always wrote `"UTC"` for them, so only documents written
+  elsewhere with another zone read differently (an `MpLocalDate` stored as `{ts: 2023-12-31T23:00Z, timezone:
+  "Europe/Berlin"}` was 2024-01-01, is now 2023-12-31); a missing, non-string or unknown zone no longer makes them
+  unreadable.
+- Breaking: `MpTimezone` reads only zones kotlinx knows (ids over 64 characters refused); a stored unknown zone makes
+  its document fail to load. The zone `"SYSTEM"` is refused by every zone reader instead of becoming the server's zone.
+- Breaking (stored shape of one field): `java.util.Date`'s `human` is ISO-8601 in UTC (`2022-04-05T00:00:00Z`) instead
+  of `Date.toString()` in the JVM zone. No reader uses `human`.
+- Fixes: a `ZoneId` holding an offset (`Z`, `+02:00`, `UTC+02:00`, `UT`) reads back (it was refused, or became null
+  under `ZoneId?`); a field declared `ZoneOffset` can be awoken (it threw `IllegalStateException`). Mp date writes
+  build each zoned value once.
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
@@ -1705,3 +1816,5 @@ release. Alone, F6 turns a refused value under a defaulted parameter into a sile
   maintainer decided 33 to 36 ("Nearest value" for Double and Float); F6 reworked, 8 new mutants RED; round 3 pending.
 - 2026-12-09: F6 gate round 3 CLEAN (0 CRITICAL, 0 MAJOR); its MINORs fixed in one batch (R3-1 to R3-4, nit), one
   open question for the maintainer (non-finite map keys).
+- 2026-12-09: fix batch F7 (datetime) on `wt/slumber-fixes` (section "Fix batch F7"): decisions 21 to 23
+  and 25 to 28 applied, 14 of 15 mutants RED (one equivalent), three QUESTIONs; review gate pending.
