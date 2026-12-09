@@ -4,6 +4,7 @@ import io.kotest.assertions.assertSoftly
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
+import kotlin.reflect.KClass
 import kotlin.reflect.typeOf
 
 open class BaseWithProp {
@@ -14,6 +15,20 @@ data class DerivedWithOwnAndInherited(
     val ownProp: Int,
     override val baseProp: String = "derived",
 ) : BaseWithProp()
+
+data class StarBox<T>(val value: T, val maybe: T?)
+
+data class StarNumBox<T : Number>(val value: T, val maybe: T?)
+
+data class StarNullableNumBox<T : Number?>(val value: T)
+
+data class StarComparableBox<T : Comparable<T>>(val value: T)
+
+data class StarListBoundBox<A, B : List<A>>(val value: B)
+
+class StarOuter<O> {
+    inner class Inner(val outer: O)
+}
 
 class ReifiedKTypeSpec : StringSpec({
 
@@ -166,13 +181,13 @@ class ReifiedKTypeSpec : StringSpec({
         // to throw "Star projection must have no type specified" and made the class unserializable.
         data class StarList(val values: List<*>)
         data class StarMap(val values: Map<String, *>)
-        data class StarKClass(val cls: kotlin.reflect.KClass<*>)
+        data class StarKClass(val cls: KClass<*>)
 
         assertSoftly {
             ReifiedKType(kType<StarList>().type).ctorParams2Types[0].second shouldBe typeOf<List<*>>()
             ReifiedKType(kType<StarMap>().type).ctorParams2Types[0].second shouldBe typeOf<Map<String, *>>()
             ReifiedKType(kType<StarKClass>().type).ctorParams2Types[0].second shouldBe
-                    typeOf<kotlin.reflect.KClass<*>>()
+                    typeOf<KClass<*>>()
         }
     }
 
@@ -202,5 +217,43 @@ class ReifiedKTypeSpec : StringSpec({
 
         ReifiedKType(kType<NonNullHolder<Int>>().type).ctorParams2Types[0].second shouldBe
                 typeOf<Int>()
+    }
+
+    "A star-projected type parameter becomes its upper bound Any?" {
+
+        val types = ReifiedKType(typeOf<StarBox<*>>()).ctorParams2Types.map { it.second }
+
+        types shouldBe listOf(typeOf<Any?>(), typeOf<Any?>())
+    }
+
+    "A star-projected bounded type parameter becomes its bound, nullable at a T? use-site" {
+
+        val types = ReifiedKType(typeOf<StarNumBox<*>>()).ctorParams2Types.map { it.second }
+
+        types shouldBe listOf(typeOf<Number>(), typeOf<Number?>())
+    }
+
+    "A star-projected type parameter with a nullable bound stays nullable" {
+
+        ReifiedKType(typeOf<StarNullableNumBox<*>>()).ctorParams2Types[0].second shouldBe typeOf<Number?>()
+    }
+
+    "A recursive bound ends in a star projection" {
+
+        ReifiedKType(typeOf<StarComparableBox<*>>()).ctorParams2Types[0].second shouldBe
+                typeOf<Comparable<*>>()
+    }
+
+    "A bound naming another type parameter is reified with that parameter's argument" {
+
+        ReifiedKType(typeOf<StarListBoundBox<String, *>>()).ctorParams2Types[0].second shouldBe
+                typeOf<List<String>>()
+    }
+
+    "A type parameter of an enclosing class becomes its upper bound" {
+
+        val (_, type) = ReifiedKType(typeOf<StarOuter<String>.Inner>()).declaredPropertiesToTypes.single()
+
+        type shouldBe typeOf<Any?>()
     }
 })

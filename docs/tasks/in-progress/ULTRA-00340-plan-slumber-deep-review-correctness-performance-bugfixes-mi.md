@@ -1883,3 +1883,6 @@ Mutants (same protocol): duration read with a truncating `toLong()` RED (4); the
   recorded; ledger in section "Fix batch F7".
 - 2026-12-09: the maintainer answered the F7 QUESTIONs (decisions 37 to 40, in "Step E decisions"); 38 and 39
   implemented on `wt/slumber-fixes`, 2 mutants RED, reviewed with the next batch gate; 40 (a) added to the F5 row.
+- 2026-12-09: ULTRA-00383 (reflection, `ReifiedKType`) implemented on `wt/slumber-fixes`, record in that ticket: an
+  unresolved or star-projected parameter becomes its upper bound; P7A-3 b, P7C-8 and the reflection part of P7A-8
+  fixed; P7A-3 a fixed on the reflection side, its Slumber marker re-labelled P1A-4 (F3); 3 mutants RED; IN REVIEW.

@@ -11,7 +11,7 @@ import io.peekandpoke.ultra.slumber.matrix.shouldEqualStrictly
 import kotlin.reflect.typeOf
 
 // ULTRA-00340 step D, cluster C-3: a generic data class reads nullability from the declared T, and
-// ReifiedKType maps a star projection to non-null Any instead of the upper bound.
+// ReifiedKType maps a star projection to non-null Any instead of the upper bound (fixed in ULTRA-00383).
 
 data class C3Box<T>(val v: T)
 
@@ -76,25 +76,26 @@ class C3GenericNullabilitySpec : StringSpec({
     }
 
     "P7A-3a P7B-6 P2A-1: C3Box<*> awakes an explicit null (the bound of T is Any?)" {
-        knownDefect("P7A-3", AwakerException::class) {
+        // The ReifiedKType half (P7A-3a) is fixed in ULTRA-00383: T reifies to its bound Any?.
+        ReifiedKType(typeOf<C3Box<*>>()).ctorParams2Types.single().second shouldEqualStrictly typeOf<Any?>()
+
+        // What remains is P1A-4: DataClassAwaker reads the declared nullability of T, not the reified type.
+        knownDefect("P1A-4", AwakerException::class) {
             codec.awake(typeOf<C3Box<*>>(), mapOf("v" to null)) shouldEqualStrictly C3Box(null)
         }
-        knownDefect("P7A-3", AwakerException::class) {
+        knownDefect("P1A-4", AwakerException::class) {
             codec.awake(typeOf<C3StarHolder>(), mapOf("box" to mapOf("v" to null))) shouldEqualStrictly
                     C3StarHolder(C3Box(null))
         }
     }
 
     "P7A-3b P7C-8 P7B-6: C3NumBox<*> refuses a non-Number with an AwakerException" {
-        // Today: AnyAwaker passes the String through and callBy throws a raw IllegalArgumentException.
-        knownDefect("P7C-8") {
-            shouldThrow<AwakerException> { codec.awake(typeOf<C3NumBox<*>>(), mapOf("v" to "x")) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<C3NumBox<*>>(), mapOf("v" to "x")) }
+        shouldThrow<AwakerException> {
+            codec.awake(typeOf<C3NumStarHolder>(), mapOf("box" to mapOf("v" to mapOf("a" to 1))))
         }
-        knownDefect("P7C-8") {
-            shouldThrow<AwakerException> {
-                codec.awake(typeOf<C3NumStarHolder>(), mapOf("box" to mapOf("v" to mapOf("a" to 1))))
-            }
-        }
+        // The bound is Number, so a Number still awakes.
+        codec.awake(typeOf<C3NumBox<*>>(), mapOf("v" to 1)) shouldEqualStrictly C3NumBox(1)
         // The KClass overload approximates T by its bound (Number) and already refuses cleanly.
         shouldThrow<AwakerException> { codec.awake(C3NumBox::class, mapOf("v" to "x")) }
     }
