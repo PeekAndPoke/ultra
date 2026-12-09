@@ -78,7 +78,10 @@ open class Codec(
     open val secondPassSlumbererContext: Slumberer.Context
         get() = Slumberer.Context.Tracking(this, attributes, "root")
 
-    /** Returns the [Awaker] registered for the given [type]. Throws if no awaker is found. */
+    /**
+     * Returns the [Awaker] for [type]; a type no module handles gets a fallback that reads only a null
+     * (see [SlumberConfig.getAwaker]).
+     */
     fun getAwaker(type: KType): Awaker = config.getAwaker(type)
 
     /**

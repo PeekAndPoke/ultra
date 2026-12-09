@@ -60,6 +60,19 @@ data class C3Page<T : C3Payload>(val items: List<T>)
 
 data class C3NumList<T : Number>(val v: List<T>)
 
+object C3ThemeImpl : C3Theme
+
+data class C3ThemeDefault(val t: C3Theme = C3ThemeImpl)
+
+data class C3ThemeStrict(val t: C3Theme)
+
+data class C3ThemeOuter(val x: C3ThemeStrict? = null)
+
+data class C3NullableNum<T : Number>(val v: T?)
+
+@Suppress("UNCHECKED_CAST")
+data class C3OptionalNum<T : Number>(val v: T = 1 as T)
+
 open class C3Base<U> {
     @Slumber.Field
     val u: U? = null
@@ -238,5 +251,25 @@ class C3GenericNullabilitySpec : StringSpec({
         shouldThrow<AwakerException> { codec.awake(typeOf<Map<String, CharSequence>>(), mapOf("a" to 1)) }
         codec.awake(typeOf<List<CharSequence>>(), listOf("a")) shouldEqualStrictly listOf("a")
         codec.awake(typeOf<Map<String, CharSequence>>(), mapOf("a" to "b")) shouldEqualStrictly mapOf("a" to "b")
+    }
+
+    "M5 (ULTRA-00383): a stored null for a non-null field of a type without a codec is refused, also under an optional" {
+        // Today: the NonNull error is recoverable, so the default or the optional ancestor's null is taken.
+        knownDefect("decision 1") {
+            shouldThrow<AwakerException> { codec.awake(typeOf<C3ThemeDefault>(), mapOf("t" to null)) }
+        }
+        knownDefect("decision 1") {
+            shouldThrow<AwakerException> { codec.awake(typeOf<C3ThemeOuter>(), mapOf("x" to mapOf("t" to null))) }
+        }
+    }
+
+    "M5 (ULTRA-00383): a value not of a concrete-codec bound is refused in a nullable or optional field" {
+        // Today: the optional or nullable path reads the bound's awaker unwrapped, which returns null for "x".
+        knownDefect("decision 1") {
+            shouldThrow<AwakerException> { codec.awake(typeOf<C3NullableNum<*>>(), mapOf("v" to "x")) }
+        }
+        knownDefect("decision 1") {
+            shouldThrow<AwakerException> { codec.awake(typeOf<C3OptionalNum<*>>(), mapOf("v" to "x")) }
+        }
     }
 })

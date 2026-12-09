@@ -1,8 +1,8 @@
 # ULTRA-00383: reflection: ReifiedKType star projections and unresolved parameters to the upper bound
 
 > **Status (2026-12-09): IN REVIEW.** Implemented on `wt/slumber-fixes`; gate rounds 1 and 2 not clean (1 MAJOR each),
-> fixed; round 3 not clean, fixed; round 4 pending. Must not reach master before P1A-4 (ULTRA-00340 F3) and decision 1
-> (strict mode).
+> fixed; round 3 not clean, fixed; round 4 CLEAN, final MINOR batch applied. Must not reach master before P1A-4
+> (ULTRA-00340 F3) and decision 1 (strict mode).
 >
 > **Part of:** ULTRA-00340 (Plan: Slumber deep review (correctness, performance, bugfixes, missing features))
 
@@ -135,6 +135,15 @@ Suites after the round 1 fixes, counts from the XML, all green: reflection 66, s
 | 3 | MINOR | `any.kt` KDoc, CHANGELOG | R3-4: is `ConstantDesc` sealed? If so it never reaches the fallback; drop or qualify it; a `Constable` spec if reached | FIXED | Run: `ConstantDesc::class.isSealed` is true and `awake(typeOf<ConstantDesc>(), "x")` fails with the NonNull `AwakerException` (the polymorphic branch claims it). Dropped from KDoc and CHANGELOG; C3 spec pins it; a `Constable` spec reads `"x"` and refuses a list |
 | 3 | MINOR | `any.kt` `forType` | R3-5: test the `abstract` half (`BigDecimal` stays an `IllegalStateException`), mutant `abstract && ofScalar` to `ofScalar`; list-element and map-value specs | FIXED | C3 specs: `BigDecimal` with `BigDecimal.ONE` is an `IllegalStateException`; `List<CharSequence>` with `[1]` and `Map<String, CharSequence>` with `{a: 1}` are refused, strings read. Mutant `abstract && ofScalar` to `ofScalar` RED |
 | 3 | MINOR | `C6DispatchSpec.kt:97`, Acceptance | R3-6: the C6 comment states the narrowed rule; Acceptance notes monko pending a rerun | FIXED | C6 comment and Acceptance line updated |
+| 4 | MINOR | `Codec.kt:81` | M1: KDoc "Throws if no awaker is found" is wrong; a type no module handles gets a fallback that reads only a null. DOCS follow-up: `docs-site/src/data/llms/slumber.md:857`, `docs-site/src/pages/ultra/slumber/error-handling.astro:84` | FIXED | `Codec.getAwaker` KDoc rewritten. Docs (not edited here, for the DOCS follow-up): `docs-site/src/data/llms/slumber.md:857` and `docs-site/src/pages/ultra/slumber/error-handling.astro:84` say "A type no module handles throws IllegalStateException instead"; that now holds only for a present value |
+| 4 | MINOR | Proposed CHANGELOG | M2: the Breaking (stored data) line: inside a List, Map or nested generic it loaded raw as `Any`; in a field typed `T` the constructor threw `IllegalArgumentException`; both now throw `IllegalStateException` | FIXED | CHANGELOG Breaking (stored data) line rewritten |
+| 4 | MINOR | Proposed CHANGELOG | M3: "Changed:" is a Breaking line (decision 43); add that `getAwaker` no longer throws, and a stored null in a non-null field of such a type is the recoverable NonNull `AwakerException` (REST 400 instead of 500), so an optional field or ancestor takes its default or null until strict mode | FIXED | "Changed:" relabelled "Breaking:" with the `getAwaker` and recoverable NonNull points |
+| 4 | MINOR | Proposed CHANGELOG | M4: the known gap also covers nullable fields and elements (`N<T : Number>(val v: T?)` as `N<*>` with `{v: "x"}` reads `N(null)`; master threw `IllegalArgumentException`); reason: the optional or nullable path reads the bound's awaker unwrapped, which returns null for a value it cannot read | FIXED | Known-gap line names nullable fields and elements, with the reason |
+| 4 | MINOR | C3 spec | M5: pin both loud-to-silent cases under `knownDefect("decision 1")`: `X(val t: C3Theme = ...)` with `{t: null}` (and an optional ancestor), and the optional/nullable `T : Number` cases with `{v: "x"}` | PINNED for decision 1 | Four pins in C3 under `knownDefect("decision 1")`, all hold today: `C3ThemeDefault` with `{t: null}` takes the default, `C3ThemeOuter` with `{x: {t: null}}` takes the ancestor's null, `C3NullableNum<*>` and `C3OptionalNum<*>` with `{v: "x"}` read without an error |
+| 4 | MINOR | `SlumberConfig.kt:91`, `:102` | M6: run the two cache mutants (cache-hit arm removed; store removed); expected RED via C7 A6 | RUN | Both RED, 6 of 3046 each: C7 A6 and five caching specs (`CodecHelpersSpec`, `CodecSpec` x2, `SlumberConfigSpec`, C5 P3C-3 pin) |
+
+Round 4 (2026-12-09): CLEAN (0 CRITICAL, 0 MAJOR from all three charters). The final MINOR batch M1 to M6 is
+checked by the coordinator on the diff, no further round. After it: reflection 66 and slumber 3046 green (XML).
 
 Round 3 (2026-12-09): NOT clean, 1 MAJOR (R3-1, domain), the third unclean round. The maintainer decided
 (2026-12-09): "Null reads, present loud": a stored null under a declared type without a codec reads as null in a
@@ -188,16 +197,20 @@ connections on 27017 and a rerun hung; the agent cannot start docker. Rerun once
   or optional field. Type arguments are not checked (`Comparable<String>` accepts an Int). A stored scalar is returned
   as is, so an enum, Char or value class written into a `Comparable`/`CharSequence` field comes back as its String or
   number.
-- Changed: a stored null under a declared type without a codec reads as null in a nullable field (before: an
-  `IllegalStateException` at resolution); a present value still throws `IllegalStateException`. `SlumberConfig.getAwaker`
-  no longer throws for such a type.
+- Breaking (decision 43): a type no module handles no longer fails at resolution; `SlumberConfig.getAwaker` and
+  `Codec.getAwaker` return a fallback. A stored null in a nullable field of such a type reads as null; a present value
+  still throws `IllegalStateException`. A stored null in a non-null field of such a type is now the recoverable NonNull
+  `AwakerException` (REST 400 instead of 500), so an optional field or an optional ancestor takes its default or null
+  until strict mode (before: `IllegalStateException`).
 - Breaking (stored data): a value under a star-projected parameter whose bound is an interface or abstract class
-  without a codec (also inside a List, Map or nested generic) used to load raw as `Any` and now fails with
-  `IllegalStateException`; a value not of a scalar bound now fails with an `AwakerException`. Written shapes do not
-  change.
+  without a codec used to load raw as `Any` inside a List, Map or nested generic, and threw `IllegalArgumentException`
+  from the constructor in a field typed `T`; both now throw `IllegalStateException`. A value not of a scalar bound now
+  fails with an `AwakerException`. Written shapes do not change.
 - Breaking: callers of `ReifiedKType` see `Any?` (or the bound) where they saw `Any` for an unresolved parameter.
-- Known gap until strict mode (ULTRA-00340 decision 1): a polluted optional field whose bound has a concrete codec
-  (e.g. a String under `T : Number`) silently takes its default, as the NonNull error there is recoverable.
+- Known gap until strict mode (ULTRA-00340 decision 1): a polluted optional field, nullable field or nullable element
+  whose bound has a concrete codec silently takes its default or null: `data class N<T : Number>(val v: T?)` read as
+  `N<*>` with `{v: "x"}` gives `N(null)` (master threw `IllegalArgumentException`). The optional or nullable path reads
+  the bound's awaker unwrapped, which returns null for a value it cannot read. Pinned in C3 under "decision 1".
 
 ## History
 
@@ -210,3 +223,5 @@ connections on 27017 and a rerun hung; the agent cannot start docker. Rerun once
   R2-1, R2-2, R2-4 to R2-6 fixed, R2-3 pinned for F4, two MINORs deferred to F3; 3 mutants RED; round 3 pending.
 - 2026-12-09: gate round 3 NOT clean (R3-1 MAJOR); the maintainer: "Null reads, present loud" (decision 49
   second amendment). R3-1 to R3-6 fixed; round 2's correction text corrected; mutants RED; round 4 pending.
+- 2026-12-09: gate round 4 CLEAN; final MINOR batch M1 to M6 (KDoc, CHANGELOG, four decision-1 pins, cache
+  mutants RED); DOCS follow-up needed for the two error-handling statements (Review record, M1).
