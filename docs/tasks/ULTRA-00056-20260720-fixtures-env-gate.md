@@ -286,6 +286,10 @@ Fixes applied: ...
 
 **Red-team follow-up**: ULTRA-00058 (redteam error disclosure)
 
+## Maintainer decisions (2026-12-09)
+
+- Fixtures install only on recognised development environments: dev, test and qa (`isDevelopment`).
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00056 (was `docs/tasks/20260720-fixtures-env-gate.md`).

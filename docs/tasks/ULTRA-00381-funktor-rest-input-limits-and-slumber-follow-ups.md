@@ -28,6 +28,11 @@ Decided by the maintainer in ULTRA-00340 "Step E decisions" (numbers below). Dep
 - [ ] Module suites green via `console/wt-gradle.sh`; review gate per ULTRA-00340 section 5.
 - [ ] CHANGELOG entry proposed for behaviour changes.
 
+## Maintainer decisions (2026-12-09)
+
+- A `String` request body is JSON-decoded like every other type.
+- Body size limit: 10 MB app-wide default with a per-route override (e.g. uploads); 413 for too large, 400 for too deep.
+
 ## History
 
 - 2026-12-08: created.

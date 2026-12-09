@@ -382,6 +382,14 @@ Fixes applied: ...
 
 **Red-team follow-up**: ULTRA-00058 (redteam error disclosure)
 
+## Maintainer decisions (2026-12-09)
+
+- Disclosure model C (see ULTRA-00055): generic message plus error id for all; trace only for superuser callers.
+- The error id is a typed nullable `errorId` field on `ApiResponse` (check first that the Kotlin and TypeScript clients ignore unknown keys).
+- Rollout: enforce directly (production already shows nothing of a 500's cause since ULTRA-00292).
+- A 400 for a bad URL parameter names the parameter and the expected format, never the caller's value.
+- `HasClientMessage` lives in `ultra/common`.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00053 (was `docs/tasks/20260720-error-messages-generic-in-production.md`).

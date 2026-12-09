@@ -207,6 +207,11 @@ Fixes applied: ...
 
 **Red-team follow-up**: ULTRA-00058 (redteam error disclosure)
 
+## Maintainer decisions (2026-12-09)
+
+- Disclosure model: **C**. Every error answer carries a generic message and an error id; the server logs the id with the full stack trace, findable by id in funktor/inspect's logging UI (superusers); a logged-in superuser caller also gets the stack trace in the response. No environment gate.
+- The 'safe for the client' marker `HasClientMessage` lives in `ultra/common` (commonMain); Karango's dependency on common becomes `api`.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00055 (was `docs/tasks/20260720-exception-disclosure-architecture.md`).

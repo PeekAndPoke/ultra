@@ -316,6 +316,10 @@ Fixes applied: ...
 
 **Red-team follow-up**: ULTRA-00058 (redteam error disclosure)
 
+## Maintainer decisions (2026-12-09)
+
+- An unknown environment name counts as production (fails closed, like staging since ULTRA-00225). A blank value or an unresolved `${...}` refuses to start.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00052 (was `docs/tasks/20260720-env-classification-allowlist.md`).

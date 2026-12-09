@@ -442,6 +442,13 @@ Fixes applied: ...
 
 **Red-team follow-up**: ULTRA-00058 (redteam error disclosure)
 
+## Maintainer decisions (2026-12-09)
+
+- Sign-up with the address of an active account answers exactly like a fresh sign-up (200) and mails the owner a notice ('someone tried to sign up with your address'); one new mail template.
+- `AuthError`'s free-text constructor is removed: every site picks a fixed error code (breaking; CHANGELOG). Machine-readable codes only on authenticated flows; public sign-in and recovery answer generically.
+- Password-recovery timing (queue the mail) becomes its own ticket.
+- No decision needed, do it: sign-in with an unknown email hashes a dummy password (timing); no echo of realm and provider names.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00051 (was `docs/tasks/20260720-auth-error-account-enumeration.md`).
