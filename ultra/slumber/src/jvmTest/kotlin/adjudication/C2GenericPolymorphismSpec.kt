@@ -100,10 +100,9 @@ class C2GenericPolymorphismSpec : StringSpec({
     }
 
     "P1A-3 P1B-2 B7: a bounded type parameter (T : Comparable<T>) under a sealed parent awakes" {
-        knownDefect("P1A-3/B7", IllegalStateException::class) {
-            codec.awake(typeOf<C2Bounded<String>>(), mapOf("_type" to "ok", "v" to "x")) shouldEqualStrictly
-                    C2Bounded.Ok("x")
-        }
+        // Fixed by ULTRA-00383 R1-1: the erased T reads through its bound Comparable with an instance check.
+        codec.awake(typeOf<C2Bounded<String>>(), mapOf("_type" to "ok", "v" to "x")) shouldEqualStrictly
+                C2Bounded.Ok("x")
     }
 
     "P1A-3: a parameter bounded by another (B : A) under a sealed parent awakes" {
@@ -116,8 +115,7 @@ class C2GenericPolymorphismSpec : StringSpec({
     }
 
     "B7: the KClass overload of a class with a self-referential bound awakes" {
-        knownDefect("B7", IllegalStateException::class) {
-            codec.awake(C2Comparable::class, mapOf("v" to "x")) shouldEqualStrictly C2Comparable("x")
-        }
+        // Fixed by ULTRA-00383 R1-1, as above.
+        codec.awake(C2Comparable::class, mapOf("v" to "x")) shouldEqualStrictly C2Comparable("x")
     }
 })

@@ -85,7 +85,6 @@ class C6DispatchSpec : StringSpec({
         Triple("HashMap<String, Int>", typeOf<HashMap<String, Int>>(), hashMapOf("a" to 1)),
         Triple("LinkedHashMap<String, Int>", typeOf<LinkedHashMap<String, Int>>(), linkedMapOf("a" to 1)),
         Triple("SortedMap<String, Int>", typeOf<SortedMap<String, Int>>(), TreeMap(mapOf("a" to 1))),
-        Triple("CharSequence", typeOf<CharSequence>(), "a"),
     ).forEach { (name, type, value) ->
         "P1A-2c P1B-6 P4A-F1 C3: a declared $name round-trips" {
             knownDefect("P1B-6/C3", IllegalStateException::class) {
@@ -93,6 +92,11 @@ class C6DispatchSpec : StringSpec({
                 codec.awake(type, codec.slumber(value)) shouldEqualStrictly value
             }
         }
+    }
+
+    // ULTRA-00383 R1-1: an interface no module handles is read with an instance check.
+    "P1A-2c P1B-6 P4A-F1 C3: a declared CharSequence round-trips" {
+        codec.awake(typeOf<CharSequence>(), codec.slumber("a")) shouldEqualStrictly "a"
     }
 
     "P4A-7: Map<*, Int> keeps an Int key an Int" {

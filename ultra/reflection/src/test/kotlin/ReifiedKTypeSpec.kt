@@ -30,6 +30,22 @@ class StarOuter<O> {
     inner class Inner(val outer: O)
 }
 
+class StarOuter2<A, B : Number> {
+    inner class Middle<C> {
+        inner class Inner<D>(val a: A, val b: B, val c: C, val d: D)
+    }
+}
+
+interface StarMarker
+
+open class StarBaseCls
+
+data class StarTwoBounds<T>(val v: T) where T : StarMarker, T : StarBaseCls
+
+data class StarTwoInterfaceBounds<T>(val v: T) where T : CharSequence, T : Comparable<T>
+
+data class StarMutual<A : Comparable<B>, B : A>(val a: A, val b: B)
+
 class ReifiedKTypeSpec : StringSpec({
 
     "Reifying a simple class" {
@@ -250,10 +266,41 @@ class ReifiedKTypeSpec : StringSpec({
                 typeOf<List<String>>()
     }
 
-    "A type parameter of an enclosing class becomes its upper bound" {
+    "A type parameter of an enclosing class resolves to the outer type's argument" {
 
         val (_, type) = ReifiedKType(typeOf<StarOuter<String>.Inner>()).declaredPropertiesToTypes.single()
 
-        type shouldBe typeOf<Any?>()
+        type shouldBe typeOf<String>()
+    }
+
+    "Type parameters of every enclosing class resolve through the inner chain, a star to its bound" {
+
+        val types = ReifiedKType(typeOf<StarOuter2<String, *>.Middle<Int>.Inner<Long>>())
+            .declaredPropertiesToTypes.associate { (prop, type) -> prop.name to type }
+
+        types shouldBe mapOf(
+            "a" to typeOf<String>(),
+            "b" to typeOf<Number>(),
+            "c" to typeOf<Int>(),
+            "d" to typeOf<Long>(),
+        )
+    }
+
+    "With several bounds the class bound is taken, as the JVM erases to it" {
+
+        ReifiedKType(typeOf<StarTwoBounds<*>>()).ctorParams2Types[0].second shouldBe typeOf<StarBaseCls>()
+    }
+
+    "With several interface bounds the first is taken" {
+
+        ReifiedKType(typeOf<StarTwoInterfaceBounds<*>>()).ctorParams2Types[0].second shouldBe
+                typeOf<CharSequence>()
+    }
+
+    "A cycle closing through another parameter's bound ends in a star projection" {
+
+        val types = ReifiedKType(typeOf<StarMutual<*, *>>()).ctorParams2Types.map { it.second }
+
+        types shouldBe listOf(typeOf<Comparable<*>>(), typeOf<Comparable<*>>())
     }
 })

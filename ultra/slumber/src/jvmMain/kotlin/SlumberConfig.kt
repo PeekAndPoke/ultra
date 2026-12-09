@@ -5,6 +5,7 @@ import io.peekandpoke.ultra.slumber.builtin.BuiltInModule
 import io.peekandpoke.ultra.slumber.builtin.datetime.javatime.JavaTimeModule
 import io.peekandpoke.ultra.slumber.builtin.datetime.kotlinx.KotlinxTimeModule
 import io.peekandpoke.ultra.slumber.builtin.datetime.mp.MpDateTimeModule
+import io.peekandpoke.ultra.slumber.builtin.objects.InstanceOfAwaker
 import kotlin.reflect.KType
 
 /**
@@ -74,7 +75,11 @@ data class SlumberConfig(
         attributes = this.attributes.plus(attributes)
     )
 
-    /** Resolves the [Awaker] for [type] by querying modules in order. Results are cached. */
+    /**
+     * Resolves the [Awaker] for [type] by querying modules in order. Results are cached.
+     *
+     * When no module answers, an interface or abstract non-sealed class gets an [InstanceOfAwaker].
+     */
     // TODO(scan): `error(...)` raises IllegalStateException, not a [SlumberException] -- a caller
     //  catching the library's own exception type misses the unresolvable-type case. Same in
     //  [getSlumberer]. A null result is also re-resolved on every call (getOrPut stores it, then
@@ -84,6 +89,10 @@ data class SlumberConfig(
             modules.asSequence()
                 .mapNotNull { it.getAwaker(type, attributes) }
                 .firstOrNull()
+            // No module handles it: an interface or abstract non-sealed class is read as an instance check.
+                ?: InstanceOfAwaker.forType(type)?.let { awaker ->
+                    if (type.isMarkedNullable) awaker else NonNullAwaker(awaker)
+                }
         }
             ?: error("There is no known way to awake the type '$type'")
     }

@@ -26,6 +26,17 @@ data class C3StarHolder(val box: C3Box<*>)
 
 data class C3NumStarHolder(val box: C3NumBox<*>)
 
+data class C3NullableStarHolder(val box: C3Box<*>?)
+
+@JvmInline
+value class C3W<T>(val v: T)
+
+data class C3WStarHolder(val w: C3W<*>?)
+
+data class C3ComparableStarHolder(val c: C2Comparable<*>)
+
+data class C3CharSequenceBox<T : CharSequence>(val v: T)
+
 open class C3Base<U> {
     @Slumber.Field
     val u: U? = null
@@ -104,5 +115,38 @@ class C3GenericNullabilitySpec : StringSpec({
         val (_, type) = ReifiedKType(typeOf<C3Sub>()).allPropertiesToTypes.single()
 
         type.toString() shouldEqualStrictly "kotlin.String?"
+    }
+
+    "R1-5 (ULTRA-00383): a nullable holder of C3Box<*> keeps a stored box with a null inside" {
+        // Until P1A-4 the inner null is refused and the nullable field silently turns null.
+        knownDefect("P1A-4") {
+            codec.awake(typeOf<C3NullableStarHolder>(), mapOf("box" to mapOf("v" to null))) shouldEqualStrictly
+                    C3NullableStarHolder(C3Box(null))
+        }
+    }
+
+    "R1-5 (ULTRA-00383): a null stored for a nullable value class W<*>? awakes to null, not W(null)" {
+        knownDefect("D2") {
+            codec.awake(typeOf<C3WStarHolder>(), mapOf("w" to null)) shouldEqualStrictly C3WStarHolder(null)
+        }
+    }
+
+    "R1-1 (ULTRA-00383): a star-projected type whose bound has no codec of its own round-trips" {
+        val holder = C3ComparableStarHolder(C2Comparable("x"))
+        val stored = codec.slumber(typeOf<C3ComparableStarHolder>(), holder)
+
+        stored shouldEqualStrictly mapOf("c" to mapOf("v" to "x"))
+        codec.awake(typeOf<C3ComparableStarHolder>(), stored) shouldEqualStrictly holder
+
+        codec.awake(typeOf<C3CharSequenceBox<*>>(), mapOf("v" to "x")) shouldEqualStrictly C3CharSequenceBox("x")
+    }
+
+    "R1-1 (ULTRA-00383): a value that is not an instance of the bound is refused" {
+        shouldThrow<AwakerException> {
+            codec.awake(typeOf<C3ComparableStarHolder>(), mapOf("c" to mapOf("v" to mapOf("a" to 1))))
+        }
+        shouldThrow<AwakerException> {
+            codec.awake(typeOf<C3CharSequenceBox<*>>(), mapOf("v" to 1))
+        }
     }
 })
