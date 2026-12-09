@@ -133,6 +133,8 @@ object Deps {
             "org.jetbrains.kotlinx:kotlinx-serialization-core:$serialization_version"
         const val serialization_json =
             "org.jetbrains.kotlinx:kotlinx-serialization-json:$serialization_version"
+        const val serialization_properties =
+            "org.jetbrains.kotlinx:kotlinx-serialization-properties:$serialization_version"
 
         // https://maven.pkg.jetbrains.space/public/p/kotlinx-html/maven/org/jetbrains/kotlinx/kotlinx-html/
         // checked 2026-07-29: latest 0.12.0

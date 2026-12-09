@@ -7,9 +7,12 @@ import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import kotlinx.serialization.Contextual
 import kotlinx.serialization.ContextualSerializer
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.MissingFieldException
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.nullable
@@ -23,7 +26,10 @@ import kotlinx.serialization.encoding.CompositeDecoder
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonTransformingSerializer
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.modules.EmptySerializersModule
 import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.properties.Properties
@@ -100,6 +106,40 @@ private data class PropsConf(
     val maybe: Redacted<String?>? = null,
     val maybeInner: Redacted<String?> = Redacted("default"),
 )
+
+@Serializable
+@JvmInline
+private value class ApiKey(val v: String)
+
+@Serializable
+private data class KeyConf(val key: Redacted<@Contextual ApiKey>)
+
+@Serializable
+@JvmInline
+private value class TokenBox(@Contextual val t: ApiToken)
+
+@Serializable
+private data class IntConf(val n: Redacted<Int>)
+
+private data class Box<T>(val v: T)
+
+private class BoxSerializer<T>(private val t: KSerializer<T>) : KSerializer<Box<T>> {
+    override val descriptor: SerialDescriptor = t.descriptor
+    override fun serialize(encoder: Encoder, value: Box<T>) = t.serialize(encoder, value.v)
+    override fun deserialize(decoder: Decoder): Box<T> = Box(t.deserialize(decoder))
+}
+
+/** Reads `{"v": x}` as `x`: the raw token is an object, only the decoded value can be checked. */
+private object UnwrapV : JsonTransformingSerializer<String>(String.serializer()) {
+    override fun transformDeserialize(element: JsonElement): JsonElement = element.jsonObject.getValue("v")
+}
+
+@Serializable
+private sealed class Shape {
+    @Serializable
+    @SerialName("circle")
+    data class Circle(val r: Int) : Shape()
+}
 
 /** A non-JSON format that holds one string, or null. */
 private class StringOnlyDecoder(
@@ -333,13 +373,92 @@ class RedactedSpec : StringSpec({
         Json.decodeFromString(RedactedSerializer(Checked.serializer()), "\"ok-1\"").value shouldBe Checked("ok-1")
     }
 
-    "a missing field is named, its sibling's value is not shown (R2-3)" {
-        val ex = shouldThrow<SerializationException> {
+    "a missing field stays a MissingFieldException that names the field, not its sibling's value (R3 M2)" {
+        val ex = shouldThrow<MissingFieldException> {
+            Json.decodeFromJsonElement(
+                RedactedSerializer(Inner.serializer()),
+                Json.parseToJsonElement("""{"region":"s3cret"}"""),
+            )
+        }
+        ex.missingFields shouldBe listOf("account")
+        ex.cause shouldBe null
+        ex.message shouldNotContain "s3cret"
+
+        // Through the streaming decoder, which may wrap it: no message in the chain quotes the input
+        val streamed = shouldThrow<SerializationException> {
             Json.decodeFromString(RedactedSerializer(Inner.serializer()), """{"region":"s3cret"}""")
         }
-        ex.message shouldContain "account"
-        ex.message shouldNotContain "s3cret"
-        ex.cause shouldBe null
+        generateSequence<Throwable>(streamed) { it.cause }.forEach { it.message.orEmpty() shouldNotContain "s3cret" }
+        streamed.message shouldContain "account"
+    }
+
+    "D2 on the non-JSON path: Properties masks the input and keeps only missing field names (R3 M3)" {
+        val ex = shouldThrow<SerializationException> {
+            Properties.decodeFromStringMap(IntConf.serializer(), mapOf("n" to "s3cret"))
+        }
+        generateSequence<Throwable>(ex) { it.cause }.forEach { it.message.orEmpty() shouldNotContain "s3cret" }
+
+        val missing = shouldThrow<SerializationException> {
+            Properties.decodeFromStringMap(
+                PropsConf.serializer(),
+                propsValid - "aws.account" + ("aws.region" to "s3cret"),
+            )
+        }
+        generateSequence<Throwable>(missing) { it.cause }.forEach { it.message.orEmpty() shouldNotContain "s3cret" }
+        missing.message shouldContain "account"
+    }
+
+    "an UNREGISTERED @Contextual value class falls back to its own serializer, still guarded (R3-1, D3)" {
+        val real = Properties.decodeFromStringMap(KeyConf.serializer(), mapOf("key" to "k-1"))
+        real.key.value shouldBe ApiKey("k-1")
+
+        shouldThrow<SerializationException> {
+            Properties.decodeFromStringMap(KeyConf.serializer(), mapOf("key" to Redacted.PLACEHOLDER))
+        }.message shouldContain "placeholder"
+
+        // The same with the toy decoder and the fallback spelled out
+        val serializer = RedactedSerializer(ContextualSerializer(ApiKey::class, ApiKey.serializer(), emptyArray()))
+        shouldThrow<SerializationException> {
+            serializer.deserialize(StringOnlyDecoder(Redacted.PLACEHOLDER))
+        }.message shouldContain "placeholder"
+    }
+
+    "a @Contextual field inside a value-class layer is guarded (R3-1, D3)" {
+        val serializer = RedactedSerializer(TokenBox.serializer())
+
+        serializer.deserialize(StringOnlyDecoder("tok", apiTokenModule)).value.t.v shouldBe "tok"
+
+        shouldThrow<SerializationException> {
+            serializer.deserialize(StringOnlyDecoder(Redacted.PLACEHOLDER, apiTokenModule))
+        }.message shouldContain "placeholder"
+    }
+
+    "a generic contextual provider works and is guarded (R3 M1)" {
+        val module = SerializersModule { contextual(Box::class) { args -> BoxSerializer(args[0]) } }
+        val serializer = RedactedSerializer(ContextualSerializer(Box::class, null, arrayOf(String.serializer())))
+
+        serializer.deserialize(StringOnlyDecoder("x", module)).value shouldBe Box("x")
+
+        shouldThrow<SerializationException> {
+            serializer.deserialize(StringOnlyDecoder(Redacted.PLACEHOLDER, module))
+        }.message shouldContain "placeholder"
+    }
+
+    "a structured T whose own String field holds the placeholder is NOT refused by the outer guard (D3)" {
+        // Fields of a structured T are that type's business; a nested Redacted would guard itself.
+        val back = Properties.decodeFromStringMap(
+            PropsConf.serializer(),
+            propsValid + ("aws.region" to Redacted.PLACEHOLDER),
+        )
+        back.aws.value shouldBe Inner(region = Redacted.PLACEHOLDER, account = "acct")
+    }
+
+    "the decoded check after every branch: a JsonTransformingSerializer yielding the placeholder (R3, D3)" {
+        Json.decodeFromString(RedactedSerializer(UnwrapV), """{"v":"real"}""").value shouldBe "real"
+
+        shouldThrow<SerializationException> {
+            Json.decodeFromString(RedactedSerializer(UnwrapV), """{"v":"${Redacted.PLACEHOLDER}"}""")
+        }.message shouldContain "placeholder"
     }
 
     "a real tag-based format (Properties) reads every shape (R2-4)" {
@@ -376,6 +495,15 @@ class RedactedSpec : StringSpec({
         shouldThrow<SerializationException> {
             RedactedSerializer(Wrapped.serializer()).deserialize(InlineAwareDecoder(Redacted.PLACEHOLDER, 2))
         }.message shouldContain "placeholder"
+    }
+
+    "a polymorphic T on JSON keeps the caller's Json configuration, array polymorphism included (R3 M4)" {
+        val serializer = RedactedSerializer(Shape.serializer())
+
+        Json.decodeFromString(serializer, """{"type":"circle","r":1}""").value shouldBe Shape.Circle(1)
+
+        val arrayJson = Json { useArrayPolymorphism = true }
+        arrayJson.decodeFromString(serializer, """["circle",{"r":1}]""").value shouldBe Shape.Circle(1)
     }
 
     "toString redacts — including inside an enclosing data class" {
