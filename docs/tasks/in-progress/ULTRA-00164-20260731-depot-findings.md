@@ -187,3 +187,4 @@ self-filter compares with the raw path.
 
 - 2026-10-21: numbered ULTRA-00164 (was `docs/tasks/20260731-depot-findings.md`).
 - 2026-12-09: IN PROGRESS. IN REVIEW: F4 implemented on wt/kraft-msg, waiting for the review gate.
+- 2026-12-09: F4 round 1 clean, MINORs checked by the coordinator.
