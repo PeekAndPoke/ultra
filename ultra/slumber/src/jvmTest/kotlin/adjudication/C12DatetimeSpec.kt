@@ -98,6 +98,23 @@ class C12DatetimeSpec : StringSpec({
         codec.awake(C12Tz::class, mapOf("zone" to "Z")) shouldEqualStrictly C12Tz(MpTimezone.UTC)
     }
 
+    "decision 39: an MpTimezone the reader would refuse is refused on write too" {
+        listOf("Mars/Olympus_Mons", "A".repeat(65), "").forEach { id ->
+            val tz = MpTimezone.of(id)
+
+            shouldThrow<SlumbererException> { codec.slumber(C12Tz(tz)) }
+            shouldThrow<SlumbererException> { codec.slumber(C12TzOpt(tz)) }
+            shouldThrow<SlumbererException> { codec.slumber(typeOf<MpTimezone>(), tz) }
+        }
+
+        listOf("Europe/Berlin", "UTC", "+02:00").forEach { id ->
+            codec.slumber(C12Tz(MpTimezone.of(id))) shouldEqualStrictly mapOf("zone" to id)
+        }
+
+        // An MpZonedDateTime cannot hold such a zone: it computes its wall-clock time on construction.
+        shouldThrow<Exception> { MpZonedDateTime.fromEpochMillis(0, MpTimezone.of("Mars/Olympus_Mons")) }
+    }
+
     "P5C-5a (decision 28): the zone SYSTEM is refused by every awaker that reads a zone" {
         val doc = mapOf("ts" to 0L, "timezone" to "SYSTEM")
 

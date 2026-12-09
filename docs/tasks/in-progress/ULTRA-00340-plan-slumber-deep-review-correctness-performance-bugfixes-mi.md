@@ -805,7 +805,7 @@ duplicates):
 | F2 hostile input and JsonUtil | P1C-1, P1C-2, P1C-5 (P7A-4, P7C-3), P2C-4, P1C-6 (B5), P1A-10a, B4, P2A-7, P1A-12, P1C-4, P1A-F1 (cycle), P6A-2, P6A-3 (P7C-4), P6A-4, P6A-5, P6A-6, P6A-8, P6B-8, P6A-10, I3 S2/S4; F6 round 3 R3-4 (`JsonUtil.unwrap`: a decimal literal whose Double is 0 but whose mantissa has a non-zero digit, e.g. `1e-400`, is refused as decision 33 says; optionally pass decimal literals to a Float as text); the overflow rows P1C-3, P3C-2, P4C-3, P7C-2 once question 4 sets the depth |
 | F3 data-class and value-class integrity | P1A-4 (C-3), P7A-3 a/b (`ReifiedKType`, the reflection track), P2A-11 (D5, B10), D2, D9, D10, D11, D13, D14, P3B-16, C4 (smell), P2A-12/P1A-11, P2A-13, P2A-15 |
 | F4 polymorphism | P1A-3, P3C-1, B7 and the bounded parameter, E1 (P3A-4), E3 (P3A-3), P3A-3 open intermediate, E2, P3C-5, P3A-8a, P3B-14, E4, E7, P3B-5, P3A-9b, P3B-11, P3B-15, E9, E10, P3A-10b/c, E5, E11, P3A-13, P3B-18 |
-| F5 collections and dispatch | P1A-2a and P3B-2c, P1B-3 (ranges, `Path`), P1A-14 (C2), P1A-13 (C6), P1A-2c (C3), C8, F1, F2, P4A-7 (`Map<*, V>`), P2A-8 (C7), P5A-5, P4C-7 (F3), P4C-8, P4A-8, P4A-9/P4A-10, P4A-14, F5, F6, F9 C13, P4A-2 (C-11 scalar keys), P6A-1 (null key), I2 |
+| F5 collections and dispatch | P1A-2a and P3B-2c, P1B-3 (ranges, `Path`), P1A-14 (C2), P1A-13 (C6), P1A-2c (C3), C8, F1, F2, P4A-7 (`Map<*, V>`), P2A-8 (C7), P5A-5, P4C-7 (F3), P4C-8, P4A-8, P4A-9/P4A-10, P4A-14, F5, F6, F9 C13, P4A-2 (C-11 scalar keys), P6A-1 (null key), I2; decision 40 (a): `Map<Double, *>` / `Map<Float, *>` keys read `"NaN"`, `"Infinity"`, `"-Infinity"` |
 | F6 primitives | P4A-3/G2 (NaN to 0, BigInteger and BigDecimal wrap), P4A-1 (Long through Double), P4A-4 (2^63), G4, G1 (2^32) |
 | F7 datetime | P5A-1, H4, P5A-4 (outside the Long range), P5A-2, P5C-3, P5A-3, P5A-7 (H6), P5A-8, P5A-9 |
 | F8 API | P1A-9 (B2), P1A-15 (B3), B8, B6, B9, B11, P6A-9, I3 DS2, P1A-16 |
@@ -1409,6 +1409,20 @@ Numbered as in "Step D ledger", Summary. Each answer is the maintainer's word in
 28. The zone "SYSTEM": **"Refuse on read"**. "SYSTEM" in input is refused like an unknown zone; the pin in
     `DateAwakersMalformedInputSpec` changes. P5C-5a.
 
+Decisions 33 to 36 (F6 gate, 2026-12-09) are recorded in section "Fix batch F6".
+
+37. `MpLocalTime` out of the day (F7 QUESTION 1): **"Keep wrapping"**. Whole numbers outside the day wrap, as the type
+    itself does; fractions, NaN and numbers beyond the Long range stay refused (decision 26).
+38. `MpLocalTimeSlot.duration` (F7 QUESTION 3): **lossless only** (decision 2). A fractional, NaN, Infinity or
+    out-of-Long-range duration is refused: no truncation, no saturation. Through `ExactNumbers.toLong`.
+39. `MpTimezone` on write (F7 QUESTION 4): **validated on write too**. `MpTimezoneSlumberer` (and the zone written by
+    `MpZonedDateTime`'s slumberer, if it can hold an id the reader refuses) throws a `SlumbererException` for an id the
+    reader would refuse, by the same check.
+40. (a) `Map<Double, *>` / `Map<Float, *>` keys may read `"NaN"`, `"Infinity"`, `"-Infinity"` (Slumber's own key
+    form); values still refuse that text. MapAwaker territory: batch F5 (the F6 round-3 open question). (b) A
+    datetime-track ticket aligns ultra/datetime's kotlinx serializers with decisions 23, 27 and 28 (F7 QUESTION 2);
+    the coordinator creates it, ticket to follow.
+
 ## Fix batch F6 (2026-12-08)
 
 Primitives (`builtin/primitive`), gate standard, on `wt/slumber-fixes`. Commit `214ba54e`. Not yet through the
@@ -1687,7 +1701,8 @@ P5B-7, the fractional `ts` pin), rewritten as decision tests.
 - Local types (`MpLocalDate`, `MpLocalDateTime`, kotlinx and java.time `LocalDate`/`LocalDateTime`) never read the
   `timezone` entry; zoned types (`ZonedDateTime`, `MpZonedDateTime`) keep their zone.
 
-**QUESTION** (pick of the reading closest to the words, built as described):
+**QUESTION** (pick of the reading closest to the words, built as described; all four answered by the maintainer on
+2026-12-09: 1 by decision 37, 2 by decision 40 (b), 3 by decision 38, 4 by decision 39; kept as asked):
 
 1. Decision 26, `MpLocalTime`: "a fractional, NaN or out-of-range number refused". I read "out-of-range" as beyond
    the Long range (Double.MAX_VALUE, 2^63 as a Double), because the H2 row "no range validation on MpLocalTime" was
@@ -1760,6 +1775,22 @@ coordinator from the diff, no new round):
 
 Counts after the round-1 fixes (XML): `:ultra:slumber:jvmTest` 3,029/0.
 
+**Decisions 37 to 40 (2026-12-09).** Not yet reviewed: this change goes through the next batch's
+gate. 37: no code (wrapping stays). 38: `MpLocalTimeSlotAwaker` reads `duration` through `wholeOrNull`
+(`ExactNumbers.toLong`); the saturating `toSaturatedLong` and its BigInteger/BigDecimal bounds are gone. A whole
+duration above `MpLocalTimeSlot.MAX_DURATION_MILLIS` is still cut to it by the slot itself (the type's rule, not a
+conversion), `Long.MIN_VALUE` (the raw shape's "absent" marker) and every negative duration still give an empty slot.
+`MpLocalTimeSlotCodecSpec` pins changed: NaN, Infinity, fractions and numbers beyond Long now give null (Infinity was
+the longest or an empty slot, `14400000.9` was truncated, `1e30` and 2^64 saturated). 39: `MpTimezoneSlumberer` throws
+a `SlumbererException` when `mpTimezoneOrNull(id)` refuses the id. `MpZonedDateTime`'s slumberer is left unchecked: an
+`MpZonedDateTime` cannot hold such a zone, because it computes its wall-clock time on construction
+(`fromEpochMillis(0, MpTimezone.of("Mars/Olympus_Mons"))` throws; asserted in the decision 39 test), and the check
+would add a zone lookup to every write. 40: recorded only (F5 row; ticket to follow).
+
+Mutants (same protocol): duration read with a truncating `toLong()` RED (4); the `MpTimezone` write check dropped RED
+(1). Counts (XML): `:ultra:slumber:jvmTest` 3,030/0; `:ultra:vault:jvmTest` 398/0; `:karango:core:test` 1,714/0;
+`:monko:core:test` 440/0.
+
 **Proposed CHANGELOG entries:**
 
 - Breaking: every Slumber date codec reads and writes `ts` only within +/-8.64e15 ms (the JavaScript `Date` range).
@@ -1786,6 +1817,11 @@ Counts after the round-1 fixes (XML): `:ultra:slumber:jvmTest` 3,029/0.
   -8640000000000000 } } ] }, { _id: 1 })`.
 - Breaking (stored shape of one field): `java.util.Date`'s `human` is ISO-8601 in UTC (`2022-04-05T00:00:00Z`) instead
   of `Date.toString()` in the JVM zone. No reader uses `human`.
+- Breaking: `MpLocalTimeSlot`'s `duration` is lossless only: a stored fractional, NaN, Infinity or beyond-Long
+  duration no longer loads (it was truncated or saturated to the longest or an empty slot). Slumber writes whole
+  millis, so only documents written elsewhere are affected.
+- Breaking: slumbering an `MpTimezone` whose id this JVM does not know (or one over 64 characters) is a
+  `SlumbererException`; it was written and could not be read back.
 - Fixes: a `ZoneId` holding an offset (`Z`, `+02:00`, `UTC+02:00`, `UT`) reads back (it was refused, or became null
   under `ZoneId?`); a field declared `ZoneOffset` can be awoken (it threw `IllegalStateException`). Mp date writes
   build each zoned value once.
@@ -1845,3 +1881,5 @@ Counts after the round-1 fixes (XML): `:ultra:slumber:jvmTest` 3,029/0.
   and 25 to 28 applied, 14 of 15 mutants RED (one equivalent), three QUESTIONs; review gate pending.
 - 2026-12-09: F7 gate round 1 CLEAN (0 CRITICAL, 0 MAJOR); MINORs R1-1 to R1-3 fixed in one batch, QUESTION 4
   recorded; ledger in section "Fix batch F7".
+- 2026-12-09: the maintainer answered the F7 QUESTIONs (decisions 37 to 40, in "Step E decisions"); 38 and 39
+  implemented on `wt/slumber-fixes`, 2 mutants RED, reviewed with the next batch gate; 40 (a) added to the F5 row.

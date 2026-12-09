@@ -6,13 +6,14 @@ import io.peekandpoke.ultra.datetime.toRawData
 import io.peekandpoke.ultra.datetime.toSlotOrNull
 import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.Slumberer
-import java.math.BigDecimal
-import java.math.BigInteger
+import io.peekandpoke.ultra.slumber.builtin.datetime.wholeOrNull
 
 /**
  * Awaker for [MpLocalTimeSlot] values. Reads `{from, duration, to}` in milliseconds and decodes through
  * [toSlotOrNull]: `to` only when `duration` is absent (the old `{from, to}`). Null when `from` is missing, when
- * `duration` is present but not a number (also an explicit null), or when both `duration` and `to` are missing.
+ * `duration` is present but not a whole number within the Long range (also an explicit null, a fraction, NaN or
+ * Infinity; decision 38), or when both `duration` and `to` are missing. A whole duration beyond
+ * `MpLocalTimeSlot.MAX_DURATION_MILLIS` is cut to it by the slot itself; a negative one gives an empty slot.
  */
 object MpLocalTimeSlotAwaker : Awaker {
 
@@ -30,8 +31,8 @@ object MpLocalTimeSlotAwaker : Awaker {
         val raw = when {
             data.containsKey("duration") -> MpLocalTimeSlotRawData(
                 from = from.toLong(),
-                duration = (data["duration"] as? Number)?.takeUnless { it.isNotANumber() }?.toSaturatedLong()
-                    ?: return null,
+                // Long.MIN_VALUE marks "absent" in the raw shape: any negative duration is an empty slot anyway.
+                duration = wholeOrNull(data["duration"])?.coerceAtLeast(Long.MIN_VALUE + 1) ?: return null,
                 to = to,
             )
 
@@ -40,30 +41,6 @@ object MpLocalTimeSlotAwaker : Awaker {
 
         return raw.toSlotOrNull()
     }
-
-    /** NaN is no duration: a decode failure, as a non-number is. */
-    private fun Number.isNotANumber(): Boolean = (this is Double && isNaN()) || (this is Float && isNaN())
-
-    /**
-     * A whole number of milliseconds; beyond [Long] (a `BigInteger` or `BigDecimal` from Jackson) it saturates, by
-     * comparing, never by expanding a huge exponent. The bottom is one above [Long.MIN_VALUE], which the raw shape uses
-     * for "absent": any negative duration is empty. A Double or Float infinity saturates as well; the slot then cuts
-     * every length beyond `MpLocalTimeSlot.MAX_DURATION_MILLIS` to it.
-     */
-    private fun Number.toSaturatedLong(): Long = when (this) {
-        is BigInteger -> maxOf(minOf(this, BIG_INTEGER_MAX), BIG_INTEGER_MIN).toLong()
-        is BigDecimal -> when {
-            this >= BIG_DECIMAL_MAX -> Long.MAX_VALUE
-            this <= BIG_DECIMAL_MIN -> Long.MIN_VALUE + 1
-            else -> toLong()
-        }
-        else -> toLong().coerceAtLeast(Long.MIN_VALUE + 1)
-    }
-
-    private val BIG_INTEGER_MAX: BigInteger = BigInteger.valueOf(Long.MAX_VALUE)
-    private val BIG_INTEGER_MIN: BigInteger = BigInteger.valueOf(Long.MIN_VALUE + 1)
-    private val BIG_DECIMAL_MAX: BigDecimal = BigDecimal(Long.MAX_VALUE)
-    private val BIG_DECIMAL_MIN: BigDecimal = BigDecimal(Long.MIN_VALUE + 1)
 }
 
 /** Slumberer for [MpLocalTimeSlot] values. Writes `{from, duration, to}` in milliseconds, `to` derived. */
