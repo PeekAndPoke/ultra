@@ -1566,7 +1566,7 @@ Counts after round 1 (XML): `:ultra:slumber:jvmTest` 3,017/0; `:ultra:vault:jvmT
 |---|---|---|---|---|---|
 | 2 | MAJOR | `ExactNumbers.kt` `shortestOf` | P1 (security): the exact-or-shortest check is costly on some inputs | CONFIRMED by probe, REPLACED by decision 33 | 400,000 x `"2.2250738585072014E-308"` into `List<Double>`: 22.653 us per element (about 9 s), against 0.175 us for `"1.5"` and 0.686 us for `"0.1"`; 100,000 into `List<Float?>`: 0.314 us |
 | 2 | MAJOR | `ExactNumbers.kt` `shortestOf` | P2 (implementation): HALF_EVEN per length is not always the shortest | CONFIRMED by probe, REPLACED by decision 33 | JDK 17 prints 2^-44 as `5.6843418860808015E-14`; `"5.684341886080802E-14"` (the JS form) was refused; over all powers of two `shortestOf` was longer than the true shortest for 46 of 2,098 Doubles (17 against 16 digits) and 3 of 277 Floats (9 against 8) |
-| 2 | MAJOR | the exact-or-shortest rule | third round-2 MAJOR against the same rule (text not handed to the implementer) | CONFIRMED (coordinator), REPLACED by decision 33 | the rule is gone |
+| 2 | MAJOR | the exact-or-shortest rule | M-1 (domain): accepting the JVM's own `toString()` makes acceptance depend on the runtime JDK; text stored on JDK 17 (`"1.15292150460684698E18"`) is refused on JDK 21; QUESTION 8 misstated JDK 19+ (`4.9E-324` there too) | CONFIRMED (coordinator), REPLACED by decision 33 | the rule is gone |
 | 2 | MINOR | `int.kt:12` | "a Int input" | FIX | "an Int input" |
 | 2 | MINOR | `ExactNumbers.kt`, `C10NumbersSpec` | 2^63 written as `9.223372036854775807E18` | FIX | `9.223372036854775808E18` (same Double, honest digits) |
 | 2 | MINOR | CHANGELOG draft, KDoc | not true for the new rule | FIX | rewritten for decision 33 |
