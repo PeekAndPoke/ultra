@@ -44,7 +44,7 @@ enum class Probe(val label: String, val value: Any) {
     MapOfText("{x: \"abc\"}", mapOf("x" to "abc")),
     MapWithIntKey("{1: \"abc\"}", mapOf(1 to "abc")),
     DoubleMax("Double.MAX_VALUE", Double.MAX_VALUE),
-    TwoPow63("2^63 as Double", 9.223372036854775807E18),
+    TwoPow63("2^63 as Double", 9.223372036854775808E18),
     TwoPow32("2^32 as Long", 4_294_967_296L),
     BigLongText("\"9007199254740993\"", "9007199254740993"),
     TsNaN("{ts: NaN, timezone: \"UTC\"}", mapOf("ts" to Double.NaN, "timezone" to "UTC")),
@@ -103,7 +103,7 @@ private val jsonScalars: Map<Probe, JsonPrimitive> = mapOf(
     Probe.NaN to JsonPrimitive(Double.NaN),
     Probe.Bool to JsonPrimitive(true),
     Probe.DoubleMax to JsonPrimitive(Double.MAX_VALUE),
-    Probe.TwoPow63 to JsonPrimitive(9.223372036854775807E18),
+    Probe.TwoPow63 to JsonPrimitive(9.223372036854775808E18),
     Probe.TwoPow32 to JsonPrimitive(4_294_967_296L),
     Probe.BigLongText to JsonPrimitive("9007199254740993"),
 )
@@ -142,7 +142,8 @@ val wrongTyped: Map<String, Map<Probe, Dev>> = mapOf(
         Probe.TwoPow32 to gives(4_294_967_296L),
         Probe.BigLongText to gives(9_007_199_254_740_993L),
     ),
-    // A stored NaN reads as itself; a finite Double beyond the Float range is refused (decision 3).
+    // The nearest value (decision 33); a stored NaN reads as itself; a finite Double beyond the Float range is
+    // refused (decision 3).
     "Float" to mapOf(
         Probe.NumericText to gives(42f),
         Probe.IntNumber to gives(42f),
@@ -150,8 +151,9 @@ val wrongTyped: Map<String, Map<Probe, Dev>> = mapOf(
         Probe.NaN to gives(Float.NaN),
         Probe.TwoPow63 to gives(9.223372E18f),
         Probe.TwoPow32 to gives(4.2949673E9f),
+        Probe.BigLongText to gives(9.0071993E15f),
     ),
-    // "9007199254740993" is not a Double: it would round (decision 2).
+    // The nearest value (decision 33): "9007199254740993" rounds to 2^53.
     "Double" to mapOf(
         Probe.NumericText to gives(42.0),
         Probe.IntNumber to gives(42.0),
@@ -160,6 +162,7 @@ val wrongTyped: Map<String, Map<Probe, Dev>> = mapOf(
         Probe.DoubleMax to gives(Double.MAX_VALUE),
         Probe.TwoPow63 to gives(9.223372036854776E18),
         Probe.TwoPow32 to gives(4.294967296E9),
+        Probe.BigLongText to gives(9.007199254740992E15),
     ),
     // Only a one-character string; dropping the rest is lossy (decision 2).
     "Char" to emptyMap(),

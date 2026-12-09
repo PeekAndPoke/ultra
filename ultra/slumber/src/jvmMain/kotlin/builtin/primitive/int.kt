@@ -9,7 +9,7 @@ import io.peekandpoke.ultra.slumber.Slumberer
  * values, NaN and any other text (`" 7 "`, `"1e3"`) give `null`.
  */
 object IntAwaker : Awaker {
-    // Any? return: a Int input is returned as-is, not unboxed and boxed again.
+    // Any? return: an Int input is returned as-is, not unboxed and boxed again.
     override fun awake(data: Any?, context: Awaker.Context): Any? = when (data) {
         is Int -> data
         else -> ExactNumbers.toLongIn(data, Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())?.toInt()

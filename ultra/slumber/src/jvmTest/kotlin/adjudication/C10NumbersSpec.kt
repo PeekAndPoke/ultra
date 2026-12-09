@@ -142,8 +142,8 @@ class C10NumbersSpec : StringSpec({
     }
 
     "P4A-4 G3: Long refuses 2^63 as a Double, and Long.MIN_VALUE as a Double is exact" {
-        shouldThrow<AwakerException> { codec.awake(typeOf<Long>(), 9.223372036854775807E18) }
-        shouldThrow<AwakerException> { codec.awake(typeOf<Long>(), 9.223372036854775807E18.toFloat()) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Long>(), 9.223372036854775808E18) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Long>(), 9.223372036854775808E18.toFloat()) }
         codec.awake(typeOf<Long>(), -9.223372036854775808E18) shouldEqualStrictly Long.MIN_VALUE
         codec.awake(typeOf<Long>(), 2.0) shouldEqualStrictly 2L
     }
@@ -163,21 +163,17 @@ class C10NumbersSpec : StringSpec({
         shouldThrow<AwakerException> { codec.awake(typeOf<Byte>(), 128) }
         shouldThrow<AwakerException> { codec.awake(typeOf<Short>(), 32768) }
         shouldThrow<AwakerException> { codec.awake(typeOf<Int>(), 2147483648L) }
-        // A Double or Float only when it is finite and holds the value exactly.
+        // A Double or Float takes the nearest value (decision 33); lenient text stays refused.
         codec.awake(typeOf<Double>(), "0.1") shouldEqualStrictly 0.1
         codec.awake(typeOf<Double>(), "1.0E21") shouldEqualStrictly 1e21
-        codec.awake(typeOf<Double>(), 9007199254740992L) shouldEqualStrictly 9.007199254740992E15
-        shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), 9007199254740993L) }
-        shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), Long.MAX_VALUE) }
+        codec.awake(typeOf<Double>(), 9007199254740993L) shouldEqualStrictly 9.007199254740992E15
+        codec.awake(typeOf<Double>(), Long.MAX_VALUE) shouldEqualStrictly 9.223372036854775808E18
         shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), "0x1p4") }
         shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), " 1.5") }
         shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), "1.5d") }
-        shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), "0.10000000000000000001") }
         codec.awake(typeOf<Float>(), 4.2) shouldEqualStrictly 4.2f
-        codec.awake(typeOf<Float>(), 4.2f.toDouble()) shouldEqualStrictly 4.2f
-        codec.awake(typeOf<Float>(), 16777216) shouldEqualStrictly 16777216f
-        shouldThrow<AwakerException> { codec.awake(typeOf<Float>(), 16777217) }
-        shouldThrow<AwakerException> { codec.awake(typeOf<Float>(), 0.123456789) }
+        codec.awake(typeOf<Float>(), 16777217) shouldEqualStrictly 16777216f
+        codec.awake(typeOf<Float>(), 0.123456789) shouldEqualStrictly 0.12345679f
         shouldThrow<AwakerException> { codec.awake(typeOf<Float>(), 1e-50) }
         // A Number keeps the exact value: digits are a Long or a BigInteger, never a Double (decision 5).
         codec.awake(typeOf<Number>(), "42") shouldEqualStrictly 42L
@@ -224,44 +220,58 @@ class C10NumbersSpec : StringSpec({
         codec.awake(typeOf<Map<Long, String>>(), mapOf("42" to "a")) shouldEqualStrictly mapOf(42L to "a")
     }
 
-    "F6 R1-2 R1-3: into Double, one rule for every source: the exact value or the Double's shortest decimal" {
-        // JavaScript prints 2^60 as 1152921504606847000; JDK 17's Double.toString prints 1.15292150460684698E18.
+    "F6 decision 33: Double takes the nearest value of any number or plain decimal text" {
         val twoPow60 = 1152921504606846976.0
+        // Literal strings, as JavaScript and JDK 17 print them.
         codec.awake(typeOf<Double>(), "1152921504606847000") shouldEqualStrictly twoPow60
-        codec.awake(typeOf<Double>(), 1152921504606847000L) shouldEqualStrictly twoPow60
-        codec.awake(typeOf<Double>(), BigInteger("1152921504606847000")) shouldEqualStrictly twoPow60
-        codec.awake(typeOf<Double>(), BigDecimal("1152921504606847000")) shouldEqualStrictly twoPow60
-        codec.awake(typeOf<Double>(), 1152921504606846976L) shouldEqualStrictly twoPow60
-        // The shortest form of the Double nearest to it is 1.2345678901234568E18 (computed), so it passes.
-        codec.awake(typeOf<Double>(), "1234567890123456800") shouldEqualStrictly 1.2345678901234568E18
-        codec.awake(typeOf<Double>(), "1234567890123456768") shouldEqualStrictly 1.2345678901234568E18
-        // Neither the exact value nor the shortest decimal.
-        shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), "1234567890123456790") }
-        shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), 1234567890123456790L) }
-        codec.awake(typeOf<Double>(), "5e-324") shouldEqualStrictly Double.MIN_VALUE
-        codec.awake(typeOf<Double>(), "1e23") shouldEqualStrictly 1.0E23
-        codec.awake(typeOf<Double>(), BigInteger.TEN.pow(23)) shouldEqualStrictly 1.0E23
-        codec.awake(typeOf<Double>(), "0.3") shouldEqualStrictly 0.3
-        shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), "0.30000000000000001") }
-        // What the JVM itself prints (JDK 17 is not shortest) is read back too, e.g. a Map<Double, *> key.
         codec.awake(typeOf<Double>(), "1.15292150460684698E18") shouldEqualStrictly twoPow60
-        codec.awake(typeOf<Double>(), "4.9E-324") shouldEqualStrictly Double.MIN_VALUE
-        val keys = mapOf(twoPow60 to "a", Double.MIN_VALUE to "b", 0.1 to "c")
-        // Slumber keeps scalar keys typed (P4A-2, batch F5); a JSON writer renders them with toString().
-        val written = keys.mapKeys { (k, _) -> k.toString() }
-        codec.awake(typeOf<Map<Double, String>>(), written) shouldEqualStrictly keys
+        codec.awake(typeOf<Double>(), "5.684341886080802E-14") shouldEqualStrictly 5.6843418860808015E-14
+        codec.awake(typeOf<Double>(), "2.2250738585072014E-308") shouldEqualStrictly 2.2250738585072014E-308
+        codec.awake(typeOf<Double>(), "5e-324") shouldEqualStrictly 4.9E-324
+        codec.awake(typeOf<Double>(), "1e23") shouldEqualStrictly 1.0E23
+        codec.awake(typeOf<Double>(), "0.30000000000000001") shouldEqualStrictly 0.3
+        codec.awake(typeOf<Double>(), "1234567890123456790") shouldEqualStrictly 1.2345678901234568E18
+        codec.awake(typeOf<Double>(), 1152921504606847000L) shouldEqualStrictly twoPow60
+        codec.awake(typeOf<Double>(), BigInteger.TEN.pow(23)) shouldEqualStrictly 1.0E23
+        codec.awake(typeOf<Double>(), BigDecimal("0.10000000000000000001")) shouldEqualStrictly 0.1
+        codec.awake(typeOf<Double>(), "1e-320") shouldEqualStrictly 1.0E-320
+        // Refused: overflow, underflow of a non-zero value to 0, and non-finite text.
+        shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), "1e999") }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), "1e-400") }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), "-1e-400") }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), BigDecimal("1e-400")) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), "NaN") }
+        // A zero written as text is a zero, not an underflow.
+        codec.awake(typeOf<Double>(), "0e-400") shouldEqualStrictly 0.0
+        codec.awake(typeOf<Double>(), "0.000") shouldEqualStrictly 0.0
     }
 
-    "F6 R1-2 R1-3: into Float, the same rule with the Float's shortest decimal" {
+    "F6 decision 33: Float takes the nearest value" {
         codec.awake(typeOf<Float>(), "4.2") shouldEqualStrictly 4.2f
-        codec.awake(typeOf<Float>(), 4.2) shouldEqualStrictly 4.2f
         codec.awake(typeOf<Float>(), 4.199999809265137) shouldEqualStrictly 4.2f
-        codec.awake(typeOf<Float>(), "1e-45") shouldEqualStrictly Float.MIN_VALUE
-        codec.awake(typeOf<Float>(), "3.4028235e38") shouldEqualStrictly Float.MAX_VALUE
-        codec.awake(typeOf<Float>(), 16777216L) shouldEqualStrictly 16777216f
-        shouldThrow<AwakerException> { codec.awake(typeOf<Float>(), 16777217L) }
-        shouldThrow<AwakerException> { codec.awake(typeOf<Float>(), "16777217") }
-        shouldThrow<AwakerException> { codec.awake(typeOf<Float>(), "4.2000001") }
+        codec.awake(typeOf<Float>(), 0.30000000000000004) shouldEqualStrictly 0.3f
+        codec.awake(typeOf<Float>(), "0.30000000000000004") shouldEqualStrictly 0.3f
+        codec.awake(typeOf<Float>(), 16777217L) shouldEqualStrictly 16777216f
+        codec.awake(typeOf<Float>(), "16777217") shouldEqualStrictly 16777216f
+        codec.awake(typeOf<Float>(), "1e-45") shouldEqualStrictly 1.4E-45f
+        codec.awake(typeOf<Float>(), "3.4028235e38") shouldEqualStrictly 3.4028235E38f
+        // Refused: overflow, underflow of a non-zero value to 0.
+        shouldThrow<AwakerException> { codec.awake(typeOf<Float>(), "1e-50") }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Float>(), 1e-50) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Float>(), "1e39") }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Float>(), "2.2250738585072014E-308") }
+        codec.awake(typeOf<Float>(), 0.0) shouldEqualStrictly 0.0f
+        (1.0f / (codec.awake(typeOf<Float>(), -0.0) as Float)) shouldEqualStrictly Float.NEGATIVE_INFINITY
+    }
+
+    "F6 round 2 P1: 400,000 hard-to-round strings into a List<Double> stay cheap" {
+        val input = List(400_000) { "2.2250738585072014E-308" }
+        codec.awake(typeOf<List<Double>>(), input) // warm-up
+        val started = System.nanoTime()
+        codec.awake(typeOf<List<Double>>(), input)
+        val millis = (System.nanoTime() - started) / 1_000_000
+        // Measured 0.2 to 0.7 us per element for plain text; the replaced rule took 22 us (9 s here). Generous bound.
+        (millis < 4_000) shouldEqualStrictly true
     }
 
     "F6 R1-4: Number types unknown to the helper are read through their decimal text" {
@@ -300,6 +310,10 @@ class C10NumbersSpec : StringSpec({
             // Its decimal text alone takes far longer than the timeout to build.
             shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), BigInteger.TWO.pow(20_000_000)) }
             shouldThrow<AwakerException> { codec.awake(typeOf<Float>(), BigInteger.TWO.pow(20_000_000)) }
+            // A BigDecimal of millions of digits, finite in value: refused before its decimal text is built.
+            shouldThrow<AwakerException> {
+                codec.awake(typeOf<Double>(), BigDecimal(BigInteger.TWO.pow(20_000_000), 6_020_600))
+            }
             codec.awake(typeOf<Double>(), BigInteger.TWO.pow(1023)) shouldEqualStrictly Math.pow(2.0, 1023.0)
         }
 

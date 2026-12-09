@@ -4,9 +4,9 @@ import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.Slumberer
 
 /**
- * Awaker for [Float] values, lossless only: a [Float] as itself, a non-finite [Double] as the same Float (stored
- * data); any other input only when it becomes a finite Float holding it exactly, as binary value or as shortest
- * decimal text. A Double beyond the Float range (`1e39`) or one that would be rounded gives `null`.
+ * Awaker for [Float] values: a [Float] as itself, a non-finite [Double] as the same Float (stored data); any other
+ * [Number] or plain decimal text as the nearest Float (ULTRA-00340 decision 33). Refused: a finite value beyond the
+ * Float range (`1e39`), a non-zero value that would become 0 (`1e-50`), `"NaN"`, `"Infinity"` and lenient text.
  */
 object FloatAwaker : Awaker {
     // Any? return: a Float input is returned as-is, not unboxed and boxed again.

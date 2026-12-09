@@ -42,7 +42,7 @@ private val awakeNonNull = listOf(
 private val awakeNullable = listOf(
     Long.MAX_VALUE.toString() + "0",
     "9223372036854775808",
-    9.223372036854775807E18,
+    9.223372036854775808E18,
     BigInteger.TWO.pow(63),
     Long.MIN_VALUE.toString() + "0",
     0.5,

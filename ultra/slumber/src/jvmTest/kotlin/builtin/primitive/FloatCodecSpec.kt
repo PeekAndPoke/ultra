@@ -14,7 +14,7 @@ class FloatSlumberSpec : SlumbererSpecHelper(
 )
 
 /**
- * Samples that awake losslessly (ULTRA-00340 decision 2). These must be converted correctly to Float and to Float?
+ * Samples that awake to the nearest value (ULTRA-00340 decision 33). These must be converted correctly to Float and to Float?
  */
 private val awakeNonNull = listOf(
     tuple(0, 0f),
@@ -22,6 +22,9 @@ private val awakeNonNull = listOf(
     tuple(0.toShort(), 0f),
     tuple(0L, 0f),
     tuple(16777216, 16777216f),
+    tuple(16777217, 16777216f),
+    tuple(0.123456789, 0.12345679f),
+    tuple(0.30000000000000004, 0.3f),
     tuple(0.0, 0f),
     tuple(4.2, 4.2f),
     tuple(4.2f.toDouble(), 4.2f),
@@ -38,11 +41,9 @@ private val awakeNonNull = listOf(
  * Samples that are refused. Awaking a Float must throw. Awaking a Float? must give null.
  */
 private val awakeNullable = listOf(
-    16777217,
     Double.MAX_VALUE,
     1e39,
     1e-50,
-    0.123456789,
     "1e39",
     "NaN",
     "Infinity",
