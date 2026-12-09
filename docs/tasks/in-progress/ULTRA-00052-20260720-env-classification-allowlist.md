@@ -25,22 +25,22 @@ register live fixture-installation machinery (`fixtures_module.kt:16`).
 
 Make the *permissive* side the allow-list so an unrecognised environment is treated as production.
 
-- [ ] `isNotProduction` is derived from its own allow-list (`dev`, `test`, `qa*`), not from
+- [x] `isNotProduction` is derived from its own allow-list (`dev`, `test`, `qa*`), not from (done 2026-12-09: `isNotProduction = isDevelopment`)
       `!isProduction` — see item 4 below; recommended shape reuses the existing `isDevelopment`
       allow-list rather than inventing a second one (open question: the phrase "`local`" in an
       earlier draft of this checklist does not match any code — `isLocalDev` only recognises the
       literal string `"dev"`, there is no `"local"` value anywhere in the codebase; treat that as a
       stale reference, not a new requirement, unless a reviewer says otherwise)
-- [ ] An unrecognised environment string yields `isProduction == true` **and**
+- [x] An unrecognised environment string yields `isProduction == true` **and** (done 2026-12-09)
       `isNotProduction == false` (both restrictive — they need not be strict complements of a
       *second* allow-list, but they should both be derived from the one trusted allow-list,
       `isDevelopment`)
-- [ ] `staging`, `prd`, `preprod`, `production-eu`, `""`, `"${ENV}"` all classify as production
-- [ ] Preferably: `environment` is parsed into a sealed type at config load and startup **fails**
+- [x] `staging`, `prd`, `preprod`, `production-eu`, `""`, `"${ENV}"` all classify as production (done 2026-12-09; `""` and `"${ENV}"` also refuse to load, see below)
+- [x] Preferably: `environment` is parsed into a sealed type at config load and startup **fails** (SUPERSEDED 2026-12-09 by the maintainer decision: unknown names are production, only blank or `${...}` refuses to start; no sealed type)
       on an unrecognised value, so misconfiguration is loud rather than silently permissive
       (tracked as a stretch goal in item 4 below — larger behavior change, needs explicit sign-off
       before implementing, see Implementation notes)
-- [ ] Decide and document whether `staging` should be production-like (recommended: yes for
+- [x] Decide and document whether `staging` should be production-like (recommended: yes for (done: production, maintainer decision of 2026-12-09)
       disclosure purposes — see item 5 below; falls out for free under the recommended design,
       no special-case needed)
 
@@ -293,15 +293,15 @@ unilateral decisions here:
 
 ## Test evidence
 
-- [ ] Unit tests for every classification helper against: the three production names, casing
+- [x] Unit tests for every classification helper against: the three production names, casing (done, `KtorConfigSpec`)
       variants, the dev/test/qa names, and a table of unknown strings (`staging`, `prd`,
       `production-eu`, `""`, `"${ENV}"`, whitespace) — see item 6 for exact test names to add/split
-- [ ] Inverted/split/renamed assertions in the two specs listed in item 6
-- [ ] New regression test for `funktor/messaging/src/jvmMain/kotlin/senders/senders.kt:13`
+- [x] Inverted/split/renamed assertions in the two specs listed in item 6 (done)
+- [x] New regression test for `funktor/messaging/src/jvmMain/kotlin/senders/senders.kt:13` (SUPERSEDED: `senders.kt` no longer reads `isTest`, see Implementation)
       (`applyDevConfig`) covering an unrecognised environment with `devOverrides.mailing` present —
       currently zero coverage on this call site
-- [ ] End-to-end: not required (pure config logic, no storage)
-- [ ] Full test command(s) run + green: `./gradlew :funktor:core:jvmTest :funktor:rest:jvmTest :funktor:messaging:jvmTest`
+- [x] End-to-end: not required (pure config logic, no storage) (the refusal is tested through `App.run`, see Test evidence)
+- [x] Full test command(s) run + green: `./gradlew :funktor:core:jvmTest :funktor:rest:jvmTest :funktor:messaging:jvmTest` (done via `console/wt-gradle.sh`; messaging untouched, `isTest` unchanged)
 
 ## Implementation (2026-12-09, wt/routes, together with ULTRA-00056)
 
@@ -310,8 +310,8 @@ settles what Option B was for.
 
 - `funktor/core/src/jvmMain/kotlin/config/ktor/KtorConfig.kt`: `isProduction = !isDevelopment`,
   `isNotProduction = isDevelopment`. The `live`/`prod`/`production` list is gone; `isDevelopment` (`dev`, `test`,
-  `isQa`) is the one allow-list. New `requireValidEnvironment()` throws `ConfigError` for a blank value or one that
-  contains `${...}`.
+  `isQa`) is the one allow-list. New `internal fun requireValidEnvironment()` throws `ConfigError` for a blank value
+  or one that contains `${...}`.
 - `funktor/core/src/jvmMain/kotlin/config/AppConfig.kt`: `AppConfig.of(type, map)`, the path of `App.run` and of
   `TestBed.createTestBed`, calls `requireValidEnvironment()` after Slumber built the config, outside the
   try/catch, so the message reaches the operator unwrapped.
@@ -363,23 +363,52 @@ settles what Option B was for.
   2 skipped; `:funktor:rest:jvmTest` 134 / 0 / 0; `:funktor-demo:server:test` 57 / 0 / 0 (boots through
   `AppSpec` from `application.test.conf`, so the loading check runs on the real path).
 - End to end: the demo suite above loads its config through `AppConfig.of(type, map)` with the check in place.
-  No e2e for a refusal: booting `AppSpec` with a broken config file needs a second test config in a module
-  outside this track; the loading boundary is covered by `AppConfigEnvironmentSpec`.
+- Round-1 fixes (R1-3): `AppConfigEnvironmentSpec` (now 4) also refuses through the Map overload `App.run` uses,
+  and through `funktorApp<...>(kontainers = { error("not reached") }).run(arrayOf("-port=0",
+  "-P:ktor.deployment.environment=${ENV}"))`: `App.run` throws `ConfigError` before any kontainer is built
+  (`-port=0` because Ktor's `CommandLineConfig` wants a port before the config is typed).
+  - mutation-checked: check moved from `of(type, Map)` into `of(type, Config)` → red (core 800 tests, 2 failures:
+    the Map overload and the `App.run` tests)
+- Round-1 green: `:funktor:core:jvmTest` 800 / 0 / 0 (2 skipped); `:funktor:testing:jvmTest` 2 / 0 / 0.
+  `:funktor-demo:server:test` NOT green: 23 tests, 22 failures, every one `ensureRepositories failed` for the
+  Mongo-backed `funktorconf_*` repos or a follow-on Arango 1210 from the uncleared run; the local MongoDB is down
+  (connection refused on 27017) and this session cannot start it. Needs a rerun with Mongo up; the earlier run
+  (57 / 0 / 0) predates only the `AppSpec` check and the `internal` change.
 
 ### Proposed CHANGELOG
 
 - Breaking: funktor-core: environment classification fails closed. Only `dev`, `test`, `qa`, `qa-<name>` and
   `qa<digits>` are development; every other name (`staging`, `prd`, `local`, `ci`, a typo) is production: no stack
   traces in error answers, no failed auth rules in 401s, no fixtures. (ULTRA-00052)
+- Breaking: funktor-core: `KtorConfig.isProduction` is now `!isDevelopment` and `isNotProduction` equals
+  `isDevelopment`: app code that turns on real side effects (payments, mail, push, webhooks) with `isProduction`, or
+  sandboxes them with `isNotProduction`, now does the production thing on `staging`, `local`, `ci` and any unknown
+  name. Audit those reads. (ULTRA-00052)
 - Breaking: funktor-core: a blank `ktor.deployment.environment`, or one holding an unresolved `${...}`, refuses to
-  start with a `ConfigError` from `AppConfig.of`. (ULTRA-00052)
+  start when the config is loaded (`App.run`, `TestBed`, `AppConfig.of(type, config)`) with a `ConfigError`. A
+  `KtorConfig` built in code is not checked and counts as production. (ULTRA-00052)
 
 ### Docs statements
 
+- Missing on the docs pages, to add in the docs follow-up: the environment allow-list (`dev`, `test`, `qa`,
+  `qa-<name>`, `qa<digits>`, any case; every other name is production) and the refuse-to-start rule (a blank
+  `ktor.deployment.environment` or an unresolved `${...}` stops `App.run` with a `ConfigError`).
 - `docs-site/src/pages/ultra/funktor/core.astro:84-86` lists `fixtures:install` and `fixtures:list` as built-in
   commands without saying they exist only on `dev`, `test` and `qa*` (from ULTRA-00056).
-- `docs-site/src/pages/ultra/funktor/core.astro:129-130` ("never in production") stays true.
+- `docs-site/src/pages/ultra/funktor/core.astro:129-130`, the fixtures Aside: "never in production" stays true but
+  should name the allow-list, `qa` included ("Fixtures are for dev/test" leaves out `qa`).
 - No page or LLM mirror names `isProduction`, `isNotProduction` or `isDevelopment`.
+
+### Review ledger
+
+| Round | Sev | path:line | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 1 | MAJOR | ULTRA-00052 Proposed CHANGELOG; `KtorConfig.kt:45-47` | The CHANGELOG names only the restrictive effects; app code that turns real side effects on with `isProduction` (or sandboxes them with `isNotProduction`) now does the production thing on `staging`, `local`, `ci` and any unknown name | FIXED | Breaking entry added to the Proposed CHANGELOG, in the reviewer's words |
+| 1 | MINOR | ULTRA-00052 Proposed CHANGELOG | The refusal line should say where it applies: when the config is loaded (`App.run`, `TestBed`, `AppConfig.of(type, config)`); a `KtorConfig` built in code is not checked and counts as production | FIXED | Refusal line reworded |
+| 1 | MINOR | `AppConfigEnvironmentSpec.kt` | Mutant "move the check from `of(type, Map)` into `of(type, Config)`" survives: no test goes through the Map overload `App.run` uses | FIXED | Map-overload test and an `App.run` test added; that mutant now RED (2 failures) |
+| 1 | MINOR | `KtorConfig.kt` `requireValidEnvironment` | Should be `internal` | FIXED | `internal fun requireValidEnvironment()` |
+| 1 | MINOR | `funktor/testing/src/jvmMain/kotlin/AppSpec.kt` | `installAllFixturesBeforeSpec` / `installFixturesBeforeSpec` silently do nothing when the installer is the `NullFixtureInstaller`; they should fail the spec loudly | FIXED | `requireFixturesInstallable` in `AppSpec.kt`, `RequireFixturesInstallableSpec`; no-op mutant RED (see ULTRA-00056) |
+| 1 | MINOR | `AppConfig.kt` `of(type, Map)`; both tickets' checklists; Docs statements | KDoc line about the `ConfigError`; tick or supersede the Spec and Test-evidence checklists; docs statements gain the allow-list, the refuse-to-start rule, `qa` in the fixtures Aside | FIXED | KDoc added; both tickets' checklists ticked or marked SUPERSEDED; Docs statements extended |
 
 ## Review record (filled by /feature-review)
 
@@ -402,3 +431,4 @@ Fixes applied: ...
 - 2026-10-21: numbered ULTRA-00052 (was `docs/tasks/20260720-env-classification-allowlist.md`).
 - 2026-11-10: `isQa` tightened to `qa(-[a-z0-9-]+|[0-9]+)?`, any case (maintainer decision in ULTRA-00225).
 - 2026-12-09: implemented on wt/routes with ULTRA-00056 (fail-closed classification, refuse-to-start check in `AppConfig.of`); IN REVIEW.
+- 2026-12-09: gate round 1 (1 MAJOR, 5 MINOR) fixed on wt/routes; see Review ledger.

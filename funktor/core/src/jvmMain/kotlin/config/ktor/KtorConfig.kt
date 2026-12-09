@@ -47,7 +47,7 @@ data class KtorConfig(
     val isNotProduction: Boolean get() = isDevelopment
 
     /** Throws [ConfigError] when [Deployment.environment] is blank or holds an unresolved `${...}` placeholder. */
-    fun requireValidEnvironment() {
+    internal fun requireValidEnvironment() {
         val environment = deployment.environment
 
         if (environment.isBlank() || unresolvedPlaceholder.containsMatchIn(environment)) {
