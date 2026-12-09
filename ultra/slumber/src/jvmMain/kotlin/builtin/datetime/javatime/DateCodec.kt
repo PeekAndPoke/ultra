@@ -6,6 +6,7 @@ import io.peekandpoke.ultra.slumber.builtin.datetime.UTC_ID
 import io.peekandpoke.ultra.slumber.builtin.datetime.checkedTs
 import io.peekandpoke.ultra.slumber.builtin.datetime.toMap
 import io.peekandpoke.ultra.slumber.builtin.datetime.tsOrNull
+import java.time.Instant
 import java.util.Date
 
 /**
@@ -36,8 +37,9 @@ object DateSlumberer : Slumberer {
             return null
         }
 
-        val instant = data.toInstant()
+        // data.time, not toInstant(): java.sql.Date and java.sql.Time throw on toInstant().
+        val ts = context.checkedTs(data.time, data)
 
-        return toMap(context.checkedTs(instant, data), UTC_ID, instant.toString())
+        return toMap(ts, UTC_ID, Instant.ofEpochMilli(ts).toString())
     }
 }

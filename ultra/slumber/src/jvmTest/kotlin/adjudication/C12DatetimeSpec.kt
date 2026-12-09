@@ -17,6 +17,8 @@ import io.peekandpoke.ultra.slumber.matrix.shouldEqualStrictly
 import io.peekandpoke.ultra.slumber.slumber
 import java.math.BigDecimal
 import java.math.BigInteger
+import java.sql.Date as SqlDate
+import java.sql.Time as SqlTime
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -232,6 +234,18 @@ class C12DatetimeSpec : StringSpec({
 
         berlin shouldEqualStrictly utc
         (utc as Map<*, *>)["human"] shouldEqualStrictly "2022-04-05T00:00:00Z"
+    }
+
+    "R1-1 (F7 gate): a java.sql.Date or java.sql.Time slumbered as java.util.Date still slumbers" {
+        val ts = 1_649_116_800_000L
+        val expected = mapOf("ts" to ts, "timezone" to "UTC", "human" to "2022-04-05T00:00:00Z")
+
+        // Only through the declared type: nested, slumber dispatches on the runtime class and finds no slumberer
+        // for java.sql.Date (P5A-5, batch F5).
+        listOf<Date>(SqlDate(ts), SqlTime(ts)).forEach { value ->
+            codec.slumber(typeOf<Date>(), value) shouldEqualStrictly expected
+            codec.slumber(typeOf<Date?>(), value) shouldEqualStrictly expected
+        }
     }
 
     "P5B-7 H7 (decision 23): every local date family ignores the stored timezone and reads in UTC" {

@@ -1695,9 +1695,15 @@ P5B-7, the fractional `ts` pin), rewritten as decision tests.
    reads 23:59:59 and 2^32 still wraps. Should whole numbers outside `0..86_400_000` be refused instead?
 2. Decision 23 makes Slumber's `MpLocalDate` and `MpLocalDateTime` ignore `timezone`, while ultra/datetime's kotlinx
    serializers (`MpLocalDateSerializer`, `MpLocalDateTimeSerializer`, read-only here) still compute in the stored
-   zone. Both write `"UTC"`, so only foreign documents differ. Align the serializers (datetime track)?
+   zone. Both write `"UTC"`, so only foreign documents differ. Widened after gate round 1 (R1-3): those serializers and
+   `MpZonedDateTimeSerializer`, `MpTimezoneSerializer` also diverge from decisions 27 and 28, because `MpTimezone.of`
+   maps `"SYSTEM"` to the server's zone and accepts any id. Not reachable from funktor-rest today (request bodies go
+   through Slumber). Align the serializers (datetime track)?
 3. `MpLocalTimeSlot`'s `duration` still saturates and still truncates a fraction (its own documented rule, not a
    `ts` and not named in decision 26). Leave it, or apply decision 2 there too?
+4. (Gate round 1, open, no code.) `MpTimezoneSlumberer` writes any `MpTimezone` id, so Slumber can store a document
+   it cannot read back under decision 27 (for example an Intl zone newer than the server's tzdata, or `"SYSTEM"`).
+   Validate on write too (`SlumbererException`)?
 
 **BLOCKED:** none.
 
@@ -1742,6 +1748,18 @@ seconds and `MpLocalTime` millis must be whole numbers, that `ZoneOffset` is sup
 `datetime.astro:61` and `slumber.md:687`), that `"SYSTEM"` and unknown zones are refused for `MpTimezone`, and the
 per-type precision (decision 22: millis for `ts`, whole seconds for java.time `LocalTime`).
 
+**Gate round 1 ledger** (three charters; CLEAN: 0 CRITICAL, 0 MAJOR; MINORs fixed as one batch, checked by the
+coordinator from the diff, no new round):
+
+| Round | Sev | path:line | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 1 | MINOR | `DateCodec.kt:39` | R1-1 (all three): `data.toInstant()` throws `UnsupportedOperationException` for `java.sql.Date` / `java.sql.Time` given as `java.util.Date` (worked before F7 via `data.time`) | FIX | `checkedTs(data.time, data)`, `human` from `Instant.ofEpochMilli`. Verified first: the claim holds when slumbered through the declared type (`slumber(typeOf<Date>(), sqlDate)`); in a data-class field slumber dispatches on the runtime class and finds no slumberer for `java.sql.Date` at all, before and after F7 (P5A-5, batch F5), so the test uses the declared type. Test "R1-1 (F7 gate)" in `C12DatetimeSpec`; mutant "back to `toInstant()`" RED (1) |
+| 1 | MINOR | CHANGELOG draft | R1-2 (implementation, domain): "Slumber always wrote UTC" is false (pre-0.7 kotlinx `LocalDateTime` records hold `"Z"`); "SYSTEM refused by every zone reader instead of becoming the server's zone" was only true of the Mp readers | FIX | both sentences corrected; AQL and Mongo queries for out-of-range `ts` and the tzdata sentence added |
+| 1 | MINOR | QUESTION 2 | R1-3 (security): the ultra/datetime kotlinx serializers also diverge from decisions 27 and 28 | FIX | QUESTION 2 widened |
+| 1 | open | `MpTimezoneCodec.kt` | the slumberer writes any id, so Slumber can store what it cannot read back | QUESTION 4 | for the maintainer, no code |
+
+Counts after the round-1 fixes (XML): `:ultra:slumber:jvmTest` 3,029/0.
+
 **Proposed CHANGELOG entries:**
 
 - Breaking: every Slumber date codec reads and writes `ts` only within +/-8.64e15 ms (the JavaScript `Date` range).
@@ -1753,12 +1771,19 @@ per-type precision (decision 22: millis for `ts`, whole seconds for java.time `L
   (millis, also the `from`/`to` of `MpLocalTimeSlot`) likewise refuse fractions and NaN; `MpLocalTime` still wraps a
   whole number into the day.
 - Breaking: the local types (`MpLocalDate`, `MpLocalDateTime`, kotlinx and java.time `LocalDate`/`LocalDateTime`)
-  ignore the stored `timezone` and read `ts` in UTC. Slumber always wrote `"UTC"` for them, so only documents written
-  elsewhere with another zone read differently (an `MpLocalDate` stored as `{ts: 2023-12-31T23:00Z, timezone:
+  ignore the stored `timezone` and read `ts` in UTC. Slumber writes `"UTC"` for them (kotlinx `LocalDateTime` records
+  written before kotlinx-datetime 0.7 hold `"Z"`, also UTC), so only documents with another zone read differently (an `MpLocalDate` stored as `{ts: 2023-12-31T23:00Z, timezone:
   "Europe/Berlin"}` was 2024-01-01, is now 2023-12-31); a missing, non-string or unknown zone no longer makes them
   unreadable.
 - Breaking: `MpTimezone` reads only zones kotlinx knows (ids over 64 characters refused); a stored unknown zone makes
-  its document fail to load. The zone `"SYSTEM"` is refused by every zone reader instead of becoming the server's zone.
+  its document fail to load. Which ids read depends on the JDK's tzdata (kotlinx uses java.time on the JVM), so a
+  zone newer than the server's JDK fails there. The zone `"SYSTEM"` is refused: `MpZonedDateTime` read it as the
+  server's zone and `MpTimezone` accepted it (the java.time and kotlinx readers always refused it; the local types now
+  ignore the zone).
+- Before upgrading, find stored dates with a `ts` outside the range, per date field (`<field>` is its path):
+  AQL `FOR d IN <collection> FILTER d.<field>.ts > 8640000000000000 OR d.<field>.ts < -8640000000000000 RETURN d._key`;
+  Mongo `db.<collection>.find({ $or: [ { "<field>.ts": { $gt: 8640000000000000 } }, { "<field>.ts": { $lt:
+  -8640000000000000 } } ] }, { _id: 1 })`.
 - Breaking (stored shape of one field): `java.util.Date`'s `human` is ISO-8601 in UTC (`2022-04-05T00:00:00Z`) instead
   of `Date.toString()` in the JVM zone. No reader uses `human`.
 - Fixes: a `ZoneId` holding an offset (`Z`, `+02:00`, `UTC+02:00`, `UT`) reads back (it was refused, or became null
@@ -1818,3 +1843,5 @@ per-type precision (decision 22: millis for `ts`, whole seconds for java.time `L
   open question for the maintainer (non-finite map keys).
 - 2026-12-09: fix batch F7 (datetime) on `wt/slumber-fixes` (section "Fix batch F7"): decisions 21 to 23
   and 25 to 28 applied, 14 of 15 mutants RED (one equivalent), three QUESTIONs; review gate pending.
+- 2026-12-09: F7 gate round 1 CLEAN (0 CRITICAL, 0 MAJOR); MINORs R1-1 to R1-3 fixed in one batch, QUESTION 4
+  recorded; ledger in section "Fix batch F7".
