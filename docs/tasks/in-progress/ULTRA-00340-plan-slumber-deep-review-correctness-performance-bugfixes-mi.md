@@ -2001,6 +2001,191 @@ rows are the ones to compare).
     ULTRA-00381 before the release, so decision 43 (hard breaks, no deprecation cycle) holds for the release.
     (2) FastCache keys: the KDoc contract (keys keep equals/hashCode while cached) is enough; no runtime guard.
 
+## Fix batch F2 (2026-12-09)
+
+Hostile input, error content and `JsonUtil` (row F2 of the Step D ledger), gate STRICT (Fable, Dec 11), on
+`wt/slumber-fixes`. Not yet through the review gate; stays on the branch until then (decision 31).
+
+**Design.** One pass (decision 44): the fast and tracking contexts and the retry are gone. Each step allocates one small
+context; the path is a parent-linked chain (`contexts.kt`, internal) rendered only when an error is built. Depth is
+counted on that chain, so every codec is held to `SlumberConfig.maxDepth` (default 256, decision 4) on awake and on
+slumber; a depth error is not recoverable (an optional field does not swallow it). Messages follow decision 42:
+`Cannot read <path>: <reason>` / `Cannot write <path>: <reason>`, plus `path`, `expectedType` and `reason` on
+`AwakerException` and `path`, `reason` on `SlumbererException`; the logs stay on `.logs` (at most 100 lines) and out
+of the message.
+
+**Fixed** (known-defect markers removed, assertions kept; new tests in `HostileInputSpec`):
+
+- P1C-1 (P2C-2, P3C-X1, P1A-10e): the message no longer carries the logs and the retry is gone. Probe "C-9 P1C-1",
+  rejected body of 1,000 / 2,000 / 4,000 / 8,000 pairs: before 57 / 134 / 444 / 1,660 ms median, message 100,679 to
+  810,679 characters; after 8 / 19 / 15 / 24 ms (accepted bodies 8 / 9 / 14 / 9 ms), message 38 characters.
+- P1C-2 (P4C-1, P4C-4): a map key in the path is quoted and cut after 64 characters; a path over 300 characters keeps
+  its head and tail. Probe "C-9 P1C-2", 10,000 elements under one key of 1 / 1,000 / 10,000 characters: before 2 / 12
+  / 102 MB allocated, message up to 10,134 characters; after 1 / 1 / 1 MB, message at most 123 characters.
+- P1C-5 (P7A-4, P7C-3): `"`, `\`, line breaks and tabs in a key are escaped, other control characters and
+  U+2028/2029 become `?`; a key cannot forge a line of the message.
+- P2C-4: a failure under `Redacted` is rejected again with input null, no cause, no logs and a reason naming only the
+  inner type.
+- P1C-6 (B5), P1A-10a, B4: one pass. A one-shot `Iterable` is read once, a rejected body constructs each object once
+  (pin was 2 inits), a slumberer runs once (pin was 1 call; kept).
+- P2A-7, P1A-12: a constructor failure is an `AwakerException` at the path with the failure as `cause`, not
+  recoverable; `require`/`check` messages (IAE/ISE only) become the reason, any other exception gives "its
+  constructor threw X" (decision 42).
+- P1C-4: `SlumberException.fillInStackTrace` does nothing; `Codec` records the trace once when the exception
+  leaves it. A swallowed optional fallback costs no stack walk.
+- P1A-F1, P4C-3: a cycle or a deep `Map<String, Any?>` value on slumber ends in a `SlumbererException` at the depth
+  limit. `AnyAwaker` walks its raw input for depth.
+- P1C-3, P3C-2, P7C-2 (the Slumber part): a deep data class, sealed type or JSON value is an `AwakerException`
+  (awake), `SlumbererException` (slumber) or `SerializationException`/`IllegalArgumentException` (`JsonUtil`), never
+  a `StackOverflowError`. Probe after the fix, without the limit, the stack's margin: awake overflows from 1,364
+  levels, slumber from 718, `unwrap` from 8,067, kotlinx's own `parseToJsonElement` from 2,128 (that part is
+  funktor-rest's pre-parse check, ULTRA-00381).
+- P6A-2 (P6C-3): `unwrap` reads numbers by the JSON grammar instead of trying parsers in turn. Probe, 300,000 numbers:
+  before `unwrap` of `1.5` 2,347 ms, 1,566 MB allocated; after 13 to 21 ms, 25 MB.
+- P6A-3 (P7C-4, I3 S1): a literal that is not `true`, `false`, `null` or a JSON number is a `SerializationException`
+  (`TRUE`, `NaN`, `1d`, `0x1p3`, `007`, `abc`); the message never quotes the token.
+- P6A-4: a number whose Double is infinite is refused.
+- R3-4 (decision 33): a non-zero literal a Double reads as 0 (`1e-400`) is refused; `0e5`, `0.000e-400` read as 0.0.
+- Decision 5 in `unwrap`: an integer beyond `Long` is a `BigInteger` up to 2,000 characters, refused beyond (JS:
+  refused, no `BigInteger`).
+- P6A-5, P6A-6: a non-null `JsonPrimitive` or `JsonElement` reads null as `JsonNull` and writes `JsonNull` as null.
+  Decision 7: a nullable `JsonElement?` reads null as `null` (the `KotlinxJsonCodecSpec` and matrix pins changed).
+- P6A-8, decision 8 (P6C-6): `toJsonElement` takes any `Iterable`, every array and `Char`; anything else, and a
+  non-String map key, is an `IllegalArgumentException` naming the type, never its value.
+- P6B-8: `Polymorphic` checks, for children given as `PolymorphicChildrenToSerializers`, that Slumber's identifier
+  equals the kotlinx serializer's `serialName`, and names both when not.
+- I3 S2 (dead casts in the kotlinx codecs removed), S4 (the shadowing type parameter of `with` renamed).
+- Incidentally fixed (rows of other batches, markers removed): P2A-11 (F3, nested slumber path), B8 (F8,
+  `SlumberException` takes a `cause`, decision 18 in part; B1 stays F8), P4A-8 and the overflow part of P4A-11 (F5), I2
+  (F5, the `MapWithIntKey` raw entries of `WrongTypeAwakeSpec`).
+
+**Decisions applied:** 4 (Slumber half), 5 (`unwrap`), 7, 8, 18 (cause only), 33 (R3-4), 42, 44.
+
+**BLOCKED:**
+
+1. P6A-10 (two trees per REST body and per response): the change is in funktor-rest `SlumberRestCodec`
+   (`SlumberRestCodec.kt:61,162`), read-only here. Needed (ULTRA-00381): read the body with `unwrap` once and
+   build the response with `toJsonElement` once, or stream; Slumber offers nothing new for it.
+2. P7C-2, decision 4's funktor-rest half: kotlinx's `parseToJsonElement` overflows from 2,128 nested arrays before
+   Slumber sees the body; the 10 MB body limit and the pre-parse depth check are ULTRA-00381.
+3. Decision 42's 400: funktor-rest's `SlumberRestCodecSpec` pins the old messages and its `safeAwakerMessage` reads
+   `[KEY]`/`[VAL]`, which no longer appear. Needed (ULTRA-00381): build the 400 from `path` and `reason`.
+4. The deprecated `Codec.firstPassAwakerContext`, `createSecondPassAwakerContext`, `firstPassSlumbererContext`
+   and `secondPassSlumbererContext` stay as shims to `createAwakerContext`/`createSlumbererContext`, because vault's
+   tests call the first-pass ones (ULTRA-00382). Deleted with that change (decision 43, as decision 50 (1)).
+
+**QUESTION:**
+
+1. Decision 42's example path is `Order.items[3].price`; the path keeps the `root` prefix (`root.items[3].price`),
+   because vault tests and funktor-rest read `root.`. Keep `root`, or the root type's name?
+2. Decision 42 says the logs are "logged"; Slumber has no logger, so they stay on `AwakerException.logs` (capped at
+   100 lines) for the caller to log. Enough?
+3. An exception's `.input` is still the raw input of the failing level, which can be a parent map holding a
+   `Redacted` secret (P2C-4 cleans only the inner failure). Documented as before ("do not log it"); leave it?
+4. A `Number` field read from a JSON `1e3` is now a Double (the JSON grammar: an exponent makes a decimal), it was a
+   Long. Confirm.
+5. funktor-rest hid every path inside a map because the raw key was part of it. Under decision 42 the key is quoted,
+   escaped and cut at 64 characters, and the 400 now names it (`root.attrs["Secret-Marker-4711.with.dots"]`): the
+   client's own key, echoed back. Acceptable, or should ULTRA-00381 drop map keys from the 400?
+
+**Changed pins:** `RoundTripMatrixSpec` JsonElement null-into-nullable is `Is(null)` (decision 7), a JsonPrimitive
+null-into-non-null pin added; `KotlinxJsonCodecSpec` nullable awake expects null; C11 P4A-2 and P6A-1 expect the
+`IllegalArgumentException` (decision 8); C13 P6C-6 asserts the exception; C15 P2B-7, `NonNullAwakerSpec`,
+`NonNullSlumbererSpec`, `AwakerErrorReportingSpec`, the collection, map, data-class and array specs: the new message
+format. `AdjudicationProbeSpec` (tagged): the overflow probes run with `maxDepth = Int.MAX_VALUE`, plus a line for the
+default codec at depth 100,000.
+
+**Surprising:** the escalation probe (refuted in run D3) now REPRODUCES without the limit: after a run of overflows
+during the first resolution of a class, kotlin-reflect's `LockBasedStorageManager` fails with "Recursion detected in a
+lazy value" for every later awake, also on a fresh `SlumberConfig`, so one hostile body could disable reflection for
+the JVM. The depth limit keeps it out of reach; the `SlumberConfig.maxDepth` KDoc says to stay well below the stack.
+
+**Mutants** (each backed up with `cp`, restored and `cmp`-verified identical; full `:ultra:slumber:jvmTest`, 3,069
+tests, counts from the XML, failing cases read from the console). 33 RED, 2 did not compile and were replaced:
+
+| Mutant | Result |
+|---|---|
+| M1 the retry pass back in `Codec` | RED (2: P1C-6, P1A-10a) |
+| M2 the awake depth check off | RED (4) |
+| M3 a depth error recoverable | RED (3) |
+| M4 the slumber depth check off | RED (4: depth, P4A-11, P4C-3, P1A-F1) |
+| M5 a line break in a key not escaped | RED (1: P1C-5) |
+| M6 a key not cut | RED (1: P1C-2) |
+| M7 the logs uncapped | RED (1: P1C-1) |
+| M8 `Redacted` rethrows the inner failure | RED (1: P2C-4) |
+| M9 `Redacted` keeps the logs | RED (1: P2C-4) |
+| M10 (did not compile); M10b a constructor failure rethrown raw | RED (3) |
+| M10c any constructor failure quotes its message | RED (1) |
+| M11 a constructor failure recoverable | RED (2) |
+| M12 `fillInStackTrace` walks the stack | RED (2) |
+| M13 no trace recorded at the boundary | RED (1) |
+| M14 `007` accepted | RED (1: P6A-3) |
+| M15 the underflow accepted | RED (1: R3-4) |
+| M16 an infinite number accepted | RED (1: P6A-4) |
+| M17 the 2,000-character cap off | RED (1) |
+| M18 a big integer read as Double | RED (2: decision 5, I1) |
+| M19 `toJsonElement` without `Iterable` | RED (22) |
+| M20 `toJsonElement` writes `toString()` | RED (1: P6C-6) |
+| M21 the `unwrap` depth check off | RED (2) |
+| M22 a non-null `JsonPrimitive` reads null as null | RED (4) |
+| M23 `JsonNull` refused on write | RED (1: P6A-6) |
+| M24 a nullable `JsonElement` reads null as `JsonNull` | RED (4) |
+| M25 (did not compile); M25b the serialName check off | RED (1: P6B-8) |
+| M26 nested slumber without its step | RED (2: depth, P2A-11) |
+| M27 `AnyAwaker` not walked | RED (2) |
+| M28 the missing-field reason dropped | RED (4) |
+| M29 a key's step marked as a value | RED (1) |
+| M30 the expected type dropped | RED (21) |
+| M31 `unwrap` reads `TRUE` | RED (1: P6A-3) |
+
+**Tests** (from the XML, after the change): `:ultra:slumber:jvmTest` 3,069, 0 failures (3,048 before: 21 tests in
+`HostileInputSpec` added, none removed); JS compiles (main and test; the browser run discovers no tests on this
+machine). Consumers, one after another via `wt-gradle.sh`: `:ultra:vault:jvmTest` 398/0;
+`:karango:core:test` 1,714/0; `:monko:core:test` 440/0; `:funktor:core:jvmTest` 789/0 (2 skipped);
+`:funktor:rest:jvmTest` 134, 4 failures, all in `SlumberRestCodecSpec` and all the expected message change
+(BLOCKED 3): the `require` message now comes as "Cannot read root.id: VcId must not be blank"; a missing field as
+"Cannot read root: missing field 'email'" (was "Value at path 'root' must not be null"); a bad zone as "Cannot read
+root.at: expected MpZonedDateTime, got Map" (the zone value is not in it); a failure in a map as "Cannot read
+root.attrs["<key>"]: expected String, got null" where the spec wants no path (QUESTION 5).
+
+**Docs** (for the docs track; not edited here), statements now false:
+
+- `pages/ultra/slumber/index.astro:68-69` and `data/llms/slumber.md:42`: "Two-Pass Error Handling, fast pass first".
+- `pages/ultra/slumber/error-handling.astro:7,12-21` and `data/llms/slumber.md:777-786`: the two-pass strategy, and
+  "graceful degradation" in the description.
+- `error-handling.astro:34,55,66,77` and `slumber.md:799,822,835,848`, `collections.astro:87` and `slumber.md:610`:
+  "Value at path 'root...' must not be null" is now "Cannot read root.name: expected String, got null" (indices as
+  `[1]`, a missing field as "missing field 'age'").
+- `error-handling.astro:80-98` and `slumber.md:855-873`: the exception classes (`cause`, `path`, `expectedType`,
+  `reason`, `recoverable`).
+- `error-handling.astro:101` and `slumber.md:875`: "The message names the path, the root type and the input's type":
+  now the path and the reason; the root type is on `rootType`.
+- `error-handling.astro:107-115` and `slumber.md:880-888`: "Deserialization failed at: extracted from message"; the
+  path is `e.path`.
+- Missing, not false: `SlumberConfig.maxDepth`, the JSON grammar of `JsonUtil.unwrap`, decision 7.
+
+**Proposed CHANGELOG entries:**
+
+- Breaking: Slumber reads in one pass; a failure is reported as `Cannot read <path>: <reason>` (`Cannot write ...`
+  on slumber) with `path`, `expectedType` and `reason` on the exception; the logs are no longer in the message. Code
+  that parses the old "Value at path '...' must not be null" text must use the properties.
+- Breaking: `SlumberConfig.maxDepth` (default 256): deeper input or object graphs, and cycles, are refused with an
+  `AwakerException` / `SlumbererException` instead of a `StackOverflowError`.
+- Breaking: a constructor that throws gives an `AwakerException` with the failure as `cause` (not recoverable: an
+  optional field's default no longer hides it); `SlumberException` takes a `cause`.
+- Breaking: `JsonUtil.unwrap` follows the JSON grammar: non-JSON literals, non-finite numbers and underflowing
+  numbers are a `SerializationException`; integers beyond `Long` are a `BigInteger` (JVM).
+- Breaking: `toJsonElement` throws for a type it cannot convert instead of writing `toString()`; a nullable
+  `JsonElement?` reads null as `null`.
+- Breaking: the `Awaker.Context` / `Slumberer.Context` API (`stepInto*`, `reject`); `Codec.firstPassAwakerContext`
+  and the other pass contexts are deprecated.
+- Fixes: error messages are bounded (no quadratic time on a wide rejected body), map keys are escaped and cut,
+  `Redacted` failures carry no secret, a one-shot `Iterable` is read once, constructors run once per value.
+- Fixes: `JsonUtil.unwrap` is about 100 times faster on decimal numbers; `toJsonElement` handles sets, arrays and
+  `Char`; a `JsonPrimitive` field holding `JsonNull` round-trips.
+- Fixes: a kotlinx-bridged polymorphic child whose `serialName` differs from Slumber's identifier is refused when the
+  codec is built.
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
@@ -2078,3 +2263,6 @@ rows are the ones to compare).
   and implemented there; P2B-15 row and C-1 owed list corrected to the true scope; round 4 pending.
 - 2026-12-09: ULTRA-00384 gate round 4 CLEAN; MINOR batch applied there; QUESTION Q1 (format-specific serializers
   inside `Redacted` are a cost of D3) for the maintainer.
+- 2026-12-09: fix batch F2 (hostile input, error content, JsonUtil) on `wt/slumber-fixes` (section "Fix batch F2"):
+  decisions 4 (Slumber half), 5, 7, 8, 18 (cause), 33 (R3-4), 42 and 44 applied, one pass and `maxDepth` 256;
+  33 mutants RED; four BLOCKED on ULTRA-00381/00382, five QUESTIONs; strict gate on Dec 11.
