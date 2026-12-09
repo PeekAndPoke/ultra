@@ -1,5 +1,6 @@
 package io.peekandpoke.funktor.core.broker
 
+import io.ktor.http.encodeURLPathPart
 import io.ktor.http.encodeURLQueryComponent
 import io.peekandpoke.ultra.common.toUri
 import io.peekandpoke.ultra.security.csrf.CsrfProtection
@@ -7,6 +8,8 @@ import kotlin.reflect.full.declaredMemberProperties
 
 /**
  * Renders uri from instances of [TypedRoute]
+ *
+ * Every value is encoded exactly once: path values here, query values by [toUri].
  */
 class TypedRouteRenderer(
     private val converter: OutgoingConverter,
@@ -33,18 +36,17 @@ class TypedRouteRenderer(
 
         // Special handling for csrf tokens
         if (result.contains("{csrf}")) {
-            result = result.replace("{csrf}", csrf.createToken(obj.toString()))
+            result = result.replace("{csrf}", csrf.createToken(obj.toString()).encodeURLPathPart())
         }
 
         // replace route params or build up query parameters
         route.reifiedParamsType.cls.declaredMemberProperties.forEach {
 
-            val converted =
-                converter.convert(it.get(obj) ?: "", it.returnType).encodeURLQueryComponent(encodeFull = true)
+            val converted = converter.convert(it.get(obj) ?: "", it.returnType)
 
             // replace the route param
             if (route.parsedUriParams.contains(it.name)) {
-                result = result.replace("{${it.name}}", converted)
+                result = result.replace("{${it.name}}", converted.encodeURLQueryComponent(encodeFull = true))
             } else {
 
                 val itVal = it.get(obj)
@@ -56,7 +58,7 @@ class TypedRouteRenderer(
             }
         }
 
-        // finally append query params if there are any
+        // finally append query params if there are any; toUri encodes them
         return result.toUri(queryParams)
     }
 }

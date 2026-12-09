@@ -1,0 +1,204 @@
+package io.peekandpoke.funktor
+
+import io.kotest.assertions.withClue
+import io.kotest.matchers.shouldBe
+import io.ktor.client.request.parameter
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.Url
+import io.peekandpoke.funktor.core.AppKontainers
+import io.peekandpoke.funktor.core.broker.typedRouteRenderer
+import io.peekandpoke.funktor.core.funktorApp
+import io.peekandpoke.funktor.rest.ApiFeature
+import io.peekandpoke.funktor.rest.ApiRoute
+import io.peekandpoke.funktor.rest.ApiRoutes
+import io.peekandpoke.funktor.testing.AppSpec
+import io.peekandpoke.ultra.remote.ApiResponse
+import io.peekandpoke.ultra.security.csrf.CsrfProtection
+import io.peekandpoke.ultra.security.csrf.StatelessCsrfProtection
+import io.peekandpoke.ultra.security.user.UserProvider
+import io.peekandpoke.ultra.security.user.UserRecord
+
+//  Routes that echo what the server received  ///////////////////////////////////////////////////////////////
+
+data class RouteEncodingEchoParams(val name: String, val q: String = "")
+
+data class RouteEncodingCsrfParams(val name: String)
+
+class RouteEncodingE2eApi : ApiRoutes("route-encoding-e2e", authFloor = { public() }) {
+    /** Answers the path value and the query value as the server received them. */
+    val echo = route {
+        get<RouteEncodingEchoParams, ApiResponse<List<String>>>("/e2e/route-encoding/echo/{name}").handle {
+            ApiResponse.ok(listOf(it.name, it.q))
+        }
+    }
+
+    /** Carries a csrf token in the path. */
+    val csrf = route {
+        get<RouteEncodingCsrfParams, ApiResponse<String>>("/e2e/route-encoding/csrf/{csrf}/{name}").handle {
+            ApiResponse.ok(it.name)
+        }
+    }
+
+    /** [echo] with its params type, which [route] does not keep. */
+    @Suppress("UNCHECKED_CAST")
+    val echoTyped get() = echo as ApiRoute.WithParams<RouteEncodingEchoParams, ApiResponse<List<String>>>
+
+    /** [csrf] with its params type, which [route] does not keep. */
+    @Suppress("UNCHECKED_CAST")
+    val csrfTyped get() = csrf as ApiRoute.WithParams<RouteEncodingCsrfParams, ApiResponse<String>>
+}
+
+class RouteEncodingE2eFeature : ApiFeature {
+    val api = RouteEncodingE2eApi()
+    override val name = "route-encoding-e2e"
+    override val description = "ULTRA-00165: route values are encoded once and decoded once"
+    override fun getRouteGroups() = listOf(api)
+}
+
+/**
+ * Real tokens, with characters a path cannot carry raw appended.
+ *
+ * [StatelessCsrfProtection] tokens are base64 of ASCII text and so never hold '/' or '+'; another
+ * [CsrfProtection] may.
+ */
+class PathHostileCsrfProtection(userProvider: UserProvider) : CsrfProtection {
+    private val inner = StatelessCsrfProtection(
+        csrfSecret = "route-encoding-e2e-secret",
+        csrfTtlMillis = 300_000L,
+        userProvider = userProvider,
+    )
+
+    override fun createToken(salt: String): String = inner.createToken(salt) + SUFFIX
+
+    override fun validateToken(salt: String, token: String): Boolean =
+        token.endsWith(SUFFIX) && inner.validateToken(salt, token.removeSuffix(SUFFIX))
+
+    companion object {
+        const val SUFFIX = "/+ %?#"
+    }
+}
+
+private val routeEncodingTestApp = funktorApp<FunktorAllTestConfig>(
+    kontainers = { config ->
+        AppKontainers(
+            createBlueprint(config).extend {
+                singleton(RouteEncodingE2eFeature::class)
+                dynamic(CsrfProtection::class) { userProvider: UserProvider -> PathHostileCsrfProtection(userProvider) }
+            }
+        )
+    },
+)
+
+/**
+ * ULTRA-00165: `TypedRouteRenderer` encodes a value once, the server decodes it once, and the `{csrf}` placeholder
+ * survives the characters of base64.
+ */
+class RouteEncodingE2eSpec : AppSpec<FunktorAllTestConfig>(routeEncodingTestApp) {
+
+    private val feature by service(RouteEncodingE2eFeature::class)
+
+    /**
+     * Renders as a request of the anonymous test caller would: a csrf token is bound to the caller's user and ip.
+     */
+    private val callerRenderer by lazy {
+        kontainer.clone {
+            with<UserProvider> { UserProvider.static(record = UserRecord.Anonymous(clientIp = "localhost")) }
+        }.typedRouteRenderer
+    }
+
+    private val reserved = listOf(
+        "2026-07-30T10:15:30Z",
+        "a+b c",
+        "100%",
+        "%3A",
+        "x/y?z&w=v#f",
+        "ü€",
+    )
+
+    init {
+        "A rendered query value is encoded exactly once" {
+            val url = kontainer.typedRouteRenderer.render(
+                feature.api.echoTyped.route(RouteEncodingEchoParams(name = "n", q = "2026-07-30T10:15:30Z"))
+            )
+
+            url shouldBe "/e2e/route-encoding/echo/n?q=2026-07-30T10%3A15%3A30Z"
+            Url(url).parameters["q"] shouldBe "2026-07-30T10:15:30Z"
+        }
+
+        "Rendered path and query values with reserved characters arrive unchanged" {
+            apiApp {
+                anonymous {
+                    reserved.forEach { value ->
+                        val url = kontainer.typedRouteRenderer.render(
+                            feature.api.echoTyped.route(RouteEncodingEchoParams(name = value, q = value))
+                        )
+
+                        request(HttpMethod.Get, url) {
+                            withClue(value) {
+                                status shouldBe HttpStatusCode.OK
+                                apiResponse<List<String>>().data shouldBe listOf(value, value)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        "A query value encoded once by a plain client arrives unchanged" {
+            apiApp {
+                anonymous {
+                    reserved.forEach { value ->
+                        request(HttpMethod.Get, "/e2e/route-encoding/echo/n", setup = { parameter("q", value) }) {
+                            withClue(value) {
+                                status shouldBe HttpStatusCode.OK
+                                apiResponse<List<String>>().data shouldBe listOf("n", value)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        "A rendered csrf token in the path is accepted, whatever characters it holds" {
+            apiApp {
+                anonymous {
+                    repeat(3) { idx ->
+                        val name = "name-$idx"
+                        val url = callerRenderer.render(
+                            feature.api.csrfTyped.route(RouteEncodingCsrfParams(name = name))
+                        )
+
+                        request(HttpMethod.Get, url) {
+                            status shouldBe HttpStatusCode.OK
+                            apiResponse<String>().data shouldBe name
+                        }
+                    }
+                }
+            }
+        }
+
+        "An invalid csrf token answers 404" {
+            val valid = callerRenderer.render(
+                feature.api.csrfTyped.route(RouteEncodingCsrfParams(name = "abc"))
+            )
+
+            apiApp {
+                anonymous {
+                    // not a token at all
+                    request(HttpMethod.Get, "/e2e/route-encoding/csrf/AAAA/abc") {
+                        status shouldBe HttpStatusCode.NotFound
+                    }
+                    // a valid token, but for other params
+                    request(HttpMethod.Get, valid.removeSuffix("/abc") + "/abd") {
+                        status shouldBe HttpStatusCode.NotFound
+                    }
+                    // the valid token itself
+                    request(HttpMethod.Get, valid) {
+                        status shouldBe HttpStatusCode.OK
+                    }
+                }
+            }
+        }
+    }
+}
