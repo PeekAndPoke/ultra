@@ -32,7 +32,12 @@ navigation (`isFragmentNavigation()`). The test, in order:
 1. The location equals the address the trap pushed: not a fragment navigation. Back out of the trap lands on
    the entry before it, which has that very address (the trap pushes the current address), so this is what
    tells "Back" from "anchor".
-2. The location differs from that address in more than the fragment: not a fragment navigation.
+2. The location differs in more than the fragment from the address the trap's entry has NOW: not a fragment
+   navigation. (Review round 1: this compared with the address at activation, so after a query-only
+   `replaceUri`, e.g. a FadingModal urlParam, an anchor click ran the block. The trap now follows its entry's
+   address in `entryHref`, refreshed from `router.current` emissions while the history state is its marker;
+   both strategies' `replaceUri` keep the state and then emit. `pushedHref` stays the activation address, for
+   step 1 and for `doGoBack`, ULTRA-00266.)
 3. Otherwise ask the router: the route stays (path and query of `strategy.getUriFromWindowLocation()` equal
    those of `router.current()`). Under hash routing the fragment IS the route, and at popstate time the router
    has not followed the new hash yet (it listens to `hashchange`), so a route change through the hash still
@@ -41,7 +46,22 @@ navigation (`isFragmentNavigation()`). The test, in order:
 The ticket's idea ("hash at activation vs now") is step 1 and 2, with the address the trap pushed instead of
 the hash alone.
 
-Known and left as is: after an anchor, the trap's entry is no longer the current one, so closing the trap
+**Stacked traps (review round 1):** a trap's marker now carries the number of its activation
+(`--navigation-trap-<n>--`, one counter for all traps). A trap ignores a popstate whose state is the marker of a
+trap activated after it: Back from an anchor inside an upper trap lands on the upper trap's entry, and the lower
+trap no longer takes that for a Back past itself.
+
+Known and left as is:
+
+- An anchor back to the fragment the page had at activation (`/docs#intro`, then `#details`, then a link to
+  `#intro`) lands on the address the trap pushed, so step 1 reads it as Back and runs the block.
+- Not verified: a `replaceUri` to the very same address (no change) does not move `entryHref`, which is harmless.
+- Found while writing the round-1 tests, the same on the pre-ticket code: under path routing a `history.go(-2)`
+  to an earlier entry of ANOTHER page does not reach the trap's block at all (the router follows that
+  popstate and the page with the trap goes away first, as observed). The test therefore goes back to an earlier
+  address of the same page (`/list?f=0`), which is what step 2 decides. QUESTION: should a Back that leaves the
+  page reach the trap? It never did.
+- After an anchor, the trap's entry is no longer the current one, so closing the trap
 does not go back (its `doGoBack` only acts on its own entry); the trap's entry and the fragment entry stay in
 the history, as after a `replaceUri` while the trap is up (ULTRA-00266).
 
@@ -54,8 +74,7 @@ history-throttle.js` starts ChromeHeadless with `--disable-ipc-flooding-protecti
 throttle message names); with it the probe passed all 400 and the suite is green. The new spec also goes back
 to where each test began (`backTo`), so it leaves no entries behind.
 
-QUESTION: the switch is a change to the browser the module's tests run in. The alternative is fewer history
-calls per spec, which only moves the edge. Keep the switch?
+The switch stays (coordinator decision, review round 1: all three reviewers found it sound).
 
 ### Proposed CHANGELOG entry
 
@@ -77,8 +96,18 @@ calls per spec, which only moves the edge. Keep the switch?
     (the block ran on the anchor, and its `Stop` pushed a further entry, so Back stayed on `#section`).
   - "Path: Back out of the trap still invokes it" and "Hash: Back out of the trap still invokes it": green
     before and after (guards).
-- [x] Mutant (not required, the change is neither security nor persistence): dropping the `href == pushed`
-      check kills 3 of the 4 (both Back-out tests and the after-anchor test).
+- [x] Review round 1 tests, the spec now has 8: "after a replaceUri while the trap is up, an anchor click does not
+      invoke the trap" (B1), "history.go(-2) to an earlier address of the same page invokes the trap" (step 2),
+      "Hash: a route link with the trap up invokes the trap" (step 3), "Back from an anchor inside an upper trap
+      lands on its entry and runs neither trap" (B3). On the pre-ticket code the B1 and B3 tests fail too.
+- [x] Mutants, one at a time (`cp` backup, `cmp` restore; counts from the XML, 8 tests each), all killed:
+  | Mutant | Failures | Killed by |
+  |---|---|---|
+  | S1 step 1 dropped (`href == pushed`) | 3 | both Back-out tests, after-anchor |
+  | S2 step 2 dropped | 1 | `go(-2)` to an earlier address of the same page |
+  | S3 step 3 answers true | 1 | Hash: a route link |
+  | B1 step 2 against the activation address again | 1 | replaceUri, then anchor |
+  | B3 activation check dropped | 1 | anchor inside an upper trap |
 - [x] Suites via wt-gradle, counts from the XML: `:kraft:core-tests:jsTest` 622 tests, 0 failures;
       `:kraft:semanticui:jsTest` (FadingModal uses the trap) 31 tests, 0 failures.
 
@@ -86,6 +115,11 @@ calls per spec, which only moves the edge. Keep the switch?
 
 | Round | Sev | `path:line` | Claim | Disposition | Reason |
 |---|---|---|---|---|---|
+| 1 | MAJOR | `BackNavigationTrap.kt` `isFragmentNavigation` step 2 | Step 2 compares with the address at activation; after a query-only `replaceUri` or a same-page `navToUri` while the trap is up, an anchor click runs the block (closes a FadingModal) | fix | the address of the trap's own entry moves with `replaceUri`; compare with that, keep `pushedHref` for step 1 and `doGoBack` |
+| 1 | MAJOR (security) / MINOR (impl, domain) | `BackNavigationTrap.kt` step 3 | Step 3 (the router check) is untested; `return true` survives | fix | tests: hash route change with the trap up, Path `history.go(-2)` to another path |
+| 1 | MINOR | `BackNavigationTrap.kt` `onPopState` | Stacked traps: Back from an anchor entry lands on the upper trap's entry and fires the lower trap's block | fix | an activation sequence number in the marker; a trap ignores markers of traps activated after it |
+| 1 | MINOR | ticket | An anchor back to the activation-time fragment (`#intro` to `#details` to `#intro`) looks like Back | record | under "Known and left as is" unless the fix covers it |
+| 1 | decision | `kraft/core-tests/karma.config.d/history-throttle.js` | `--disable-ipc-flooding-protection` | keep (coordinator decision, all three reviewers found it sound) | |
 
 **Verdict:**
 
@@ -94,3 +128,4 @@ calls per spec, which only moves the edge. Keep the switch?
 - 2026-10-21: numbered ULTRA-00203 (was `docs/tasks/20260928-backnavtrap-fragment-navigation.md`).
 - 2026-12-09: IN PROGRESS.
 - 2026-12-09: implemented on wt/kraft-msg (track kraft-msg); IN REVIEW.
+- 2026-12-09: review round 1 fixes (B1 to B4): entry address followed, activation numbers for stacked traps, steps 2 and 3 tested. Suites after round 2, counts from the XML: `:funktor:core:jvmTest` 789/0 (2 skipped), `:funktor:rest:jvmTest` 134/0, `:kraft:semanticui:jsTest` 31/0, `:kraft:core-tests:jsTest` 626/0; `:funktor:all:jvmTest` 701 tests, 34 failures, RouteEncodingE2eSpec 11/0: 31 of the failures are NoClassDefFoundError / ClassNotFoundException in funktor/auth and ultra/depot classes (another build in this worktree recompiled them during the run, twice), 2 follow from them (SessionRevocation `my-api-access` after a failed step), 1 is StartCheckInsightsEnvironmentE2eSpec failing on the uncommitted ULTRA-00124 `MessagingStartCheck` of the other implementer. A clean funktor-all run is still owed.

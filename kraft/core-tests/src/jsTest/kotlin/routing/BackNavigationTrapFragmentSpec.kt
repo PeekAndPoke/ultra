@@ -7,6 +7,7 @@ import io.peekandpoke.kraft.components.PureComponent
 import io.peekandpoke.kraft.components.comp
 import io.peekandpoke.kraft.routing.BackNavigationTrap
 import io.peekandpoke.kraft.routing.BackNavigationTrap.Companion.trapBackNavigation
+import io.peekandpoke.kraft.routing.Router
 import io.peekandpoke.kraft.routing.RouterComponent
 import io.peekandpoke.kraft.routing.Static
 import io.peekandpoke.kraft.testing.TestBed
@@ -47,10 +48,10 @@ private class TrapCalls {
 }
 
 @Suppress("TestFunctionName")
-private fun Tag.CountingTrap(calls: TrapCalls) = comp { CountingTrap(it, calls) }
+private fun Tag.CountingTrap(calls: TrapCalls, css: String) = comp { CountingTrap(it, calls, css) }
 
 /** A Back trap that counts its calls and keeps the user on the page. */
-private class CountingTrap(ctx: NoProps, calls: TrapCalls) : PureComponent(ctx) {
+private class CountingTrap(ctx: NoProps, calls: TrapCalls, private val css: String) : PureComponent(ctx) {
     @Suppress("unused")
     private val trap = trapBackNavigation {
         calls.count++
@@ -58,21 +59,32 @@ private class CountingTrap(ctx: NoProps, calls: TrapCalls) : PureComponent(ctx) 
     }
 
     override fun VDom.render() {
-        div(classes = "trapped") { }
+        div(classes = css) { }
     }
 }
 
-@Suppress("TestFunctionName")
-private fun Tag.AnchorPage(open: StreamSource<Boolean>, calls: TrapCalls) = comp { AnchorPage(it, open, calls) }
+/** The page's two traps: [lower] opens first, [upper] stacks on it (a modal on a modal). */
+private class Traps {
+    val lower = StreamSource(false)
+    val upper = StreamSource(false)
+    val lowerCalls = TrapCalls()
+    val upperCalls = TrapCalls()
+}
 
-private class AnchorPage(ctx: NoProps, open: StreamSource<Boolean>, private val calls: TrapCalls) : PureComponent(ctx) {
-    private val isOpen by subscribingTo(open)
+@Suppress("TestFunctionName")
+private fun Tag.AnchorPage(traps: Traps) = comp { AnchorPage(it, traps) }
+
+private class AnchorPage(ctx: NoProps, private val traps: Traps) : PureComponent(ctx) {
+    private val lowerOpen by subscribingTo(traps.lower)
+    private val upperOpen by subscribingTo(traps.upper)
 
     override fun VDom.render() {
         div(classes = "page") {
             a(href = "#section", classes = "anchor") { +"to the section" }
+            a(href = "#/other", classes = "route-link") { +"to another route (hash routing)" }
             div { id = "section" }
-            if (isOpen) CountingTrap(calls)
+            if (lowerOpen) CountingTrap(traps.lowerCalls, "trapped")
+            if (upperOpen) CountingTrap(traps.upperCalls, "trapped-upper")
         }
     }
 }
@@ -85,35 +97,47 @@ private enum class FragmentTrapStrategy { Hash, Path }
  */
 class BackNavigationTrapFragmentSpec : StringSpec({
 
+    /**
+     * Opens the lower trap on `/list?f=1` and runs [test]; with [startAt], that page comes first in the history. Goes
+     * back to where it began afterwards.
+     */
     suspend fun withTrap(
         strategy: FragmentTrapStrategy,
-        test: suspend (calls: TrapCalls) -> Unit,
+        startAt: String? = null,
+        test: suspend (traps: Traps, router: Router) -> Unit,
     ) {
         val originalHref = window.location.href
-        val open = StreamSource(false)
-        val calls = TrapCalls()
+        val traps = Traps()
 
         try {
             TestBed.preact(
                 appSetup = {
                     routing {
                         if (strategy == FragmentTrapStrategy.Path) usePathStrategy()
-                        mount(Static("/list")) { AnchorPage(open, calls) }
+                        mount(Static("/list")) { AnchorPage(traps) }
+                        mount(Static("/other")) { }
                     }
                 },
                 view = { RouterComponent() },
             ) {
+                if (startAt != null) {
+                    router.navToUri(startAt)
+                    router.awaitUri(startAt)
+                    window.history.replaceState(START_MARKER, "", window.location.href)
+                }
+
                 router.navToUri("/list?f=1")
                 router.awaitUri("/list?f=1")
                 eventually { (document.querySelector(".page") != null) shouldBe true }
-                window.history.replaceState(START_MARKER, "", window.location.href)
+                if (startAt == null) window.history.replaceState(START_MARKER, "", window.location.href)
 
-                open(true)
+                traps.lower(true)
                 eventually { (document.querySelector(".trapped") != null) shouldBe true }
 
-                test(calls)
+                test(traps, router)
 
-                open(false)
+                traps.upper(false)
+                traps.lower(false)
                 eventually { (document.querySelector(".trapped") == null) shouldBe true }
                 // The trap's back runs on a queue of its own
                 delay(100)
@@ -130,43 +154,91 @@ class BackNavigationTrapFragmentSpec : StringSpec({
         (document.querySelector(".anchor") as HTMLElement).click()
     }
 
-    "Path: an in-page anchor click with an active trap does not invoke the trap" {
-        withTrap(FragmentTrapStrategy.Path) { calls ->
+    "Path: after a replaceUri while the trap is up, an anchor click does not invoke the trap" {
+        withTrap(FragmentTrapStrategy.Path) { traps, router ->
+            router.replaceUri("/list?f=2")
+            router.awaitUri("/list?f=2")
+
             clickAnchor()
             eventually { window.location.hash shouldBe "#section" }
-            // popstate is dispatched after the navigation
             delay(100)
 
-            calls.count shouldBe 0
+            traps.lowerCalls.count shouldBe 0
         }
     }
 
-    "Path: Back out of the trap still invokes it" {
-        withTrap(FragmentTrapStrategy.Path) { calls ->
-            window.history.back()
-            eventually { calls.count shouldBe 1 }
+    "Path: history.go(-2) to an earlier address of the same page invokes the trap" {
+        withTrap(FragmentTrapStrategy.Path, startAt = "/list?f=0") { traps, _ ->
+            window.history.go(-2)
+            eventually { traps.lowerCalls.count shouldBe 1 }
         }
     }
 
-    "Path: after an anchor, Back returns to the trap's entry, and the next Back invokes the trap" {
-        withTrap(FragmentTrapStrategy.Path) { calls ->
+    "Hash: a route link with the trap up invokes the trap" {
+        withTrap(FragmentTrapStrategy.Hash) { traps, _ ->
+            (document.querySelector(".route-link") as HTMLElement).click()
+            eventually { traps.lowerCalls.count shouldBe 1 }
+        }
+    }
+
+    "Path: Back from an anchor inside an upper trap lands on its entry and runs neither trap" {
+        withTrap(FragmentTrapStrategy.Path) { traps, _ ->
+            traps.upper(true)
+            eventually { (document.querySelector(".trapped-upper") != null) shouldBe true }
+
             clickAnchor()
             eventually { window.location.hash shouldBe "#section" }
 
             window.history.back()
             eventually { window.location.hash shouldBe "" }
             delay(100)
-            calls.count shouldBe 0
+
+            traps.lowerCalls.count shouldBe 0
+            traps.upperCalls.count shouldBe 0
+
+            traps.upper(false)
+            eventually { (document.querySelector(".trapped-upper") == null) shouldBe true }
+            delay(100)
+        }
+    }
+
+    "Path: an in-page anchor click with an active trap does not invoke the trap" {
+        withTrap(FragmentTrapStrategy.Path) { traps, _ ->
+            clickAnchor()
+            eventually { window.location.hash shouldBe "#section" }
+            // popstate is dispatched after the navigation
+            delay(100)
+
+            traps.lowerCalls.count shouldBe 0
+        }
+    }
+
+    "Path: Back out of the trap still invokes it" {
+        withTrap(FragmentTrapStrategy.Path) { traps, _ ->
+            window.history.back()
+            eventually { traps.lowerCalls.count shouldBe 1 }
+        }
+    }
+
+    "Path: after an anchor, Back returns to the trap's entry, and the next Back invokes the trap" {
+        withTrap(FragmentTrapStrategy.Path) { traps, _ ->
+            clickAnchor()
+            eventually { window.location.hash shouldBe "#section" }
 
             window.history.back()
-            eventually { calls.count shouldBe 1 }
+            eventually { window.location.hash shouldBe "" }
+            delay(100)
+            traps.lowerCalls.count shouldBe 0
+
+            window.history.back()
+            eventually { traps.lowerCalls.count shouldBe 1 }
         }
     }
 
     "Hash: Back out of the trap still invokes it" {
-        withTrap(FragmentTrapStrategy.Hash) { calls ->
+        withTrap(FragmentTrapStrategy.Hash) { traps, _ ->
             window.history.back()
-            eventually { calls.count shouldBe 1 }
+            eventually { traps.lowerCalls.count shouldBe 1 }
         }
     }
 })

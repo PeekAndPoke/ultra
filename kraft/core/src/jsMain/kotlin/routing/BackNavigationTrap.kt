@@ -3,6 +3,7 @@ package io.peekandpoke.kraft.routing
 import io.peekandpoke.kraft.components.Component
 import io.peekandpoke.kraft.components.getAttributeRecursiveOrNull
 import io.peekandpoke.kraft.utils.SimpleAsyncQueue
+import io.peekandpoke.ultra.streams.Unsubscribe
 import kotlinx.browser.window
 import org.w3c.dom.PopStateEvent
 import org.w3c.dom.events.Event
@@ -13,15 +14,27 @@ import org.w3c.dom.events.Event
  * Pushes a dummy history state and listens for popstate events. The [block] callback
  * decides whether to [TrapResult.Stop] the navigation or [TrapResult.Continue].
  *
- * A popstate that lands on the trap's own entry is ignored: it comes from a trap or route stacked above going back.
- * So is an in-page fragment navigation (an `href="#section"` link): the route stays, nothing navigates away.
+ * A popstate that lands on the trap's own entry, or on the entry of a trap activated after it, is ignored: it comes
+ * from a trap, route or anchor stacked above going back. So is an in-page fragment navigation (an `href="#section"`
+ * link): the route stays, nothing navigates away.
  */
 class BackNavigationTrap(
     private val component: Component<*>,
     private val block: () -> TrapResult,
 ) {
     companion object {
+        private const val MARKER_PREFIX = "--navigation-trap-"
+        private const val MARKER_SUFFIX = "--"
+
+        /** Activations so far: a trap's marker carries its activation's number, so later ones are recognisable. */
         private var counter = 0
+
+        /** The activation number in a trap's history marker, or null when [state] is no trap's marker. */
+        private fun activationOf(state: Any?): Int? = (state as? String)
+            ?.takeIf { it.startsWith(MARKER_PREFIX) && it.endsWith(MARKER_SUFFIX) }
+            ?.removePrefix(MARKER_PREFIX)
+            ?.removeSuffix(MARKER_SUFFIX)
+            ?.toIntOrNull()
 
         /** Extension to set up a back-navigation trap on a component. */
         fun Component<*>.trapBackNavigation(block: () -> TrapResult) = BackNavigationTrap(
@@ -43,10 +56,19 @@ class BackNavigationTrap(
 
     private var isActive: Boolean = false
 
-    private val data = "--navigation-trap-${counter++}--"
+    /** The number of the current activation; see [counter]. */
+    private var activation = -1
+
+    /** The history marker of the trap's entry, set on each activation. */
+    private var data = ""
 
     /** The address of the entry the trap pushed. */
     private var pushedHref: String? = null
+
+    /** The address the trap's entry has now: a replaceUri while the trap is up moves it off [pushedHref]. */
+    private var entryHref: String? = null
+
+    private var unsubscribeRouter: Unsubscribe? = null
 
     init {
         component.lifecycle {
@@ -65,6 +87,9 @@ class BackNavigationTrap(
         // Landed on our own entry: a trap stacked above us went back (e.g. a modal on top closed). Not a back past us.
         if (event.state == data) return@handler
 
+        // Landed on the entry of a trap activated after us (stacked above, e.g. Back from an anchor in its modal)
+        if ((activationOf(event.state) ?: -1) > activation) return@handler
+
         // An in-page anchor: the browser pushed a fragment-only entry, the page stays
         if (isFragmentNavigation()) return@handler
 
@@ -77,16 +102,18 @@ class BackNavigationTrap(
     }
 
     /**
-     * True when the location moved off the address the trap pushed by its fragment only, and the router keeps its route.
+     * True when the location moved off the address of the trap's entry by its fragment only, and the router keeps its
+     * route.
      *
      * Back out of the trap lands on the entry before it, whose address is the one the trap pushed, so the two cannot
      * be confused. Under hash routing the fragment is the route, and the router has not followed it yet at popstate.
      */
     private fun isFragmentNavigation(): Boolean {
         val pushed = pushedHref ?: return false
+        val entry = entryHref ?: pushed
         val href = window.location.href
 
-        if (href == pushed || href.substringBefore('#') != pushed.substringBefore('#')) return false
+        if (href == pushed || href.substringBefore('#') != entry.substringBefore('#')) return false
 
         val router = component.getAttributeRecursiveOrNull(Router.key) ?: return true
 
@@ -98,8 +125,15 @@ class BackNavigationTrap(
     fun activate() {
         if (!isActive) {
             isActive = true
+            activation = counter++
+            data = "$MARKER_PREFIX$activation$MARKER_SUFFIX"
 
             pushState()
+
+            // Both strategies' replaceUri keep the entry's state and then emit: follow the entry's address
+            unsubscribeRouter = component.getAttributeRecursiveOrNull(Router.key)?.current?.subscribeToStream {
+                if (window.history.state == data) entryHref = window.location.href
+            }
 
             @Suppress("UNCHECKED_CAST")
             window.addEventListener("popstate", onPopState as (Event) -> Unit)
@@ -120,6 +154,9 @@ class BackNavigationTrap(
         if (isActive) {
             isActive = false
 
+            unsubscribeRouter?.invoke()
+            unsubscribeRouter = null
+
             @Suppress("UNCHECKED_CAST")
             window.removeEventListener("popstate", onPopState as (Event) -> Unit)
 
@@ -130,6 +167,7 @@ class BackNavigationTrap(
     private fun pushState() {
         if (window.history.state != data) {
             pushedHref = window.location.href
+            entryHref = pushedHref
 
             @Suppress("UnsafeCastFromDynamic")
             window.history.pushState(
