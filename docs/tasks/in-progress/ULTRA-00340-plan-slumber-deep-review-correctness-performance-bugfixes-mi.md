@@ -1419,29 +1419,38 @@ review gate.
 G4 (Float overflow), G1 (2^32), P4C-5 (duplicate), and the codec part of P4C-2/P4A-13/P4B-3 (no non-finite value
 from finite input). The decision rows P4A-3 grammar, P4B-10, G5, P4A-5, P4B-4, P4B-11, P4C-6 are applied as decided.
 
-**Decisions applied:** 2 (lossless only), 3 (codec part: never create a non-finite value), 5 (awaker part: refuse an
-integer outside the target's range, `Number` keeps the exact value).
+**Decisions applied:** 2 (lossless only; for floating-point targets replaced by 33), 3 (codec part: never create a
+non-finite value), 5 (awaker part: refuse an integer outside the target's range, `Number` keeps the exact value), and
+after gate round 2: 33 (floating-point targets take the nearest value), 34, 35, 36.
 
-**What the code does now.** One shared helper, `ExactNumbers.kt`, for Byte/Short/Int/Long/Float/Double/Number:
+**What the code does now** (as of the decision 33 rework; the Double and Float bullets below that are struck by
+decision 33 are kept as history). One shared helper, `ExactNumbers.kt`, for Byte/Short/Int/Long/Float/Double/Number:
 
 - Integers: from a Number only when it holds an integer within the range (`2.0` gives 2; `1.9`, NaN, 2^63 as a
   Double, a BigInteger or BigDecimal beyond the range are refused); from a String only digits with an optional sign,
   parsed directly (never through Double).
-- Double: a Double or Float passes as itself, a stored NaN or Infinity included; any other input only when finite
-  and held exactly (as binary value or as the Double's shortest decimal text). Text must be a plain decimal
-  (`"NaN"`, `"Infinity"`, `"1e999"`, `"0x1p4"`, `"1.5d"`, `" 1.5"` refused).
-- Float: as Double; a finite Double must become a finite Float that holds it (binary or shortest decimal text, so the
-  Double `4.2` read from JSON gives `4.2f`); `1e39`, `1e-50`, `0.123456789`, `16777217` are refused. A non-finite
-  Double gives the same non-finite Float (stored data).
-- Number: a Number as itself; digit text as a Long, or a BigInteger beyond the Long range; decimal text as an exact
-  finite Double.
+- (Decision 33, current) Double and Float: a value of the type passes as itself, a stored NaN or Infinity included
+  (a non-finite Double gives the same Float); any other number or plain decimal text gives the nearest value, by
+  `Double.parseDouble`/`Float.parseFloat` of the decimal text (correctly rounded). Refused: `"NaN"`, `"Infinity"`,
+  overflow (`"1e999"`, `1e39` into Float), a non-zero value that would become 0 (`"1e-400"`, `1e-50` into Float),
+  lenient text, numeric text over 2,000 characters, a BigInteger over 1,024 bits, a BigDecimal over 6,640 unscaled
+  bits. The sign of zero is kept.
+- (Before decision 33) Double: a Double or Float passes as itself, a stored NaN or Infinity included; any other
+  input only when finite and held exactly (as binary value or as the Double's shortest decimal text). Text must be a
+  plain decimal (`"NaN"`, `"Infinity"`, `"1e999"`, `"0x1p4"`, `"1.5d"`, `" 1.5"` refused).
+- (Before decision 33) Float: as Double; a finite Double must become a finite Float that holds it (binary or shortest
+  decimal text, so the Double `4.2` read from JSON gives `4.2f`); `1e39`, `1e-50`, `0.123456789`, `16777217` are
+  refused. A non-finite Double gives the same non-finite Float (stored data).
+- Number: a Number as itself; digit text as a Long, or a BigInteger beyond the Long range; decimal text as the
+  nearest Double (decision 33).
 - Numeric text longer than 2,000 characters is refused before the BigDecimal/BigInteger parse, which is quadratic
   (measured: 1,000,000 digits take about 11 s on JDK 11). Every finite Double is exact in fewer characters.
 - Boolean: `true`, `false`, `"true"`, `"false"` only. Char: a Char or a one-character String. String: a String; a
   Number, Char or Boolean as `toString()` (kept, lossless).
 - Every primitive slumberer is identity-or-null: it no longer coerces (an Int slumberer given a Long refuses it).
 
-**QUESTION** (readings chosen closest to the decision's words; please confirm):
+**QUESTION** (all answered by the maintainer on 2026-12-09: 1 and 2 by decision 34, 3 and 8 by decision 33, 4 to 7
+by decisions 35 and 36; kept as asked):
 
 1. The final text grammar (gate round 1, R1-10). Integer targets (Byte, Short, Int, Long) and digit text for Number:
    `[+-]?[0-9]+`, ASCII digits only, so `"+5"`, `"-0"` and leading zeros (`"007"`) pass. Double, Float and decimal
@@ -1551,23 +1560,78 @@ sign lost RED (1); no BigInteger size guard RED (1, the timeout); JVM `toString`
 Counts after round 1 (XML): `:ultra:slumber:jvmTest` 3,017/0; `:ultra:vault:jvmTest` 398/0; `:karango:core:test`
 1,714/0; `:monko:core:test` 440/0; `:funktor:rest:jvmTest` 134/0; `:funktor:core:jvmTest` 789/0 (2 skipped).
 
+**Gate round 2 ledger** (not clean; two unclean rounds, so the maintainer decided, see decisions 33 to 36):
+
+| Round | Sev | path:line | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 2 | MAJOR | `ExactNumbers.kt` `shortestOf` | P1 (security): the exact-or-shortest check is costly on some inputs | CONFIRMED by probe, REPLACED by decision 33 | 400,000 x `"2.2250738585072014E-308"` into `List<Double>`: 22.653 us per element (about 9 s), against 0.175 us for `"1.5"` and 0.686 us for `"0.1"`; 100,000 into `List<Float?>`: 0.314 us |
+| 2 | MAJOR | `ExactNumbers.kt` `shortestOf` | P2 (implementation): HALF_EVEN per length is not always the shortest | CONFIRMED by probe, REPLACED by decision 33 | JDK 17 prints 2^-44 as `5.6843418860808015E-14`; `"5.684341886080802E-14"` (the JS form) was refused; over all powers of two `shortestOf` was longer than the true shortest for 46 of 2,098 Doubles (17 against 16 digits) and 3 of 277 Floats (9 against 8) |
+| 2 | MAJOR | the exact-or-shortest rule | third round-2 MAJOR against the same rule (text not handed to the implementer) | CONFIRMED (coordinator), REPLACED by decision 33 | the rule is gone |
+| 2 | MINOR | `int.kt:12` | "a Int input" | FIX | "an Int input" |
+| 2 | MINOR | `ExactNumbers.kt`, `C10NumbersSpec` | 2^63 written as `9.223372036854775807E18` | FIX | `9.223372036854775808E18` (same Double, honest digits) |
+| 2 | MINOR | CHANGELOG draft, KDoc | not true for the new rule | FIX | rewritten for decision 33 |
+
+**Decisions after round 2 (maintainer, 2026-12-09):**
+
+33. Floating-point targets read the nearest value: **"Nearest value"**. Double and Float (and Number from decimal text)
+    take the nearest value of any input number or plain decimal text, as kotlinx does. Refused only: NaN or Infinity
+    made from finite input (including `"NaN"`/`"Infinity"` text), overflow, a non-zero value that would become 0
+    (underflow), lenient grammar (the decimal regex, the 2,000-character cap and the BigInteger guard above 1,024 bits
+    stay). Kept: a stored non-finite Double or Float reads as itself, the sign of zero, the fast paths, the generic
+    Number branch. Removed: `shortestOf`, the exact-or-shortest test and the `toString()` acceptance. QUESTIONs 3 and 8
+    answered. Long into Double, `16777217` into Float, `"0.30000000000000004"` into Float, 10^23 into Double: all
+    accepted (nearest). Integer, Boolean and Char targets stay strictly lossless.
+34. Integer text: **keep as built**. QUESTIONs 1 and 2 answered.
+35. Booleans: **strict, case-sensitive**. The CHANGELOG says that a funktor config Boolean set through an environment
+    variable as `"TRUE"`, `"True"` or `"1"` fails at startup once strict mode lands (before that it silently takes the
+    default); the same for numeric environment values with whitespace.
+36. Char of one character, Number `"42"` to `42L` / `BigInteger`, the 2,000-character cap: **keep**. QUESTIONs 4 to 7
+    answered.
+
+**Decision 33 rework (2026-12-09).** `shortestOf`, the exact-or-shortest test and the `toString()` acceptance are
+removed. Double and Float read the nearest value through `Double.parseDouble`/`Float.parseFloat` of plain decimal
+text (BigDecimal input through its text, guarded at 6,640 unscaled bits); overflow, underflow of a non-zero value to
+0 (a mantissa digit 1-9 decides "non-zero", so `"0e-400"` is a plain zero) and non-finite text are refused. Round-2
+MINORs fixed: "an Int input"; 2^63 written `9.223372036854775808E18` in the code and the specs; KDoc of
+`ExactNumbers`, `double.kt`, `float.kt`, `number.kt`; CHANGELOG draft. Tests replaced by decision 33 tests with literal
+strings (`"5.684341886080802E-14"`, `"2.2250738585072014E-308"`, `0.30000000000000004` into Float, `"1e-50"` into
+Float and `"1e-400"` into Double refused, -0.0 kept) and a timing guard: 400,000 x `"2.2250738585072014E-308"` into
+`List<Double>` under 4 s (0.514 s measured for warm-up and run together). Pins changed: `WrongTypeAwakeSpec` Float and
+Double from `"9007199254740993"` now give the nearest value; the Double and Float codec specs move the nearest-value
+samples from refused to accepted.
+
+Decision 33 mutants (baseline run green first): Double allows underflow to 0 RED (3); Double allows overflow to
+Infinity RED (9); grammar check dropped RED (13); Float from Double allows underflow RED (4); Float from Double allows
+overflow RED (6); Float text allows underflow RED (1); zero text treated as underflow RED (1); BigDecimal guard dropped
+RED (1, the timeout).
+
+Counts after the rework (XML): `:ultra:slumber:jvmTest` 3,024/0; `:ultra:vault:jvmTest` 398/0; `:karango:core:test`
+1,714/0; `:monko:core:test` 440/0; `:funktor:rest:jvmTest` 134/0; `:funktor:core:jvmTest` 789/0 (2 skipped).
+
 **Release constraint (R1-9):** F6 must not be released without decision 1 (strict mode, batch F3) in the same
 release. Alone, F6 turns a refused value under a defaulted parameter into a silent default (a stored `1` in
 `locked: Boolean = false` reads `false` instead of `true`).
 
-**Proposed CHANGELOG entries:**
+**Proposed CHANGELOG entries** (rewritten after decision 33):
 
-- Breaking: Slumber primitive awakers convert losslessly only. Refused: fractions into integers (`1.9`), out-of-range
-  values (2^63, big BigInteger/BigDecimal), NaN into integers, lenient or non-ASCII text into integers (`" 7 "`,
-  `"1e3"`, `"0x1p4"`, `"12d"`), `"NaN"`/`"Infinity"`/overflowing text, values a Double or Float would round. Boolean
-  reads only `true`/`false` and `"true"`/`"false"` (no numbers). Char reads only a one-character String. `Number` from
-  digit text is a `Long` (or `BigInteger`), no longer a `Double`. A refused value is an `AwakerException` for a
-  non-null type without a default and null for a nullable one; until strict mode (decision 1, batch F3) a parameter
-  with a default silently takes its default, so a stored `1` in `locked: Boolean = false` now reads `false`.
+- Breaking: Slumber integer, Boolean and Char awakers convert losslessly only. Refused: fractions into integers
+  (`1.9`), out-of-range values (2^63, big BigInteger/BigDecimal), NaN into integers, lenient or non-ASCII text into
+  integers (`" 7 "`, `"1e3"`, `"0x1p4"`, `"12d"`). Boolean reads only `true`/`false` and the exact strings
+  `"true"`/`"false"` (no numbers, case-sensitive). Char reads only a one-character String. `Number` from digit text is
+  a `Long` (or `BigInteger`), no longer a `Double`.
+- Breaking: Double and Float awakers take the nearest value of any number or plain decimal text, as kotlinx does, and
+  refuse `"NaN"`/`"Infinity"` text, overflow (`"1e999"`, `1e39` into Float), a non-zero value that would become 0
+  (`"1e-400"`, `1e-50` into Float) and lenient text (`" 1.5"`, `"0x1p4"`, `"1.5d"`). A stored NaN or Infinity still
+  reads.
+- Breaking: a refused value is an `AwakerException` for a non-null type without a default and null for a nullable
+  one. Until strict mode (decision 1, batch F3) a parameter with a default silently takes its default: a stored `1` in
+  `locked: Boolean = false` now reads `false`. Once strict mode lands, a funktor config Boolean set through an
+  environment variable as `"TRUE"`, `"True"` or `"1"` fails at startup (before that it silently takes the default);
+  the same for numeric environment values with whitespace (`" 8080"`).
 - Breaking: primitive slumberers no longer coerce; a value of another type is refused.
 - Fixes: `Long` from text is exact above 2^53 (snowflake IDs and `Map<Long, *>` keys no longer collide); NaN no
   longer reads as 0; BigInteger/BigDecimal no longer wrap into Int or Long; a Double beyond Float no longer becomes
-  Infinity. No stored or wire shape changes; a stored NaN or Infinity still reads.
+  Infinity; `"NaN"` and `"1e999"` text no longer make a non-finite Double. No stored or wire shape changes.
 
 ## History
 
@@ -1616,3 +1680,5 @@ release. Alone, F6 turns a refused value under a defaulted parameter into a sile
   part) and 5 (awaker part) applied, 13 of 14 mutants RED (one equivalent), seven QUESTIONs; review gate pending.
 - 2026-12-08: F6 gate round 1 not clean (3 MAJOR, 7 MINOR, all confirmed by probe and fixed); ledger, fixes,
   QUESTION 8 and 10 new mutants in section "Fix batch F6"; round 2 pending.
+- 2026-12-09: F6 gate round 2 not clean (3 MAJOR against the exact-or-shortest rule, confirmed by probe); the
+  maintainer decided 33 to 36 ("Nearest value" for Double and Float); F6 reworked, 8 new mutants RED; round 3 pending.
