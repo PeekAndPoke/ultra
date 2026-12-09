@@ -3,12 +3,7 @@ package io.peekandpoke.ultra.slumber.matrix
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.peekandpoke.ultra.common.model.Redacted
-import io.peekandpoke.ultra.datetime.MpInstant
-import io.peekandpoke.ultra.datetime.MpLocalDate
-import io.peekandpoke.ultra.datetime.MpLocalDateTime
 import io.peekandpoke.ultra.datetime.MpLocalTime
-import io.peekandpoke.ultra.datetime.MpTimezone
-import io.peekandpoke.ultra.datetime.MpZonedDateTime
 import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
 import io.peekandpoke.ultra.slumber.slumber
@@ -18,18 +13,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.math.BigDecimal
 import java.math.BigInteger
-import java.time.Instant
-import java.time.LocalDate
-import java.time.LocalDateTime
 import java.time.LocalTime
-import java.time.ZoneId
-import java.time.ZonedDateTime
-import java.util.Date
 import kotlin.reflect.KClass
 import kotlin.reflect.typeOf
 import kotlin.time.Duration
-import kotlinx.datetime.LocalDate as KxLocalDate
-import kotlinx.datetime.LocalDateTime as KxLocalDateTime
 
 /** The wrong-typed (and numeric-edge) inputs every builtin type is awoken from. */
 enum class Probe(val label: String, val value: Any) {
@@ -109,9 +96,6 @@ private val jsonScalars: Map<Probe, JsonPrimitive> = mapOf(
 )
 
 private val jsonTsNaN = JsonObject(mapOf("ts" to JsonPrimitive(Double.NaN), "timezone" to JsonPrimitive("UTC")))
-
-/** A `ts` of NaN reads as 0, i.e. 1970-01-01 (the `ts` row of the ULTRA-00211 ledger). */
-private const val TS_NAN = "ts-NaN (ULTRA-00211)"
 
 /**
  * Per matrix row, every probe whose outcome is not [Wt.Rejects]. A row with an empty map refuses every probe.
@@ -230,42 +214,36 @@ val wrongTyped: Map<String, Map<Probe, Dev>> = mapOf(
     "Redacted" to stringCoercions.mapValues { (_, v) -> gives(Redacted(v)) } +
             listAndMapProbes.associateWith { rejectsNested("A-4") },
     // java.util and java.time ////////////////////////////////////////////////////////////////////////////////
-    "j.u.Date" to mapOf(Probe.TsNaN to gives(Date(0), TS_NAN)),
-    "j.t.LocalDate" to mapOf(Probe.TsNaN to gives(LocalDate.of(1970, 1, 1), TS_NAN)),
-    "j.t.LocalDateTime" to mapOf(Probe.TsNaN to gives(LocalDateTime.of(1970, 1, 1, 0, 0), TS_NAN)),
+    // A ts of NaN is refused (ULTRA-00340 decision 26, batch F7; was 1970-01-01, ULTRA-00211).
+    "j.u.Date" to emptyMap(),
+    "j.t.LocalDate" to emptyMap(),
+    "j.t.LocalDateTime" to emptyMap(),
+    // Whole seconds of the day only: 4.2 and NaN are refused (decision 26, batch F7; were 00:00:04 and 00:00).
     "j.t.LocalTime" to mapOf(
         Probe.IntNumber to gives(LocalTime.of(0, 0, 42)),
-        Probe.DoubleNumber to gives(LocalTime.of(0, 0, 4), "G5"),
-        Probe.NaN to gives(LocalTime.of(0, 0), "A-5"),
     ),
-    "j.t.Instant" to mapOf(Probe.TsNaN to gives(Instant.EPOCH, TS_NAN)),
-    "j.t.ZonedDateTime" to mapOf(
-        Probe.TsNaN to gives(ZonedDateTime.ofInstant(Instant.EPOCH, ZoneId.of("UTC")), TS_NAN),
-    ),
+    "j.t.Instant" to emptyMap(),
+    "j.t.ZonedDateTime" to emptyMap(),
     "j.t.ZoneId" to emptyMap(),
-    // There is no awaker at all, so the IllegalStateException escapes even an optional field.
-    "j.t.ZoneOffset" to Probe.entries.associateWith { raw(IllegalStateException::class, "H4") },
+    // Has an awaker since batch F7 (H4): every probe is refused.
+    "j.t.ZoneOffset" to emptyMap(),
     // kotlinx.datetime ///////////////////////////////////////////////////////////////////////////////////////
-    "kx.LocalDate" to mapOf(Probe.TsNaN to gives(KxLocalDate(1970, 1, 1), TS_NAN)),
-    "kx.LocalDateTime" to mapOf(Probe.TsNaN to gives(KxLocalDateTime(1970, 1, 1, 0, 0), TS_NAN)),
+    "kx.LocalDate" to emptyMap(),
+    "kx.LocalDateTime" to emptyMap(),
     // ultra.datetime (Mp) ////////////////////////////////////////////////////////////////////////////////////
-    "MpInstant" to mapOf(Probe.TsNaN to gives(MpInstant.fromEpochMillis(0), TS_NAN)),
-    "MpLocalDate" to mapOf(Probe.TsNaN to gives(MpLocalDate.of(1970, 1, 1), TS_NAN)),
-    "MpLocalDateTime" to mapOf(Probe.TsNaN to gives(MpLocalDateTime.of(1970, 1, 1), TS_NAN)),
-    // Any number wraps into the day (H2: no range validation).
+    "MpInstant" to emptyMap(),
+    "MpLocalDate" to emptyMap(),
+    "MpLocalDateTime" to emptyMap(),
+    // A whole number wraps into the day, the type's own normalisation; a fraction, NaN or a number beyond the Long
+    // range is refused (decision 26, batch F7; 4.2, NaN, Double.MAX_VALUE and 2^63 read before).
     "MpLocalTime" to mapOf(
         Probe.IntNumber to gives(MpLocalTime.ofMilliSeconds(42)),
-        Probe.DoubleNumber to gives(MpLocalTime.ofMilliSeconds(4), "G5"),
-        Probe.NaN to gives(MpLocalTime.ofMilliSeconds(0), "A-5"),
-        Probe.DoubleMax to gives(MpLocalTime.of(7, 12, 55, 807), "H2"),
-        Probe.TwoPow63 to gives(MpLocalTime.of(7, 12, 55, 807), "H2"),
         Probe.TwoPow32 to gives(MpLocalTime.of(17, 2, 47, 296), "H2"),
     ),
     "MpLocalTimeSlot" to emptyMap(),
-    "MpZonedDateTime" to mapOf(Probe.TsNaN to gives(MpZonedDateTime.fromEpochMillis(0, MpTimezone.UTC), TS_NAN)),
-    // Any string is a zone (H7).
-    "MpTimezone" to listOf(Probe.Text, Probe.NumericText, Probe.EmptyText, Probe.BigLongText)
-        .associateWith { gives(MpTimezone.of(it.value as String), "H7") },
+    "MpZonedDateTime" to emptyMap(),
+    // Only a zone kotlinx knows (decision 27, batch F7; any string read before, H7).
+    "MpTimezone" to emptyMap(),
 )
 
 private fun expectRes(what: String, actual: Pair<Res, Throwable?>, expected: Res) {

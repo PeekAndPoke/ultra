@@ -22,8 +22,8 @@ object MpLocalTimeSlotAwaker : Awaker {
             return null
         }
 
-        // from and to are read as MpLocalTime values (exactly one day is 24:00, every other number wraps), then handed
-        // to the shared rule as milliseconds of the day
+        // from and to are read as MpLocalTime values (exactly one day is 24:00, every other whole number wraps, a
+        // fraction is refused), then handed to the shared rule as milliseconds of the day
         val from = data["from"]?.let { MpLocalTimeAwaker.awake(it, context) }?.inWholeMilliSeconds() ?: return null
         val to = data["to"]?.let { MpLocalTimeAwaker.awake(it, context) }?.inWholeMilliSeconds()?.toLong()
 

@@ -51,6 +51,7 @@ class MpLocalDateCodecSpec : StringSpec({
         result shouldBe MpLocalDate.of(2022, Month.APRIL, 5)
     }
 
+    // The timezone is ignored, the local date read in UTC (ULTRA-00340 decision 23; it was read in the zone before).
     "De-Serializing - pure - Europe/Bucharest" {
 
         val input = mapOf(
@@ -70,7 +71,7 @@ class MpLocalDateCodecSpec : StringSpec({
 
         val result = codec.awake<MpLocalDate>(input)
 
-        result shouldBe MpLocalDate.of(2022, Month.APRIL, 4)
+        result shouldBe MpLocalDate.of(2022, Month.APRIL, 5)
     }
 
     "De-Serializing - wrapped" {

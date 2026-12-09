@@ -173,9 +173,9 @@ val matrixRows: List<MatrixRow> = listOf(
         "Redacted", Redacted("secret"), awakeThrows(Redacted.PLACEHOLDER, AwakerException::class), ::MxRedactedChild
     ),
     // java.util and java.time ////////////////////////////////////////////////////////////////////////////////
-    // "human" is Date.toString(), in the JVM default zone next to "timezone": "UTC".
+    // "human" is ISO-8601 in UTC (ULTRA-00340 decision 21, batch F7; was Date.toString() in the JVM zone, H6).
     mxRow(
-        "j.u.Date", date, rt(dateMap(TS_MS, date.toString())), ::MxDateChild, ids = "H6", pins = listOf(nonScalarKey),
+        "j.u.Date", date, rt(dateMap(TS_MS, "2026-12-08T10:20:30.123Z")), ::MxDateChild, pins = listOf(nonScalarKey),
     ),
     mxRow<LocalDate>(
         "j.t.LocalDate", LocalDate.of(2026, 12, 8),
@@ -209,23 +209,8 @@ val matrixRows: List<MatrixRow> = listOf(
         ::MxJtZonedDateTimeChild, ids = "A-2", pins = listOf(nonScalarKey),
     ),
     mxRow<ZoneId>("j.t.ZoneId", berlin, rt("Europe/Berlin"), ::MxJtZoneIdChild),
-    // Slumbers as a ZoneId (isSuperclassOf), but has no awaker (exact classifier match).
-    mxRow<ZoneOffset>(
-        "j.t.ZoneOffset", ZoneOffset.ofHours(2), awakeThrows("+02:00", IllegalStateException::class),
-        ::MxJtZoneOffsetChild, ids = "H4",
-        pins = listOf(
-            pin(
-                Dim.NullIntoNullable, "",
-                Cell(Res.Is(null), Res.Throws(IllegalStateException::class), awakeInput = null),
-            ),
-            pin(
-                Dim.NullIntoNonNull, "",
-                Cell(
-                    Res.Throws(SlumbererException::class), Res.Throws(IllegalStateException::class), awakeInput = null,
-                ),
-            ),
-        ),
-    ),
+    // Has an awaker since batch F7 (H4).
+    mxRow<ZoneOffset>("j.t.ZoneOffset", ZoneOffset.ofHours(2), rt("+02:00"), ::MxJtZoneOffsetChild),
     // kotlinx.datetime ///////////////////////////////////////////////////////////////////////////////////////
     mxRow(
         "kx.LocalDate", KxLocalDate(2026, 12, 8), rt(dateMap(DAY_MS, "2026-12-08T00:00:00Z")), ::MxKxLocalDateChild,

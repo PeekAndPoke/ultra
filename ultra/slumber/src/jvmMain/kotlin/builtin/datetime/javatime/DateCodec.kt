@@ -2,12 +2,16 @@ package io.peekandpoke.ultra.slumber.builtin.datetime.javatime
 
 import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.Slumberer
-import io.peekandpoke.ultra.slumber.builtin.datetime.TS
+import io.peekandpoke.ultra.slumber.builtin.datetime.UTC_ID
+import io.peekandpoke.ultra.slumber.builtin.datetime.checkedTs
 import io.peekandpoke.ultra.slumber.builtin.datetime.toMap
-import io.peekandpoke.ultra.slumber.builtin.datetime.utc
+import io.peekandpoke.ultra.slumber.builtin.datetime.tsOrNull
 import java.util.Date
 
-/** Awaker for [Date] values. Reads the `ts` map entry as epoch milliseconds; any `timezone` entry is ignored. */
+/**
+ * Awaker for [Date] values. Reads the `ts` map entry as epoch milliseconds (a whole number within the JavaScript
+ * `Date` range); any `timezone` entry is ignored. Precision: milliseconds.
+ */
 object DateAwaker : Awaker {
 
     override fun awake(data: Any?, context: Awaker.Context): Date? {
@@ -16,14 +20,14 @@ object DateAwaker : Awaker {
             return null
         }
 
-        return when (val ts = data[TS]) {
-            is Number -> Date(ts.toLong())
-            else -> null
-        }
+        return tsOrNull(data)?.let { Date(it) }
     }
 }
 
-/** Slumberer for [Date] values. Writes `{ts: epoch millis, timezone: "UTC", human}`. */
+/**
+ * Slumberer for [Date] values. Writes `{ts: epoch millis, timezone: "UTC", human: ISO-8601 in UTC}`; a value
+ * beyond the JavaScript `Date` range is a `SlumbererException`.
+ */
 object DateSlumberer : Slumberer {
 
     override fun slumber(data: Any?, context: Slumberer.Context): Map<String, Any>? {
@@ -32,9 +36,8 @@ object DateSlumberer : Slumberer {
             return null
         }
 
-        // TODO(scan): Date.toString() renders in the JVM default timezone, not UTC - the "human"
-        //  field here is inconsistent with the "timezone": "UTC" field written alongside it, and
-        //  with every sibling slumberer in this package (their `human` genuinely reflects UTC).
-        return toMap(data.time, utc, data.toString())
+        val instant = data.toInstant()
+
+        return toMap(context.checkedTs(instant, data), UTC_ID, instant.toString())
     }
 }

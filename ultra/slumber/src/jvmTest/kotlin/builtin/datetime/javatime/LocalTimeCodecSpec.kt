@@ -85,7 +85,7 @@ class LocalTimeCodecSpec : StringSpec({
         result.shouldBeNull()
     }
 
-    "Slumbering a ZoneId must work" {
+    "Slumbering a LocalTime must work" {
 
         val codec = Codec.default
 

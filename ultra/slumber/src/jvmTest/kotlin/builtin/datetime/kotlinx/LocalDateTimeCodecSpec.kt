@@ -52,7 +52,7 @@ class LocalDateTimeCodecSpec : StringSpec({
         }
     }
 
-    "Awaking a LocalDateTime with the timezone 'Europe/Bucharest'" {
+    "Awaking a LocalDateTime ignores the timezone 'Europe/Bucharest' and reads in UTC (ULTRA-00340 decision 23)" {
 
         val codec = Codec.default
 
@@ -66,14 +66,9 @@ class LocalDateTimeCodecSpec : StringSpec({
 
         val result = codec.awake(LocalDateTime::class, data)!!
 
-        val timezone = TimeZone.of("Europe/Bucharest")
+        result shouldBe instant.toLocalDateTime(TimeZone.UTC)
 
-        result shouldBe instant.toLocalDateTime(timezone)
-
-        result.toInstant(TimeZone.UTC).toEpochMilliseconds() shouldBe
-                instant.toEpochMilliseconds() + timezone.offsetAt(instant).totalSeconds * 1000
-
-        result.toString() shouldBe "2022-04-01T02:00"
+        result.toString() shouldBe "2022-03-31T23:00"
     }
 
     "Slumbering a LocalDateTime at UTC" {
