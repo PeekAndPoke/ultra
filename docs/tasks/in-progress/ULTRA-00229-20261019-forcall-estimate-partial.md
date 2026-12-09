@@ -1,0 +1,91 @@
+# ULTRA-00229: `forCall` estimates `Partial` by default
+
+> **Status (2026-12-09): IN PROGRESS.** IN REVIEW: implemented on wt/routes, waiting for the review gate
+>
+> **Part of:** ULTRA-00250 (Route auth and error disclosure epic)
+
+**Plan:** none — follow-up of the apiacl review (ULTRA-00181 (kotlin apiacl naming alignment),
+"Parked for the maintainer")
+**Security-critical:** no — the access matrix is advisory; the server still enforces every rule
+
+## Why
+
+`forCall`'s `checkFn` sees the request's params and body, so it is argument-dependent by construction, yet its
+estimate defaults to `Granted` (`funktor/rest/src/jvmMain/kotlin/auth/AuthRule.kt:51`, `AuthRuleBuilder.kt:84`). An
+ownership check written with it therefore reads as full access: `canFullyAccess` is true for every user, and
+`canPartiallyAccess` never fires.
+
+## Spec
+
+- [ ] Default `estimateFn = { ApiAccessLevel.Partial }` in both `forCall`s. A user-only `forCall` ("is admin") now
+      reads `Partial`; its author passes `estimateFn` to say `Granted`.
+- [ ] Audit every `forCall` in the repo (funktor modules, saas, demo): pass an explicit `estimateFn` where the rule
+      depends on the caller only. Let the compiler/grep list be a lower bound — check `forAll`/`forAny` sub-builders too.
+- [ ] Rewrite the now-wrong sentences: `ApiAcl.kt` KDoc, `ultra/codegen/.../ts/runtime/acl.ts`, the docs page
+      (`docs-site/src/pages/ultra/funktor/auth.astro`) and LLM mirror (`docs-site/src/data/llms/funktor.md`) — "the
+      built-in rules never produce `Partial`" stops being true.
+- [ ] Tests: `ApiRouteEstimateAccessSpec` pins the default; the access-matrix e2e shows an ownership route as
+      `Partial`. Mutation: the default back to `Granted` must go red.
+
+## Implementation (2026-12-09, wt/routes)
+
+- `funktor/rest/src/jvmMain/kotlin/auth/AuthRule.kt` and `AuthRuleBuilder.kt`: both `forCall`s default
+  `estimateFn = { ApiAccessLevel.Partial }`; their KDoc says so and tells a caller-only rule to pass its own.
+  The sub-builders of `forAll {}` / `forAny {}` inherit the builder's `forCall` (mutant 2 below proves it).
+- Audit: `grep -rn forCall` over every `.kt`, `.ts`, `.md` and `.astro` outside `build/`. No `forCall` in main code
+  of any module: only the two definitions and tests in funktor/rest (`ApiRouteEstimateAccessSpec`, all with an
+  explicit `estimateFn`; `AuthPhaseSpec`, which checks phases, not estimates). Nothing in funktor/saas, funktor/auth
+  or funktor-demo. So no call site needed an explicit `estimateFn`, and no live route's matrix entry changes.
+- `funktor/rest/src/commonMain/kotlin/acl/ApiAcl.kt`: the `canFullyAccess` and `canPartiallyAccess` KDoc rewritten
+  (`forCall` now yields `Partial` by default; `Granted` from it only with an explicit `estimateFn`).
+- NOT done, outside this track: `ultra/codegen/src/main/resources/ts/runtime/acl.ts` (BLOCKED for this track;
+  ultra/codegen is not ours), `docs-site` page and LLM mirror (listed below for the docs follow-up).
+
+### Test evidence
+
+- `ForCallEstimateSpec` (4, new, `funktor/rest/src/jvmTest/kotlin/auth/`): `AuthRule.forCall` estimates `Partial`
+  for a user and a superuser; an explicit `estimateFn` still decides (`Granted`, `Denied`); an ownership route
+  built with `ApiRoutes` + `authorize { forCall(...) }` behind an `authenticated()` floor reads `Partial` for a
+  user and `Denied` for anonymous; `forCall` inside `forAny {}` (next to a role the user lacks) and `forAll {}`
+  reads `Partial`. `estimateAccess` on the mounted route is exactly what `ApiAccessDescriptor.describeForUser`
+  calls per route.
+- RED before: mutants 1 and 2 put the old default back.
+- Mutation check (cp backup, mutate, run, restore, cmp):
+  - `AuthRule.forCall` default back to `Granted` → red ("estimates Partial by default"; rest 138 tests, 1 failure)
+  - `AuthRuleBuilder.forCall` default back to `Granted` → red (the ownership route and the forAny/forAll tests;
+    2 failures)
+- Green after restore: `:funktor:rest:jvmTest` 138 tests, 0 failures, 0 errors.
+- End to end over HTTP (the spec's "access-matrix e2e shows an ownership route as Partial"): NOT done, BLOCKED for
+  this track. The matrix endpoint is `AuthUserApi.getMyApiAccess` (funktor/auth) answered by
+  `ApiAccessDescriptor` (funktor/inspect), and its e2e lives in `funktor/all/src/jvmTest/kotlin/AuthApiSpec.kt`.
+  It needs a `forCall` route in that test app, in funktor/all or funktor-demo, neither of which this track owns.
+  funktor/rest has no `AppSpec` harness.
+
+### Proposed CHANGELOG
+
+- Breaking: funktor-rest: `forCall` estimates `Partial` unless given an `estimateFn`. A route guarded by it now
+  reads `canFullyAccess == false` and `canPartiallyAccess == true` in the access matrix (`canAccess` is
+  unchanged); a caller-only `forCall` ("is admin") passes `estimateFn` to say `Granted`. (ULTRA-00229)
+
+### Docs statements now false
+
+- `docs-site/src/data/llms/funktor.md:466-468`: "`forCall` estimates `Granted` unless given an `estimateFn`, so an
+  ownership check written with it reads as full access".
+- `docs-site/src/data/llms/funktor.md:470-472`: "`Partial` comes only from a rule that estimates it ... Do not gate
+  on `canPartiallyAccess` expecting the branch to run."
+- `docs-site/src/pages/ultra/funktor/auth.astro:477-479` ("`forCall` given an `estimateFn` ... the built-in rules
+  never do, so do not gate on `canPartiallyAccess`") and `:482-485` ("A `forCall` rule estimates `Granted` unless it
+  is given an `estimateFn`").
+- `ultra/codegen/src/main/resources/ts/runtime/acl.ts:118-120` (same sentence) and `:131-138` ("Reads false for
+  every funktor route today. No framework rule produces `Partial`").
+- `CHANGELOG.md:1780` describes the old default; history, leave it.
+
+### QUESTIONs
+
+- None. The default applies to superusers too (a superuser reads `Partial` on a default `forCall` route), which
+  follows the ticket's words; a route that should read `Granted` for them says so in its `estimateFn`.
+
+## History
+
+- 2026-10-21: numbered ULTRA-00229 (was `docs/tasks/20261019-forcall-estimate-partial.md`).
+- 2026-12-09: implemented on wt/routes (`forCall` defaults to `Partial`, KDoc, `ForCallEstimateSpec`); IN REVIEW.
