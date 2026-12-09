@@ -20,7 +20,7 @@ import software.amazon.awssdk.services.s3.model.DeleteObjectRequest
 import software.amazon.awssdk.services.s3.model.GetObjectRequest
 import software.amazon.awssdk.services.s3.model.GetObjectResponse
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest
-import software.amazon.awssdk.services.s3.model.ListObjectsRequest
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException
 import software.amazon.awssdk.services.s3.model.PutObjectRequest
 import software.amazon.awssdk.services.s3.model.S3Object
@@ -96,39 +96,45 @@ abstract class AwsS3Repository<in T>(
     /** The object's key, checked like every path. */
     override suspend fun storedPath(path: String): String = path.validateDepotPath()
 
-    /**
-     * Lists all files in the bucket
-     */
+    /** Lists the files and folders directly in [path], every page of the listing, ordered by [DepotItem.nameOrder]. */
     override suspend fun listItems(path: String): List<DepotItem> {
-        return listItems(path = path, limit = Int.MAX_VALUE)
-    }
-
-    /**
-     * Lists [limit] newest files in the bucket
-     */
-    override suspend fun listItems(path: String, limit: Int): List<DepotItem> {
         // A path that could leave the bucket's layout is refused, as in every repository (ULTRA-00304)
         path.validateDepotPath()
 
-        val listObjects = ListObjectsRequest.builder()
-            .bucket(bucketName)
-            .prefix(path)
-            .delimiter("/")
-            .encodingType("url")
-            .maxKeys(limit)
-            .build()
+        val folders = mutableListOf<DepotItem>()
+        val files = mutableListOf<DepotItem>()
+        var token: String? = null
 
-        val response = s3.listObjects(listObjects).await()
+        // S3 answers at most 1000 entries per request: follow the continuation token to the end
+        do {
+            val request = ListObjectsV2Request.builder()
+                .bucket(bucketName)
+                .prefix(path)
+                .delimiter("/")
+                .encodingType("url")
+                .apply { token?.let { continuationToken(it) } }
+                .build()
 
-        val folders = response.commonPrefixes()
-            .filter { it.prefix() != path }
-            .map { folder -> DepotS3Folder(s3 = s3, repo = this, obj = folder) }
+            val response = s3.listObjectsV2(request).await()
 
-        val files = response.contents()
-            .filter { it.key() != path }
-            .map { DepotS3File(s3 = s3, repo = this, obj = it) }
+            response.commonPrefixes()
+                .filter { it.prefix() != path }
+                .mapTo(folders) { folder -> DepotS3Folder(s3 = s3, repo = this, obj = folder) }
 
-        return folders.plus(files)
+            response.contents()
+                .filter { it.key() != path }
+                .mapTo(files) { DepotS3File(s3 = s3, repo = this, obj = it) }
+
+            token = response.nextContinuationToken()?.takeIf { response.isTruncated == true }
+        } while (token != null)
+
+        // Key order is not name order: the key of folder "b/" sorts after the file "b-x", its name "b" before it
+        return (folders + files).sortedWith(DepotItem.nameOrder)
+    }
+
+    /** The first [limit] items of [listItems]: the whole folder is listed, as the first by name can be on any page. */
+    override suspend fun listItems(path: String, limit: Int): List<DepotItem> {
+        return listItems(path).take(limit)
     }
 
     override suspend fun getItem(path: String): DepotItem? {

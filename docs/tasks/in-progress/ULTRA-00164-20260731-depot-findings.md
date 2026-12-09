@@ -1,6 +1,6 @@
 # ULTRA-00164: Depot — findings parked for the next visit
 
-> **Status (2026-08-01): NOT STARTED.** COLLECTED — not scheduled
+> **Status (2026-12-09): IN PROGRESS.** IN REVIEW: F4 implemented on wt/kraft-msg, waiting for the review gate.
 >
 > **Part of:** ULTRA-00251 (Funktor framework epic)
 
@@ -101,6 +101,57 @@ a test that asserts a known secret does not appear in the written record.
 
 - Only F4 is open: listing promises name order on both backends, KDoc fixed, S3 listing paginated.
 
+## Implementation of F4 (2026-12-09, wt/kraft-msg)
+
+F1 to F3 were done before (ULTRA-00304, per the 2026-11-13 triage); the decision leaves only F4. The code now lives
+in `ultra/depot` and `ultra/depot-s3`, not `funktor/cluster/.../depot/` as the text above says.
+
+- `DepotItem.nameOrder`: by `name`, compared as strings; a folder before a file of the same name (S3 can hold the
+  key `x` and the prefix `x/`). Every listing is sorted by it.
+- `DepotRepository.listItems(path)` / `listItems(path, limit)` KDoc: the items directly in `path` in that order; the
+  limited one is "the first [limit] by name, not the newest" (the old KDoc said "newest").
+- `FileSystemRepository.listItems` sorts (`listFiles()` has no order); the limit takes from the sorted list.
+- `AwsS3Repository.listItems` moves to `ListObjectsV2` and follows the continuation token to the last page (before,
+  one request with `maxKeys(limit)`: at most 1000 entries, and `listItems(path)` asked for `Int.MAX_VALUE` keys). It
+  sorts in Kotlin, because key order is not name order: the folder `b/` sorts after the file `b-x` as a key, `b`
+  before it as a name. So a limited listing reads every page of the folder and takes the first by name.
+- Middlewares (encrypting, signed) map the inner listing and keep its order.
+
+### Test evidence
+
+- `:ultra:depot:test` 119 tests, 0 failures; `:ultra:depot-s3:test` 19 tests, 0 failures (XML).
+- New: `FileSystemRepositorySpec` (name order with folders and files; limit takes the first by name),
+  `AwsS3RepositoryListingSpec` (5: every page read with the previous token; name order, not key or page order;
+  limit across pages; the folder itself is not listed; folder before a same-named file), against a fake
+  `S3AsyncClient` proxy.
+- Mutants (cp backup, mutate, run, restore, cmp): F1 FS listing unsorted: killed (FileSystemRepositorySpec, 2);
+  S1 S3 first page only: killed (3); S2 S3 unsorted: killed (3); S3 token not sent: killed (3); N1 no folder
+  tie-break: survived first (the S3 code collects folders first and the sort is stable), killed (1) after the test
+  also sorts a reversed listing with `nameOrder`. The mutants that remove the sort or the paging are the RED
+  evidence for those tests.
+
+### QUESTIONs
+
+- QUESTION: "name order" is read as plain string comparison of `name` (UTF-16 code units), on both backends, with
+  folders and files mixed. Folders first, or S3 key order, would be other readings.
+- QUESTION: a limited S3 listing now reads the whole folder (all pages) to return the first by name. Correct for the
+  promise; for very large folders a limited call costs as much as a full one.
+
+### Found, not fixed (outside F4)
+
+- UNVERIFIED: the S3 listing asks for `encodingType("url")` but never decodes the returned keys and prefixes, so a
+  name with a space or non-ASCII character would come back percent-encoded. Unchanged here; worth a ticket.
+
+### Proposed CHANGELOG
+
+- Fixes: depot `listItems` is ordered by name on every backend (it had no defined order, and the KDoc promised the
+  "newest"); the S3 listing reads every page (it stopped at 1000 entries).
+
+### Docs
+
+- No docs-site statement is made false (`cluster.astro` only calls `listItems("photos/")`).
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00164 (was `docs/tasks/20260731-depot-findings.md`).
+- 2026-12-09: IN PROGRESS. IN REVIEW: F4 implemented on wt/kraft-msg, waiting for the review gate.
