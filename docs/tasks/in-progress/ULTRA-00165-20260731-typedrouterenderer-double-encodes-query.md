@@ -80,6 +80,9 @@ Changes (in `funktor/core/src/jvmMain/kotlin/broker/` unless named):
   instead of reading `routeParams["csrf"]`, which held the merged query and path parameters (Ktor puts the
   query's first). `convertIncomingParameters` (`route.kt`) passes the `{csrf}` path value, and only when the
   route's pattern has `{csrf}`; a direct caller of `convert` that relied on the old read now has to pass it.
+  Hardening after round 2 (coordinator): a `{csrf}` pattern without a path value passes "" as the token, so the
+  check fails closed (404) instead of being skipped. No test: Ktor routing does not match a `{csrf}` pattern
+  without that segment, so the branch is not reachable through a request.
 - `funktor/rest/src/jvmMain/kotlin/routing.kt`: the three handlers that never converted params
   (`handlePlain`, the inline `handle(ApiRoute.Plain, body)`, `handleWithBody`) now call
   `convertIncomingParameters` after phase 1, so a `{csrf}` in their path is checked. Before, such a route
@@ -225,3 +228,4 @@ sharing the params class; every Plain route shares one salt.
 - 2026-12-09: implemented on wt/kraft-msg (track kraft-msg); IN REVIEW. Suites via wt-gradle, counts from the XML: `:funktor:core:jvmTest` 789 tests, 0 failures (2 skipped); `:funktor:rest:jvmTest` 134 tests, 0 failures; `:funktor:all:jvmTest` 307 tests, 35 failures, every one a `MongoTimeoutException` (17 specs; MongoDB was down and could not be started from the track). The Mongo-backed specs and `funktor-demo:server:test` still need a run with MongoDB up.
 - 2026-12-09: review round 1 fixes (R1-1 to R1-6): csrf checked on routes without params, ticket text corrected, tests added, codegen comments; all suites green with MongoDB up.
 - 2026-12-09: review round 2 MINORs (C1 to C3): csrf token from the `{csrf}` path segment only, Breaking text, inline-handle probe. Suites after round 2, counts from the XML: `:funktor:core:jvmTest` 789/0 (2 skipped), `:funktor:rest:jvmTest` 134/0, `:kraft:semanticui:jsTest` 31/0, `:kraft:core-tests:jsTest` 626/0; `:funktor:all:jvmTest` 701 tests, 34 failures, RouteEncodingE2eSpec 11/0: 31 of the failures are NoClassDefFoundError / ClassNotFoundException in funktor/auth and ultra/depot classes (another build in this worktree recompiled them during the run, twice), 2 follow from them (SessionRevocation `my-api-access` after a failed step), 1 is StartCheckInsightsEnvironmentE2eSpec failing on the uncommitted ULTRA-00124 `MessagingStartCheck` of the other implementer. A clean funktor-all run is still owed.
+- 2026-12-09: round 2 clean, MINORs checked by the coordinator; hardening: a `{csrf}` pattern without a path value fails closed.
