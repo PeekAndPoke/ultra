@@ -210,9 +210,9 @@ async function checkRequest(report: Report): Promise<void> {
         report(seen().body === undefined, 'request: sends no body when none was given')
     }
 
-    // 2. A body is JSON-encoded and declares its content type; a bodiless request must NOT declare one.
-    //    Both halves are asserted: checking only the with-body half is satisfied by sending
-    //    Content-Type unconditionally, which is the bug the "only" in the label is about.
+    // 2. A body is JSON-encoded and declares its content type; a bodiless GET, HEAD or OPTIONS must NOT declare one,
+    //    every other bodiless method must (ULTRA-00299). All halves are asserted: checking only the with-body half
+    //    is satisfied by sending Content-Type unconditionally.
     {
         const withBody = stub(200, envelope('null'))
 
@@ -241,8 +241,33 @@ async function checkRequest(report: Report): Promise<void> {
 
         report(
             bodiless.seen().headers['Content-Type'] === undefined,
-            'request: sends no Content-Type when there is no body',
+            'request: a bodiless GET sends no Content-Type',
         )
+
+        // ULTRA-00299: every other method declares JSON without a body too, and sends `{}` like the Kotlin client.
+        //   funktor-rest answers 415 otherwise.
+        for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+            const unsafe = stub(200, envelope('null'))
+
+            await request({ baseUrl: 'http://x', transport: unsafe.transport }, method, '/api/x', FxSpeaker.nullable())
+
+            report(
+                unsafe.seen().headers['Content-Type'] === 'application/json',
+                `request: a bodiless ${method} declares Content-Type application/json`,
+            )
+            report(unsafe.seen().body === '{}', `request: a bodiless ${method} sends {}`)
+        }
+
+        for (const method of ['HEAD', 'OPTIONS']) {
+            const safe = stub(200, envelope('null'))
+
+            await request({ baseUrl: 'http://x', transport: safe.transport }, method, '/api/x', FxSpeaker.nullable())
+
+            report(
+                safe.seen().headers['Content-Type'] === undefined && safe.seen().body === undefined,
+                `request: a bodiless ${method} sends neither Content-Type nor body`,
+            )
+        }
     }
 
     // 3. THE contract: a non-2xx envelope is returned, never thrown. If this ever regresses, every
