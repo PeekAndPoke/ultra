@@ -26,7 +26,8 @@ import kotlin.reflect.typeOf
 // ULTRA-00340 step D, cluster C-14 (the callers, part 7) and the closing sweep. Most of C-14 lives in consumer code
 // (funktor/rest, ultra/vault, karango) and was adjudicated by probes there, run once and deleted. This spec holds what
 // is reachable from ultra/slumber: the engine side of P7B-9 and P7C-6 (an awaker a module leaves unwrapped, as vault's
-// StoredAwaker is), and P2B-15 (the kotlinx RedactedSerializer, ultra/common, on the classpath here).
+// StoredAwaker is), and P2B-15 (the kotlinx RedactedSerializer, ultra/common, on the classpath here; fixed in
+// ULTRA-00384).
 
 data class C14Doc(val id: String)
 
@@ -86,14 +87,14 @@ class C14CallersSpec : StringSpec({
             Codec.default.awake(typeOf<Redacted<C14Email>>(), Redacted.PLACEHOLDER)
         }
 
-        // kotlinx compares the DECODED value with the placeholder, so C14Email("***redacted***") passes.
-        knownDefect("P2B-15") {
-            shouldThrow<SerializationException> {
-                Json.decodeFromString(RedactedSerializer(C14EmailSerializer), placeholderJson)
-            }
+        // kotlinx compared the DECODED value, so C14Email("***redacted***") passed. Fixed in ULTRA-00384: it checks
+        // the raw JSON token, as Slumber checks the raw node.
+        shouldThrow<SerializationException> {
+            Json.decodeFromString(RedactedSerializer(C14EmailSerializer), placeholderJson)
         }
-        // Today:
-        Json.decodeFromString(RedactedSerializer(C14EmailSerializer), placeholderJson).value shouldBe
-                C14Email(Redacted.PLACEHOLDER)
+
+        // A real value still reads, on both sides
+        Json.decodeFromString(RedactedSerializer(C14EmailSerializer), "\"a@b.c\"").value shouldBe C14Email("a@b.c")
+        Codec.default.awake(typeOf<Redacted<C14Email>>(), "a@b.c") shouldBe Redacted(C14Email("a@b.c"))
     }
 })

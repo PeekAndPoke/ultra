@@ -3,10 +3,20 @@ package io.peekandpoke.ultra.common.model
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.AbstractDecoder
+import kotlinx.serialization.encoding.CompositeDecoder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.modules.EmptySerializersModule
+import kotlinx.serialization.modules.SerializersModule
+import kotlin.jvm.JvmInline
 
 @Serializable
 private data class Inner(val region: String, val account: String)
@@ -17,6 +27,21 @@ private data class Conf(
     val signingKey: Redacted<String>,
     val aws: Redacted<Inner>,
 )
+
+@Serializable
+@JvmInline
+private value class Email(val v: String)
+
+@Serializable
+private data class WithEmail(val email: Redacted<Email>)
+
+/** A non-JSON format that only knows strings: enough to show [RedactedSerializer] refuses it. */
+@OptIn(ExperimentalSerializationApi::class)
+private class StringOnlyDecoder(private val value: String) : AbstractDecoder() {
+    override val serializersModule: SerializersModule = EmptySerializersModule()
+    override fun decodeElementIndex(descriptor: SerialDescriptor): Int = CompositeDecoder.DECODE_DONE
+    override fun decodeString(): String = value
+}
 
 /**
  * The kotlinx half of [Redacted]. The Slumber half lives in `ultra/slumber`, and the two must agree on
@@ -108,6 +133,50 @@ class RedactedSpec : StringSpec({
         shouldThrow<SerializationException> {
             Json.decodeFromString(Conf.serializer(), once)
         }
+    }
+
+    "a string-backed T (value class) refuses the placeholder too: the RAW token is checked (P2B-15)" {
+        // Comparing the DECODED value missed this: Email("***redacted***") is not equal to the String
+        // placeholder, so the placeholder came back as a real Redacted. Slumber checks the raw node.
+        val ex = shouldThrow<SerializationException> {
+            Json.decodeFromString(WithEmail.serializer(), """{"email":"${Redacted.PLACEHOLDER}"}""")
+        }
+        ex.message shouldContain "placeholder"
+
+        // The same through the tree decoder, which is a different JsonDecoder
+        shouldThrow<SerializationException> {
+            Json.decodeFromJsonElement(
+                RedactedSerializer(Email.serializer()),
+                JsonPrimitive(Redacted.PLACEHOLDER),
+            )
+        }
+    }
+
+    "a string-backed T still reads a real value" {
+        Json.decodeFromString(WithEmail.serializer(), """{"email":"a@b.c"}""").email.value shouldBe Email("a@b.c")
+    }
+
+    "a lenient Json refuses the UNQUOTED placeholder as well" {
+        val lenient = Json { isLenient = true }
+
+        @Serializable
+        data class Scalar(val signingKey: Redacted<String>)
+
+        // Guard: lenient really does read an unquoted token as the string, so the refusal below is ours
+        lenient.decodeFromString(Scalar.serializer(), """{"signingKey":abc}""").signingKey.value shouldBe "abc"
+
+        shouldThrow<SerializationException> {
+            lenient.decodeFromString(Scalar.serializer(), """{"signingKey":${Redacted.PLACEHOLDER}}""")
+        }
+    }
+
+    "a non-JSON decoder is refused, even for a real value" {
+        // The placeholder check needs the raw token, which only a JsonDecoder hands out. Without it a
+        // string-backed T would slip the placeholder through, so other formats fail closed.
+        val ex = shouldThrow<SerializationException> {
+            RedactedSerializer(String.serializer()).deserialize(StringOnlyDecoder("real-secret"))
+        }
+        ex.message shouldContain "JSON"
     }
 
     "toString redacts — including inside an enclosing data class" {

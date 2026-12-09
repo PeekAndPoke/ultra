@@ -8,6 +8,8 @@ import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * A value that can be READ IN but never written out — serializing always yields [PLACEHOLDER].
@@ -107,12 +109,14 @@ class Redacted<T>(
  * The descriptor claims a string because that is what this ever *writes*. Reading delegates to [inner],
  * so a payload carrying the real shape still awakens — the asymmetry is the contract, not a defect.
  *
- * **Kotlinx-json only.** A format that drives decoding from the outer descriptor — protobuf, cbor,
- * properties — would encode and decode against a `STRING` shape and break on a structured `T`. JSON
- * reads whatever token is present, which is why the mismatch is safe here and nowhere else.
+ * **Kotlinx-json only.** Decoding from any other format throws. A format that drives decoding from the
+ * outer descriptor (protobuf, cbor, properties) would break on a structured `T` anyway, and the
+ * placeholder check below needs the raw token, which only a [JsonDecoder] hands out.
  *
- * Deliberately equivalent to Slumber's `RedactedAwaker`: both reject [Redacted.PLACEHOLDER] on read.
- * A divergence between the two would mean a secret survives one path and is destroyed on the other.
+ * Deliberately equivalent to Slumber's `RedactedAwaker`: both compare the RAW input with
+ * [Redacted.PLACEHOLDER] before the inner type sees it, so a string-backed `T` (a value class, a custom
+ * serializer) cannot slip the placeholder through. A divergence between the two would mean a secret
+ * survives one path and is destroyed on the other.
  */
 class RedactedSerializer<T>(private val inner: KSerializer<T>) : KSerializer<Redacted<T>> {
 
@@ -124,17 +128,24 @@ class RedactedSerializer<T>(private val inner: KSerializer<T>) : KSerializer<Red
     }
 
     override fun deserialize(decoder: Decoder): Redacted<T> {
-        val value = inner.deserialize(decoder)
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw SerializationException(
+                "Redacted can only be read from JSON, not with ${decoder::class.simpleName}."
+            )
+
+        val raw = jsonDecoder.decodeJsonElement()
 
         // See RedactedAwaker for the reasoning. Reading our own output back would hand out a Redacted
-        // holding a publicly known constant where a secret belongs.
-        if (value == Redacted.PLACEHOLDER) {
+        // holding a publicly known constant where a secret belongs. The RAW token is checked, as Slumber
+        // checks the raw node: comparing the decoded value misses a string-backed T (ULTRA-00340 P2B-15).
+        // Quoted or not: a lenient Json reads an unquoted token as a non-string primitive with the same content.
+        if (raw is JsonPrimitive && raw.content == Redacted.PLACEHOLDER) {
             throw SerializationException(
                 "The redaction placeholder was read back as a value. The original is gone and must be " +
-                        "supplied again — a redacted value cannot be round-tripped."
+                        "supplied again; a redacted value cannot be round-tripped."
             )
         }
 
-        return Redacted(value)
+        return Redacted(jsonDecoder.json.decodeFromJsonElement(inner, raw))
     }
 }

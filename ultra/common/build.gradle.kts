@@ -56,6 +56,8 @@ kotlin {
                 // For `Redacted<T>`, whose kotlinx serializer must sit on the class itself. See
                 // ULTRA-00169 (redacted and jackson removal).
                 implementation(Deps.KotlinX.serialization_core)
+                // RedactedSerializer inspects the raw JSON token before the inner serializer decodes it
+                implementation(Deps.KotlinX.serialization_json)
             }
         }
 

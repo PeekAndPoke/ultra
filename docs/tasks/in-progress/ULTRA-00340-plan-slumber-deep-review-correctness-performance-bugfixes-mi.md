@@ -1940,3 +1940,6 @@ Mutants (same protocol): duration read with a truncating `toLong()` RED (4); the
 - 2026-12-09: ULTRA-00383 (reflection, `ReifiedKType`) implemented on `wt/slumber-fixes`, record in that ticket: an
   unresolved or star-projected parameter becomes its upper bound; P7A-3 b, P7C-8 and the reflection part of P7A-8
   fixed; P7A-3 a fixed on the reflection side, its Slumber marker re-labelled P1A-4 (F3); 3 mutants RED; IN REVIEW.
+- 2026-12-09: ULTRA-00384 (ultra/common, kotlinx `RedactedSerializer`) implemented on `wt/slumber-fixes`, record in
+  that ticket: the raw JSON token is checked, P2B-15 fixed and its C14 marker removed; non-JSON decoders refused;
+  3 mutants RED; IN REVIEW.
