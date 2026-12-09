@@ -118,6 +118,11 @@ Across the waves:
   a start plus a duration. ULTRA-00341 is done. Next: ULTRA-00343 as decided by the maintainer: Genesis and
   Doomsday dropped, open ranges are `Partial` with queries, slots are finite.
 
+- 2026-12-09, the maintainer: two days of spare budget; run tracks in parallel to Slumber: **route auth and
+  errors** (ULTRA-00250 on funktor/core + funktor/rest, later also ULTRA-00381), **Kraft bugs then messaging**
+  (ULTRA-00165, 00203, then 00124, 00164, 00224), and the **docs backlog** (ULTRA-00260, docs-site only). First a
+  decision harvest, so the tracks can run unattended ("find open decisions, take and note them down").
+
 ## History
 
 - 2026-11-13: created on the maintainer's word.

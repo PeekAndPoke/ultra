@@ -1409,6 +1409,18 @@ Numbered as in "Step D ledger", Summary. Each answer is the maintainer's word in
 28. The zone "SYSTEM": **"Refuse on read"**. "SYSTEM" in input is refused like an unknown zone; the pin in
     `DateAwakersMalformedInputSpec` changes. P5C-5a.
 
+29. Follow-ups outside `ultra/slumber`: **"Tickets + implement"**: ULTRA-00381 (funktor-rest), ULTRA-00382 (vault),
+    ULTRA-00383 (reflection), ULTRA-00384 (common), each run as its own track after the Slumber batch it depends on.
+30. Features after the fix batches: **value codecs** (UUID, BigDecimal/BigInteger, Duration, unsigned, kotlin.time
+    Instant, kotlinx LocalTime/TimeZone, java OffsetDateTime/Duration/Period), **kotlinx annotations** (property-level
+    `@SerialName` with aliases, `@Transient`), **registered modules** (ULTRA-00151, ULTRA-00180 section 3). Not
+    chosen: `ByteArray` base64.
+31. Gate timing (the maintainer, "go ahead with the impl now"): standard batches F6, F7, F3, F5, F8 are gated on Opus
+    high now and merged when clean, in that order; strict batches F1, F2, F4 are implemented now on the same branch
+    and get their strict Fable gate on Dec 11; master gets them only after that gate is clean.
+32. JS target (section 6 decision 14): **"Keep build, fix wording"**: README and docs say JVM with a small common
+    part.
+
 Decisions 33 to 36 (F6 gate, 2026-12-09) are recorded in section "Fix batch F6".
 
 37. `MpLocalTime` out of the day (F7 QUESTION 1): **"Keep wrapping"**. Whole numbers outside the day wrap, as the type
@@ -1869,6 +1881,8 @@ Mutants (same protocol): duration read with a truncating `toLong()` RED (4); the
   decisions (section "Step E decisions"; 26 follows from 2).
 - 2026-12-08: the maintainer chose "Wait for Fable": the fix batches F1 to F8 start on Dec 11 (after 12:00 Berlin)
   in plan order, every gate as written. Worktree `slumber-adjudicate` removed (merged).
+- 2026-12-08: the maintainer: "go ahead with the impl now"; decisions 29 to 32 recorded; consumer tickets
+  ULTRA-00381 to ULTRA-00384 created; fix batch F6 started on `wt/slumber-fixes`.
 - 2026-12-08: fix batch F6 (primitives) on `wt/slumber-fixes` (section "Fix batch F6"): decisions 2, 3 (codec
   part) and 5 (awaker part) applied, 13 of 14 mutants RED (one equivalent), seven QUESTIONs; review gate pending.
 - 2026-12-08: F6 gate round 1 not clean (3 MAJOR, 7 MINOR, all confirmed by probe and fixed); ledger, fixes,
