@@ -95,7 +95,7 @@ internal suspend fun RoutingContext.passesPreConversionGates(route: ApiRoute<*>,
     return call.passesContentType()
 }
 
-/** Methods a browser may send cross-site without a preflight AND that change nothing: no Content-Type needed. */
+/** Safe methods (GET, HEAD, and OPTIONS so preflights pass): no Content-Type needed. */
 private val safeMethods = setOf(HttpMethod.Get, HttpMethod.Head, HttpMethod.Options)
 
 /**

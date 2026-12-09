@@ -69,6 +69,7 @@ class AppUnderTest<C : AppConfig>(
             val request = client.prepareRequest(url) {
                 this.method = method
                 configureRequest()
+                declareJsonWhenUnsafe()
                 setup()
             }
 

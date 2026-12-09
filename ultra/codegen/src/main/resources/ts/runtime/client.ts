@@ -62,7 +62,7 @@ export interface RequestOptions {
     readonly path?: Record<string, UrlParam>
     /** Query parameters. Null, undefined and empty values are omitted — see `buildUrl`. */
     readonly query?: Record<string, UrlParam>
-    /** Request body, JSON-encoded. Omitted entirely when `undefined`. */
+    /** Request body, JSON-encoded. Omitted when undefined on GET, HEAD and OPTIONS; other methods send `{}`. */
     readonly body?: unknown
     /** Aborts the request — pass one from a Vue `onScopeDispose` to cancel on unmount. */
     readonly signal?: AbortSignal

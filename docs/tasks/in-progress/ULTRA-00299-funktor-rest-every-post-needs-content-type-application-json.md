@@ -4,6 +4,11 @@
 >
 > **Part of:** ULTRA-00251 (Epic: Funktor framework)
 
+## Maintainer decisions
+
+- 2026-11-08: "Do we need the content-type check, when there is no body? If this is good practice, then we will do
+  it." Answer: yes, it is (see below), so the gate is on the method.
+
 **Plan:** none. Recorded as a residual in the archived ULTRA-00185 (rest content type enforcement).
 **Security-critical:** yes (CSRF). Red team: the scenario goes into ULTRA-00058 (redteam error disclosure) or the
 red-team ticket that ULTRA-00185 fed. Decide on archive.
@@ -51,7 +56,9 @@ required non-simple Content-Type works the same way.
 
 - [x] E2e: a bodiless POST without the header is 415; with it, it passes. The same for DELETE and PUT. GET is not (done)
       affected.
-- [x] E2e through the real Kotlin client and through the TS SDK test harness: bodiless POST and DELETE pass. (done)
+- [x] Bodiless POST and DELETE pass. Kotlin: e2e through the real `ApiClient` against the app, and through the test
+      harness. TS: ts-verify checks the request shape the SDK runtime sends (`application/json` and `{}`); the Kotlin
+      e2e shows the server accepts exactly that shape. There is no TS e2e against a running server. (done)
 - [x] Mutation-checked: put the gate back on the body handlers only, and the bodiless test goes red; let a missing (done)
       header through, and it goes red.
 
@@ -69,10 +76,12 @@ required non-simple Content-Type works the same way.
     `body ?: "{}"` as `application/json`; a typed bodiless DELETE sends the header with no body, and the e2e below
     shows it passes.
   - TS SDK runtime `ultra/codegen/src/main/resources/ts/runtime/client.ts` (coordinator's go of 2026-12-09):
-    every method but GET, HEAD and OPTIONS sends `Content-Type: application/json`, and `{}` when there is no body,
-    like the Kotlin client. `http.ts` untouched.
+    every method but GET, HEAD and OPTIONS sends `Content-Type: application/json`, and `{}` when there is no body.
+    The `{}` is intentional: parity with the Kotlin `ApiClient`, which sends `body ?: "{}"`, so both clients put the
+    same request on the wire. `http.ts` untouched.
   - Test harness `funktor/testing/src/jvmMain/kotlin/AppUnderTest.kt`: the typed `request(route)` for `Plain` and
-    `WithParams` routes sends `{}` as `application/json` on unsafe methods (before `setup`, which can override).
+    `WithParams` routes and the raw `request(method, url)` send `{}` as `application/json` on unsafe methods (before
+    `setup`, which can override).
     Without it every existing e2e of a bodiless POST or DELETE would get 415. Also `AppUnderTest.client` is now
     public (was private), so a spec can drive a real `ApiClient` against the app; funktor/all has no ktor
     server-test dependency of its own. Both are changes in funktor/testing beyond the R1-5 grant: flagged.
@@ -109,15 +118,44 @@ required non-simple Content-Type works the same way.
   138 / 0 / 0, `:funktor:testing:jvmTest` 4 / 0 / 0, `:ultra:codegen:test` 331 / 0 / 0, `:ultra:codegen:tsVerify`
   passed (11 fixtures), `:funktor:all:jvmTest` 701 / 0 / 0, `:funktor-demo:server:test` 57 / 0 / 0.
 
+Round 1 (2026-12-09):
+
+- `BodyContentTypeSpec` 20 (was 16). Each `bare` request asserts the Content-Type it really sent (header or body
+  content), since the harness now declares JSON itself. Renamed or fixed: the PUT test now sends a `text/plain`
+  body ("A PUT with a text/plain body is refused with 415"), plus "A bodiless PUT without Content-Type is refused
+  with 415"; the signIn "ABSENT Content-Type" test now sends no body at all and asserts no Content-Type went out (a
+  String body without a header went out as `text/plain` before). New:
+  - "An anonymous text/plain POST to an auth-floored route is 401, not 415" (`ContentTypeAuthedProbeApi`,
+    `authenticated()` floor);
+  - "A route mounted through the inline handle(route) { } overload is gated too" (`ContentTypeInlineProbe`, mounted in
+    `server.kt` through the inline overload): no header 415, `application/json` 200;
+  - "The real Kotlin client passes on a bodiless POST to a plain route" (`ApiEndpoint.Post(...).invoke(body = null)`);
+  - the harness test also drives the raw `request(HttpMethod.Post, url)` and asserts it sent `application/json`.
+- Mutants (same protocol, `--tests io.peekandpoke.funktor.BodyContentTypeSpec`, 20 tests in the XML, restore
+  verified with cmp):
+  - S1 Content-Type check before the phase-1 rules → red (1: the 401-before-415 test)
+  - S2 the inline overload drops `passesPreConversionGates` → red (1: the inline-overload test)
+  - S3 the raw `request(method, url)` does not declare JSON → red (1: the harness test)
+- The new 401-before-415 and inline tests pin behaviour that was already right, so they were not RED before the
+  change; S1 and S2 show they can fail.
+
 ### Proposed CHANGELOG
 
 - Breaking: funktor-rest: every request that is not GET, HEAD or OPTIONS must declare `Content-Type:
   application/json`, with a body or without; otherwise 415. Hand-written clients that send a bodiless POST, PUT,
   PATCH or DELETE without the header must add it. The Kotlin `ApiClient`, the generated TS SDK and `AppUnderTest`
   send it. (ULTRA-00299)
+  - Regenerate the TS SDK and deploy frontends before or with the server: old bundles get 415 on bodiless unsafe
+    requests, sign-out included, which then fails silently and leaves the server session alive.
+  - A bodiless DELETE (and any bodiless unsafe request) now lists `content-type` in its CORS preflight: a
+    cross-origin server needs `allowHeader(HttpHeaders.ContentType)`.
+  - `multipart/form-data` and `application/x-www-form-urlencoded` POSTs to API routes, including third-party form
+    callbacks, are refused with 415, with no opt-out. There are none in this repo.
 - Fixes: funktor-rest: a plain (bodiless) POST route was reachable by a cross-site simple request with no CORS
   preflight. (ULTRA-00299)
-- Features: funktor-testing: `AppUnderTest.client` is public. (ULTRA-00299)
+- Features: funktor-testing: `AppUnderTest.client` is public; `AppUnderTest` requests (typed and the raw
+  `request(method, url)`) declare `application/json` and send `{}` on every method but GET, HEAD and OPTIONS, before
+  `setup`, which can override. (ULTRA-00299)
 
 ### Docs statements
 
@@ -131,6 +169,17 @@ required non-simple Content-Type works the same way.
 - Per the ticket, the scenario (cross-site bodiless POST with an ambient credential) goes into ULTRA-00058 or the
   red-team ticket ULTRA-00185 fed; decide on archive.
 
+### Review ledger
+
+| Round | Sev | path:line | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 1 | MAJOR | ULTRA-00299 Proposed CHANGELOG | TS SDKs generated before this change (client.ts is copied into the app) send bodiless unsafe requests without the header and get 415, sign-out included, which the demo SDK ignores, so the server session stays alive silently; also the CORS preflight of a bodiless DELETE now lists content-type, and multipart/form POST routes and third-party form callbacks are refused with no opt-out | FIXED | Proposed CHANGELOG Breaking: deploy order (stale bundles get 415, sign-out fails silently), CORS `allowHeader(ContentType)`, form and multipart POSTs refused with no opt-out |
+| 1 | MINOR | `funktor/testing/src/jvmMain/kotlin/AppUnderTest.kt:63` | The raw `request(method, url, setup)` should also declare JSON on unsafe methods before `setup`; CHANGELOG to say so | FIXED | `declareJsonWhenUnsafe()` before `setup` in the raw request; harness test asserts it; mutant S3 red; CHANGELOG Features states it |
+| 1 | MINOR | `ultra/codegen/src/main/resources/ts/runtime/client.ts:65` | `body` KDoc says "Omitted entirely when undefined", now false for unsafe methods | FIXED | "Omitted when undefined on GET, HEAD and OPTIONS; other methods send `{}`." |
+| 1 | MINOR | `funktor/rest/src/jvmMain/kotlin/routing.kt:98` | The `safeMethods` KDoc is wrong about OPTIONS (it is there so preflights pass) | FIXED | "Safe methods (GET, HEAD, and OPTIONS so preflights pass): no Content-Type needed." |
+| 1 | MINOR | `funktor/all/src/jvmTest/kotlin/BodyContentTypeSpec.kt` | Test names claim what is not sent (PUT, "ABSENT Content-Type"); the 401-before-415 order, the inline `handle(route) { }` overload and a Kotlin-client bodiless POST to a Plain route are untested; Acceptance ticks overstate the TS side | FIXED | renames and sent-Content-Type assertions, 401-before-415, inline overload, Kotlin-client plain POST, Acceptance reworded; mutants S1, S2 red |
+| 1 | MINOR | this ticket | The maintainer's go of 2026-11-08 is not in a Maintainer decisions section; the `{}` body of bodiless TS requests is not called intentional | FIXED | Maintainer decisions section; `{}` parity note in Implementation |
+
 ### QUESTIONs
 
 - QUESTION: the gate runs AFTER the phase-1 auth rules (401 before 415), as the body gate did. A CSRF request with no
@@ -141,3 +190,4 @@ required non-simple Content-Type works the same way.
 
 - 2026-11-08: created.
 - 2026-12-09: implemented on wt/routes (gate on the method, TS client, test harness, e2e); IN REVIEW.
+- 2026-12-09: review round 1 (1 MAJOR, 5 MINOR) fixed; IN REVIEW for round 2.

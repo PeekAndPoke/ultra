@@ -23,6 +23,10 @@ class ContentTypeProbeApi : ApiRoutes("content-type-probe", authFloor = { public
     companion object {
         const val PLAIN_URI = "/_/e2e/content-type/plain"
 
+        const val AUTHED_URI = "/_/e2e/content-type/authed"
+
+        const val INLINE_URI = "/_/e2e/content-type/inline"
+
         val PlainGet = TypedApiEndpoint.Get(uri = PLAIN_URI, response = String.serializer().api())
 
         val DeleteThing = TypedApiEndpoint.Delete(
@@ -60,9 +64,29 @@ class ContentTypeProbeApi : ApiRoutes("content-type-probe", authFloor = { public
     val postEmpty = PostEmpty.mount { handle { ApiResponse.ok("posted empty") } }
 }
 
+/** A plain POST behind an `authenticated()` floor: the 401 comes before the 415. */
+class ContentTypeAuthedProbeApi : ApiRoutes("content-type-authed-probe", authFloor = { authenticated() }) {
+    @Suppress("UNCHECKED_CAST")
+    val authedPost = route {
+        post<ApiResponse<String>>(ContentTypeProbeApi.AUTHED_URI).handle { ApiResponse.ok("authed") }
+    } as ApiRoute.Plain<ApiResponse<String>>
+}
+
+/**
+ * A plain POST that `server.kt` mounts through the inline `handle(route) { }` overload, not through a feature: so it is
+ * in no feature's route groups (it would be mounted twice).
+ */
+object ContentTypeInlineProbe : ApiRoutes("content-type-inline-probe", authFloor = { public() }) {
+    @Suppress("UNCHECKED_CAST")
+    val inlinePost = route {
+        post<String>(ContentTypeProbeApi.INLINE_URI).handle { "unused: the inline overload brings its own body" }
+    } as ApiRoute.Plain<String>
+}
+
 class ContentTypeProbeFeature : ApiFeature {
     val probe = ContentTypeProbeApi()
+    val authed = ContentTypeAuthedProbeApi()
     override val name = "content-type-probe"
     override val description = "ULTRA-00299: every unsafe method needs Content-Type application/json"
-    override fun getRouteGroups() = listOf(probe)
+    override fun getRouteGroups() = listOf(probe, authed)
 }
