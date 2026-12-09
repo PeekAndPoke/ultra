@@ -1,7 +1,7 @@
 # ULTRA-00383: reflection: ReifiedKType star projections and unresolved parameters to the upper bound
 
-> **Status (2026-12-09): IN REVIEW.** Implemented on `wt/slumber-fixes`; gate round 1 not clean (1 MAJOR), fixed; round 2
-> pending. Must not reach master before P1A-4 (ULTRA-00340 F3).
+> **Status (2026-12-09): IN REVIEW.** Implemented on `wt/slumber-fixes`; gate rounds 1 and 2 not clean (1 MAJOR each),
+> fixed; round 3 pending. Must not reach master before P1A-4 (ULTRA-00340 F3).
 >
 > **Part of:** ULTRA-00340 (Plan: Slumber deep review (correctness, performance, bugfixes, missing features))
 
@@ -38,10 +38,10 @@ Decided by the maintainer in ULTRA-00340 "Step E decisions" (numbers below). Nee
   gives `List<String>`.
 - A recursive bound is cut with a star projection: `T : Comparable<T>` gives `Comparable<*>`, also when the cycle
   closes through another parameter's bound (R1-3); at the top level a cycle gives `Any?`.
-- Slumber (round 1, R1-1, coordinator decision to be confirmed by the maintainer): when no module has an awaker for
-  an interface or abstract non-sealed class (not a collection or map), `SlumberConfig.getAwaker` uses
-  `InstanceOfAwaker`: the raw value is accepted only when it is an instance of the class. This keeps star-projected
-  types with such bounds (`Comparable<*>`, `CharSequence`) readable, and closes C6 "declared CharSequence" and C2 B7.
+- Slumber (round 1 R1-1, ULTRA-00340 decision 49, narrowed in round 2): when no module has an awaker for an
+  interface or abstract class that a raw scalar class implements (`Comparable`, `CharSequence`, `Constable`,
+  `ConstantDesc`), `SlumberConfig.getAwaker` uses `InstanceOfAwaker`: the raw value is accepted only when it is an
+  instance, otherwise a non-recoverable `AwakerException`. Closes C6 "declared CharSequence" and C2 B7.
 - **Must not reach master before P1A-4 (F3)** (R1-5): until then `Doc(val box: C3Box<*>?)` with a stored
   `{box: {v: null}}` reads as `Doc(null)` silently; pinned under a P1A-4 marker in C3.
 - A star projection written in a property type (`List<*>`) is still passed through unchanged.
@@ -111,20 +111,48 @@ Suites after the round 1 fixes, counts from the XML, all green: reflection 66, s
 | 1 | MINOR | `ultra/reflection/.../ReifiedKType.kt:174` | R1-4: an inner class's type carries the outer arguments after its own (`Outer<A, B>.Inner<C, D>` is `[C, D, A, B]`); resolve them through the `isInner` chain instead of the bound; fix the spec pinning `Any?` and the ticket wording | FIXED | Verified first: `StarOuter<String>.Inner` reified `outer` to `Any?`. `resolveArgument` walks the `isInner` chain with offsets; specs for one and two levels (a star in the outer type still takes its bound); the pinning spec and the implementation notes corrected |
 | 1 | MINOR | `ultra/slumber/.../DataClassAwaker.kt`, `ValueClassAwaker.kt:53` | R1-5: until P1A-4 (F3), `Doc(val box: C3Box<*>?)` with `{box: {v: null}}` reads as `Doc(null)` silently (it threw before); same for a value class `W<*>?`. Pin both under markers for F3; the branch must not reach master before P1A-4 | PINNED for F3 | Verified: both pins hold today (`C3NullableStarHolder(null)` and `C3WStarHolder(C3W(null))`), under markers `P1A-4` and `D2`. **This branch must not reach master before P1A-4 (F3)**: until then a nullable holder of a star-projected box with a stored inner null reads as null silently (it threw before) |
 | 1 | MINOR | `ultra/reflection/.../ReifiedKType.kt:155-156` | R1-6: the conjunct `resolveArgument(argClassifier) == null` is always true there; remove it, keep the second guard | FIXED | Confirmed by reading (a parameter in `visiting` is one whose bound is being reified, so it was unresolved). Gone with the R1-3 restructure; the `param in visiting` guard in `reifyBound` is now the one cycle cut |
+| 2 | MAJOR | `ultra/slumber/.../SlumberConfig.kt` `getAwaker`, `builtin/objects/any.kt` | R2-1: the fallback applies to every interface or abstract class, so `val main: Shape.Polygon? = null` (abstract middle class of a sealed hierarchy) or `val theme: Theme?` now reads a stored map as null silently, and the next save erases the data (before: a loud `IllegalStateException`). Round 1's entry was also wrong: `Enum<*>` and user-interface bounds did not read before either (`callBy` threw) | FIXED (maintainer: "Narrow it, round 3") | Verified first: `C3MidHolder(main: C5Tree.Mid?)` and `C3ThemeHolder(theme: C3Theme?)` with a stored map read silently (no exception). `InstanceOfAwaker.forType` now applies only to an interface or abstract class that one of String, Boolean, Integer, Long, Double, Float, Short, Byte, BigInteger, BigDecimal is assignable to; everything else keeps the `IllegalStateException`. The Iterable/Map exclusion is gone (no container is a supertype of a scalar). New C3 spec: both holders fail loudly |
+| 2 | MINOR | `builtin/objects/any.kt` | R2-2: a present non-instance value must be an `AwakerException` in every slot (nullable, optional), never a silent null or default | FIXED | Verified first: `CharSequence?` and `CharSequence = "default"` fields with a stored `1` read as null and the default. `InstanceOfAwaker` now throws a non-recoverable `AwakerException` for a present non-instance (like the redaction placeholder), so no nullable slot or default swallows it; null and absent still give null or the default |
+| 2 | MINOR | `builtin/objects/any.kt` | R2-3: the instance check ignores type arguments: `C2Bounded<String>` with `"v" to 1` returns `Ok(1)`. Rename the closed C2 test to B7 only; pin under `knownDefect("P1A-3")` expecting `AwakerException` (F4 owns it); CHANGELOG says type arguments are not checked | PINNED for F4 | Verified: `C2Bounded<String>` with `"v" to 1` returns `Ok(1)` (the pin holds). The closed C2 test renamed to "B7: ..."; new pin `knownDefect("P1A-3")` expecting `AwakerException`; F4 owns P1A-3. CHANGELOG says type arguments are not checked |
+| 2 | MINOR | `any.kt:27`, `SlumberConfig.kt:81`, `SlumberConfig.kt:94` | R2-4: `InstanceOfAwaker` internal; KDoc true for the narrowed rule; use `SlumberModule.wrapIfNonNull` instead of repeating it | FIXED | `InstanceOfAwaker` is `internal`; its KDoc and the `getAwaker` KDoc state the narrowed rule; `getAwaker` wraps through `BuiltInModule`'s `wrapIfNonNull` |
+| 2 | MINOR | C3/C6 specs | R2-5: tests for the top-level refusal (`CharSequence` with `1`) and for the NonNull wrap | FIXED | New C3 spec: `CharSequence` with `1` and with `null` are refused, `CharSequence?` with null gives null, `"a"` reads. Passed before the round 2 fix too (the refusal came from the NonNull wrap), now also through the throw |
+| 2 | MINOR | this ticket, Proposed CHANGELOG | R2-6: "refused with `AwakerException`" and "no stored shape changes" are wrong: star-projected values not of the bound now fail to load | FIXED | CHANGELOG rewritten below: a star-projected value that is not of the bound now fails to load (it read raw as `Any` before), and type arguments are not checked |
+| 2 | MINOR | `ReifiedKType.kt` | MINOR-3: `T & Any` use sites reify nullable | DEFERRED to F3 | Recorded, no code in this ticket (coordinator) |
+| 2 | MINOR | `ReifiedKType.kt` | MINOR-4: `in` projections reify to the projected type instead of the bound (pre-existing) | DEFERRED to F3 | Recorded, no code in this ticket (coordinator) |
+
+Round 2 (2026-12-09): NOT clean, 1 MAJOR (R2-1, domain). The maintainer decided (2026-12-09): "Narrow it, round 3";
+recorded as an amendment to ULTRA-00340 decision 49. Correction to round 1's R1-1 entry: `Enum<*>` and user-interface
+bounds did not read before this ticket either (`callBy` threw); only scalar bounds such as `Comparable<*>` and
+`CharSequence` regressed.
+
+Round 2 fix mutants (`cp` backup, mutate, run, restore, `cmp`; counts from XML), all RED:
+
+| Mutant | Result |
+|---|---|
+| R2-1 widened back (every interface or abstract class) | slumber 5 of 3038 (R2-1 loud failure, C6 `Collection<Int>`, `MutableCollection<Int>`, `SortedMap`, matrix `Collection<Int>`) |
+| R2-2a the refusal recoverable | slumber 1 of 3038 (R2-2, the optional slot took its default) |
+| R2-2b a non-instance gives null | slumber 1 of 3038 (R2-2) |
+
+Suites after the round 2 fixes, counts from the XML: reflection 66, slumber 3038, vault 398, codegen 331, karango
+core 1714, funktor rest 134, funktor core 789 (2 skipped), all green. `:monko:core:test` NOT VERIFIED: 46 of 440
+failed with `MongoTimeoutException` / `MongoSocketReadException` (no assertion failure); MongoDB then refused
+connections on 27017 and a rerun hung; the agent cannot start docker. Rerun once MongoDB is up (round 1: 440 green).
 
 ## Proposed CHANGELOG
 
 - Fixes: `ReifiedKType` reifies a star-projected or unresolved type parameter to its upper bound (nullable when the
-  bound is, or at a `T?` use site) instead of non-null `Any`. Slumber: `NumBox<*>` with a non-Number is refused with
-  an `AwakerException` instead of a raw `IllegalArgumentException`. (`Box<*>` with a null needs P1A-4 as well.)
-- Fixes: `ReifiedKType` resolves a type parameter of an enclosing class (inner classes) from the outer type's
-  arguments; with several bounds it takes the class bound.
-- Fixes: Slumber reads a declared interface or abstract non-sealed class without a codec of its own (`CharSequence`,
-  `Comparable<*>`, a bound of a star projection) by an instance check instead of throwing `IllegalStateException`
-  "no known way to awake"; a value that is not an instance is refused with an `AwakerException`. Collections and maps
-  are not covered.
-- Breaking (small): callers of `ReifiedKType` see `Any?` (or the bound) where they saw `Any` for an unresolved
-  parameter. No stored or wire shape changes.
+  bound is, or at a `T?` use site) instead of non-null `Any`; a parameter of an enclosing class (inner classes) to the
+  outer type's argument; with several bounds it takes the class bound.
+- Fixes: Slumber `NumBox<*>` with a non-Number fails with an `AwakerException` instead of a raw
+  `IllegalArgumentException`. (`Box<*>` with a null needs P1A-4 as well.)
+- Fixes: Slumber reads a declared `Comparable`, `CharSequence`, `Constable` or `ConstantDesc` (also as the bound of a
+  star projection, e.g. `T : Comparable<T>`) with an instance check instead of throwing `IllegalStateException` "no
+  known way to awake". A present value that is not an instance fails with a non-recoverable `AwakerException`, also
+  in a nullable or optional field. Type arguments are not checked (`Comparable<String>` accepts an Int). Any other
+  interface or abstract class without a codec still throws `IllegalStateException`.
+- Breaking: callers of `ReifiedKType` see `Any?` (or the bound) where they saw `Any` for an unresolved parameter.
+- Breaking (stored data): a stored value under a star-projected type parameter that is not an instance of the bound
+  (e.g. a String in `NumBox<*>`) used to read raw as `Any` and now fails to load. Written shapes do not change.
 
 ## History
 
@@ -133,3 +161,5 @@ Suites after the round 1 fixes, counts from the XML, all green: reflection 66, s
   waits for P1A-4 in F3); 3 mutants RED; IN REVIEW.
 - 2026-12-09: gate round 1 NOT clean (R1-1 MAJOR, R1-2 to R1-6 MINOR); all fixed or pinned, ledger in "Review
   record", 6 mutants RED; round 2 pending.
+- 2026-12-09: gate round 2 NOT clean (R2-1 MAJOR); the maintainer: "Narrow it, round 3" (decision 49 amended).
+  R2-1, R2-2, R2-4 to R2-6 fixed, R2-3 pinned for F4, two MINORs deferred to F3; 3 mutants RED; round 3 pending.

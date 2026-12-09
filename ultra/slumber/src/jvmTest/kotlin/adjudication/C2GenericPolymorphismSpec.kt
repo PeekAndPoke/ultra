@@ -99,10 +99,19 @@ class C2GenericPolymorphismSpec : StringSpec({
         codec.awake(C2PositiveHolder::class, mapOf("p" to 1)) shouldEqualStrictly C2PositiveHolder(C2Positive(1))
     }
 
-    "P1A-3 P1B-2 B7: a bounded type parameter (T : Comparable<T>) under a sealed parent awakes" {
+    "B7: a bounded type parameter (T : Comparable<T>) under a sealed parent awakes" {
         // Fixed by ULTRA-00383 R1-1: the erased T reads through its bound Comparable with an instance check.
         codec.awake(typeOf<C2Bounded<String>>(), mapOf("_type" to "ok", "v" to "x")) shouldEqualStrictly
                 C2Bounded.Ok("x")
+    }
+
+    "P1A-3 (ULTRA-00383 R2-3): a bounded type parameter under a sealed parent refuses a value of the wrong type" {
+        // Today: the child's T is erased to Comparable, the instance check ignores type arguments, Ok(1) comes back.
+        knownDefect("P1A-3") {
+            shouldThrow<AwakerException> {
+                codec.awake(typeOf<C2Bounded<String>>(), mapOf("_type" to "ok", "v" to 1))
+            }
+        }
     }
 
     "P1A-3: a parameter bounded by another (B : A) under a sealed parent awakes" {

@@ -37,6 +37,16 @@ data class C3ComparableStarHolder(val c: C2Comparable<*>)
 
 data class C3CharSequenceBox<T : CharSequence>(val v: T)
 
+data class C3MidHolder(val main: C5Tree.Mid? = null)
+
+interface C3Theme
+
+data class C3ThemeHolder(val theme: C3Theme?)
+
+data class C3NullableCharSequence(val v: CharSequence?)
+
+data class C3OptionalCharSequence(val v: CharSequence = "default")
+
 open class C3Base<U> {
     @Slumber.Field
     val u: U? = null
@@ -148,5 +158,31 @@ class C3GenericNullabilitySpec : StringSpec({
         shouldThrow<AwakerException> {
             codec.awake(typeOf<C3CharSequenceBox<*>>(), mapOf("v" to 1))
         }
+    }
+
+    "R2-1 (ULTRA-00383): an abstract class or plain interface without a codec still fails loudly" {
+        shouldThrow<IllegalStateException> {
+            codec.awake(typeOf<C3MidHolder>(), mapOf("main" to mapOf("a" to 1)))
+        }
+        shouldThrow<IllegalStateException> {
+            codec.awake(typeOf<C3ThemeHolder>(), mapOf("theme" to mapOf("x" to 1)))
+        }
+    }
+
+    "R2-2 (ULTRA-00383): a present value that is not an instance is refused in a nullable or optional slot" {
+        shouldThrow<AwakerException> { codec.awake(typeOf<C3NullableCharSequence>(), mapOf("v" to 1)) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<C3OptionalCharSequence>(), mapOf("v" to 1)) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<CharSequence?>(), 1) }
+        // An absent or null value still takes the null or the default.
+        codec.awake(typeOf<C3NullableCharSequence>(), mapOf("v" to null)) shouldEqualStrictly C3NullableCharSequence(null)
+        codec.awake(typeOf<C3OptionalCharSequence>(), emptyMap<String, Any>()) shouldEqualStrictly
+                C3OptionalCharSequence()
+    }
+
+    "R2-5 (ULTRA-00383): at the top level a non-instance is refused and a null is refused only when non-null" {
+        shouldThrow<AwakerException> { codec.awake(typeOf<CharSequence>(), 1) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<CharSequence>(), null) }
+        codec.awake(typeOf<CharSequence?>(), null) shouldEqualStrictly null
+        codec.awake(typeOf<CharSequence>(), "a") shouldEqualStrictly "a"
     }
 })

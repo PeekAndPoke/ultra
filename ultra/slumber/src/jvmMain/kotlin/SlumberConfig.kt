@@ -78,7 +78,8 @@ data class SlumberConfig(
     /**
      * Resolves the [Awaker] for [type] by querying modules in order. Results are cached.
      *
-     * When no module answers, an interface or abstract non-sealed class gets an [InstanceOfAwaker].
+     * When no module answers, an interface or abstract class that a raw scalar class implements (`Comparable`,
+     * `CharSequence`, ...) gets an [InstanceOfAwaker]; anything else throws.
      */
     // TODO(scan): `error(...)` raises IllegalStateException, not a [SlumberException] -- a caller
     //  catching the library's own exception type misses the unresolvable-type case. Same in
@@ -89,9 +90,9 @@ data class SlumberConfig(
             modules.asSequence()
                 .mapNotNull { it.getAwaker(type, attributes) }
                 .firstOrNull()
-            // No module handles it: an interface or abstract non-sealed class is read as an instance check.
+            // No module handles it: an abstract supertype of a raw scalar is read with an instance check.
                 ?: InstanceOfAwaker.forType(type)?.let { awaker ->
-                    if (type.isMarkedNullable) awaker else NonNullAwaker(awaker)
+                    with(BuiltInModule) { type.wrapIfNonNull(awaker) }
                 }
         }
             ?: error("There is no known way to awake the type '$type'")

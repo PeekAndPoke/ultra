@@ -1874,6 +1874,9 @@ Mutants (same protocol): duration read with a truncating `toLong()` RED (4); the
     error at resolution.
 49. ULTRA-00383 round 1 R1-1, the coordinator's call, CONFIRMED: an interface or abstract non-sealed class without
     a codec is read raw and accepted only as an instance (`InstanceOfAwaker`; collections and maps excluded).
+    Amended after ULTRA-00383 round 2 (the maintainer, 2026-12-09: "Narrow it, round 3"): only for a class that a
+    raw scalar class is assignable to (`Comparable`, `CharSequence`, `Constable`, `ConstantDesc`); every other
+    interface or abstract class keeps the loud "no known way to awake" error.
 
 ## History
 

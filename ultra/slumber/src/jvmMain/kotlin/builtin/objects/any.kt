@@ -1,7 +1,10 @@
 package io.peekandpoke.ultra.slumber.builtin.objects
 
 import io.peekandpoke.ultra.slumber.Awaker
+import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Slumberer
+import java.math.BigDecimal
+import java.math.BigInteger
 import kotlin.reflect.KClass
 import kotlin.reflect.KType
 
@@ -14,30 +17,59 @@ object AnyAwaker : Awaker {
 }
 
 /**
- * Fallback awaker for an interface or an abstract non-sealed class (not a collection or map) that no
- * module handles, e.g. the bound `Comparable<*>` of a star-projected `T : Comparable<T>`. Reads the raw
- * data as [AnyAwaker] does and accepts it only when it is an instance of [cls]; otherwise `null`, which
- * a non-null type turns into an `AwakerException`.
+ * Fallback awaker for an interface or abstract class that a raw scalar class (String, Boolean, the boxed
+ * numbers, BigInteger, BigDecimal) implements and that no module handles: in practice `Comparable`,
+ * `CharSequence`, `Constable` and `ConstantDesc`, e.g. the bound `Comparable<*>` of a star-projected
+ * `T : Comparable<T>`. Every other interface or abstract class keeps "no known way to awake".
  *
- * ULTRA-00383 R1-1, a coordinator decision to be confirmed by the maintainer.
+ * Reads the raw data as [AnyAwaker] does. A present value that is not an instance of [cls] is refused
+ * with a non-recoverable [AwakerException], so neither a nullable slot nor a default swallows it. Type
+ * arguments are not checked.
+ *
+ * ULTRA-00340 decision 49, narrowed after ULTRA-00383 round 2.
  */
-class InstanceOfAwaker(private val cls: KClass<*>) : Awaker {
+internal class InstanceOfAwaker(private val cls: KClass<*>) : Awaker {
 
     companion object {
-        /** An [InstanceOfAwaker] for [type] when its classifier is an interface or abstract non-sealed class. */
+        /** The raw scalar classes a stored document can hold. */
+        private val rawScalars: List<Class<*>> = listOf(
+            String::class.javaObjectType,
+            Boolean::class.javaObjectType,
+            Int::class.javaObjectType,
+            Long::class.javaObjectType,
+            Double::class.javaObjectType,
+            Float::class.javaObjectType,
+            Short::class.javaObjectType,
+            Byte::class.javaObjectType,
+            BigInteger::class.java,
+            BigDecimal::class.java,
+        )
+
+        /** An [InstanceOfAwaker] for [type] when its classifier is an abstract supertype of a raw scalar. */
         fun forType(type: KType): InstanceOfAwaker? {
             val cls = type.classifier as? KClass<*> ?: return null
-            // Collections and maps are left out: their elements need awaking, a raw pass-through would
-            // hand back unconverted elements.
-            val container = Iterable::class.java.isAssignableFrom(cls.java) ||
-                    Map::class.java.isAssignableFrom(cls.java)
-            val applies = !container && (cls.java.isInterface || (cls.isAbstract && !cls.isSealed))
+            val abstract = cls.java.isInterface || cls.isAbstract
+            val ofScalar = rawScalars.any { cls.java.isAssignableFrom(it) }
 
-            return if (applies) InstanceOfAwaker(cls) else null
+            return if (abstract && ofScalar) InstanceOfAwaker(cls) else null
         }
     }
 
-    override fun awake(data: Any?, context: Awaker.Context): Any? = data?.takeIf { cls.isInstance(it) }
+    override fun awake(data: Any?, context: Awaker.Context): Any? {
+        if (data == null || cls.isInstance(data)) return data
+
+        throw AwakerException(
+            message = listOf("Value at path '${context.path}' is not a ${cls.qualifiedName}")
+                .plus("Root Type: ${context.rootType}")
+                .plus("Input type: ${data::class.qualifiedName}")
+                .plus(context.logs)
+                .joinToString("\n"),
+            logs = context.logs,
+            rootType = context.rootType,
+            input = data,
+            recoverable = false,
+        )
+    }
 }
 
 /** Slumberer for [Any] types. Re-dispatches through the codec on the value's runtime class. */
