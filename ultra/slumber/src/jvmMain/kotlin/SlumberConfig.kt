@@ -18,14 +18,28 @@ import kotlin.reflect.KType
  * from a fresh [Lookup]; every other derivation (including `copy`) keeps the existing one, so a `copy` that
  * changes [modules] must pass a fresh [Lookup] itself.
  *
- * Equality is [modules] and [attributes]; the [lookup] cache takes no part in it.
+ * [maxDepth] is the deepest nesting awake and slumber accept: a value enclosed by more containers (objects, lists,
+ * maps) is refused with a non-recoverable [AwakerException] or a [SlumbererException], before the stack can overflow
+ * (ULTRA-00340 decision 4). It also ends a cycle in an object graph on slumber. Keep it well below the stack's
+ * reach: on a default thread stack the engine overflows from about 700 levels, and an overflow inside
+ * kotlin-reflect's first resolution of a class can leave reflection unusable until the JVM restarts.
+ *
+ * Equality is [modules], [attributes] and [maxDepth]; the [lookup] cache takes no part in it.
  */
 data class SlumberConfig(
     val modules: List<SlumberModule> = listOf(),
     val attributes: TypedAttributes = TypedAttributes.empty,
     val lookup: Lookup = Lookup(),
+    val maxDepth: Int = DEFAULT_MAX_DEPTH,
 ) {
+    init {
+        require(maxDepth >= 1) { "maxDepth must be at least 1" }
+    }
+
     companion object {
+        /** The default of [maxDepth]: 256 levels, as [JsonUtil.DEFAULT_MAX_DEPTH]. */
+        const val DEFAULT_MAX_DEPTH: Int = JsonUtil.DEFAULT_MAX_DEPTH
+
         /** Default config with MpDateTime, KotlinxTime, JavaTime, and BuiltIn modules. */
         val default = SlumberConfig(
             modules = listOf(
@@ -54,30 +68,33 @@ data class SlumberConfig(
     }
 
     override fun equals(other: Any?): Boolean =
-        other is SlumberConfig && other.modules == modules && other.attributes == attributes
+        other is SlumberConfig && other.modules == modules && other.attributes == attributes &&
+                other.maxDepth == maxDepth
 
-    override fun hashCode(): Int = 31 * modules.hashCode() + attributes.hashCode()
+    override fun hashCode(): Int = 31 * (31 * modules.hashCode() + attributes.hashCode()) + maxDepth
 
     /** Creates a [Codec] backed by this config. */
     fun codec(): Codec = Codec(this)
 
-    /** Appends modules after the existing ones. Keeps the attributes, resets the lookup cache. */
+    /** Appends modules after the existing ones. Keeps the attributes and [maxDepth], resets the lookup cache. */
     fun appendModules(vararg module: SlumberModule) = appendModules(module.toList())
 
-    /** Appends modules after the existing ones. Keeps the attributes, resets the lookup cache. */
+    /** Appends modules after the existing ones. Keeps the attributes and [maxDepth], resets the lookup cache. */
     fun appendModules(append: List<SlumberModule>) = SlumberConfig(
         modules = this.modules.plus(append),
         attributes = attributes,
+        maxDepth = maxDepth,
         lookup = Lookup(), // We reset the lookup, because the new module could handle types differently
     )
 
-    /** Prepends modules before the existing ones (higher priority). Keeps the attributes, resets the lookup cache. */
+    /** Prepends modules (higher priority). Keeps the attributes and [maxDepth], resets the lookup cache. */
     fun prependModules(vararg module: SlumberModule) = prependModules(module.toList())
 
-    /** Prepends modules before the existing ones (higher priority). Keeps the attributes, resets the lookup cache. */
+    /** Prepends modules (higher priority). Keeps the attributes and [maxDepth], resets the lookup cache. */
     fun prependModules(prepend: List<SlumberModule>) = SlumberConfig(
         modules = prepend.plus(this.modules),
         attributes = attributes,
+        maxDepth = maxDepth,
         lookup = Lookup(), // We reset the lookup, because the new module could handle types differently
     )
 

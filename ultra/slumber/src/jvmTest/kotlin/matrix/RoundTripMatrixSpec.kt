@@ -93,11 +93,12 @@ val matrixRows: List<MatrixRow> = listOf(
         ),
     ),
     // kotlinx JSON ///////////////////////////////////////////////////////////////////////////////////////////
-    // JsonElement and JsonNull awake a null to JsonNull, nullable or not: null -> JsonNull -> null (A-1).
+    // A non-null JsonElement or JsonPrimitive awakes a null to JsonNull, a nullable one to null (decision 7, F2;
+    // was JsonNull for a nullable JsonElement too, A-1). JsonNull awakes anything to JsonNull.
     mxRow<JsonElement>(
         "JsonElement", JsonPrimitive("el"), rt("el"), ::MxJsonElementChild,
         pins = listOf(
-            pin(Dim.NullIntoNullable, "A-1", Cell(Res.Is(null), Res.Is(JsonNull), awakeInput = null)),
+            pin(Dim.NullIntoNullable, "A-1", Cell(Res.Is(null), Res.Is(null), awakeInput = null)),
             pin(
                 Dim.NullIntoNonNull, "A-1",
                 Cell(Res.Throws(SlumbererException::class), Res.Is(JsonNull), awakeInput = null),
@@ -112,7 +113,16 @@ val matrixRows: List<MatrixRow> = listOf(
         "JsonArray", JsonArray(listOf(JsonPrimitive("a"))), rt(listOf("a")), ::MxJsonArrayChild,
         pins = listOf(nonScalarKey),
     ),
-    mxRow("JsonPrimitive", JsonPrimitive(true), rt(true), ::MxJsonPrimitiveChild),
+    mxRow(
+        "JsonPrimitive", JsonPrimitive(true), rt(true), ::MxJsonPrimitiveChild,
+        pins = listOf(
+            // Decision 7, P6A-5 (F2): was refused on awake.
+            pin(
+                Dim.NullIntoNonNull, "P6A-5",
+                Cell(Res.Throws(SlumbererException::class), Res.Is(JsonNull), awakeInput = null),
+            ),
+        ),
+    ),
     // JsonNull is never NonNull-wrapped when slumbering, and its awaker never returns null (BuiltInModule), so
     // null is fine as non-null too.
     mxRow(

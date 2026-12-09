@@ -2,6 +2,7 @@ package io.peekandpoke.ultra.slumber.builtin.objects
 
 import io.peekandpoke.ultra.reflection.ReifiedKType
 import io.peekandpoke.ultra.slumber.Awaker
+import io.peekandpoke.ultra.slumber.callConstructor
 import kotlin.reflect.KType
 import kotlin.reflect.jvm.isAccessible
 import kotlin.reflect.jvm.javaConstructor
@@ -16,8 +17,9 @@ import kotlin.reflect.jvm.javaConstructor
  *
  * SECURITY / INVARIANTS: validation or normalization that lives only in a FACTORY (`of(...)`) is
  * BYPASSED here — the ctor is called directly. An `init { require(...) }` block DOES run (it is part of
- * the ctor). So put any invariant that must survive deserialization of untrusted input in `init {}`, or
- * normalize/validate at the deserialization boundary — do NOT rely on an `of()` factory alone.
+ * the ctor), and its failure is an `AwakerException` at this path. So put any invariant that must survive
+ * deserialization of untrusted input in `init {}`, or normalize/validate at the deserialization boundary — do NOT
+ * rely on an `of()` factory alone.
  */
 interface ValueClassAwaker : Awaker {
 
@@ -68,7 +70,7 @@ interface ValueClassAwaker : Awaker {
                 return null
             }
 
-            return ctor.callBy(mapOf(param to inner))
+            return context.callConstructor(ctor, mapOf(param to inner), data, reified.type)
         }
     }
 }

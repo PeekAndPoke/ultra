@@ -9,11 +9,13 @@ import io.peekandpoke.ultra.slumber.builtin.collections.CollectionAwaker
 import io.peekandpoke.ultra.slumber.builtin.collections.CollectionSlumberer
 import io.peekandpoke.ultra.slumber.builtin.collections.MapAwaker
 import io.peekandpoke.ultra.slumber.builtin.collections.MapSlumberer
+import io.peekandpoke.ultra.slumber.builtin.kotlinx.JsonNullAllowingSlumberer
 import io.peekandpoke.ultra.slumber.builtin.kotlinx.KotlinXJsonArrayCodec
 import io.peekandpoke.ultra.slumber.builtin.kotlinx.KotlinXJsonElementCodec
 import io.peekandpoke.ultra.slumber.builtin.kotlinx.KotlinXJsonNullCodec
 import io.peekandpoke.ultra.slumber.builtin.kotlinx.KotlinXJsonObjectCodec
 import io.peekandpoke.ultra.slumber.builtin.kotlinx.KotlinXJsonPrimitiveCodec
+import io.peekandpoke.ultra.slumber.builtin.kotlinx.NullAsJsonNullAwaker
 import io.peekandpoke.ultra.slumber.builtin.model.RedactedAwaker
 import io.peekandpoke.ultra.slumber.builtin.model.RedactedSlumberer
 import io.peekandpoke.ultra.slumber.builtin.objects.AnyAwaker
@@ -73,6 +75,18 @@ private fun KClass<*>.isUserValueClass(): Boolean =
  */
 object BuiltInModule : SlumberModule {
 
+    /** [codec] for a nullable type; for a non-null one, null reads as `JsonNull`. Wrapped by the caller. */
+    private fun jsonNullAware(type: KType, codec: Awaker): Awaker = when (type.isMarkedNullable) {
+        true -> codec
+        false -> NullAsJsonNullAwaker(codec)
+    }
+
+    /** [codec] for a nullable type; for a non-null one, `JsonNull` writes as null and nothing else does. */
+    private fun jsonNullAware(type: KType, codec: Slumberer): Slumberer = when (type.isMarkedNullable) {
+        true -> codec
+        false -> JsonNullAllowingSlumberer(codec, type)
+    }
+
     /**
      * Resolves an [Awaker] for the DECLARED [type] — the type written in the source, not the runtime
      * class of any value.
@@ -126,8 +140,11 @@ object BuiltInModule : SlumberModule {
                     KotlinXJsonNullCodec.appliesTo(cls) -> KotlinXJsonNullCodec as Awaker
                     KotlinXJsonObjectCodec.appliesTo(cls) -> KotlinXJsonObjectCodec as Awaker
                     KotlinXJsonArrayCodec.appliesTo(cls) -> KotlinXJsonArrayCodec as Awaker
-                    KotlinXJsonPrimitiveCodec.appliesTo(cls) -> KotlinXJsonPrimitiveCodec as Awaker
-                    KotlinXJsonElementCodec.appliesTo(cls) -> KotlinXJsonElementCodec as Awaker
+                    // A non-null JsonPrimitive or JsonElement reads a null as JsonNull (decision 7, P6A-5).
+                    KotlinXJsonPrimitiveCodec.appliesTo(cls) ->
+                        jsonNullAware(type, KotlinXJsonPrimitiveCodec as Awaker)
+
+                    KotlinXJsonElementCodec.appliesTo(cls) -> jsonNullAware(type, KotlinXJsonElementCodec as Awaker)
                     // @JvmInline value classes — awake the underlying scalar + construct via ctor.
                     cls.isUserValueClass() -> ValueClassAwaker(type)
                     // Lists
@@ -225,8 +242,12 @@ object BuiltInModule : SlumberModule {
                     // KotlinX Json
                     KotlinXJsonObjectCodec.appliesTo(cls) -> KotlinXJsonObjectCodec as Slumberer
                     KotlinXJsonArrayCodec.appliesTo(cls) -> KotlinXJsonArrayCodec as Slumberer
-                    KotlinXJsonPrimitiveCodec.appliesTo(cls) -> KotlinXJsonPrimitiveCodec as Slumberer
-                    KotlinXJsonElementCodec.appliesTo(cls) -> KotlinXJsonElementCodec as Slumberer
+                    // A non-null JsonPrimitive or JsonElement writes JsonNull as null (P6A-6), not wrapped below.
+                    KotlinXJsonPrimitiveCodec.appliesTo(cls) ->
+                        return jsonNullAware(type, KotlinXJsonPrimitiveCodec as Slumberer)
+
+                    KotlinXJsonElementCodec.appliesTo(cls) ->
+                        return jsonNullAware(type, KotlinXJsonElementCodec as Slumberer)
                     // Iterables
                     // TODO(scan): assignability, and ahead of the data-class and polymorphic-child
                     //  branches -- a `data class Page<T>(...) : Iterable<T>` is emitted as a bare list,

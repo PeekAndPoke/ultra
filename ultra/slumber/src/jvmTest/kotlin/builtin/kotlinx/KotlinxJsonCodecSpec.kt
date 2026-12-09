@@ -266,9 +266,10 @@ class KotlinxJsonCodecSpec : StringSpec() {
 
             val awakened = Codec.default.awake<DataClass>(data)
 
+            // ULTRA-00340 decision 7: a nullable JsonElement reads an explicit null as null, as kotlinx (was JsonNull).
             awakened shouldBe DataClass(
                 string = "test",
-                json = JsonNull,
+                json = null,
             )
         }
 

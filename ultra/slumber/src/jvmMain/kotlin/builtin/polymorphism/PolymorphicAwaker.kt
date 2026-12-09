@@ -24,7 +24,7 @@ class PolymorphicAwaker(
 
     // TODO(scan): every failure mode here returns a bare null with no `context.log { }` — non-map
     //  input, missing discriminator, unknown identifier and an empty map are indistinguishable, and
-    //  the resulting AwakerException only says "must not be null" without naming the bad identifier.
+    //  the resulting AwakerException only says "expected X, got Map" without naming the bad identifier.
     override fun awake(data: Any?, context: Awaker.Context): Any? {
 
         if (data !is Map<*, *>) {

@@ -9,6 +9,10 @@ import kotlin.reflect.KClass
 
 /**
  * Registers all polymorphic subclasses defined in [c2s] with this [SerializersModuleBuilder].
+ *
+ * Slumber and kotlinx must agree on the wire: Slumber refuses, when it builds the parent's codec, a child whose
+ * serializer's `serialName` differs from Slumber's identifier, and the `Json` that reads Slumber's output needs
+ * `classDiscriminator` set to the parent's `Polymorphic.Parent.discriminator` (`_type` by default).
  */
 // TODO: Test me
 fun <T : Any> SerializersModuleBuilder.polymorphic(c2s: PolymorphicChildrenToSerializers<T>) {
@@ -59,7 +63,7 @@ data class PolymorphicChildrenToSerializers<T : Any>(
         }
 
         @PublishedApi
-        internal infix fun <T : Any> KClass<T>.with(serializer: KSerializer<T>) =
+        internal infix fun <X : Any> KClass<X>.with(serializer: KSerializer<X>) =
             TypeAndSerializer(this, serializer)
     }
 

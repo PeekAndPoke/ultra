@@ -366,12 +366,8 @@ class C10NumbersSpec : StringSpec({
         codec.slumber(typeOf<Map<C10Key, Int>>(), map)
         val renders = C10_KEY_RENDERS.get()
 
-        knownDefect("P4A-8") {
-            renders shouldEqualStrictly 0
-        }
-
-        // Today: "$k[KEY]" and "$k[VAL]" are built for every entry and thrown away by the fast context.
-        renders shouldEqualStrictly 200
+        // Fixed in F2: a path step keeps the key and renders it only for an error.
+        renders shouldEqualStrictly 0
     }
 
     "F6 (ULTRA-00163) P4A cross-part note: the KClass overload awakes an Array<String> as a String array" {

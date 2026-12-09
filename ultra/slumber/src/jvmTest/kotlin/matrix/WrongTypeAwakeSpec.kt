@@ -170,12 +170,12 @@ val wrongTyped: Map<String, Map<Probe, Dev>> = mapOf(
     "JsonElement" to jsonScalars.mapValues { (_, v) -> gives(v) } + mapOf(
         Probe.ListOfText to gives(JsonArray(listOf(JsonPrimitive("abc")))),
         Probe.MapOfText to gives(JsonObject(mapOf("x" to JsonPrimitive("abc")))),
-        Probe.MapWithIntKey to raw(ClassCastException::class, "I2"),
+        // Probe.MapWithIntKey is refused (I2 fixed in F2: no raw ClassCastException, toJsonElement names the key type).
         Probe.TsNaN to gives(jsonTsNaN),
     ),
     "JsonObject" to mapOf(
         Probe.MapOfText to gives(JsonObject(mapOf("x" to JsonPrimitive("abc")))),
-        Probe.MapWithIntKey to raw(ClassCastException::class, "I2"),
+        // Probe.MapWithIntKey is refused (I2, F2).
         Probe.TsNaN to gives(jsonTsNaN),
     ),
     "JsonArray" to mapOf(Probe.ListOfText to gives(JsonArray(listOf(JsonPrimitive("abc"))))),

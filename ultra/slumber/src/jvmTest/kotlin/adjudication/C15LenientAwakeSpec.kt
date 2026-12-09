@@ -93,7 +93,8 @@ class C15LenientAwakeSpec : StringSpec({
         val e = shouldThrow<AwakerException> {
             codec.awake(C15Person::class, mapOf("address" to mapOf("zip" to null)))
         }
-        e.message?.lineSequence()?.first() shouldEqualStrictly "Value at path 'root.address.zip' must not be null"
+        // F2 (decision 42) message format.
+        e.message?.lineSequence()?.first() shouldEqualStrictly "Cannot read root.address.zip: expected String, got null"
     }
 
     "P5C-6: a zone unknown to this JVM in a nullable temporal field awakes to null" {

@@ -3,7 +3,6 @@ package io.peekandpoke.ultra.slumber.builtin.collections
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.peekandpoke.ultra.reflection.TypeRef
 import io.peekandpoke.ultra.slumber.AwakerException
@@ -19,7 +18,7 @@ class CollectionAwakerSpec : StringSpec({
 
         val codec = Codec.default
 
-        val result = subject.awake(listOf("1", 2), codec.createSecondPassAwakerContext(type))!!
+        val result = subject.awake(listOf("1", 2), codec.createAwakerContext(type))!!
 
         List::class.java.isAssignableFrom(result::class.java) shouldBe true
         result shouldBe listOf(1, 2)
@@ -32,7 +31,7 @@ class CollectionAwakerSpec : StringSpec({
 
         val codec = Codec.default
 
-        val result = subject.awake(listOf("1", 2, null), codec.createSecondPassAwakerContext(type))!!
+        val result = subject.awake(listOf("1", 2, null), codec.createAwakerContext(type))!!
 
         List::class.java.isAssignableFrom(result::class.java) shouldBe true
         result shouldBe listOf(1, 2, null)
@@ -46,11 +45,11 @@ class CollectionAwakerSpec : StringSpec({
         val codec = Codec.default
 
         val error = shouldThrow<AwakerException> {
-            subject.awake(listOf("1", 2, null), codec.createSecondPassAwakerContext(type))
+            subject.awake(listOf("1", 2, null), codec.createAwakerContext(type))
         }
 
         // should contain the error for the correct position
-        error.message shouldContain "root.2"
+        error.message shouldBe "Cannot read root[2]: expected Int, got null"
         error.rootType shouldBe type
     }
 
@@ -73,7 +72,7 @@ class CollectionAwakerSpec : StringSpec({
 
         val codec = Codec.default
 
-        val result = subject.awake(listOf("1", 2), codec.createSecondPassAwakerContext(type))!!
+        val result = subject.awake(listOf("1", 2), codec.createAwakerContext(type))!!
 
         result.shouldBeInstanceOf<MutableList<*>>()
 
@@ -88,7 +87,7 @@ class CollectionAwakerSpec : StringSpec({
 
         val codec = Codec.default
 
-        val result = subject.awake(listOf("1", 2, null), codec.createSecondPassAwakerContext(type))!!
+        val result = subject.awake(listOf("1", 2, null), codec.createAwakerContext(type))!!
 
         result.shouldBeInstanceOf<MutableList<*>>()
 
@@ -104,11 +103,11 @@ class CollectionAwakerSpec : StringSpec({
         val codec = Codec.default
 
         val error = shouldThrow<AwakerException> {
-            subject.awake(listOf("1", 2, null), codec.createSecondPassAwakerContext(type))
+            subject.awake(listOf("1", 2, null), codec.createAwakerContext(type))
         }
 
         // should contain the error for the correct position
-        error.message shouldContain "root.2"
+        error.message shouldBe "Cannot read root[2]: expected Int, got null"
         error.rootType shouldBe type
     }
 
@@ -169,7 +168,7 @@ class CollectionAwakerSpec : StringSpec({
 
         val codec = Codec.default
 
-        val result = subject.awake(listOf("1", 2), codec.createSecondPassAwakerContext(type))!!
+        val result = subject.awake(listOf("1", 2), codec.createAwakerContext(type))!!
 
         Set::class.java.isAssignableFrom(result::class.java) shouldBe true
         result shouldBe setOf(1, 2)
@@ -182,7 +181,7 @@ class CollectionAwakerSpec : StringSpec({
 
         val codec = Codec.default
 
-        val result = subject.awake(listOf("1", 2, null), codec.createSecondPassAwakerContext(type))!!
+        val result = subject.awake(listOf("1", 2, null), codec.createAwakerContext(type))!!
 
         Set::class.java.isAssignableFrom(result::class.java) shouldBe true
         result shouldBe setOf(1, 2, null)
@@ -196,11 +195,11 @@ class CollectionAwakerSpec : StringSpec({
         val codec = Codec.default
 
         val error = shouldThrow<AwakerException> {
-            subject.awake(listOf("1", 2, null), codec.createSecondPassAwakerContext(type))
+            subject.awake(listOf("1", 2, null), codec.createAwakerContext(type))
         }
 
         // should contain the error for the correct position
-        error.message shouldContain "root.2"
+        error.message shouldBe "Cannot read root[2]: expected Int, got null"
         error.rootType shouldBe type
     }
 
@@ -223,7 +222,7 @@ class CollectionAwakerSpec : StringSpec({
 
         val codec = Codec.default
 
-        val result = subject.awake(listOf("1", 2), codec.createSecondPassAwakerContext(type))!!
+        val result = subject.awake(listOf("1", 2), codec.createAwakerContext(type))!!
 
         result.shouldBeInstanceOf<MutableSet<*>>()
 
@@ -238,7 +237,7 @@ class CollectionAwakerSpec : StringSpec({
 
         val codec = Codec.default
 
-        val result = subject.awake(listOf("1", 2, null), codec.createSecondPassAwakerContext(type))!!
+        val result = subject.awake(listOf("1", 2, null), codec.createAwakerContext(type))!!
 
         result.shouldBeInstanceOf<MutableSet<*>>()
 
@@ -254,11 +253,11 @@ class CollectionAwakerSpec : StringSpec({
         val codec = Codec.default
 
         val error = shouldThrow<AwakerException> {
-            subject.awake(listOf("1", 2, null), codec.createSecondPassAwakerContext(type))
+            subject.awake(listOf("1", 2, null), codec.createAwakerContext(type))
         }
 
         // should contain the error for the correct position
-        error.message shouldContain "root.2"
+        error.message shouldBe "Cannot read root[2]: expected Int, got null"
         error.rootType shouldBe type
     }
 

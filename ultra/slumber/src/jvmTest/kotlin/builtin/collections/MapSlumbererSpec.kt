@@ -23,7 +23,7 @@ class MapSlumbererSpec : StringSpec({
 
         val subject = MapSlumberer
         val codec = Codec.default
-        val result = subject.slumber(mapOf("a" to 1, 2 to 2), codec.secondPassSlumbererContext)!!
+        val result = subject.slumber(mapOf("a" to 1, 2 to 2), codec.createSlumbererContext())!!
 
         result shouldBe mapOf("a" to 1, 2 to 2)
     }
@@ -37,7 +37,7 @@ class MapSlumbererSpec : StringSpec({
             2 to LocalDateTime.of(2000, 1, 1, 0, 0)
         )
 
-        val result = subject.slumber(data, codec.secondPassSlumbererContext)!!
+        val result = subject.slumber(data, codec.createSlumbererContext())!!
 
         result shouldBe mapOf(
             "a" to mapOf(

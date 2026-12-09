@@ -10,6 +10,7 @@ import io.peekandpoke.ultra.slumber.Codec
 import io.peekandpoke.ultra.slumber.Codec.Companion.createType
 import io.peekandpoke.ultra.slumber.JsonUtil.unwrap
 import io.peekandpoke.ultra.slumber.SlumberConfig
+import io.peekandpoke.ultra.slumber.SlumberException
 import io.peekandpoke.ultra.slumber.SlumberModule
 import io.peekandpoke.ultra.slumber.Slumberer
 import io.peekandpoke.ultra.slumber.awake
@@ -104,6 +105,8 @@ class AdjudicationProbeSpec : StringSpec({
         } catch (_: StackOverflowError) {
             true
         } catch (_: Exception) {
+            false
+        } catch (_: SlumberException) {
             false
         }
 
@@ -318,7 +321,8 @@ class AdjudicationProbeSpec : StringSpec({
     }
 
     "C-9 P1C-3 P2C-3 P3C-2 P4C-3 P7C-2: depth at which a StackOverflowError appears".config(timeout = 5.minutes) {
-        val codec = Codec.default
+        // Without the depth limit (F2), to measure the stack's margin over the default of 256.
+        val codec = SlumberConfig.default.copy(maxDepth = Int.MAX_VALUE).codec()
 
         fun nodeInput(d: Int): Map<String, Any?> {
             var cur: Map<String, Any?> = mapOf("leaf" to mapOf("v" to 1))
@@ -333,6 +337,14 @@ class AdjudicationProbeSpec : StringSpec({
         }
 
         report("thread=${Thread.currentThread().name}")
+
+        val limited = try {
+            Codec.default.awake(typeOf<ProbeNode>(), nodeInput(100_000))
+            "accepted"
+        } catch (e: AwakerException) {
+            "refused: ${e.message}"
+        }
+        report("P1C-3 default codec, depth 100,000: $limited")
 
         val awakeNode = overflowDepth(10, 1_000_000) { d -> codec.awake(typeOf<ProbeNode>(), nodeInput(d)) }
         report("P1C-3 awake data class chain: overflow from depth $awakeNode")
@@ -367,13 +379,14 @@ class AdjudicationProbeSpec : StringSpec({
             } catch (_: StackOverflowError) {
                 throw IllegalStateException("parse overflowed")
             }
-            parsed.unwrap()
+            parsed.unwrap(maxDepth = Int.MAX_VALUE)
         }
         report("P7C-2 JsonUtil.unwrap nested objects: overflow from depth $unwrapObjects")
     }
 
     "C-9 P1C-3 escalation: an overflow during the first construction of a class".config(timeout = 5.minutes) {
-        val codec = SlumberConfig.default.copy(lookup = SlumberConfig.Lookup()).codec()
+        // Without the depth limit (F2): the hazard the limit keeps out of reach.
+        val codec = SlumberConfig.default.copy(lookup = SlumberConfig.Lookup(), maxDepth = Int.MAX_VALUE).codec()
 
         fun nodeInput(d: Int): Map<String, Any?> {
             var cur: Map<String, Any?> = mapOf("leaf" to mapOf("v" to 1))

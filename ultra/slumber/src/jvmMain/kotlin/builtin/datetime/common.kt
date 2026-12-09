@@ -87,10 +87,9 @@ internal fun mpTimezoneOrNull(id: Any?): MpTimezone? = when (val text = zoneIdTe
 /** [ts] when it is within +/-[MAX_TS]; else a [SlumbererException] for [data] (decision 25). */
 internal fun Slumberer.Context.checkedTs(ts: Long, data: Any): Long = when (ts) {
     in -MAX_TS..MAX_TS -> ts
-    else -> throw SlumbererException(
-        message = "Value at path '$path' is outside the date range Slumber stores " +
-            "(+/-$MAX_TS ms around the epoch, as a JavaScript Date)",
+    else -> reject(
         input = data,
+        reason = "outside the date range Slumber stores (+/-$MAX_TS ms around the epoch, as a JavaScript Date)",
     )
 }
 

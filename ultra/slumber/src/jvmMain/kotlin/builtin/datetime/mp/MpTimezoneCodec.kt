@@ -30,10 +30,7 @@ object MpTimezoneSlumberer : Slumberer {
         }
 
         if (mpTimezoneOrNull(data.id) == null) {
-            throw SlumbererException(
-                message = "Value at path '${context.path}' is a zone that cannot be read back (unknown to this JVM)",
-                input = data,
-            )
+            context.reject(input = data, reason = "a zone that cannot be read back (unknown to this JVM)")
         }
 
         return data.id

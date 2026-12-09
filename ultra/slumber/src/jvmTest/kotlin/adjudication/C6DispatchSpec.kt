@@ -63,15 +63,14 @@ class C6DispatchSpec : StringSpec({
     }
 
     "P1B-3 P4A-11: a java.nio.file.Path field does not overflow the stack" {
-        // A one-name path iterates to itself.
-        knownDefect("P4A-11", StackOverflowError::class) {
-            try {
-                codec.slumber(C6PathBox(Path.of("a")))
-            } catch (_: Exception) {
-                // a clean refusal is fine
-            } catch (_: SlumberException) {
-                // a clean refusal is fine
-            }
+        // A one-name path iterates to itself. Fixed in F2 by the depth limit: a SlumbererException at 257 levels.
+        // The clear error naming the type (decision 46) is F5's.
+        try {
+            codec.slumber(C6PathBox(Path.of("a")))
+        } catch (_: Exception) {
+            // a clean refusal is fine
+        } catch (_: SlumberException) {
+            // a clean refusal is fine
         }
     }
 

@@ -12,10 +12,9 @@ import kotlin.reflect.full.createType
 /**
  * Orchestrates serialization (slumber) and deserialization (awake) using a [SlumberConfig].
  *
- * Uses a two-pass strategy: the first pass runs with a lightweight [Awaker.Context.Fast] /
- * [Slumberer.Context.Fast] that tracks no path. If that pass throws, the whole operation is repeated with
- * an [Awaker.Context.Tracking] / [Slumberer.Context.Tracking], whose error carries the exact path
- * (e.g. `root.items.2.name`) and the collected diagnostic logs.
+ * Every call runs once, with a fresh [Awaker.Context] / [Slumberer.Context] that tracks the path (rendered only on
+ * error, e.g. `root.items[2].name`) and enforces [SlumberConfig.maxDepth]. A failure is an [AwakerException] /
+ * [SlumbererException] naming the path; its stack trace is recorded when it leaves the codec.
  *
  * Use [Codec.default] for standard usage with built-in type support.
  */
@@ -56,33 +55,30 @@ open class Codec(
     /** Attributes handed to every [Awaker.Context] / [Slumberer.Context] this codec creates. */
     val attributes: TypedAttributes = config.attributes
 
-    /** Shared, immutable context for the first (fast) awake pass. Carries no path and no logs. */
-    val firstPassAwakerContext: Awaker.Context by lazy {
-        Awaker.Context.Fast(
-            codec = this,
-            attributes = attributes,
-        )
-    }
+    /** A fresh context for one awake call rooted at [rootType]: path, depth budget and its own log buffer. */
+    fun createAwakerContext(rootType: KType?): Awaker.Context = AwakerContext.root(this, rootType)
 
-    /** Creates a fresh path-tracking context rooted at [rootType], with its own log buffer. */
-    fun createSecondPassAwakerContext(
-        rootType: KType,
-    ): Awaker.Context.Tracking = Awaker.Context.Tracking(
-        codec = this,
-        rootType = rootType,
-        attributes = attributes,
-        path = "root",
-        logs = mutableListOf(),
-    )
+    /** A fresh context for one slumber call: path and depth budget. */
+    fun createSlumbererContext(): Slumberer.Context = SlumbererContext.root(this)
 
-    /** Shared, immutable context for the first (fast) slumber pass. Carries no path. */
-    open val firstPassSlumbererContext: Slumberer.Context by lazy {
-        Slumberer.Context.Fast(this, attributes)
-    }
+    /** A fresh context; there is one pass only since ULTRA-00340 F2. Kept for ULTRA-00382 (vault tests). */
+    @Deprecated("One pass only", ReplaceWith("createAwakerContext(null)"))
+    val firstPassAwakerContext: Awaker.Context
+        get() = createAwakerContext(null)
 
-    /** A fresh path-tracking context for the second (diagnostic) slumber pass. */
-    open val secondPassSlumbererContext: Slumberer.Context
-        get() = Slumberer.Context.Tracking(this, attributes, "root")
+    /** A fresh context; there is one pass only since ULTRA-00340 F2. */
+    @Deprecated("One pass only", ReplaceWith("createAwakerContext(rootType)"))
+    fun createSecondPassAwakerContext(rootType: KType): Awaker.Context = createAwakerContext(rootType)
+
+    /** A fresh context; there is one pass only since ULTRA-00340 F2. Kept for ULTRA-00382 (vault tests). */
+    @Deprecated("One pass only", ReplaceWith("createSlumbererContext()"))
+    val firstPassSlumbererContext: Slumberer.Context
+        get() = createSlumbererContext()
+
+    /** A fresh context; there is one pass only since ULTRA-00340 F2. */
+    @Deprecated("One pass only", ReplaceWith("createSlumbererContext()"))
+    val secondPassSlumbererContext: Slumberer.Context
+        get() = createSlumbererContext()
 
     /**
      * Returns the [Awaker] for [type]; a type no module handles gets a fallback that reads only a null
@@ -93,8 +89,7 @@ open class Codec(
     /**
      * Deserializes [data] into an object of the given [type], throwing [AwakerException] on failure.
      *
-     * Runs the fast pass first; on [AwakerException] the whole graph is awoken a second time with a
-     * tracking context, so the reported error names the failing path.
+     * Awakes the input once; the reported error names the failing path.
      */
     // TODO(scan): the contract below is unsound - `awake(typeOf<Unit>(), 1)` and
     //  `awake(typeOf<Int?>(), "abc")` both return null for non-null data.
@@ -121,25 +116,24 @@ open class Codec(
         return getAwaker(type).awake(data, context)
     }
 
-    // TODO(scan): the whole graph is awoken TWICE whenever the first pass throws, and a second pass that
-    //  happens to succeed silently swallows the first failure. `as? T?` is erased and never checks anything.
+    // TODO(scan): `as? T?` is erased and never checks anything (B6, F8).
     private fun <T> awakeInternal(type: KType, data: Any?): T? {
 
         val awaker = getAwaker(type)
 
         @Suppress("UNCHECKED_CAST")
         return try {
-            awaker.awake(data, firstPassAwakerContext)
-        } catch (_: AwakerException) {
-            awaker.awake(data, createSecondPassAwakerContext(type))
+            awaker.awake(data, createAwakerContext(type))
+        } catch (e: SlumberException) {
+            e.recordStackTraceOnce()
+            throw e
         } as? T?
     }
 
     /**
      * Serializes [data] as the given [targetType], throwing [SlumbererException] on failure.
      *
-     * Runs the fast pass first; on [SlumberException] the whole graph is slumbered a second time with a
-     * tracking context, so the reported error names the failing path.
+     * Slumbers the value once; the reported error names the failing path.
      */
     // TODO(scan): the contract below is unsound - `slumber(typeOf<Unit>(), 1)` and
     //  `slumber(typeOf<Int?>(), "abc")` both return null for non-null data.
@@ -176,17 +170,16 @@ open class Codec(
         return getSlumberer(type).slumber(data, context)
     }
 
-    // TODO(scan): catches SlumberException, the BASE type, so it also retries on AwakerException; and it
-    //  retries on any SlumberException a custom Slumberer throws, however unrecoverable.
     private fun <T> slumberInternal(type: KType, data: Any?): T? {
 
         val slumberer = getSlumberer(type)
 
         @Suppress("UNCHECKED_CAST")
         return try {
-            slumberer.slumber(data, firstPassSlumbererContext)
-        } catch (_: SlumberException) {
-            slumberer.slumber(data, secondPassSlumbererContext)
+            slumberer.slumber(data, createSlumbererContext())
+        } catch (e: SlumberException) {
+            e.recordStackTraceOnce()
+            throw e
         } as? T?
     }
 }

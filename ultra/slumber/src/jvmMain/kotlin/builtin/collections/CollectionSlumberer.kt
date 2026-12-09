@@ -11,9 +11,7 @@ object CollectionSlumberer : Slumberer {
 
         data == null -> null
 
-        // TODO(scan): a one-shot Iterable (e.g. a DB cursor) is consumed here. Codec.slumberInternal
-        //  retries the whole slumber on SlumberException, so the tracking pass re-reads an exhausted
-        //  input and silently returns an EMPTY list instead of rethrowing.
+        // Read once: Codec slumbers a value a single time, so a one-shot Iterable is safe.
         data is Iterable<*> -> map(data, context)
 
         // Covers Array<T> AND the eight primitive arrays. A plain `data is Array<*>` check would miss
@@ -25,7 +23,7 @@ object CollectionSlumberer : Slumberer {
 
     /** Slumbers every element under its index as the path step. */
     private fun map(data: Iterable<*>, context: Slumberer.Context) = data.mapIndexed { idx, it ->
-        context.stepInto(idx.toString()).slumber(it)
+        context.stepIntoIndex(idx).slumber(it)
     }
 
     /** Reads any array — object or primitive — element by element, boxing primitives on the way out. */

@@ -36,7 +36,7 @@ class C11MapKeysSpec : StringSpec({
     )
 
     "P4A-2 P4B-2 P6A-1 P6B-1 P7B-3: a slumbered map with non-String scalar keys renders as JSON" {
-        knownDefect("P4A-2", ClassCastException::class) {
+        knownDefect("P4A-2", IllegalArgumentException::class) {
             codec.slumber(stats).toJsonElement() shouldEqualStrictly JsonObject(
                 mapOf(
                     "perYear" to JsonObject(mapOf("2026" to JsonPrimitive(1))),
@@ -47,10 +47,11 @@ class C11MapKeysSpec : StringSpec({
             )
         }
 
-        // Today: the keys keep their runtime type, which JsonUtil casts to String.
+        // Today: the keys keep their runtime type, which JsonUtil refuses naming it (F2; was a ClassCastException).
         val slumbered = codec.slumber(stats) as Map<*, *>
         (slumbered["perYear"] as Map<*, *>).keys.single() shouldEqualStrictly 2026
-        shouldThrow<ClassCastException> { slumbered.toJsonElement() }
+        shouldThrow<IllegalArgumentException> { slumbered.toJsonElement() }.message shouldEqualStrictly
+                "Cannot convert a map key of type Int to a JSON object key"
     }
 
     "P4A-2 P7B-3: the string-keyed shape the REST read side accepts awakes" {
@@ -66,7 +67,8 @@ class C11MapKeysSpec : StringSpec({
         ) shouldEqualStrictly stats
     }
 
-    "P6A-1 pin: a null map key fails in JsonUtil with a raw NullPointerException" {
-        shouldThrow<NullPointerException> { mapOf(null to "a").toJsonElement() }
+    "P6A-1 pin: a null map key fails in JsonUtil with an IllegalArgumentException (F2; was a raw NPE)" {
+        shouldThrow<IllegalArgumentException> { mapOf(null to "a").toJsonElement() }.message shouldEqualStrictly
+                "Cannot convert a map key of type null to a JSON object key"
     }
 })

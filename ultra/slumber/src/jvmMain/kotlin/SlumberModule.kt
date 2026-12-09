@@ -33,12 +33,12 @@ interface SlumberModule {
      */
     fun KType.wrapIfNonNull(awaker: Awaker): Awaker = when (isMarkedNullable) {
         true -> awaker
-        false -> NonNullAwaker(awaker)
+        false -> NonNullAwaker(awaker, this)
     }
 
     /** Wraps the [slumberer] in [NonNullSlumberer] if the type is non-nullable. See the [Awaker] overload. */
     fun KType.wrapIfNonNull(slumberer: Slumberer): Slumberer = when (isMarkedNullable) {
         true -> slumberer
-        false -> NonNullSlumberer(slumberer)
+        false -> NonNullSlumberer(slumberer, this)
     }
 }

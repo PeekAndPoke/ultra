@@ -4,6 +4,8 @@ import io.peekandpoke.ultra.reflection.ReifiedKType
 import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.NonNullAwaker
+import io.peekandpoke.ultra.slumber.callConstructor
+import io.peekandpoke.ultra.slumber.noteReason
 import kotlin.reflect.KParameter
 import kotlin.reflect.KType
 import kotlin.reflect.full.withNullability
@@ -22,7 +24,11 @@ import kotlin.reflect.jvm.javaMethod
  * names written to [Awaker.Context.log].
  * An optional parameter whose value fails to awake falls back to its default (to `null` when the
  * parameter is nullable, see the TODO below), unless the
- * [AwakerException] is not [AwakerException.recoverable] (the redaction placeholder): that one propagates.
+ * [AwakerException] is not [AwakerException.recoverable] (the redaction placeholder, a refusing constructor, the
+ * depth limit): that one propagates.
+ *
+ * A constructor that throws (an `init { require(...) }`) is an [AwakerException] at this path with the cause; its
+ * message is the reason only for an [IllegalArgumentException] or [IllegalStateException] (ULTRA-00340 decision 42).
  */
 interface DataClassAwaker : Awaker {
 
@@ -135,14 +141,19 @@ interface DataClassAwaker : Awaker {
             // callBy is what applies their defaults.
             return when {
                 // When we have all the parameters we need, we can call the ctor.
-                missingParams.isEmpty() && primaryCtor != null -> primaryCtor.callBy(params)
+                missingParams.isEmpty() && primaryCtor != null ->
+                    context.callConstructor(primaryCtor, params, data, reified.type)
                 // Otherwise, we have to return null
                 // TODO(scan): a null primaryCtor lands here too and logs "misses parameters" with an
                 //   empty list, which describes the wrong problem.
                 else -> {
-                    context.log {
-                        "${reified.type} misses parameters ${missingParams.joinToString { "'$it'" }}"
+                    val missing = when (missingParams.size) {
+                        1 -> "missing field '${missingParams[0]}'"
+                        else -> "missing fields ${missingParams.joinToString { "'$it'" }}"
                     }
+
+                    context.log { "${reified.type}: $missing" }
+                    context.noteReason(missing)
 
                     null
                 }

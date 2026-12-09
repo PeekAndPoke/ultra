@@ -1,13 +1,15 @@
 package io.peekandpoke.ultra.slumber.builtin.kotlinx
 
 import io.peekandpoke.ultra.slumber.Awaker
-import io.peekandpoke.ultra.slumber.JsonUtil.unwrap
 import io.peekandpoke.ultra.slumber.Slumberer
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.reflect.KClass
 
-/** Codec for KotlinX [JsonPrimitive]. Awakes scalar values into a [JsonPrimitive]; slumbers back to a scalar. */
+/**
+ * Codec for KotlinX [JsonPrimitive]. Awakes scalar values into a [JsonPrimitive]; slumbers back to a scalar.
+ *
+ * A null awakes to null; a non-null declared type reads it as `JsonNull` through [NullAsJsonNullAwaker].
+ */
 object KotlinXJsonPrimitiveCodec : Awaker, Slumberer {
 
     /** Returns true if [cls] is [JsonPrimitive]. */
@@ -30,6 +32,6 @@ object KotlinXJsonPrimitiveCodec : Awaker, Slumberer {
             return null
         }
 
-        return (data as JsonElement).unwrap()
+        return context.unwrapOrReject(data)
     }
 }

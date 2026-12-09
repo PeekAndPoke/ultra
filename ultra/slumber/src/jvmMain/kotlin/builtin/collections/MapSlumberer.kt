@@ -17,9 +17,9 @@ object MapSlumberer : Slumberer {
         //  Map used as a key, which no JSON writer can represent as an object key.
         return data
             .map { (k, v) ->
-                // TODO(scan): the RAW key goes into the path unescaped and unbounded; see MapAwaker.
-                context.stepInto("$k[KEY]").slumber(k) to
-                        context.stepInto("$k[VAL]").slumber(v)
+                // The key reaches a path only quoted, escaped and cut; see MapAwaker.
+                context.stepIntoMapKey(k).slumber(k) to
+                        context.stepIntoMapValue(k).slumber(v)
             }
             .toMap()
     }

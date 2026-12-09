@@ -108,9 +108,7 @@ class CollectionAwaker(
 
         data == null -> null
 
-        // TODO(scan): toList() consumes a one-shot Iterable (e.g. a DB cursor). Codec.awakeInternal
-        //  retries the whole awake on AwakerException, so the tracking pass re-reads an exhausted
-        //  input and silently returns an EMPTY collection instead of rethrowing.
+        // Read once: Codec awakes the input a single time, so a one-shot Iterable is safe (P1C-6).
         data is Iterable<*> -> awakeInternal(data.toList(), context)
 
         // Any array shape, primitive included — see CollectionSlumberer for why `is Array<*>` is not enough.
@@ -124,7 +122,7 @@ class CollectionAwaker(
 
         return data
             .mapIndexed { idx, item ->
-                context.stepInto(idx.toString()).awake(innerType, item)
+                context.stepIntoIndex(idx).awake(innerType, item)
             }
             .creator()
     }

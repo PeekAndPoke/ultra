@@ -3,6 +3,9 @@ package io.peekandpoke.ultra.slumber.builtin.objects
 import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Slumberer
+import io.peekandpoke.ultra.slumber.depthReason
+import io.peekandpoke.ultra.slumber.fitsDepth
+import io.peekandpoke.ultra.slumber.kindOf
 import java.math.BigDecimal
 import java.math.BigInteger
 import kotlin.reflect.KClass
@@ -11,9 +14,23 @@ import kotlin.reflect.KType
 /**
  * Awaker for [Any] types. Returns the raw data as-is, with no copy — an awoken `Any` field aliases
  * the input document, so mutating one mutates the other.
+ *
+ * The raw data is walked once for its nesting: maps, collections and arrays deeper than the context's depth
+ * budget are refused with a non-recoverable [AwakerException], as everywhere else (ULTRA-00340 decision 4).
  */
 object AnyAwaker : Awaker {
-    override fun awake(data: Any?, context: Awaker.Context) = data
+    override fun awake(data: Any?, context: Awaker.Context): Any? {
+        if (!fitsDepth(data, context.maxDepth - context.depth)) {
+            context.reject(
+                input = data,
+                expectedType = null,
+                reason = depthReason(context.maxDepth),
+                recoverable = false,
+            )
+        }
+
+        return data
+    }
 }
 
 /**
@@ -59,15 +76,10 @@ internal class InstanceOfAwaker(private val cls: KClass<*>) : Awaker {
     override fun awake(data: Any?, context: Awaker.Context): Any? {
         if (data == null || cls.isInstance(data)) return data
 
-        throw AwakerException(
-            message = listOf("Value at path '${context.path}' is not a ${cls.qualifiedName}")
-                .plus("Root Type: ${context.rootType}")
-                .plus("Input type: ${data::class.qualifiedName}")
-                .plus(context.logs)
-                .joinToString("\n"),
-            logs = context.logs,
-            rootType = context.rootType,
+        context.reject(
             input = data,
+            expectedType = null,
+            reason = "expected a ${cls.simpleName}, got ${kindOf(data)}",
             recoverable = false,
         )
     }
@@ -78,8 +90,8 @@ internal class InstanceOfAwaker(private val cls: KClass<*>) : Awaker {
  * as null, a present value throws "no known way to awake" (ULTRA-00340 decision 49, "Null reads, present
  * loud").
  *
- * The throw is an [IllegalStateException], the error resolution raised before: neither the default of an
- * optional parameter nor the second pass of `Codec` catches it, so a present value is never swallowed.
+ * The throw is an [IllegalStateException], the error resolution raised before: the default of an
+ * optional parameter does not catch it, so a present value is never swallowed.
  */
 internal class NoCodecAwaker(private val type: KType) : Awaker {
     override fun awake(data: Any?, context: Awaker.Context): Any? {

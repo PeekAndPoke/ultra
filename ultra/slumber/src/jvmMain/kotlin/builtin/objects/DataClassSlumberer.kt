@@ -120,8 +120,7 @@ interface DataClassSlumberer : Slumberer {
             }
         }
 
-        // TODO(scan): no context.stepInto(prop.name) here, unlike the collection and map slumberers, so
-        //   a SlumbererException from a nested field always reports the path as 'root'.
+        // Steps into every field, so a nested failure names its path (P2A-11) and the depth limit counts objects.
         override fun slumber(data: Any?, context: Slumberer.Context): Map<String, Any?>? {
             if (data == null) {
                 return null
@@ -131,7 +130,7 @@ interface DataClassSlumberer : Slumberer {
 
             allSlumberFields.forEach { (prop, _) ->
                 // The declared type is dropped here: context.slumber dispatches on the RUNTIME class.
-                result[prop.name] = context.slumber(prop.get(data))
+                result[prop.name] = context.stepInto(prop.name).slumber(prop.get(data))
             }
 
             return result

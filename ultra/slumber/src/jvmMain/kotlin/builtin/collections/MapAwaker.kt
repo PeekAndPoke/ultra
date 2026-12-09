@@ -58,11 +58,9 @@ class MapAwaker(
         //  same key collapse silently — last one wins, no error. E.g. Map<Int, V> from {"1": a, 1: b}.
         return data
             .map { (k, v) ->
-                // TODO(scan): the RAW key goes into the path unbounded and unescaped. AwakerException
-                //  quotes no input value (ULTRA-00300) but does quote the path, so a key, attacker-chosen
-                //  or a stored secret, is echoed in full into the message and into every tracking log line.
-                context.stepInto("$k[KEY]").awake(keyType, k) to
-                        context.stepInto("$k[VAL]").awake(valueType, v)
+                // The key reaches a path only quoted, escaped and cut (P1C-2, P1C-5).
+                context.stepIntoMapKey(k).awake(keyType, k) to
+                        context.stepIntoMapValue(k).awake(valueType, v)
             }
             .creator()
     }

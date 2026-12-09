@@ -19,8 +19,8 @@ import io.peekandpoke.ultra.slumber.SlumbererException
 import io.peekandpoke.ultra.slumber.awake
 import io.peekandpoke.ultra.slumber.matrix.shouldEqualStrictly
 import io.peekandpoke.ultra.slumber.slumber
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
-import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.reflect.KType
 import kotlin.reflect.typeOf
@@ -145,12 +145,12 @@ class C9HostileInputSpec : StringSpec({
 
         val error = awakeError(typeOf<C9Req>(), body)
 
-        knownDefect("P1C-1") {
-            error.message!!.length shouldBeLessThan 10_000
-        }
+        error.message!!.length shouldBeLessThan 10_000
 
-        // Today: one log line per element, about 100 characters each, joined again by every swallowed exception.
-        error.logs.size shouldEqualStrictly 1_001
+        // Fixed in F2: one line, no logs in it; the logs are capped at 100 lines plus a count of the rest.
+        error.message shouldEqualStrictly "Cannot read root: missing field 'must'"
+        error.logs.size shouldEqualStrictly 101
+        error.logs.last() shouldEqualStrictly "  - ... 901 more"
     }
 
     "P1C-2 P4C-1 P4C-4: a long map key is not copied whole into the path" {
@@ -158,25 +158,19 @@ class C9HostileInputSpec : StringSpec({
 
         val error = awakeError(typeOf<C9Tags>(), mapOf("tags" to mapOf(key to null)))
 
-        knownDefect("P1C-2/P4C-4") {
-            error.message!!.length shouldBeLessThan 1_000
-        }
+        error.message!!.length shouldBeLessThan 1_000
 
-        // Today: the whole key is in the path.
-        error.message!! shouldContain "root.tags.$key[VAL]"
+        // Fixed in F2: the key is quoted and cut after 64 characters.
+        error.message shouldEqualStrictly "Cannot read root.tags[\"${"k".repeat(64)}...\"]: expected Int, got null"
     }
 
     "P1C-5 P4C-4 P7A-4 P7C-3: a map key with a line break does not forge a line of the message" {
         val error = awakeError(typeOf<C9Tags>(), mapOf("tags" to mapOf("x\nRoot Type: forged" to null)))
 
-        knownDefect("P1C-5") {
-            error.message!!.lines().first() shouldContain "[VAL]"
-            error.message!!.lines().count { it.startsWith("Root Type:") } shouldEqualStrictly 1
-        }
-
-        // Today: the first line ends inside the key, and the next line starts with the forged text.
-        error.message!!.lines().first() shouldEqualStrictly "Value at path 'root.tags.x"
-        error.message!!.lines()[1] shouldEqualStrictly "Root Type: forged[VAL]' must not be null"
+        // Fixed in F2: the message is one line (it no longer has a real "Root Type:" line either), the key escaped.
+        error.message!!.lines().size shouldEqualStrictly 1
+        error.message!!.lines().count { it.startsWith("Root Type:") } shouldEqualStrictly 0
+        error.message shouldEqualStrictly "Cannot read root.tags[\"x\\nRoot Type: forged\"]: expected Int, got null"
     }
 
     // Depth //////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -185,13 +179,10 @@ class C9HostileInputSpec : StringSpec({
         // The overflow starts at about 2,000 levels on the test thread (AdjudicationProbeSpec).
         val input = nested(100_000, emptyMap()) { mapOf("next" to it) }
 
-        knownDefect("P1C-3", StackOverflowError::class) {
-            try {
-                codec.awake(typeOf<C9Node>(), input)
-            } catch (_: AwakerException) {
-                // a clean refusal is the correct outcome
-            }
-        }
+        // Fixed in F2 (decision 4): refused at 257 levels, past the optional parameter's default.
+        val error = awakeError(typeOf<C9Node>(), input)
+        error.reason shouldEqualStrictly "nested deeper than 256 levels (SlumberConfig.maxDepth)"
+        error.recoverable shouldEqualStrictly false
     }
 
     "P3C-2: a deep body on a recursive sealed type is refused with an AwakerException" {
@@ -200,55 +191,38 @@ class C9HostileInputSpec : StringSpec({
 
         val input = nested(100_000, mapOf("_type" to leafId, "v" to 1)) { mapOf("_type" to notId, "inner" to it) }
 
-        knownDefect("P3C-2", StackOverflowError::class) {
-            try {
-                codec.awake(typeOf<C9Expr>(), input)
-            } catch (_: AwakerException) {
-                // a clean refusal is the correct outcome
-            }
-        }
+        // Fixed in F2 (decision 4).
+        awakeError(typeOf<C9Expr>(), input).reason shouldEqualStrictly
+                "nested deeper than 256 levels (SlumberConfig.maxDepth)"
     }
 
     "P4C-3: slumbering a deep Map<String, Any?> value is refused with a SlumbererException" {
-        // Awake keeps the raw tree (AnyAwaker does not recurse), so the depth only shows on the way out.
         var deep: Any = emptyList<Any?>()
         repeat(100_000) { deep = listOf(deep) }
 
-        val meta = codec.awake(typeOf<C9Meta>(), mapOf("meta" to mapOf("a" to deep)))
+        // Fixed in F2 (decision 4): AnyAwaker walks the raw tree for its depth, so awake refuses it too.
+        awakeError(typeOf<C9Meta>(), mapOf("meta" to mapOf("a" to deep))).recoverable shouldEqualStrictly false
 
-        knownDefect("P4C-3", StackOverflowError::class) {
-            try {
-                codec.slumber(typeOf<C9Meta>(), meta)
-            } catch (_: SlumbererException) {
-                // a clean refusal is the correct outcome
-            }
-        }
+        val error = shouldThrow<SlumbererException> { codec.slumber(typeOf<C9Meta>(), C9Meta(mapOf("a" to deep))) }
+        error.reason shouldEqualStrictly "nested deeper than 256 levels (SlumberConfig.maxDepth)"
     }
 
     "P1A-F1 P2A-F3: slumbering a cyclic graph is refused with a SlumbererException" {
         val items = mutableListOf<Any?>()
         items.add(items)
 
-        knownDefect("P1A-F1", StackOverflowError::class) {
-            try {
-                codec.slumber(typeOf<C9Holder>(), C9Holder(items))
-            } catch (_: SlumbererException) {
-                // a clean refusal is the correct outcome
-            }
-        }
+        // Fixed in F2: the depth limit ends the cycle.
+        shouldThrow<SlumbererException> { codec.slumber(typeOf<C9Holder>(), C9Holder(items)) }
+            .reason shouldEqualStrictly "nested deeper than 256 levels (SlumberConfig.maxDepth)"
     }
 
     "P7C-2: JsonUtil.unwrap of a deep JSON object does not overflow the stack" {
         // kotlinx parses nested objects of this depth; nested arrays overflow inside kotlinx itself (C-13).
         val parsed = Json.parseToJsonElement("{\"a\":".repeat(100_000) + "1" + "}".repeat(100_000))
 
-        knownDefect("P7C-2", StackOverflowError::class) {
-            try {
-                parsed.unwrap()
-            } catch (_: Exception) {
-                // a clean refusal is fine
-            }
-        }
+        // Fixed in F2: refused past 256 nested containers.
+        shouldThrow<SerializationException> { parsed.unwrap() }.message shouldEqualStrictly
+                "Nested deeper than 256 levels"
     }
 
     // Error contents and types //////////////////////////////////////////////////////////////////////////////////
@@ -259,33 +233,32 @@ class C9HostileInputSpec : StringSpec({
             mapOf("aws" to mapOf("region" to "eu", "key" to "S3CR3T")),
         )
 
-        knownDefect("P2C-4") {
-            error.input.toString() shouldNotContain "S3CR3T"
-        }
+        error.input.toString() shouldNotContain "S3CR3T"
 
-        // Today:
-        error.input shouldEqualStrictly mapOf("region" to "eu", "key" to "S3CR3T")
+        // Fixed in F2: reported at the Redacted's own path, with no input, inner path, cause or log line.
+        error.input shouldEqualStrictly null
+        error.message shouldEqualStrictly "Cannot read root.aws: the redacted value cannot be read as C9Aws"
+        error.cause shouldEqualStrictly null
+        error.logs shouldEqualStrictly emptyList<String>()
     }
 
     "P1A-12 P1B-10: a wrong-typed value is not reported as 'must not be null'" {
         val error = awakeError(typeOf<C9Person>(), mapOf("name" to listOf(1)))
 
-        knownDefect("P1A-12") {
-            error.message!!.lines().first() shouldNotContain "must not be null"
-        }
+        error.message!!.lines().first() shouldNotContain "must not be null"
 
-        // Today:
-        error.message!!.lines().first() shouldEqualStrictly "Value at path 'root.name' must not be null"
+        // Fixed in F2 (decision 42):
+        error.message shouldEqualStrictly "Cannot read root.name: expected String, got List"
     }
 
     "P2A-7 P2B-11: a constructor that rejects its input gives an AwakerException" {
-        knownDefect("P2A-7") {
-            val error = shouldThrow<AwakerException> { codec.awake(typeOf<C9MailBox>(), mapOf("m" to "x")) }
-            error.message!! shouldContain "root.m"
-        }
+        val error = shouldThrow<AwakerException> { codec.awake(typeOf<C9MailBox>(), mapOf("m" to "x")) }
+        error.message!! shouldContain "root.m"
 
-        // Today: the reflective wrapper, no path, no second pass.
-        shouldThrow<InvocationTargetException> { codec.awake(typeOf<C9MailBox>(), mapOf("m" to "x")) }
+        // Fixed in F2 (decisions 18, 42): the require message is the reason, the failure the cause.
+        error.message shouldEqualStrictly "Cannot read root.m: not an email"
+        (error.cause is IllegalArgumentException) shouldEqualStrictly true
+        error.recoverable shouldEqualStrictly false
     }
 
     "B1 P1A-8 P1C-4: a SlumberException is an Exception, so catch (e: Exception) handles it" {
@@ -300,21 +273,16 @@ class C9HostileInputSpec : StringSpec({
     }
 
     "B8 P1A-8: a SlumberException can carry a cause" {
-        knownDefect("B8") {
-            SlumberException::class.constructors.any { ctor -> ctor.parameters.any { it.name == "cause" } } shouldEqualStrictly
-                    true
-        }
+        // Fixed in F2 (P2A-7 needs it).
+        SlumberException::class.constructors.any { ctor -> ctor.parameters.any { it.name == "cause" } } shouldEqualStrictly
+                true
     }
 
     "P1C-6 P4A-12 P1A-10c B5: a one-shot Iterable is not accepted by the retry" {
-        knownDefect("P1C-6") {
-            shouldThrow<AwakerException> {
-                codec.awake(typeOf<C9W>(), mapOf("items" to C9OneShot(listOf("x"))))
-            }
+        // Fixed in F2: one pass only.
+        shouldThrow<AwakerException> {
+            codec.awake(typeOf<C9W>(), mapOf("items" to C9OneShot(listOf("x"))))
         }
-
-        // Today: the second pass reads the exhausted input and succeeds.
-        codec.awake(typeOf<C9W>(), mapOf("items" to C9OneShot(listOf("x")))) shouldEqualStrictly C9W(emptyList())
     }
 
     "P2A-11 D5 B10: a slumber failure in a nested field names the field path" {
@@ -322,12 +290,10 @@ class C9HostileInputSpec : StringSpec({
 
         val error = shouldThrow<SlumbererException> { badCodec.slumber(typeOf<C9Outer>(), C9Outer(C9Mid(C9Bad(1)))) }
 
-        knownDefect("P2A-11") {
-            error.message!! shouldContain "root.mid.bad"
-        }
+        error.message!! shouldContain "root.mid.bad"
 
-        // Today:
-        error.message shouldEqualStrictly "Value at path 'root' must not be null"
+        // Fixed in F2: DataClassSlumberer steps into its fields (the depth limit needs it).
+        error.message shouldEqualStrictly "Cannot write root.mid.bad: missing or of the wrong type, got C9Bad"
     }
 
     // Pinned today /////////////////////////////////////////////////////////////////////////////////////////////
@@ -347,7 +313,7 @@ class C9HostileInputSpec : StringSpec({
         }
     }
 
-    "B4 P1A-10d pin: a slumber retries on any SlumberException, an AwakerException included" {
+    "B4 P1A-10d: a slumber runs once, whatever SlumberException a slumberer throws" {
         val calls = AtomicInteger()
         val throwing = object : SlumberModule {
             override fun getAwaker(type: KType, attributes: TypedAttributes): Awaker? = null
@@ -368,17 +334,19 @@ class C9HostileInputSpec : StringSpec({
             SlumberConfig.default.prependModules(throwing).codec().slumber(typeOf<C9Bad>(), C9Bad(1))
         }
 
-        calls.get() shouldEqualStrictly 2
+        // Fixed in F2: no second pass (was 2).
+        calls.get() shouldEqualStrictly 1
     }
 
-    "P1A-10a B5 pin: a rejected body constructs every object twice" {
+    "P1A-10a B5: a rejected body constructs each object once" {
         C9_INITS.set(0)
 
         shouldThrow<AwakerException> {
             codec.awake(typeOf<List<C9Counted>>(), listOf(mapOf("v" to 1), mapOf("v" to 2), mapOf("v" to null)))
         }
 
-        C9_INITS.get() shouldEqualStrictly 4
+        // Fixed in F2: no second pass (was 4).
+        C9_INITS.get() shouldEqualStrictly 2
     }
 
     "P2C-5 pin (decision): a private constructor is called directly, its factory's validation is skipped" {

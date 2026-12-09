@@ -3,7 +3,6 @@ package io.peekandpoke.ultra.slumber
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.string.shouldContain
 import io.peekandpoke.ultra.reflection.kType
 
 class NonNullAwakerSpec : StringSpec({
@@ -19,7 +18,7 @@ class NonNullAwakerSpec : StringSpec({
     "Awaking a non-nullable String from null throws AwakerException" {
         shouldThrow<AwakerException> {
             codec.awake(kType<String>().type, null)
-        }.message shouldContain "must not be null"
+        }.message shouldBe "Cannot read root: expected String, got null"
     }
 
     "Awaking a nullable String from null returns null" {
@@ -31,7 +30,7 @@ class NonNullAwakerSpec : StringSpec({
     "Awaking a non-nullable Int from null throws AwakerException" {
         shouldThrow<AwakerException> {
             codec.awake(kType<Int>().type, null)
-        }.message shouldContain "must not be null"
+        }.message shouldBe "Cannot read root: expected Int, got null"
     }
 
     "Awaking a nullable Int from null returns null" {
@@ -45,6 +44,6 @@ class NonNullAwakerSpec : StringSpec({
 
         shouldThrow<AwakerException> {
             codec.awake(kType<DataClass>().type, mapOf("name" to null))
-        }.message shouldContain "must not be null"
+        }.message shouldBe "Cannot read root.name: expected String, got null"
     }
 })

@@ -4,7 +4,6 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.string.shouldContain
 import io.peekandpoke.slumberTestClasses.DataClassWithPrivateCtor
 import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.slumber.AwakerException
@@ -323,7 +322,7 @@ class DataClassAwakerSpec : StringSpec() {
                 codec.awake(DataClass::class, mapOf("strings" to listOf("hello", null)))
             }
 
-            exception.message shouldContain "root.strings.1"
+            exception.message shouldBe "Cannot read root.strings[1]: expected String, got null"
         }
 
         "Awaking a data class with one MutableList<String> parameter" {

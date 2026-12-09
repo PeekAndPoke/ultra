@@ -2,6 +2,7 @@ package io.peekandpoke.ultra.slumber.builtin.polymorphism
 
 import io.peekandpoke.ultra.slumber.AdditionalSerialName
 import io.peekandpoke.ultra.slumber.Polymorphic
+import io.peekandpoke.ultra.slumber.PolymorphicChildrenToSerializers
 import io.peekandpoke.ultra.slumber.builtin.objects.DataClassSlumberer
 import io.peekandpoke.ultra.slumber.builtin.polymorphism.PolymorphicChildUtil.getAdditionalIdentifiers
 import io.peekandpoke.ultra.slumber.builtin.polymorphism.PolymorphicChildUtil.getIdentifier
@@ -237,7 +238,7 @@ object PolymorphicParentUtil {
         }
 
         val annotated = when (val companion = cls.companionObjectInstance) {
-            is Polymorphic.Parent -> companion.childTypes
+            is Polymorphic.Parent -> companion.childTypes.also { checkSerialNames(cls, it) }
             else -> emptySet()
         }
 
@@ -251,6 +252,25 @@ object PolymorphicParentUtil {
                 @Suppress("UNCHECKED_CAST")
                 it as KClass<out T>
             }
+    }
+
+    /**
+     * When [childTypes] came from `Parent.children { add<X>() }`, every child's kotlinx `serialName` must be
+     * Slumber's identifier; otherwise a kotlinx client cannot read what Slumber writes (P6B-8).
+     */
+    private fun checkSerialNames(parent: KClass<*>, childTypes: Set<KClass<*>>) {
+        if (childTypes !is PolymorphicChildrenToSerializers<*>) return
+
+        childTypes.entries.forEach { entry ->
+            val identifier = getIdentifier(entry.type)
+            val serialName = entry.serializer.descriptor.serialName
+
+            check(identifier == serialName) {
+                "Polymorphic child ${entry.type.qualifiedName} of ${parent.qualifiedName}: Slumber writes the " +
+                        "identifier '$identifier', its kotlinx serializer reads '$serialName'. " +
+                        "Give the child a matching @SerialName."
+            }
+        }
     }
 
     /**
