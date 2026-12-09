@@ -1,6 +1,6 @@
 # ULTRA-00124: Messaging follow-ups from the email review gate
 
-> **Status (2026-07-27): NOT STARTED.** collected 2026-07-27, none started
+> **Status (2026-12-09): IN PROGRESS.** IN REVIEW: implemented on wt/kraft-msg, waiting for the review gate.
 >
 > **Part of:** ULTRA-00251 (Funktor framework epic)
 
@@ -134,3 +134,4 @@ covers the demo's use of it.
 ## History
 
 - 2026-10-21: numbered ULTRA-00124 (was `docs/tasks/20260727-messaging-followups.md`).
+- 2026-12-09: IN PROGRESS. IN REVIEW: implemented on wt/kraft-msg, waiting for the review gate.
