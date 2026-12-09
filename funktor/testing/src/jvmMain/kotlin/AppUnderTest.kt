@@ -4,6 +4,7 @@ package io.peekandpoke.funktor.testing
 
 import io.kotest.assertions.fail
 import io.kotest.assertions.withClue
+import io.ktor.client.HttpClient
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocket
@@ -43,6 +44,19 @@ class AppUnderTest<C : AppConfig>(
     testBed: Lazy<TestBed<C>>,
     val host: String,
 ) {
+    /**
+     * A bodiless request on a method other than GET, HEAD or OPTIONS sends `{}` as `application/json`, as the Kotlin
+     * `ApiClient` does: funktor-rest refuses such a request without the header (ULTRA-00299). Override with
+     * `contentType(...)` or an `OutgoingContent` body; `header(ContentType, ...)` appends and is dropped.
+     * `headers.remove` plus `setBody(EmptyContent)` sends none.
+     */
+    private fun HttpRequestBuilder.declareJsonWhenUnsafe() {
+        if (method != HttpMethod.Get && method != HttpMethod.Head && method != HttpMethod.Options) {
+            contentType(ContentType.Application.Json)
+            setBody("{}")
+        }
+    }
+
     /** Scope with an auth token (or anonymous) for issuing requests and checking responses. */
     inner class AuthenticationScope(
         private val token: String?,
@@ -57,6 +71,7 @@ class AppUnderTest<C : AppConfig>(
             val request = client.prepareRequest(url) {
                 this.method = method
                 configureRequest()
+                declareJsonWhenUnsafe()
                 setup()
             }
 
@@ -82,6 +97,7 @@ class AppUnderTest<C : AppConfig>(
             val response: HttpResponse = client.request(route.route().url) {
                 this.method = route.method
                 configureRequest()
+                declareJsonWhenUnsafe()
                 setup()
             }
 
@@ -142,6 +158,7 @@ class AppUnderTest<C : AppConfig>(
             val request = client.prepareRequest(route.route(params).url) {
                 this.method = route.method
                 configureRequest()
+                declareJsonWhenUnsafe()
                 setup()
             }
 
@@ -356,7 +373,8 @@ class AppUnderTest<C : AppConfig>(
 
     private val testBed: TestBed<C> by testBed
 
-    private val client get() = testBed.engine.client
+    /** The test engine's HTTP client, e.g. to drive a real `ApiClient` against the app under test. */
+    val client: HttpClient get() = testBed.engine.client
 
     val kontainer: Kontainer by lazy { this.testBed.kontainer }
 

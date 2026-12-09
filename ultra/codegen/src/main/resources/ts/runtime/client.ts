@@ -62,7 +62,7 @@ export interface RequestOptions {
     readonly path?: Record<string, UrlParam>
     /** Query parameters. Null, undefined and empty values are omitted — see `buildUrl`. */
     readonly query?: Record<string, UrlParam>
-    /** Request body, JSON-encoded. Omitted entirely when `undefined`. */
+    /** Request body, JSON-encoded. Omitted when undefined on GET, HEAD and OPTIONS; other methods send `{}`. */
     readonly body?: unknown
     /** Aborts the request — pass one from a Vue `onScopeDispose` to cancel on unmount. */
     readonly signal?: AbortSignal
@@ -144,16 +144,19 @@ export async function request<T>(
     options: RequestOptions = {},
 ): Promise<ApiResponse<T>> {
     const hasBody = options.body !== undefined
+    // Every method but GET, HEAD and OPTIONS declares JSON, with a body or without: funktor-rest answers 415
+    // otherwise (ULTRA-00299), because a bodiless POST is a simple request that skips the CORS preflight. A bodiless
+    // one sends `{}`, as the Kotlin ApiClient does.
+    const unsafe = !['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase())
+    const declaresJson = hasBody || unsafe
 
     const response = await config.transport.send({
         method,
         url: buildUrl(config.baseUrl, pattern, options.path ?? {}, options.query ?? {}),
-        // Accept is sent always; Content-Type only with a body, because a bodiless request declaring
-        // a content type is what makes some proxies and CORS preflights behave oddly.
-        headers: hasBody
+        headers: declaresJson
             ? { 'Accept': 'application/json', 'Content-Type': 'application/json' }
             : { 'Accept': 'application/json' },
-        body: hasBody ? JSON.stringify(options.body) : undefined,
+        body: hasBody ? JSON.stringify(options.body) : unsafe ? '{}' : undefined,
         signal: options.signal,
     })
 

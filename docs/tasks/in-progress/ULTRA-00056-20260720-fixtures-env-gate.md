@@ -1,6 +1,6 @@
 # ULTRA-00056: Fixtures must only install on recognised development environments
 
-> **Status (2026-07-22): NOT STARTED.**
+> **Status (2026-12-09): IN PROGRESS.** IN REVIEW: implemented on wt/routes (ULTRA-00052 with ULTRA-00056), waiting for the review gate
 >
 > **Part of:** ULTRA-00250 (Route auth and error disclosure epic)
 
@@ -34,14 +34,14 @@ its negation `isNotProduction`), **any** unrecognised environment string — `st
 `production-eu`, a trailing space, or an unresolved `${ENV}` from a templating bug — takes the
 `else` branch: `SimpleFixtureInstaller` and both fixture CLI commands get registered.
 
-- [ ] Gate reads `if (config.ktor.isDevelopment) { install } else { NullFixtureInstaller }`
-- [ ] An unrecognised environment string gets `NullFixtureInstaller` and no CLI commands
-- [ ] `InstallFixturesCliCommand` / `ListFixturesCliCommand` are registered only on the same
+- [x] Gate reads `if (config.ktor.isDevelopment) { install } else { NullFixtureInstaller }` (done 2026-12-09)
+- [x] An unrecognised environment string gets `NullFixtureInstaller` and no CLI commands (done)
+- [x] `InstallFixturesCliCommand` / `ListFixturesCliCommand` are registered only on the same (done)
       allow-listed environments
-- [ ] `SimpleFixtureInstaller` hard-refuses (throws) in `clear()`, `install()`, and
+- [x] `SimpleFixtureInstaller` hard-refuses (throws) in `clear()`, `install()`, and (done)
       `installSelected()` when `config.ktor.isDevelopment` is not true — defence in depth so a
       future mis-registration elsewhere can't silently run fixtures (see design below)
-- [ ] Verify no other module gates destructive behaviour on `!isProduction` — confirmed: the only
+- [x] Verify no other module gates destructive behaviour on `!isProduction` — confirmed: the only (re-checked 2026-12-09: still true)
       other consumers of `isNotProduction`/`!isProduction` in the repo are
       `funktor/rest/src/jvmMain/kotlin/respond.kt:57` and
       `funktor/rest/src/jvmMain/kotlin/ApiStatusPages.kt:33`, both disclosure-only (stack traces),
@@ -242,7 +242,7 @@ correctness.
 
 ## Test evidence
 
-- [ ] Kontainer test (new file, e.g.
+- [x] Kontainer test (new file, e.g. (done, `FixturesEnvironmentGateSpec`)
       `funktor/core/src/jvmTest/kotlin/fixtures/FixturesModuleKontainerWiringSpec.kt`): build a
       kontainer with `funktorFixtures(AppConfig.of(ktor = KtorConfig(deployment =
       KtorConfig.Deployment(environment = "<env>"))))` (or `module(Funktor_Fixtures, config)`
@@ -265,14 +265,79 @@ correctness.
   is fine, `Log` — bind `NullLog`, per the pattern in
   `ultra/vault/src/jvmTest/kotlin/tools/DatabaseGraphBuilderSpec.kt:20`) if adding the `AppConfig`
   guard in this task; otherwise the existing constructor only needs `allLoaders`/`log`.
-- [ ] Unit test on `SimpleFixtureInstaller` (if the call-time guard is added): `clear()`,
+- [x] Unit test on `SimpleFixtureInstaller` (if the call-time guard is added): `clear()`, (done)
       `install()`, `installSelected()` each throw when `config.ktor.isDevelopment == false`, and
       succeed (no throw) when `true`.
-- [ ] End-to-end: not required for the module-wiring change itself. If the call-time guard is
+- [x] End-to-end: not required for the module-wiring change itself. If the call-time guard is (not added; `AppSpec` now fails a spec that asks for fixtures on a non-development environment, see Implementation)
       added, an `AppSpec`-based test that boots with a non-development environment and asserts
       `fixtures:install` fails loudly instead of wiping repos would be valuable but is optional —
       the kontainer-level tests already cover the wiring; consider only if time allows.
-- [ ] Full test command(s) run + green: `./gradlew :funktor:core:jvmTest`
+- [x] Full test command(s) run + green: `./gradlew :funktor:core:jvmTest` (done via `console/wt-gradle.sh`)
+
+## Implementation (2026-12-09, wt/routes, together with ULTRA-00052)
+
+- `funktor/core/src/jvmMain/kotlin/fixtures/fixtures_module.kt`: the gate reads `config.ktor.isDevelopment`;
+  `SimpleFixtureInstaller` and the two CLI commands only there, `NullFixtureInstaller` everywhere else.
+- `funktor/core/src/jvmMain/kotlin/fixtures/SimpleFixtureInstaller.kt`: new constructor parameter
+  `config: AppConfig`; `clear()`, `install()` and `installSelected()` throw `IllegalStateException` ("Refusing to run
+  fixtures") outside development. `getLoaders()` stays unguarded (read-only, superuser introspection).
+  `clearAndInstall()` is covered through `clear()`.
+- No other constructor call sites (repo-wide grep `SimpleFixtureInstaller`): the kontainer builds it, and the
+  `AppConfig` registered by `Funktor_Core` (`instance(config)`) resolves for it.
+- Fixture CLI commands on a non-development host: not registered, so `--cli fixtures:install` fails as an unknown
+  command rather than wiping anything.
+- Round 1 (R1-5, ledger in ULTRA-00052): `funktor/testing/src/jvmMain/kotlin/AppSpec.kt`:
+  `installAllFixturesBeforeSpec` and `installFixturesBeforeSpec` fail the spec ("Fixtures requested, but
+  environment '<env>' is not development") when the resolved installer is the `NullFixtureInstaller`, through the
+  internal `requireFixturesInstallable`. No installer at all (no fixtures module) stays silent, as before.
+  - `RequireFixturesInstallableSpec` (2, funktor/testing, its first jvmTest): Null fails and names the
+    environment; a `SimpleFixtureInstaller` or none passes.
+  - mutation-checked: `requireFixturesInstallable` made a no-op → red (testing 2 tests, 1 failure)
+- Round 2 MINORs (ledger in ULTRA-00052): the failure message now says what it checks ("the bound FixtureInstaller is
+  the NullFixtureInstaller (environment 'X'; fixtures install on dev, test and qa only)").
+  `AppSpecFixtureListenersSpec` (2, funktor/testing): an `AppSpec` whose kontainer binds the `NullFixtureInstaller`
+  registers each listener, runs its `beforeSpec` and expects the failure.
+  - mutation-checked: `requireFixturesInstallable(...)` call deleted from `installAllFixturesBeforeSpec` → red
+    (testing 4 tests, 1 failure); deleted from `installFixturesBeforeSpec` → red (1 failure)
+
+### Test evidence
+
+- `FixturesEnvironmentGateSpec` (5, new, `funktor/core/src/jvmTest/kotlin/fixtures/`): kontainer wiring for
+  `dev`, `DEV`, `test`, `qa`, `qa-eu`, `qa2` (Simple + both CLI commands) and for `prod`, `live`, `production`,
+  `PROD`, `staging`, `prd`, `preprod`, `production-eu`, ` dev`, `qatar`, `""`, `${ENV}` (Null, no CLI commands);
+  the default config gets Null; a `SimpleFixtureInstaller` built for each non-development environment refuses
+  `clear`, `install`, `installSelected` and `clearAndInstall` and never runs the loader, `getLoaders` still works;
+  in `test` it clears and installs. The config is registered with `instance(config)`, as `Funktor_Core` does.
+- RED before: the old gate with the old classification is mutant 1 below; the guard did not exist.
+- Mutation check (cp backup, mutate, run, restore, cmp), all RED for the right test:
+  - gate back to "not in the live/prod/production list" → red ("every other environment gets the
+    NullFixtureInstaller"; core 798 tests, 1 failure)
+  - guard made a no-op (`check(true)`) → red ("refuses to clear or install"; 1 failure)
+  - guard call dropped from `installSelected` only → red (same test; 1 failure)
+- Green after restore: `:funktor:core:jvmTest` 798 / 0 / 0 (2 skipped); `:funktor-demo:server:test` 57 / 0 / 0,
+  which installs fixtures through `AppSpec` on `test`, so the real kontainer builds the guarded installer and the
+  guard lets it run.
+- End to end: the demo suite above. A boot with a non-development environment running `fixtures:install` was
+  optional in this ticket and is not added: the wiring and the guard are covered at kontainer level.
+
+### Proposed CHANGELOG
+
+- Breaking: funktor-core: fixtures install only on development environments (`dev`, `test`, `qa*`); elsewhere the
+  `NullFixtureInstaller` and no `fixtures:*` CLI commands. `SimpleFixtureInstaller` takes `config: AppConfig` and
+  refuses `clear`, `install` and `installSelected` outside development. (ULTRA-00056)
+- Breaking: funktor-testing: `installAllFixturesBeforeSpec` / `installFixturesBeforeSpec` fail the spec when the
+  environment is not development (dev, test, qa*), instead of running without fixtures. (ULTRA-00056)
+
+### Docs statements
+
+- `docs-site/src/pages/ultra/funktor/core.astro:84-86` names `fixtures:install` and `fixtures:list` as built-in
+  CLI commands; they now exist only on `dev`, `test` and `qa*`.
+- `docs-site/src/pages/ultra/funktor/core.astro:129-130`, the fixtures Aside: "never in production" stays true; it
+  should name where fixtures do install: `dev`, `test` and `qa` ("Fixtures are for dev/test" leaves out `qa`).
+
+### QUESTIONs
+
+- None beyond those in ULTRA-00052.
 
 ## Review record (filled by /feature-review)
 
@@ -293,3 +358,7 @@ Fixes applied: ...
 ## History
 
 - 2026-10-21: numbered ULTRA-00056 (was `docs/tasks/20260720-fixtures-env-gate.md`).
+- 2026-12-09: implemented on wt/routes with ULTRA-00052 (gate on `isDevelopment`, guard in `SimpleFixtureInstaller`); IN REVIEW.
+- 2026-12-09: gate round 1: `AppSpec` fails a spec that asks for fixtures on a non-development environment.
+- 2026-12-09: gate round 2 clean; MINOR batch (CHANGELOG line, message, listener test) done.
+- 2026-12-09: full runs with MongoDB up (items 1 to 3): funktor-all 701 / 0 / 0, funktor-demo server 57 / 0 / 0 (fixtures through `AppSpec` on the real path), core 800 / 0 / 0, rest 138 / 0 / 0, testing 4 / 0 / 0, codegen 331 / 0 / 0.

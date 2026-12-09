@@ -78,10 +78,13 @@ sealed class AuthRuleBuilder<PARAMS, BODY> {
     fun forAnyPermission(vararg permissions: String) =
         appendRule(AuthRule.forAnyPermission(permissions.toList()))
 
-    /** Appends a custom rule evaluated against the full call context — the escape hatch. */
+    /**
+     * Appends a custom rule evaluated against the full call context — the escape hatch. It estimates
+     * [ApiAccessLevel.Partial] unless given an [estimateFn]; see [AuthRule.Companion.forCall].
+     */
     fun forCall(
         description: String,
-        estimateFn: AuthRule.EstimateCtx.() -> ApiAccessLevel = { ApiAccessLevel.Granted },
+        estimateFn: AuthRule.EstimateCtx.() -> ApiAccessLevel = { ApiAccessLevel.Partial },
         checkFn: AuthRule.CheckCtx<PARAMS, BODY>.() -> Boolean,
     ) = appendRule(AuthRule.forCall(description = description, estimateFn = estimateFn, checkFn = checkFn))
 

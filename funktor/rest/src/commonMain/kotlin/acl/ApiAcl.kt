@@ -71,8 +71,8 @@ class ApiAcl(matrix: UserApiAccessMatrix) {
      * Estimated [ApiAccessLevel.Granted]: no auth rule REPORTED a check on the arguments.
      *
      * Rarely what a view wants: use [canAccess] for "should this appear", destructive actions included.
-     * Not proof that the route works for every resource — a `forCall` rule estimates `Granted` unless
-     * it is given an `estimateFn`, and handler checks and route guards are invisible to the matrix.
+     * Not proof that the route works for every resource: a `forCall` rule given an `estimateFn` of
+     * `Granted` reports no argument check, and handler checks and route guards are invisible to the matrix.
      */
     fun canFullyAccess(endpoint: TypedApiEndpoint): Boolean {
         return getAccessLevel(endpoint).isGranted()
@@ -82,9 +82,9 @@ class ApiAcl(matrix: UserApiAccessMatrix) {
      * Callable, but the server applies a further check on the ARGUMENTS — typically that an id in the
      * path is the caller's own, as with `/users/{id}/update`.
      *
-     * Only a rule that estimates `Partial` produces it (`forCall(..., estimateFn = { Partial })`) — with
-     * `forCall`'s default the route reads `Granted` and the first arm below admits everyone. The matrix
-     * cannot evaluate the check; the caller must supply the equivalent rule:
+     * Only a rule that estimates `Partial` produces it: a `forCall` rule by default, or an
+     * `AccessLevelCheck`. The other built-in rules yield `Granted` or `Denied`. The matrix cannot evaluate
+     * the check; the caller must supply the equivalent rule:
      *
      * ```
      * val mayEdit = acl.canFullyAccess(UpdateUser) ||

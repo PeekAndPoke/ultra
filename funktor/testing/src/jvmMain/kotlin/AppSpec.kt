@@ -12,6 +12,7 @@ import io.peekandpoke.funktor.core.KontainerKey
 import io.peekandpoke.funktor.core.config.AppConfig
 import io.peekandpoke.funktor.core.fixtures.FixtureInstaller
 import io.peekandpoke.funktor.core.fixtures.FixtureLoader
+import io.peekandpoke.funktor.core.fixtures.NullFixtureInstaller
 import io.peekandpoke.funktor.rest.ApiRoute
 import io.peekandpoke.funktor.testing.TestBed.Companion.createTestBed
 import io.peekandpoke.ultra.kontainer.Kontainer
@@ -23,6 +24,19 @@ import kotlin.properties.ReadOnlyProperty
 import kotlin.reflect.KClass
 import kotlin.reflect.KProperty
 import kotlin.time.Duration.Companion.milliseconds
+
+/**
+ * Fails the spec when fixtures were requested but [installer] is the [NullFixtureInstaller], which a
+ * non-development environment binds (ULTRA-00056): nothing would be installed and the spec would run without data.
+ */
+internal fun requireFixturesInstallable(installer: FixtureInstaller?, config: AppConfig) {
+    if (installer is NullFixtureInstaller) {
+        fail(
+            "Fixtures requested, but the bound FixtureInstaller is the NullFixtureInstaller " +
+                    "(environment '${config.ktor.deployment.environment}'; fixtures install on dev, test and qa only)."
+        )
+    }
+}
 
 /** Provides test-spec access to the app's kontainer and [AppUnderTest] factory. */
 interface AppSpecAware<C : AppConfig> : KontainerAware {
@@ -203,6 +217,7 @@ abstract class AppSpec<C : AppConfig>(val app: App.Definition<C>) : FreeSpec(), 
     fun installAllFixturesBeforeSpec() {
         extension(object : BeforeSpecListener {
             override suspend fun beforeSpec(spec: Spec) {
+                requireFixturesInstallable(fixtureInstaller, testBed.value.app.config)
                 fixtureInstaller?.install()
             }
         })
@@ -223,6 +238,8 @@ abstract class AppSpec<C : AppConfig>(val app: App.Definition<C>) : FreeSpec(), 
     fun installFixturesBeforeSpec(vararg loader: FixtureLoader) {
         extension(object : BeforeSpecListener {
             override suspend fun beforeSpec(spec: Spec) {
+                requireFixturesInstallable(fixtureInstaller, testBed.value.app.config)
+
                 try {
                     fixtureInstaller?.installSelected(*loader)
                 } catch (e: Throwable) {

@@ -61,6 +61,12 @@ fun createBlueprint(config: FunktorAllTestConfig) = kontainer {
     dynamic(EncryptedTestFiles::class) { keys: DepotKeyStore -> EncryptedTestFiles(encryptedDepotDir, keys) }
 
     module(TestUserModule)
+
+    // forCall routes for the access-matrix e2e in AuthApiSpec (ULTRA-00229)
+    singleton(AccessMatrixProbeFeature::class)
+
+    // One route per kind for the Content-Type gate e2e in BodyContentTypeSpec (ULTRA-00299)
+    singleton(ContentTypeProbeFeature::class)
 }
 
 /** Throw-away depot root for the insights records this suite records. One per JVM run. */

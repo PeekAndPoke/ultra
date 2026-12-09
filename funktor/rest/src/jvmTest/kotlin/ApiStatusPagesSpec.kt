@@ -45,10 +45,13 @@ class ApiStatusPagesSpec : StringSpec({
         }
     }
 
-    "environments that merely look like production must not be treated as production" {
-        listOf("staging", "preprod", "prod-clone", "production-mirror").forEach { env ->
-            withClue("environment '$env' is not production, so stack traces are allowed") {
-                ApiStatusPages.exposesStackTraces(configFor(env)) shouldBe true
+    // ULTRA-00052: only the development allow-list may see stack traces; a name nobody listed is production
+    "unknown environments must not expose stack traces" {
+        val unknown = listOf("staging", "preprod", "prod-clone", "production-mirror", "prd", " dev", "qatar", "\${ENV}", "")
+
+        unknown.forEach { env ->
+            withClue("environment '$env' is not on the development allow-list, so no stack traces") {
+                ApiStatusPages.exposesStackTraces(configFor(env)) shouldBe false
             }
         }
     }

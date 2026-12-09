@@ -1,5 +1,6 @@
 package io.peekandpoke.funktor.core.config.ktor
 
+import io.peekandpoke.funktor.core.config.ConfigError
 import io.peekandpoke.ultra.common.model.Redacted
 
 
@@ -37,12 +38,29 @@ data class KtorConfig(
     /** `qa`, `qa-<name>` or `qa<digits>`, any case. Not a bare prefix: `qatar` or `qaprod` are not QA. */
     val isQa: Boolean get() = qaEnvironment.matches(deployment.environment.lowercase())
 
+    /** The one allow-list: `dev`, `test` and [isQa]. Every other environment name counts as production. */
     val isDevelopment: Boolean get() = isLocalDev || isTest || isQa
 
-    val isProduction: Boolean get() = deployment.environment.lowercase() in listOf("live", "prod", "production")
+    /** Not [isDevelopment]: an unknown name (`staging`, `prd`, a typo) fails closed. */
+    val isProduction: Boolean get() = !isDevelopment
 
-    val isNotProduction: Boolean get() = !isProduction
+    val isNotProduction: Boolean get() = isDevelopment
+
+    /** Throws [ConfigError] when [Deployment.environment] is blank or holds an unresolved `${...}` placeholder. */
+    internal fun requireValidEnvironment() {
+        val environment = deployment.environment
+
+        if (environment.isBlank() || unresolvedPlaceholder.containsMatchIn(environment)) {
+            throw ConfigError(
+                "ktor.deployment.environment = '$environment' is blank or an unresolved placeholder. " +
+                        "Refusing to start: set it to the name of the environment, e.g. 'prod', 'dev' or 'test'."
+            )
+        }
+    }
 }
 
 /** Top level, not a companion: Slumber reflects over [KtorConfig] and cannot read a private companion. */
 private val qaEnvironment = Regex("qa(-[a-z0-9-]+|[0-9]+)?")
+
+/** A `${...}` left behind by a template or a HOCON substitution that was never resolved. */
+private val unresolvedPlaceholder = Regex("""\$\{[^}]*}""")

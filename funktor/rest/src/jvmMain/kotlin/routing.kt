@@ -4,8 +4,10 @@ package io.peekandpoke.funktor.rest
 
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.plugins.NotFoundException
+import io.ktor.server.request.httpMethod
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
@@ -75,20 +77,37 @@ fun <RESPONSE> Route.handle(route: ApiRoute<RESPONSE>): Route {
 }
 
 /**
- * Phase-1 gate: evaluates the route's caller-only rules BEFORE any param/body is materialized.
- * Returns true when access is still granted; on denial it has already responded 401 and the caller
- * must stop — no entity is ever loaded for a caller rejected here.
+ * The gates every HTTP route passes BEFORE any param/body is materialized: the phase-1 caller-only rules (401), then
+ * the [passesContentType] gate (415). Returns true when the request may go on; otherwise it has already responded and
+ * the caller must stop. No entity is ever loaded for a request rejected here.
+ *
+ * Every HTTP handler starts here, so a new route kind cannot skip the Content-Type gate by not reading a body.
  */
 @PublishedApi
-internal suspend fun RoutingContext.passesPhase1(route: ApiRoute<*>, uri: String): Boolean {
+internal suspend fun RoutingContext.passesPreConversionGates(route: ApiRoute<*>, uri: String): Boolean {
     val denials = route.phase1Denials(AuthRule.EstimateCtx.of(call.user))
-    if (denials.isEmpty()) return true
-    call.apiRespondUnauthorized<Any?>(route.method, uri, denials)
-    return false
+
+    if (denials.isNotEmpty()) {
+        call.apiRespondUnauthorized<Any?>(route.method, uri, denials)
+        return false
+    }
+
+    return call.passesContentType()
 }
 
+/** Safe methods (GET, HEAD, and OPTIONS so preflights pass): no Content-Type needed. */
+private val safeMethods = setOf(HttpMethod.Get, HttpMethod.Head, HttpMethod.Options)
+
 /**
- * Body gate: a request carrying a body must declare `application/json`, or it gets a 415 and stops.
+ * Content-Type gate: every request that is not GET, HEAD or OPTIONS must declare `application/json`, with a body or
+ * without one, or it gets a 415 and stops (ULTRA-00299).
+ *
+ * ### Without a body too
+ *
+ * A bodiless POST is the textbook simple request: `fetch(url, {method: "POST", credentials: "include"})` arrives
+ * from any site with no preflight. The gate used to hang on the two body-reading handlers only, so a plain POST
+ * route was ungated. Gating on the METHOD covers every route kind; PUT, PATCH and DELETE always preflight anyway, and
+ * one rule for every unsafe method is simpler to reason about.
  *
  * ### This is a CSRF control, not a tidiness rule
  *
@@ -122,7 +141,9 @@ internal suspend fun RoutingContext.passesPhase1(route: ApiRoute<*>, uri: String
  * regardless — rejecting both shapes costs nothing and removes the disagreement rather than picking a
  * side.
  */
-private suspend fun ApplicationCall.passesBodyContentType(): Boolean {
+private suspend fun ApplicationCall.passesContentType(): Boolean {
+
+    if (request.httpMethod in safeMethods) return true
 
     val lines = request.headers.getAll(HttpHeaders.ContentType).orEmpty()
 
@@ -183,8 +204,8 @@ fun <RESPONSE> Route.handlePlain(route: ApiRoute.Plain<RESPONSE>): Route {
 
     return route(uri, route.method) {
         handle {
-            // Phase 1 — caller-only rules
-            if (!passesPhase1(route, uri)) return@handle
+            // Phase 1 — caller-only rules, then the Content-Type gate
+            if (!passesPreConversionGates(route, uri)) return@handle
             // Phase 2 — param-dependent rules (no params here, but forCall {} rules may exist)
             val ctx: AuthRule.CheckCtx<Unit, Unit> = AuthRule.CheckCtx.plain(call)
             dispatchPhase2(route, uri, route.checkParamPhase(ctx).failedRules) {
@@ -210,8 +231,8 @@ inline fun <reified RESULT : Any> Route.handle(
         attributes.put(FunktorRouteAttributes, route.attributes)
 
         handle {
-            // Phase 1 — caller-only rules
-            if (!passesPhase1(route, uri)) return@handle
+            // Phase 1 — caller-only rules, then the Content-Type gate
+            if (!passesPreConversionGates(route, uri)) return@handle
             // Phase 2 — param-dependent rules
             val ctx: AuthRule.CheckCtx<Unit, Unit> = AuthRule.CheckCtx.plain(call)
             dispatchPhase2(route, uri, route.checkParamPhase(ctx).failedRules) {
@@ -232,8 +253,8 @@ fun <PARAMS, RESPONSE> Route.handleWithParams(
 
     return route(uri, route.method) {
         handle {
-            // Phase 1 — caller-only rules, BEFORE param conversion (no findById yet)
-            if (!passesPhase1(route, uri)) return@handle
+            // Phase 1 — caller-only rules, then the Content-Type gate, BEFORE param conversion (no findById yet)
+            if (!passesPreConversionGates(route, uri)) return@handle
             // Param conversion — reachable only past the floor
             val params: PARAMS = call.convertIncomingParameters(route.route)
             // Phase 2 — param-dependent rules
@@ -257,10 +278,9 @@ fun <BODY, RESPONSE> Route.handleWithBody(
 
     return route(uri, route.method) {
         handle {
-            // Phase 1 — caller-only rules, BEFORE receiving/deserializing the body
-            if (!passesPhase1(route, uri)) return@handle
-            // Receive the request body — reachable only past the floor
-            if (!call.passesBodyContentType()) return@handle
+            // Phase 1 — caller-only rules, then the Content-Type gate, BEFORE receiving/deserializing the body
+            if (!passesPreConversionGates(route, uri)) return@handle
+            // Receive the request body — reachable only past the floor and the Content-Type gate
             val bodyContent = call.receive<ByteArray>()
             // Awake the request body
             @Suppress("UNCHECKED_CAST")
@@ -286,12 +306,9 @@ fun <PARAMS, BODY, RESPONSE> Route.handleWithBodyAndParams(
 
     return route(uri, route.method) {
         handle {
-            // Phase 1 — caller-only rules, BEFORE param conversion / body receive
-            if (!passesPhase1(route, uri)) return@handle
+            // Phase 1 — caller-only rules, then the Content-Type gate, BEFORE param conversion / body receive
+            if (!passesPreConversionGates(route, uri)) return@handle
             // Param conversion + body receive — reachable only past the floor
-            // Before param conversion on purpose: conversion does findById DB reads, and this file's
-            // stated principle is zero entity loads for a request that is going to be refused.
-            if (!call.passesBodyContentType()) return@handle
             val params: PARAMS = call.convertIncomingParameters(route.route)
             val bodyContent = call.receive<ByteArray>()
             // Awake the request body
@@ -313,7 +330,7 @@ fun <PARAMS, BODY, RESPONSE> Route.handleWithBodyAndParams(
  *
  * Uses the same two-phase logic as the HTTP variants ([ApiRoute.phase1Denials] /
  * [ApiRoute.checkParamPhase]) but inlined, because the SSE session (`this`) is not a
- * [io.ktor.server.routing.RoutingContext] and cannot use the [passesPhase1]/[dispatchPhase2]
+ * [io.ktor.server.routing.RoutingContext] and cannot use the [passesPreConversionGates]/[dispatchPhase2]
  * helpers. NOTE: the 401/404 here are emitted from INSIDE `sse { }`; delivering them cleanly assumes
  * the SSE response is not yet committed. Only funktor-demo installs the ktor SSE plugin today, for two
  * public showcase routes, so a 401/404 delivered from within the session is unexercised; validate it when

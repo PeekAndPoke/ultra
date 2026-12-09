@@ -1,5 +1,6 @@
 package io.peekandpoke.funktor
 
+import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -25,6 +26,10 @@ import io.peekandpoke.funktor.rest.acl.UserApiAccessMatrix
 import io.peekandpoke.ultra.common.decodeUriComponent
 import io.peekandpoke.ultra.remote.ApiAccessLevel
 import io.peekandpoke.ultra.security.user.UserId
+
+/** The level the matrix reports for the GET route at [uri], or null when the route is not listed. */
+private fun UserApiAccessMatrix.levelOf(uri: String): ApiAccessLevel? =
+    entries.singleOrNull { it.method == "GET" && it.uri == uri }?.level
 
 class AuthApiSpec : FunktorApiSpec() {
 
@@ -432,7 +437,7 @@ class AuthApiSpec : FunktorApiSpec() {
                 }
             }
 
-            "Super user request must return full access matrix with all Granted" {
+            "Super user request must return full access matrix with all Granted, but an ownership route Partial" {
                 apiApp {
                     authenticate(superUserToken) {
                         request(route) {
@@ -440,9 +445,47 @@ class AuthApiSpec : FunktorApiSpec() {
                             val matrix = apiResponseData<UserApiAccessMatrix>()
                             matrix.shouldNotBeNull()
                             matrix.entries.shouldNotBeEmpty()
-                            matrix.entries.forEach { entry ->
-                                entry.level shouldBe ApiAccessLevel.Granted
+
+                            val owned = AccessMatrixProbeApi.OwnedThing.uri
+
+                            matrix.entries.filter { it.uri != owned }.forEach { entry ->
+                                withClue("${entry.method} ${entry.uri}") {
+                                    entry.level shouldBe ApiAccessLevel.Granted
+                                }
                             }
+                            // ULTRA-00229: forCall sees the arguments, so even a super user reads Partial
+                            matrix.levelOf(owned) shouldBe ApiAccessLevel.Partial
+                        }
+                    }
+                }
+            }
+
+            // ULTRA-00229: a forCall rule estimates Partial unless its estimateFn says otherwise
+            "Regular user request must report a forCall ownership route as Partial" {
+                apiApp {
+                    authenticate(regularUserToken) {
+                        request(route) {
+                            status shouldBe HttpStatusCode.OK
+                            val matrix = apiResponseData<UserApiAccessMatrix>()
+                            matrix.shouldNotBeNull()
+
+                            matrix.levelOf(AccessMatrixProbeApi.OwnedThing.uri) shouldBe ApiAccessLevel.Partial
+                            // A caller-only forCall with an explicit estimate is Denied, so filtered out
+                            matrix.levelOf(AccessMatrixProbeApi.AdminThing.uri) shouldBe null
+                        }
+                    }
+                }
+            }
+
+            "Super user request must report a caller-only forCall with an explicit estimate as Granted" {
+                apiApp {
+                    authenticate(superUserToken) {
+                        request(route) {
+                            status shouldBe HttpStatusCode.OK
+                            val matrix = apiResponseData<UserApiAccessMatrix>()
+                            matrix.shouldNotBeNull()
+
+                            matrix.levelOf(AccessMatrixProbeApi.AdminThing.uri) shouldBe ApiAccessLevel.Granted
                         }
                     }
                 }

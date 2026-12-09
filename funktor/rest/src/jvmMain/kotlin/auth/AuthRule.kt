@@ -45,10 +45,14 @@ interface AuthRule<PARAMS, BODY> {
          * For the given
          * - Request Parameters of type [P]
          * - Request Body of type [B]
+         *
+         * [checkFn] sees the request's arguments, so [estimateFn] defaults to [ApiAccessLevel.Partial]. A rule that
+         * depends on the caller only passes an [estimateFn] that says [ApiAccessLevel.Granted] or
+         * [ApiAccessLevel.Denied].
          */
         fun <P, B> forCall(
             description: String,
-            estimateFn: EstimateCtx.() -> ApiAccessLevel = { ApiAccessLevel.Granted },
+            estimateFn: EstimateCtx.() -> ApiAccessLevel = { ApiAccessLevel.Partial },
             checkFn: CheckCtx<P, B>.() -> Boolean,
         ): AuthRule<P, B> =
             CallCheck(description = description, checkFn = checkFn, estimateFn = estimateFn)

@@ -65,5 +65,8 @@ private fun Route.mountApi(
             .flatMap { it.all }
 
         allRoutes.forEach { handle(it) }
+
+        // ULTRA-00299: one route through the inline overload, for BodyContentTypeSpec
+        handle(ContentTypeInlineProbe.inlinePost) { "inline" }
     }
 }
