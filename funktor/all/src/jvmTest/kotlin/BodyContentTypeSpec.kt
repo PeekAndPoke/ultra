@@ -27,6 +27,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
+/** The Content-Type the client really sent: a header line, or the one its body content carries. */
+private fun HttpResponse.sentContentType(): String? =
+    call.request.headers[HttpHeaders.ContentType] ?: call.request.content.contentType?.toString()
+
 /**
  * A body-bearing route must declare `application/json`; since ULTRA-00299 every request but GET, HEAD and OPTIONS
  * must, with a body or without.
@@ -45,10 +49,6 @@ import kotlinx.serialization.json.Json
  * **Both directions are asserted deliberately.** A test that only shows JSON still works would pass with
  * the gate deleted.
  */
-/** The Content-Type the client really sent: a header line, or the one its body content carries. */
-private fun HttpResponse.sentContentType(): String? =
-    call.request.headers[HttpHeaders.ContentType] ?: call.request.content.contentType?.toString()
-
 class BodyContentTypeSpec : FunktorApiSpec() {
 
     private val api by service(AuthApiFeature::class)

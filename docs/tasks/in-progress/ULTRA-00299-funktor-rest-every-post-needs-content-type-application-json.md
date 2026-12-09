@@ -154,8 +154,8 @@ Round 1 (2026-12-09):
 - Fixes: funktor-rest: a plain (bodiless) POST route was reachable by a cross-site simple request with no CORS
   preflight. (ULTRA-00299)
 - Features: funktor-testing: `AppUnderTest.client` is public; `AppUnderTest` requests (typed and the raw
-  `request(method, url)`) declare `application/json` and send `{}` on every method but GET, HEAD and OPTIONS, before
-  `setup`, which can override. (ULTRA-00299)
+  `request(method, url)`) declare `application/json` on every method but GET, HEAD and OPTIONS, and bodiless requests
+  send `{}`, before `setup`, which can override. (ULTRA-00299)
 
 ### Docs statements
 
@@ -179,11 +179,16 @@ Round 1 (2026-12-09):
 | 1 | MINOR | `funktor/rest/src/jvmMain/kotlin/routing.kt:98` | The `safeMethods` KDoc is wrong about OPTIONS (it is there so preflights pass) | FIXED | "Safe methods (GET, HEAD, and OPTIONS so preflights pass): no Content-Type needed." |
 | 1 | MINOR | `funktor/all/src/jvmTest/kotlin/BodyContentTypeSpec.kt` | Test names claim what is not sent (PUT, "ABSENT Content-Type"); the 401-before-415 order, the inline `handle(route) { }` overload and a Kotlin-client bodiless POST to a Plain route are untested; Acceptance ticks overstate the TS side | FIXED | renames and sent-Content-Type assertions, 401-before-415, inline overload, Kotlin-client plain POST, Acceptance reworded; mutants S1, S2 red |
 | 1 | MINOR | this ticket | The maintainer's go of 2026-11-08 is not in a Maintainer decisions section; the `{}` body of bodiless TS requests is not called intentional | FIXED | Maintainer decisions section; `{}` parity note in Implementation |
+| 2 | - | - | All three charters: 0 CRITICAL, 0 MAJOR | CLEAN | Gate closed; MINORs M1 to M4 below |
+| 2 | MINOR | `funktor/all/src/jvmTest/kotlin/BodyContentTypeSpec.kt:30` | The class KDoc sat above `sentContentType()`'s KDoc, so the class lost it | FIXED | `sentContentType()` moved above the class KDoc |
+| 2 | MINOR | `funktor/testing/src/jvmMain/kotlin/AppUnderTest.kt:47` | "setup may override" is false for `header(ContentType, x)`, which appends and is dropped | FIXED | KDoc names the ways to override and the one that does not; behaviour unchanged |
+| 2 | MINOR | ULTRA-00299 Proposed CHANGELOG | Features line says every unsafe request sends `{}`; typed body routes send their serialized body | FIXED | "bodiless requests send `{}`" |
+| 2 | MINOR | ULTRA-00299 QUESTIONs | The 401 vs 415 wording ignores `public()` routes | FIXED | 401 on an auth floor, 415 on a `public()` route |
 
 ### QUESTIONs
 
-- QUESTION: the gate runs AFTER the phase-1 auth rules (401 before 415), as the body gate did. A CSRF request with no
-  credentials therefore sees 401, not 415; either refuses it. Kept to avoid a second response shape for unauthorized
+- QUESTION: the gate runs AFTER the phase-1 auth rules (401 before 415), as the body gate did. On a route with an auth
+  floor, a CSRF request with no credentials sees 401; on a `public()` route it sees 415. Either refuses it. Kept to avoid a second response shape for unauthorized
   callers.
 
 ## History
@@ -191,3 +196,4 @@ Round 1 (2026-12-09):
 - 2026-11-08: created.
 - 2026-12-09: implemented on wt/routes (gate on the method, TS client, test harness, e2e); IN REVIEW.
 - 2026-12-09: review round 1 (1 MAJOR, 5 MINOR) fixed; IN REVIEW for round 2.
+- 2026-12-09: review round 2 CLEAN; MINORs M1 to M4 fixed.

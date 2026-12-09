@@ -46,7 +46,9 @@ class AppUnderTest<C : AppConfig>(
 ) {
     /**
      * A bodiless request on a method other than GET, HEAD or OPTIONS sends `{}` as `application/json`, as the Kotlin
-     * `ApiClient` does: funktor-rest refuses such a request without the header (ULTRA-00299). `setup` may override.
+     * `ApiClient` does: funktor-rest refuses such a request without the header (ULTRA-00299). Override with
+     * `contentType(...)` or an `OutgoingContent` body; `header(ContentType, ...)` appends and is dropped.
+     * `headers.remove` plus `setBody(EmptyContent)` sends none.
      */
     private fun HttpRequestBuilder.declareJsonWhenUnsafe() {
         if (method != HttpMethod.Get && method != HttpMethod.Head && method != HttpMethod.Options) {
