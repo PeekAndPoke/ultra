@@ -62,7 +62,10 @@ class C7ConcurrencySpec : StringSpec({
         (a.copy(lookup = b.lookup) == b) shouldEqualStrictly true
     }
 
-    "A6 pin: a type no module resolves is resolved again on every call, and fails with IllegalStateException" {
+    // Changed by ULTRA-00340 decision 49 ("Null reads, present loud", ULTRA-00383 round 3): the awaker side no
+    // longer fails at resolution. A type no module resolves gets a cached NoCodecAwaker; the slumberer side still
+    // re-resolves on every call.
+    "A6 pin: a type no module resolves is resolved once; a present value fails with IllegalStateException" {
         var calls = 0
         val counting = object : SlumberModule {
             override fun getAwaker(type: KType, attributes: TypedAttributes): Awaker? {
@@ -74,12 +77,14 @@ class C7ConcurrencySpec : StringSpec({
         }
 
         val config = SlumberConfig.default.prependModules(counting)
+        val codec = config.codec()
 
         repeat(3) {
-            shouldThrow<IllegalStateException> { config.getAwaker(typeOf<C7Unresolvable>()) }
+            shouldThrow<IllegalStateException> { codec.awake(typeOf<C7Unresolvable>(), mapOf("x" to 1)) }
         }
+        codec.awake(typeOf<C7Unresolvable?>(), null) shouldEqualStrictly null
 
-        calls shouldEqualStrictly 3
+        calls shouldEqualStrictly 1
         config.lookup.awakers.containsKey(typeOf<C7Unresolvable>()) shouldEqualStrictly true
     }
 })

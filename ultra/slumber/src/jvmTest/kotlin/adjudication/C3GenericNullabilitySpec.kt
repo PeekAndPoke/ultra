@@ -8,6 +8,9 @@ import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
 import io.peekandpoke.ultra.slumber.awake
 import io.peekandpoke.ultra.slumber.matrix.shouldEqualStrictly
+import java.lang.constant.Constable
+import java.lang.constant.ConstantDesc
+import java.math.BigDecimal
 import kotlin.reflect.typeOf
 
 // ULTRA-00340 step D, cluster C-3: a generic data class reads nullability from the declared T, and
@@ -46,6 +49,16 @@ data class C3ThemeHolder(val theme: C3Theme?)
 data class C3NullableCharSequence(val v: CharSequence?)
 
 data class C3OptionalCharSequence(val v: CharSequence = "default")
+
+interface C3Payload
+
+data class C3PayloadImpl(val x: Int) : C3Payload
+
+data class C3Env<T : C3Payload>(val p: T?)
+
+data class C3Page<T : C3Payload>(val items: List<T>)
+
+data class C3NumList<T : Number>(val v: List<T>)
 
 open class C3Base<U> {
     @Slumber.Field
@@ -184,5 +197,46 @@ class C3GenericNullabilitySpec : StringSpec({
         shouldThrow<AwakerException> { codec.awake(typeOf<CharSequence>(), null) }
         codec.awake(typeOf<CharSequence?>(), null) shouldEqualStrictly null
         codec.awake(typeOf<CharSequence>(), "a") shouldEqualStrictly "a"
+    }
+
+    "R3-1 (ULTRA-00383, decision 49): a stored null under a bound without a codec reads as null" {
+        codec.awake(typeOf<C3Env<*>>(), mapOf("p" to null)) shouldEqualStrictly C3Env(null)
+        codec.awake(typeOf<C3Page<*>>(), mapOf("items" to emptyList<Any>())) shouldEqualStrictly
+                C3Page<C3PayloadImpl>(emptyList())
+    }
+
+    "R3-1 (ULTRA-00383, decision 49): a present value under a bound without a codec fails loudly" {
+        shouldThrow<IllegalStateException> { codec.awake(typeOf<C3Env<*>>(), mapOf("p" to mapOf("x" to 1))) }
+        shouldThrow<IllegalStateException> {
+            codec.awake(typeOf<C3Page<*>>(), mapOf("items" to listOf(mapOf("x" to 1))))
+        }
+        // A non-null slot keeps the NonNull error for a null.
+        shouldThrow<AwakerException> {
+            codec.awake(typeOf<C3Page<*>>(), mapOf("items" to listOf(null)))
+        }
+    }
+
+    "R3-2 (ULTRA-00383): a star-projected element type refuses a value that is not of its bound" {
+        shouldThrow<AwakerException> { codec.awake(typeOf<C3NumList<*>>(), mapOf("v" to listOf("x"))) }
+    }
+
+    "R3-4 (ULTRA-00383): Constable reads a scalar; ConstantDesc is sealed and never reaches the fallback" {
+        codec.awake(typeOf<Constable>(), "x") shouldEqualStrictly "x"
+        shouldThrow<AwakerException> { codec.awake(typeOf<Constable>(), listOf(1)) }
+
+        // Pinned: the polymorphic branch claims the sealed ConstantDesc and finds no discriminator.
+        ConstantDesc::class.isSealed shouldEqualStrictly true
+        shouldThrow<AwakerException> { codec.awake(typeOf<ConstantDesc>(), "x") }
+    }
+
+    "R3-5 (ULTRA-00383): a concrete class implementing Comparable does not get the instance check" {
+        shouldThrow<IllegalStateException> { codec.awake(typeOf<BigDecimal>(), BigDecimal.ONE) }
+    }
+
+    "R3-5 (ULTRA-00383): a list element or map value that is not an instance is refused" {
+        shouldThrow<AwakerException> { codec.awake(typeOf<List<CharSequence>>(), listOf(1)) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Map<String, CharSequence>>(), mapOf("a" to 1)) }
+        codec.awake(typeOf<List<CharSequence>>(), listOf("a")) shouldEqualStrictly listOf("a")
+        codec.awake(typeOf<Map<String, CharSequence>>(), mapOf("a" to "b")) shouldEqualStrictly mapOf("a" to "b")
     }
 })

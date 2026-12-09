@@ -94,7 +94,7 @@ class C6DispatchSpec : StringSpec({
         }
     }
 
-    // ULTRA-00383 R1-1: an interface no module handles is read with an instance check.
+    // ULTRA-00383: an interface a raw scalar implements (CharSequence) is read with an instance check.
     "P1A-2c P1B-6 P4A-F1 C3: a declared CharSequence round-trips" {
         codec.awake(typeOf<CharSequence>(), codec.slumber("a")) shouldEqualStrictly "a"
     }

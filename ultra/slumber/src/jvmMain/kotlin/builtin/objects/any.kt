@@ -19,12 +19,13 @@ object AnyAwaker : Awaker {
 /**
  * Fallback awaker for an interface or abstract class that a raw scalar class (String, Boolean, the boxed
  * numbers, BigInteger, BigDecimal) implements and that no module handles: in practice `Comparable`,
- * `CharSequence`, `Constable` and `ConstantDesc`, e.g. the bound `Comparable<*>` of a star-projected
- * `T : Comparable<T>`. Every other interface or abstract class keeps "no known way to awake".
+ * `CharSequence` and `Constable` (`ConstantDesc` is sealed, the polymorphic branch takes it), e.g. the
+ * bound `Comparable<*>` of a star-projected `T : Comparable<T>`. Any other type without a codec gets a
+ * [NoCodecAwaker].
  *
- * Reads the raw data as [AnyAwaker] does. A present value that is not an instance of [cls] is refused
- * with a non-recoverable [AwakerException], so neither a nullable slot nor a default swallows it. Type
- * arguments are not checked.
+ * Reads the raw data as [AnyAwaker] does, so a stored scalar comes back as is. A present value that is
+ * not an instance of [cls] is refused with a non-recoverable [AwakerException], so neither a nullable
+ * slot nor a default swallows it. Type arguments are not checked.
  *
  * ULTRA-00340 decision 49, narrowed after ULTRA-00383 round 2.
  */
@@ -69,6 +70,22 @@ internal class InstanceOfAwaker(private val cls: KClass<*>) : Awaker {
             input = data,
             recoverable = false,
         )
+    }
+}
+
+/**
+ * Fallback awaker for a type that no module handles and [InstanceOfAwaker] does not cover: a null reads
+ * as null, a present value throws "no known way to awake" (ULTRA-00340 decision 49, "Null reads, present
+ * loud").
+ *
+ * The throw is an [IllegalStateException], the error resolution raised before: neither the default of an
+ * optional parameter nor the second pass of `Codec` catches it, so a present value is never swallowed.
+ */
+internal class NoCodecAwaker(private val type: KType) : Awaker {
+    override fun awake(data: Any?, context: Awaker.Context): Any? {
+        if (data == null) return null
+
+        error("There is no known way to awake the type '$type'")
     }
 }
 

@@ -1877,6 +1877,8 @@ Mutants (same protocol): duration read with a truncating `toLong()` RED (4); the
     Amended after ULTRA-00383 round 2 (the maintainer, 2026-12-09: "Narrow it, round 3"): only for a class that a
     raw scalar class is assignable to (`Comparable`, `CharSequence`, `Constable`, `ConstantDesc`); every other
     interface or abstract class keeps the loud "no known way to awake" error.
+    Second amendment after ULTRA-00383 round 3 (the maintainer, 2026-12-09: "Null reads, present loud"): a stored
+    null under a declared type without a codec reads as null in a nullable slot; a present value stays loud.
 
 ## History
 

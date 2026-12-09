@@ -6,6 +6,7 @@ import io.peekandpoke.ultra.slumber.builtin.datetime.javatime.JavaTimeModule
 import io.peekandpoke.ultra.slumber.builtin.datetime.kotlinx.KotlinxTimeModule
 import io.peekandpoke.ultra.slumber.builtin.datetime.mp.MpDateTimeModule
 import io.peekandpoke.ultra.slumber.builtin.objects.InstanceOfAwaker
+import io.peekandpoke.ultra.slumber.builtin.objects.NoCodecAwaker
 import kotlin.reflect.KType
 
 /**
@@ -79,23 +80,26 @@ data class SlumberConfig(
      * Resolves the [Awaker] for [type] by querying modules in order. Results are cached.
      *
      * When no module answers, an interface or abstract class that a raw scalar class implements (`Comparable`,
-     * `CharSequence`, ...) gets an [InstanceOfAwaker]; anything else throws.
+     * `CharSequence`, `Constable`) gets an [InstanceOfAwaker]; any other type a [NoCodecAwaker], which reads a
+     * null as null and throws for a present value (ULTRA-00340 decision 49).
      */
-    // TODO(scan): `error(...)` raises IllegalStateException, not a [SlumberException] -- a caller
-    //  catching the library's own exception type misses the unresolvable-type case. Same in
-    //  [getSlumberer]. A null result is also re-resolved on every call (getOrPut stores it, then
-    //  treats the stored null as a miss).
+    // TODO(scan): a present value under a type without a codec raises IllegalStateException, not a
+    //  [SlumberException] -- a caller catching the library's own exception type misses it. [getSlumberer]
+    //  still throws at resolution. A null slumberer result is also re-resolved on every call (getOrPut
+    //  stores it, then treats the stored null as a miss).
     fun getAwaker(type: KType): Awaker {
-        return lookup.awakers.getOrPut(type) {
-            modules.asSequence()
-                .mapNotNull { it.getAwaker(type, attributes) }
-                .firstOrNull()
-            // No module handles it: an abstract supertype of a raw scalar is read with an instance check.
-                ?: InstanceOfAwaker.forType(type)?.let { awaker ->
-                    with(BuiltInModule) { type.wrapIfNonNull(awaker) }
-                }
-        }
-            ?: error("There is no known way to awake the type '$type'")
+        lookup.awakers[type]?.let { return it }
+
+        val awaker = modules.asSequence()
+            .mapNotNull { it.getAwaker(type, attributes) }
+            .firstOrNull()
+        // No module handles it: an abstract supertype of a raw scalar is read with an instance check,
+        // anything else reads only a null.
+            ?: with(BuiltInModule) {
+                type.wrapIfNonNull(InstanceOfAwaker.forType(type) ?: NoCodecAwaker(type))
+            }
+
+        return awaker.also { lookup.awakers[type] = it }
     }
 
     /** Resolves the [Slumberer] for [type] by querying modules in order. Results are cached. */
