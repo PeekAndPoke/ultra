@@ -19,12 +19,12 @@ internal object ExactNumbers {
     private val decimalText = Regex("[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?")
 
     /**
-     * Longest numeric text read, and widest decimal (in digits) turned into text: parsing [BigDecimal] and
-     * [BigInteger] text is quadratic in its length, so a longer one is refused, not slowly parsed.
+     * Longest text read into a Double, Float or Number: parsing [BigDecimal] and [BigInteger] text is quadratic in
+     * its length, so a longer one is refused, not slowly parsed. Integer text for Byte/Short/Int/Long is linear.
      */
     private const val MAX_TEXT_LENGTH = 2000
 
-    /** Bits of a [BigDecimal]'s unscaled value that fit in [MAX_TEXT_LENGTH] decimal digits. */
+    /** Widest [BigDecimal] unscaled value read (about [MAX_TEXT_LENGTH] digits): converting a wider one is slow. */
     private const val MAX_UNSCALED_BITS = 6640
 
     /** Widest [BigInteger] read into a Double or Float: anything wider is beyond `Double.MAX_VALUE`. */
@@ -42,7 +42,7 @@ internal object ExactNumbers {
         is Double -> longOf(data)
         is Float -> longOf(data.toDouble())
         is BigInteger -> if (data.bitLength() <= 63) data.toLong() else null
-        is BigDecimal -> longOf(data)
+        is BigDecimal -> if (data.unscaledValue().bitLength() > MAX_UNSCALED_BITS) null else longOf(data)
         // ASCII digits only, parsed directly, never through Double: an integer above 2^53 stays exact.
         is String -> if (isAsciiInteger(data)) data.toLongOrNull() else null
         // Other Number types (AtomicLong, Decimal128, ...) through their decimal text.

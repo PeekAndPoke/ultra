@@ -187,7 +187,7 @@ class C10NumbersSpec : StringSpec({
         codec.awake(typeOf<String>(), 1.2345678901234567E19) shouldEqualStrictly "1.2345678901234567E19"
     }
 
-    "F6: numeric text too long to be a Double is refused before the quadratic BigDecimal parse" {
+    "F6: numeric text beyond the 2,000-character cap (decision 36) is refused" {
         // Exact values, so only the length cap refuses them (a 1,000,000-digit BigDecimal parse takes seconds).
         val longHalf = "0.5" + "0".repeat(1_000_000)
         val longInteger = "1" + "0".repeat(1_000_000)
@@ -315,6 +315,16 @@ class C10NumbersSpec : StringSpec({
                 codec.awake(typeOf<Double>(), BigDecimal(BigInteger.TWO.pow(20_000_000), 6_020_600))
             }
             codec.awake(typeOf<Double>(), BigInteger.TWO.pow(1023)) shouldEqualStrictly Math.pow(2.0, 1023.0)
+        }
+
+    "F6 R3-1: a BigDecimal of millions of digits into an integer target is refused before longValueExact"
+        .config(timeout = 1.seconds) {
+            // Each longValueExact on this value took 1 to 2 s on JDK 17; the guard answers in microseconds.
+            val huge = BigDecimal(BigInteger.TWO.pow(20_000_000), 6_020_599)
+
+            shouldThrow<AwakerException> { codec.awake(typeOf<Long>(), huge) }
+            shouldThrow<AwakerException> { codec.awake(typeOf<Int>(), huge) }
+            shouldThrow<AwakerException> { codec.awake(typeOf<Short>(), huge) }
         }
 
     // Boolean ////////////////////////////////////////////////////////////////////////////////////////////////////

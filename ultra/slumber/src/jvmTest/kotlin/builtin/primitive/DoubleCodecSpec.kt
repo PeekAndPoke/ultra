@@ -16,7 +16,8 @@ class DoubleSlumberSpec : SlumbererSpecHelper(
 )
 
 /**
- * Samples that awake to the nearest value (ULTRA-00340 decision 33). These must be converted correctly to Double and to Double?
+ * Samples that awake to the nearest value (ULTRA-00340 decision 33). These must be converted correctly to Double
+ * and to Double?
  */
 private val awakeNonNull = listOf(
     tuple(0, 0.0),

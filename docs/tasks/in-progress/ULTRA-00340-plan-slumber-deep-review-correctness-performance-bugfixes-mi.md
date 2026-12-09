@@ -802,7 +802,7 @@ duplicates):
 | Batch | Confirmed rows |
 |---|---|
 | F1 concurrency and caching | P1A-1 (A1), A4, A3 (P2A-5), A2 (P1A-7), D4, D3 (context, latent), P7A-6 (quadratic hashing), A5, A6, D6; ultra/cache: the FastCache mutable-key sub-claim of P2A-4 |
-| F2 hostile input and JsonUtil | P1C-1, P1C-2, P1C-5 (P7A-4, P7C-3), P2C-4, P1C-6 (B5), P1A-10a, B4, P2A-7, P1A-12, P1C-4, P1A-F1 (cycle), P6A-2, P6A-3 (P7C-4), P6A-4, P6A-5, P6A-6, P6A-8, P6B-8, P6A-10, I3 S2/S4; the overflow rows P1C-3, P3C-2, P4C-3, P7C-2 once question 4 sets the depth |
+| F2 hostile input and JsonUtil | P1C-1, P1C-2, P1C-5 (P7A-4, P7C-3), P2C-4, P1C-6 (B5), P1A-10a, B4, P2A-7, P1A-12, P1C-4, P1A-F1 (cycle), P6A-2, P6A-3 (P7C-4), P6A-4, P6A-5, P6A-6, P6A-8, P6B-8, P6A-10, I3 S2/S4; F6 round 3 R3-4 (`JsonUtil.unwrap`: a decimal literal whose Double is 0 but whose mantissa has a non-zero digit, e.g. `1e-400`, is refused as decision 33 says; optionally pass decimal literals to a Float as text); the overflow rows P1C-3, P3C-2, P4C-3, P7C-2 once question 4 sets the depth |
 | F3 data-class and value-class integrity | P1A-4 (C-3), P7A-3 a/b (`ReifiedKType`, the reflection track), P2A-11 (D5, B10), D2, D9, D10, D11, D13, D14, P3B-16, C4 (smell), P2A-12/P1A-11, P2A-13, P2A-15 |
 | F4 polymorphism | P1A-3, P3C-1, B7 and the bounded parameter, E1 (P3A-4), E3 (P3A-3), P3A-3 open intermediate, E2, P3C-5, P3A-8a, P3B-14, E4, E7, P3B-5, P3A-9b, P3B-11, P3B-15, E9, E10, P3A-10b/c, E5, E11, P3A-13, P3B-18 |
 | F5 collections and dispatch | P1A-2a and P3B-2c, P1B-3 (ranges, `Path`), P1A-14 (C2), P1A-13 (C6), P1A-2c (C3), C8, F1, F2, P4A-7 (`Map<*, V>`), P2A-8 (C7), P5A-5, P4C-7 (F3), P4C-8, P4A-8, P4A-9/P4A-10, P4A-14, F5, F6, F9 C13, P4A-2 (C-11 scalar keys), P6A-1 (null key), I2 |
@@ -1443,8 +1443,10 @@ decision 33 are kept as history). One shared helper, `ExactNumbers.kt`, for Byte
   refused. A non-finite Double gives the same non-finite Float (stored data).
 - Number: a Number as itself; digit text as a Long, or a BigInteger beyond the Long range; decimal text as the
   nearest Double (decision 33).
-- Numeric text longer than 2,000 characters is refused before the BigDecimal/BigInteger parse, which is quadratic
-  (measured: 1,000,000 digits take about 11 s on JDK 11). Every finite Double is exact in fewer characters.
+- Text for Double, Float and Number longer than 2,000 characters is refused before any parse; BigDecimal and
+  BigInteger parsing is quadratic (measured: 1,000,000 digits take about 11 s on JDK 11). Integer text for
+  Byte/Short/Int/Long is parsed in linear time and needs no cap. A BigDecimal of more than about 2,000 digits
+  (6,640 unscaled bits) is refused for every numeric target (R3-1).
 - Boolean: `true`, `false`, `"true"`, `"false"` only. Char: a Char or a one-character String. String: a String; a
   Number, Char or Boolean as `toString()` (kept, lossless).
 - Every primitive slumberer is identity-or-null: it no longer coerces (an Int slumberer given a Long refuses it).
@@ -1511,8 +1513,9 @@ the change: `:ultra:vault:jvmTest` 398/0, `:karango:core:test` 1,714/0, `:monko:
 
 **Docs** (for the docs track; nothing there is false yet, but it is incomplete): `slumber/getting-started.astro` and
 `data/llms/slumber.md` "Type coercion" ("Works for all numeric types") and `slumber/collections.astro` /
-`slumber.md` ("a `List<Int>` will coerce string values") should say lossless only: no truncation, rounding,
-NaN to 0, lenient text; Boolean only from true/false.
+`slumber.md` ("a `List<Int>` will coerce string values") should say: integers, Boolean and Char lossless only;
+Double and Float take the nearest value; NaN/Infinity text, overflow, underflow to 0 and lenient text are refused;
+Boolean only from true/false (decisions 2, 33, 35).
 
 **Gate round 1 ledger** (three Opus high reviewers, no shell; every claim verified by a test before acting):
 
@@ -1608,6 +1611,22 @@ RED (1, the timeout).
 Counts after the rework (XML): `:ultra:slumber:jvmTest` 3,024/0; `:ultra:vault:jvmTest` 398/0; `:karango:core:test`
 1,714/0; `:monko:core:test` 440/0; `:funktor:rest:jvmTest` 134/0; `:funktor:core:jvmTest` 789/0 (2 skipped).
 
+**Gate round 3 ledger** (CLEAN: 0 CRITICAL, 0 MAJOR from all three charters; MINORs fixed as one batch, checked by the
+coordinator from the diff, no new round):
+
+| Round | Sev | path:line | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 3 | MINOR | `ExactNumbers.kt:45` | R3-1 (security): BigDecimal into Long/Int/Short/Byte has no size guard; `longValueExact` on millions of digits is slow (not a regression) | FIX | the `unscaledValue().bitLength() > MAX_UNSCALED_BITS` guard in `toLong`; claim measured: `longValueExact` on a 6,000,000-digit BigDecimal takes 1 to 2 s on JDK 17. Long and Int rows in the 3 s R1-7 test let the mutant survive (2.6 s), so a separate test with a 1 s timeout and three rows (Long, Int, Short); mutant "guard dropped" RED (1). `:ultra:slumber:jvmTest` 3,025/0 |
+| 3 | MINOR | `ExactNumbers.kt:21-25`, ticket | R3-2: the 2,000-character cap is described as for "numeric text" generally; it applies to Double, Float and Number only (integer text is linear, uncapped) | FIX | KDoc and ticket wording; CHANGELOG line added |
+| 3 | MINOR | ticket, F6 "Docs" | R3-3: still says no rounding | FIX | reworded for decision 33 |
+| 3 | MINOR | `JsonUtil.unwrap` (F2) | R3-4: a JSON literal `1e-400` becomes 0.0 before any awaker, so decision 33's underflow refusal does not reach JSON literals | FIX (ticket) | not F6 code: a row in the F2 batch list |
+| 3 | NIT | `C10NumbersSpec`, `DoubleCodecSpec.kt:19`, `FloatCodecSpec.kt:17` | test name; KDoc lines over 120 characters | FIX | renamed, rewrapped |
+
+**Open question for the maintainer (round 3, no code):** a `Map<Double, *>` or `Map<Float, *>` with a NaN or Infinity
+key is stored as `"NaN"` / `"Infinity"` text where keys are strings. Decision 3 refuses that text, so such a map no
+longer reads back, while decision 3 also says stored non-finite values still read. Accept non-finite text for map
+keys only, or refuse such keys at write time?
+
 **Release constraint (R1-9):** F6 must not be released without decision 1 (strict mode, batch F3) in the same
 release. Alone, F6 turns a refused value under a defaulted parameter into a silent default (a stored `1` in
 `locked: Boolean = false` reads `false` instead of `true`).
@@ -1628,6 +1647,8 @@ release. Alone, F6 turns a refused value under a defaulted parameter into a sile
   `locked: Boolean = false` now reads `false`. Once strict mode lands, a funktor config Boolean set through an
   environment variable as `"TRUE"`, `"True"` or `"1"` fails at startup (before that it silently takes the default);
   the same for numeric environment values with whitespace (`" 8080"`).
+- Breaking: text over 2,000 characters for a Double, Float or Number, and a BigDecimal of more than about 2,000 digits
+  for any numeric target, are refused.
 - Breaking: primitive slumberers no longer coerce; a value of another type is refused.
 - Fixes: `Long` from text is exact above 2^53 (snowflake IDs and `Map<Long, *>` keys no longer collide); NaN no
   longer reads as 0; BigInteger/BigDecimal no longer wrap into Int or Long; a Double beyond Float no longer becomes
@@ -1682,3 +1703,5 @@ release. Alone, F6 turns a refused value under a defaulted parameter into a sile
   QUESTION 8 and 10 new mutants in section "Fix batch F6"; round 2 pending.
 - 2026-12-09: F6 gate round 2 not clean (3 MAJOR against the exact-or-shortest rule, confirmed by probe); the
   maintainer decided 33 to 36 ("Nearest value" for Double and Float); F6 reworked, 8 new mutants RED; round 3 pending.
+- 2026-12-09: F6 gate round 3 CLEAN (0 CRITICAL, 0 MAJOR); its MINORs fixed in one batch (R3-1 to R3-4, nit), one
+  open question for the maintainer (non-finite map keys).

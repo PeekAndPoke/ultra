@@ -14,7 +14,8 @@ class FloatSlumberSpec : SlumbererSpecHelper(
 )
 
 /**
- * Samples that awake to the nearest value (ULTRA-00340 decision 33). These must be converted correctly to Float and to Float?
+ * Samples that awake to the nearest value (ULTRA-00340 decision 33). These must be converted correctly to Float
+ * and to Float?
  */
 private val awakeNonNull = listOf(
     tuple(0, 0f),
