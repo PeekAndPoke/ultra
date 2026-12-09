@@ -1,6 +1,6 @@
 # ULTRA-00165: `TypedRouteRenderer` double-encodes query parameter values
 
-> **Status (2026-07-31): NOT STARTED.**
+> **Status (2026-12-09): IN PROGRESS.**
 >
 > **Part of:** ULTRA-00257 (Kraft forms and components epic)
 
@@ -76,3 +76,4 @@ emails, paths, search strings.
 ## History
 
 - 2026-10-21: numbered ULTRA-00165 (was `docs/tasks/20260731-typedrouterenderer-double-encodes-query.md`).
+- 2026-12-09: IN PROGRESS.
