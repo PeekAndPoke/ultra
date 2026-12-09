@@ -1856,6 +1856,25 @@ Mutants (same protocol): duration read with a truncating `toLong()` RED (4); the
     NO pre-upgrade scanner in vault.
 44. Guiding principle for the rest of the plan (from 41): no backward-compatibility modes; one logical path.
 
+45. Polymorphism (harvest D12 to D14): `defaultType` still applies, but must be a concrete subclass of the
+    parent, checked when the codec is built; a property named like its parent's discriminator is an error when the
+    codec is built; a separate codegen ticket after F4 and the features mirrors the wire rules.
+46. Collections (harvest D15 to D17): a data class that implements Iterable or Map is written and read as a data
+    class; ranges, `Path` and other codec-less types are a clear error naming the type (ranges and `Path` join the
+    value-codec feature list); `java.sql.Timestamp`/`Date` go through the `java.util.Date` codec; a null map key is
+    refused on write.
+47. Value codec wire shapes (harvest D18): date-likes (OffsetDateTime, kotlin.time Instant, kotlinx LocalTime) use
+    Slumber's date shape; other values follow kotlinx: UUID string, Duration/Period ISO-8601 strings, BigDecimal and
+    BigInteger strings, unsigned ints numbers.
+48. Features and vault (harvest D19 to D24): property-level `@SerialName` honoured, the Kotlin name reads as an
+    implicit alias, `@JsonNames` and `@AdditionalSerialName` add aliases; only kotlinx `@Transient`, KSP and codegen
+    tickets in the same release; app Slumber modules registered once for REST, Karango and Monko (ULTRA-00151), the
+    `restCodec {}` escape hatch dropped; public `Codec.checkSlumberAs(...)` (ULTRA-00180 section 3); vault checks a
+    `Ref<T>`'s type when awoken with a Database present, else at resolution; a field declared `Storable<T>` is an
+    error at resolution.
+49. ULTRA-00383 round 1 R1-1, the coordinator's call, CONFIRMED: an interface or abstract non-sealed class without
+    a codec is read raw and accepted only as an instance (`InstanceOfAwaker`; collections and maps excluded).
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
