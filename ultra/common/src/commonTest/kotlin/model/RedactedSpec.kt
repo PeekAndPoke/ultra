@@ -21,10 +21,13 @@ import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.descriptors.element
 import kotlinx.serialization.encoding.AbstractDecoder
 import kotlinx.serialization.encoding.CompositeDecoder
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.encoding.decodeStructure
+import kotlinx.serialization.encoding.encodeStructure
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
@@ -140,6 +143,42 @@ private sealed class Shape {
     @SerialName("circle")
     data class Circle(val r: Int) : Shape()
 }
+
+private data class Maybe(val v: String?)
+
+/** Reads its String through `decodeNullableSerializableValue`, not `decodeString()` directly. */
+private object MaybeSerializer : KSerializer<Maybe> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("Maybe", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: Maybe) = encoder.encodeString(value.v.orEmpty())
+    override fun deserialize(decoder: Decoder): Maybe =
+        Maybe(decoder.decodeNullableSerializableValue(String.serializer().nullable))
+}
+
+/** Throws a MissingFieldException whose message and cause quote the input. */
+private object LeakyMissingSerializer : KSerializer<String> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("Leaky", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: String) = encoder.encodeString(value)
+    // The constructor with a cause is deprecated at error level; a format or a hand-written serializer may still use it
+    @Suppress("DEPRECATION_ERROR")
+    override fun deserialize(decoder: Decoder): String =
+        throw MissingFieldException(listOf("f"), "s3cret", RuntimeException("s3cret"))
+}
+
+/** A structure with one String element, read with `decodeStringElement`: the guard does not see it. */
+private object StructStringSerializer : KSerializer<Any> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("StructString") {
+        element<String>("v")
+    }
+    override fun serialize(encoder: Encoder, value: Any) =
+        encoder.encodeStructure(descriptor) { encodeStringElement(descriptor, 0, value.toString()) }
+    override fun deserialize(decoder: Decoder): Any = decoder.decodeStructure(descriptor) {
+        decodeElementIndex(descriptor)
+        decodeStringElement(descriptor, 0)
+    }
+}
+
+@Serializable
+private data class AnyConf(val x: Redacted<@Serializable(with = StructStringSerializer::class) Any>)
 
 /** A non-JSON format that holds one string, or null. */
 private class StringOnlyDecoder(
@@ -324,7 +363,7 @@ class RedactedSpec : StringSpec({
         }
     }
 
-    "an inner decode error never quotes the input (decision D2)" {
+    "an error of the inner serializer (type or validation) never quotes the input (decision D2)" {
         val ex = shouldThrow<SerializationException> {
             Json.decodeFromJsonElement(RedactedSerializer(Int.serializer()), JsonPrimitive("s3cret"))
         }
@@ -350,7 +389,7 @@ class RedactedSpec : StringSpec({
         ex.message shouldContain "placeholder"
     }
 
-    "any other T: the decoded value is compared with the placeholder as a last check (R2-1)" {
+    "a lying class descriptor that reads decodeString() is refused by the guard (R2-1, D3)" {
         RedactedSerializer(SneakyAnySerializer).deserialize(StringOnlyDecoder("real")).value shouldBe "real"
 
         val ex = shouldThrow<SerializationException> {
@@ -504,6 +543,30 @@ class RedactedSpec : StringSpec({
 
         val arrayJson = Json { useArrayPolymorphism = true }
         arrayJson.decodeFromString(serializer, """["circle",{"r":1}]""").value shouldBe Shape.Circle(1)
+    }
+
+    "a custom serializer reading through decodeNullableSerializableValue is guarded (R4 M3a)" {
+        RedactedSerializer(MaybeSerializer).deserialize(StringOnlyDecoder("real")).value shouldBe Maybe("real")
+
+        shouldThrow<SerializationException> {
+            RedactedSerializer(MaybeSerializer).deserialize(StringOnlyDecoder(Redacted.PLACEHOLDER))
+        }.message shouldContain "placeholder"
+    }
+
+    "a MissingFieldException from the inner serializer keeps only its field names (R4 M3b)" {
+        val ex = shouldThrow<MissingFieldException> {
+            RedactedSerializer(LeakyMissingSerializer).deserialize(StringOnlyDecoder("x"))
+        }
+        ex.missingFields shouldBe listOf("f")
+        generateSequence<Throwable>(ex) { it.cause }.forEach { it.message.orEmpty() shouldNotContain "s3cret" }
+    }
+
+    "the decoded check on a non-JSON format: a String read inside a structure is refused (R4 M3c)" {
+        Properties.decodeFromStringMap(AnyConf.serializer(), mapOf("x.v" to "real")).x.value shouldBe "real"
+
+        shouldThrow<SerializationException> {
+            Properties.decodeFromStringMap(AnyConf.serializer(), mapOf("x.v" to Redacted.PLACEHOLDER))
+        }.message shouldContain "placeholder"
     }
 
     "toString redacts — including inside an enclosing data class" {

@@ -112,7 +112,8 @@ class Redacted<T>(
  * The descriptor claims a string because that is what this ever *writes*. Reading delegates to [inner],
  * so a payload carrying the real shape still awakens — the asymmetry is the contract, not a defect.
  *
- * **Every kotlinx format reads. The placeholder is refused where it is the value itself:**
+ * **JSON and formats whose serializers need only the plain `Decoder` API read; the placeholder is refused
+ * where it is the value itself:**
  * - JSON: the raw token is checked before [inner] sees it, quoted or not (a lenient `Json` reads an
  *   unquoted one).
  * - Other formats (HOCON, YAML, ...): [inner] reads through a guarding decoder that refuses the placeholder
@@ -122,8 +123,10 @@ class Redacted<T>(
  * - After either path the decoded value is compared with the placeholder (a transforming or polymorphic
  *   serializer that yields a plain String).
  *
- * A structured `T` still needs a format that reads whatever is present: one that drives decoding from the
- * outer descriptor (protobuf, cbor) sees a `STRING` and breaks.
+ * Outside JSON, [inner] sees the wrapper, not the format's own decoder: a serializer that needs the format's
+ * decoder type fails, and a format's special reading of a value reached through a value class or a nested
+ * serializer is lost. A structured `T` also needs a format that reads whatever is present, not one driven
+ * by the outer `STRING` descriptor.
  *
  * Deliberately equivalent to Slumber's `RedactedAwaker`, which compares the raw node: a divergence between
  * the two would mean a secret survives one path and is destroyed on the other.
@@ -158,7 +161,8 @@ class RedactedSerializer<T>(private val inner: KSerializer<T>) : KSerializer<Red
         return Redacted(value)
     }
 
-    /** The inner error is dropped, any of them: its message may quote the secret. */
+    /** Masks the inner error: its message may quote the secret. Our own placeholder refusal passes; a
+     * [MissingFieldException] keeps its names. */
     @OptIn(ExperimentalSerializationApi::class)
     private inline fun decodeInner(block: () -> T): T = try {
         block()

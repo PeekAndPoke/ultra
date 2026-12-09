@@ -1,7 +1,8 @@
 # ULTRA-00384: common: kotlinx RedactedSerializer checks the raw value
 
 > **Status (2026-12-09): IN REVIEW.** Implemented on `wt/slumber-fixes`; round 1 CLEAN (D1, D2 followed), rounds 2
-> and 3 NOT clean (one MAJOR each), fixed; D3 "Guarding decoder" implemented; round 4 pending.
+> and 3 NOT clean (one MAJOR each), fixed; D3 "Guarding decoder" implemented; round 4 CLEAN, its MINOR batch applied
+> (checked by the coordinator, no new gate). Merges with F3.
 >
 > **Part of:** ULTRA-00340 (Plan: Slumber deep review (correctness, performance, bugfixes, missing features))
 
@@ -70,15 +71,19 @@ Decided by the maintainer in ULTRA-00340 "Step E decisions" (numbers below). Ind
   add its path (round 3 M2). Any other `Exception` becomes `SerializationException` "A Redacted value could not be read
   as <serialName>. The input is not shown." with no cause. Errors outside the inner decode (malformed JSON in
   `decodeJsonElement`) are the format's own.
-- HOCON (by reading kotlinx-hocon, not run: it is not a dependency here): its decoder special-cases `Duration` and
-  `ConfigMemorySize` in `decodeSerializableValue`. A top-level `Redacted<Duration>` never reached that path (master
-  called `inner.deserialize` directly) and still does not; a field of a structured `T` still does (structures are not
-  guarded). NEW: a value class over `Duration` or `ConfigMemorySize` inside `Redacted` now reads through the guard's
-  `decodeSerializableValue`, i.e. the type's own serializer, so HOCON's duration syntax (`1 s`) is no longer accepted
-  there.
+- Cost of D3 (round 4 M1; by reading, not run: none of these formats is a dependency here): outside JSON, `inner`
+  sees the wrapper, not the format's own decoder. A serializer that casts to the format's decoder type fails there,
+  even at the top level: kotlinx-hocon `HoconDecoder` serializers (`JavaDurationSerializer`,
+  `ConfigMemorySizeSerializer`, a nested `Config`), kaml `YamlInput`, `CborDecoder`. A format's special reading of a
+  value reached through a value class or a contextual serializer is lost, because the guard's
+  `decodeSerializableValue` runs the plain serializer: HOCON duration syntax and polymorphism, cbor/protobuf
+  `ByteArray`. A field of a structured `T` keeps the format's reading (`beginStructure` is not wrapped). The error is
+  masked (D2). Open as a QUESTION for the maintainer below.
 - Dependencies: commonMain `kotlinx-serialization-json` (JSON path); commonTest `Deps.KotlinX.serialization_properties`,
   a new constant in `buildSrc/src/main/kotlin/Deps.kt` built from `serialization_version` (round 3 M5).
-- KDoc: states the true scope (the value itself, value classes, nested and contextual serializers; not the fields of a
+- KDoc (round 4 M1, M4, M5): "JSON and formats whose serializers need only the plain `Decoder` API read"; the
+  wrapper cost; no format names for the outer `STRING` descriptor caveat (unmeasured). `decodeInner` KDoc states what
+  passes. Earlier: states the true scope (the value itself, value classes, nested and contextual serializers; not the fields of a
   structured `T`), the decoded check, D2 and the `MissingFieldException` rule. "Deliberately equivalent" is narrowed to
   the raw node comparison.
 
@@ -127,7 +132,39 @@ settled, none reopened.
 | R3-M5 | MINOR | `serialization_properties` belongs in `Deps.kt` | FIXED |
 | R3-M6 | MINOR | Acceptance line stale | FIXED |
 
+Round 4 (two phases, on `8b54dbc6d`): CLEAN in all three charters (0 CRITICAL, 0 MAJOR). MINORs applied as one batch,
+checked by the coordinator without a new gate. Entries as relayed by the coordinator.
+
+| ID | Severity | Finding | Disposition |
+|---|---|---|---|
+| R4-M1 | MINOR (all three) | The HOCON-only Breaking line is too narrow: a wrapper decoder breaks format-specific serializers in general | FIXED: general Breaking line, ticket notes, KDoc narrowed; D3 kept; QUESTION Q1 for the maintainer |
+| R4-M2 | MINOR (security) | Security line over-claims: syntax errors are the format's own | FIXED: CHANGELOG Security line narrowed |
+| R4-M3 | MINOR (impl, domain) | Missing tests: `decodeNullableSerializableValue` route, a leaky `MissingFieldException`, the non-JSON decoded check; two over-claiming test names | FIXED: three tests, mutants G7, Gb1, Gb2, G4n RED; tests renamed |
+| R4-M4 | MINOR (impl) | `decodeInner` KDoc | FIXED |
+| R4-M5 | MINOR (domain) | KDoc "(protobuf, cbor) ... breaks" unmeasured | FIXED: format names dropped |
+
+## QUESTIONs for the maintainer
+
+- **Q1 (round 4 M1): format-specific serializers inside `Redacted` are a cost of D3.** Outside JSON the inner
+  serializer sees the guarding wrapper, so a serializer that needs the format's own decoder type (kotlinx-hocon
+  `JavaDurationSerializer`, `ConfigMemorySizeSerializer`, a nested `Config`; kaml `YamlInput`; `CborDecoder`) fails,
+  even at the top level, and special readings through value classes or contextual serializers are lost. D3 is kept
+  as decided (no wrapper around the strategy instead of the decoder). Nothing in the repo uses these formats today.
+
 ## Test evidence
+
+Round 4 MINOR batch: `:ultra:common:jvmTest` 413 tests, `:ultra:common:jsTest` (jsBrowserTest) 227 (1 skipped,
+`WeakReferenceSpec`), 0 failures, 0 errors; `RedactedSpec` 33 on each. Round 4 mutants, on 33 tests:
+
+| Mutant | Result |
+|---|---|
+| G7: guard's `decodeNullableSerializableValue` override removed | RED, 1 of 33: "a custom serializer reading through decodeNullableSerializableValue is guarded" |
+| Gb1: `MissingFieldException` rethrown as is (`throw e`) | RED, 1 of 33: "a MissingFieldException from the inner serializer keeps only its field names" |
+| Gb2: rethrown with the original message | RED, 1 of 33: same test |
+| G4n: the decoded check limited to JSON | RED, 1 of 33: "the decoded check on a non-JSON format: a String read inside a structure is refused" |
+
+The leaky `MissingFieldException` uses the `(missingFields, message, cause)` constructor, deprecated at error level;
+the test suppresses that to build the case a format or hand-written serializer may still produce.
 
 Round 3 fixes: suites via `console/wt-gradle.sh`, counts from the XML (2026-12-09), all green:
 
@@ -187,15 +224,17 @@ Earlier rounds (machinery since removed by D3; kept as the record):
   nested or contextual serializers. A string-backed `T` (a value class, a custom or contextual string serializer) no
   longer reads the placeholder back as a real value. The decoded value is also compared. Not covered: a String field
   inside a structured `T` (a nested `Redacted` field guards itself).
-- Security: an error while reading the inner value of a `Redacted` no longer quotes the input; it is a
-  `SerializationException` with a fixed message and no cause. A missing field stays a `MissingFieldException` that
-  names the fields only.
+- Security: an error of the inner serializer of a `Redacted` (type or validation) no longer quotes the input; it is
+  a `SerializationException` with a fixed message and no cause, and a missing field stays a `MissingFieldException`
+  that names the fields only. Syntax errors are the format's own and may still quote the document (as before).
 - Breaking: errors from the inner value lose their subtype and detail (code catching `JsonDecodingException` or
   another subtype gets a plain `SerializationException`), except `MissingFieldException`, which keeps its subtype
   and the field names.
-- Breaking (HOCON, by reading): a value class over `Duration` or `ConfigMemorySize` inside a `Redacted` is now read
-  by the type's own serializer, not kotlinx-hocon's special reader, so HOCON's duration syntax is refused there. A
-  top-level `Redacted<Duration>` was already read that way.
+- Breaking: on formats other than JSON, a `T` inside a `Redacted` is read through a wrapper decoder: a serializer that
+  needs the format's own decoder type (kotlinx-hocon `HoconDecoder` serializers such as `JavaDurationSerializer`,
+  `ConfigMemorySizeSerializer` or a nested `Config`; kaml `YamlInput`; `CborDecoder`) fails there, even at the top
+  level, and a format's special reading of a value reached through a value class or a contextual serializer is lost
+  (HOCON duration syntax and polymorphism, cbor/protobuf `ByteArray`). The error is masked (D2).
 - `ultra:common` depends on `kotlinx-serialization-json` at runtime (was test-only).
 
 ## History
@@ -209,3 +248,5 @@ Earlier rounds (machinery since removed by D3; kept as the record):
 - 2026-12-09: gate round 3 NOT clean (R3-1 MAJOR, unregistered contextual fallback); the maintainer decided D3
   "Guarding decoder"; implemented, descriptor machinery removed, R3-M1 to M6 done (M4 partly refuted, measured);
   7 mutants RED; round 4 pending.
+- 2026-12-09: gate round 4 CLEAN (all three charters); MINOR batch R4-M1 to M5 applied (general Breaking line,
+  Security line narrowed, 3 tests, 4 mutants RED, KDoc); QUESTION Q1 for the maintainer. Merges with F3.

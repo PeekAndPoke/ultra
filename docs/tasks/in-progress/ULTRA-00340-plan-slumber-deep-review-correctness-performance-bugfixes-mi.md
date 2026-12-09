@@ -2076,3 +2076,5 @@ rows are the ones to compare).
   on Dec 11.
 - 2026-12-09: ULTRA-00384 gate round 3 NOT clean (R3-1 MAJOR); maintainer decision D3 "Guarding decoder" recorded
   and implemented there; P2B-15 row and C-1 owed list corrected to the true scope; round 4 pending.
+- 2026-12-09: ULTRA-00384 gate round 4 CLEAN; MINOR batch applied there; QUESTION Q1 (format-specific serializers
+  inside `Redacted` are a cost of D3) for the maintainer.
