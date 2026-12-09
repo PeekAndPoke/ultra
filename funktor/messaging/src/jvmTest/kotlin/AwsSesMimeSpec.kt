@@ -1,5 +1,6 @@
 package io.peekandpoke.funktor.messaging
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -128,5 +129,14 @@ class AwsSesMimeSpec : StringSpec({
         InternetAddress(encoded).personal shouldBe "Zoë Müller"
 
         sourceOfSimpleRequest(emailWith(sourceName = "Support, Acme")) shouldBe "\"Support, Acme\" <sender@corp.test>"
+    }
+
+    "a sourceName with CR, LF or another control character is refused before any request is built" {
+        listOf("Acme\r\nBcc: evil@corp.test", "Acme\nX", "Acme${Char(0)}").forEach { name ->
+            // the simple request and the raw message both start from the Email, which refuses it
+            shouldThrow<IllegalArgumentException> { sourceOfSimpleRequest(emailWith(sourceName = name)) }
+            shouldThrow<IllegalArgumentException> { sender().prepareWithAttachments(emailWith(attachment, sourceName = name)) }
+            shouldThrow<IllegalArgumentException> { emailWith().copy(sourceName = name) }
+        }
     }
 })

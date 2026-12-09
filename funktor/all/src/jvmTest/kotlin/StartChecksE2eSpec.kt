@@ -24,6 +24,7 @@ import io.peekandpoke.funktor.insights.InsightsCollector
 import io.peekandpoke.funktor.insights.InsightsCollectorData
 import io.peekandpoke.funktor.insights.InsightsEnvironmentCheck
 import io.peekandpoke.funktor.insights.collectors.RequestCollector
+import io.peekandpoke.funktor.messaging.MessagingStartCheck
 import io.peekandpoke.funktor.rest.ApiFeature
 import io.peekandpoke.funktor.rest.ApiRoutes
 import io.peekandpoke.funktor.rest.ValidateRoutesOnAppStarting
@@ -103,6 +104,35 @@ class StartCheckInsightsEnvironmentE2eSpec : AppSpec<FunktorAllTestConfig>(sf2In
             failedStartMessage().let {
                 it.shouldNameOneErrorFrom(InsightsEnvironmentCheck.SOURCE)
                 it shouldContain "'prod'"
+            }
+        }
+    }
+}
+
+//  Production without a mail sender  /////////////////////////////////////////////////////////////////////////////////
+
+private val sf7NoMailSenderApp = funktorApp<FunktorAllTestConfig>(
+    kontainers = { config ->
+        AppKontainers(
+            createBlueprint(
+                config.copy(
+                    ktor = config.ktor.copy(deployment = KtorConfig.Deployment(environment = "prod")),
+                    // insights is on in the test config and refused in production: off, so Messaging is the one error
+                    funktor = config.funktor.copy(insights = InsightsConfig(enabled = false)),
+                ),
+                withMailSender = false,
+            )
+        )
+    },
+)
+
+/** Production without `useSender`: the app does not start (ULTRA-00124), and the message names the opt-out. */
+class StartCheckMessagingNoSenderE2eSpec : AppSpec<FunktorAllTestConfig>(sf7NoMailSenderApp) {
+    init {
+        "an app in production without a mail sender does not start, and names the fix" {
+            failedStartMessage().let {
+                it.shouldNameOneErrorFrom(MessagingStartCheck.SOURCE)
+                it shouldContain MessagingStartCheck.NO_SENDER
             }
         }
     }

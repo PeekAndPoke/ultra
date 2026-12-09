@@ -3,6 +3,8 @@ package io.peekandpoke.funktor.messaging
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.string.shouldStartWith
 import io.peekandpoke.funktor.core.config.AppConfig
 import io.peekandpoke.funktor.core.config.ktor.KtorConfig
@@ -19,6 +21,8 @@ import io.peekandpoke.funktor.messaging.storage.SentMessage
 import io.peekandpoke.funktor.messaging.storage.SentMessagesStorage
 import io.peekandpoke.ultra.kontainer.KontainerBlueprint
 import io.peekandpoke.ultra.kontainer.kontainer
+import io.peekandpoke.ultra.log.Log
+import io.peekandpoke.ultra.log.LogLevel
 import io.peekandpoke.ultra.log.ultraLogging
 import io.peekandpoke.ultra.model.PagedSearchFilter
 import io.peekandpoke.ultra.vault.Cursor
@@ -284,7 +288,7 @@ class FunktorMessagingBuilderSpec : StringSpec({
 
         val subject = blueprint("dev", storage = storage) { useSender { provider } }.create()
 
-        val policy = (EmailStoring.withContent() as EmailStoring.WithContent).redacting("481516")
+        val policy = EmailStoring.withContent().redacting("481516")
 
         subject.get(Mailing::class).send(
             mail(subject = "Your code 481516").copy(body = EmailBody.Text("Type 481516")).store(policy)
@@ -296,5 +300,33 @@ class FunktorMessagingBuilderSpec : StringSpec({
         }
 
         provider.delivered.single().subject shouldBe "Your code 481516"
+    }
+
+    "the debug log shows the subject through the mail's own policy, never raw (ULTRA-00124 review m-b)" {
+        val lines = mutableListOf<String>()
+        val recorder = object : Log {
+            override fun log(level: LogLevel, message: String, error: Throwable?) {
+                lines.add(message)
+            }
+        }
+
+        val subject = kontainer {
+            instance(config("dev"))
+            singleton(AppStartFindings::class)
+            instance(Log::class, recorder)
+            funktorMessaging(config("dev")) { useSender { DeliveringSpy() } }
+        }.create()
+
+        val mailing = subject.get(Mailing::class)
+
+        mailing.send(mail(subject = "Your code 481516").store(EmailStoring.withContent().redacting("481516")))
+        mailing.send(mail(subject = "Your code 271828").store(EmailStoring.withoutContent()))
+        mailing.send(mail(subject = "Your code 314159"))
+
+        val sent = lines.filter { it.startsWith("Email sent to") }
+
+        sent.size shouldBe 3
+        sent[0] shouldContain "subject='Your code #redacted'"
+        listOf("481516", "271828", "314159").forEach { code -> sent.joinToString("\n") shouldNotContain code }
     }
 })

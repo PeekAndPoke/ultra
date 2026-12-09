@@ -68,8 +68,45 @@ class MessagingStartCheckSpec : StringSpec({
                 listOf(error(MessagingStartCheck.DEV_WITHOUT_DEV_CONFIG))
     }
 
-    "dev with a devConfig starts" {
-        findingsOf("dev") { useSender(devConfig = MailingDevConfig()) { NullEmailSender() } }.errors.shouldBeEmpty()
+    "dev without a devConfig and without a sender says that mail is discarded" {
+        findingsOf("dev").errors shouldBe listOf(error(MessagingStartCheck.DEV_WITHOUT_DEV_CONFIG_NO_SENDER))
+    }
+
+    "dev with a devConfig that disables mail starts quietly" {
+        val findings = findingsOf("dev") { useSender(devConfig = MailingDevConfig(disableEmails = true)) { NullEmailSender() } }
+
+        findings.errors.shouldBeEmpty()
+        findings.warnings.shouldBeEmpty()
+    }
+
+    "dev with a devConfig that redirects to a valid address starts quietly" {
+        val findings = findingsOf("dev") {
+            useSender(devConfig = MailingDevConfig(destination = "me@corp.test")) { NullEmailSender() }
+        }
+
+        findings.errors.shouldBeEmpty()
+        findings.warnings.shouldBeEmpty()
+    }
+
+    "dev with a devConfig that neither disables nor redirects is a warning, not an error" {
+        listOf(MailingDevConfig(), MailingDevConfig(destination = ""), MailingDevConfig(destination = "not-an-address"))
+            .forEach { devConfig ->
+                val findings = findingsOf("dev") { useSender(devConfig = devConfig) { NullEmailSender() } }
+
+                findings.errors.shouldBeEmpty()
+                findings.warnings shouldBe listOf(Finding(MessagingStartCheck.SOURCE, MessagingStartCheck.DEV_CONFIG_DELIVERS))
+            }
+    }
+
+    "a devConfig outside dev and test is a warning" {
+        listOf("prod", "qa").forEach { environment ->
+            val findings = findingsOf(environment) {
+                useSender(devConfig = MailingDevConfig(disableEmails = true)) { NullEmailSender() }
+            }
+
+            findings.errors.shouldBeEmpty()
+            findings.warnings shouldBe listOf(Finding(MessagingStartCheck.SOURCE, MessagingStartCheck.DEV_CONFIG_OUTSIDE_DEV))
+        }
     }
 
     "dev without a devConfig starts when the app allows it" {
@@ -92,6 +129,9 @@ class MessagingStartCheckSpec : StringSpec({
     "each message names its fix" {
         MessagingStartCheck.NO_SENDER shouldContain "useSender { NullEmailSender() }"
         MessagingStartCheck.DEV_WITHOUT_DEV_CONFIG shouldContain "allowDevWithoutDevConfig()"
+        MessagingStartCheck.DEV_WITHOUT_DEV_CONFIG_NO_SENDER shouldContain "allowDevWithoutDevConfig()"
+        MessagingStartCheck.DEV_CONFIG_DELIVERS shouldContain "disableEmails = true"
+        MessagingStartCheck.DEV_CONFIG_OUTSIDE_DEV shouldContain "no devConfig"
         MessagingStartCheck.TEST_MODE shouldContain "ktor.deployment.environment"
     }
 })

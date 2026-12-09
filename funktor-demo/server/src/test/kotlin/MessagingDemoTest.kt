@@ -40,17 +40,61 @@ import io.peekandpoke.funktor.testing.AppSpec
  */
 class MessagingDemoTest : AppSpec<FunktorDemoConfig>(testApp) {
 
-    private val authApi by service(AuthApiFeature::class)
-    private val emails by service(CapturedEmails::class)
-    private val sentMessages by service(SentMessagesStorage::class)
     private val config by service(FunktorDemoConfig::class)
 
     init {
         installAllFixturesBeforeSpec()
 
-        "the sender address comes from the demo config, and it is the one the realms used before" {
+        "the committed sender address is the one the realms used before" {
             config.mailing.senderEmail shouldBe "treore@jointhebase.co"
         }
+
+        "the test environment reports that mail is captured, as a warning" {
+            apiApp { anonymous { request(HttpMethod.Get, "/") {} } }
+
+            val findings = kontainer.get(AppStartFindings::class)
+
+            findings.warnings shouldContain AppStartFindings.Finding(MessagingStartCheck.SOURCE, MessagingStartCheck.TEST_MODE)
+            findings.errors.map { it.source } shouldNotContainSource MessagingStartCheck.SOURCE
+        }
+
+        "the committed dev overrides template parses into a MailingDevConfig" {
+            // The template used to say `messaging { ignoredDomains }`: config loading ignored both keys, so a developer
+            // who copied it got NO dev config at all, and a dev box mailed the real recipients. It is safe by default.
+            val template = ConfigFactory.parseResources(
+                "config/dev.overrides.conf.tpl",
+                ConfigParseOptions.defaults().setSyntax(ConfigSyntax.CONF).setAllowMissing(false),
+            )
+
+            val typed = AppConfig.of<FunktorDemoConfig>(template.withFallback(rawTestConfig()).resolve())
+
+            typed.devOverrides?.mailing shouldBe MailingDevConfig(
+                disableEmails = true,
+                destination = null,
+                ignoreDomains = listOf("example.com"),
+            )
+        }
+    }
+}
+
+/** A sender address unlike the committed one, so a realm that ignores the config fails. */
+private const val REALM_MAIL_SENDER = "realm-mail@funktor-demo.test"
+
+private val realmMailApp = funktorApp<FunktorDemoConfig>(
+    kontainers = { config ->
+        AppKontainers(createBlueprint(config.copy(mailing = FunktorDemoConfig.MailingConfig(senderEmail = REALM_MAIL_SENDER))))
+    },
+)
+
+/** ULTRA-00124 item 7: every realm mails a reset from the address in the config, and stores no link. */
+class MessagingDemoRealmMailTest : AppSpec<FunktorDemoConfig>(realmMailApp) {
+
+    private val authApi by service(AuthApiFeature::class)
+    private val emails by service(CapturedEmails::class)
+    private val sentMessages by service(SentMessagesStorage::class)
+
+    init {
+        installAllFixturesBeforeSpec()
 
         listOf(
             "admin-user" to "karsten.john.gerber@googlemail.com",
@@ -58,7 +102,7 @@ class MessagingDemoTest : AppSpec<FunktorDemoConfig>(testApp) {
             "b2b" to "single@b2b.test",
             "b2b2c" to "single@b2b2c.test",
         ).forEach { (realm, address) ->
-            "a password reset in realm '$realm' mails from the configured address, and stores no link" {
+            "a password reset in realm '$realm' mails from the configured address, not a literal, and stores no link" {
                 emails.clear()
                 sentMessages.clear()
 
@@ -78,7 +122,7 @@ class MessagingDemoTest : AppSpec<FunktorDemoConfig>(testApp) {
 
                 val mail = emails.lastTo(address).shouldNotBeNull()
 
-                mail.source shouldBe config.mailing.senderEmail
+                mail.source shouldBe REALM_MAIL_SENDER
                 mail.destination shouldBe EmailDestination.to(address)
                 mail.body.content shouldContain "reset-password"
 
@@ -87,37 +131,12 @@ class MessagingDemoTest : AppSpec<FunktorDemoConfig>(testApp) {
 
                 val stored = record.content as SentMessageModel.Content.EmailContent
 
-                stored.source shouldBe config.mailing.senderEmail
+                stored.source shouldBe REALM_MAIL_SENDER
                 stored.body.content shouldNotContain "reset-password/"
                 stored.body.content shouldContain "#anonymized"
             }
         }
 
-        "the test environment reports that mail is captured, as a warning" {
-            apiApp { anonymous { request(HttpMethod.Get, "/") {} } }
-
-            val findings = kontainer.get(AppStartFindings::class)
-
-            findings.warnings shouldContain AppStartFindings.Finding(MessagingStartCheck.SOURCE, MessagingStartCheck.TEST_MODE)
-            findings.errors.map { it.source } shouldNotContainSource MessagingStartCheck.SOURCE
-        }
-
-        "the committed dev overrides template parses into a MailingDevConfig" {
-            // The template used to say `messaging { ignoredDomains }`: config loading ignored both keys, so a developer
-            // who copied it got NO dev config at all, and a dev box mailed the real recipients.
-            val template = ConfigFactory.parseResources(
-                "config/dev.overrides.conf.tpl",
-                ConfigParseOptions.defaults().setSyntax(ConfigSyntax.CONF).setAllowMissing(false),
-            )
-
-            val typed = AppConfig.of<FunktorDemoConfig>(template.withFallback(rawTestConfig()).resolve())
-
-            typed.devOverrides?.mailing shouldBe MailingDevConfig(
-                disableEmails = false,
-                destination = "",
-                ignoreDomains = listOf("example.com"),
-            )
-        }
     }
 }
 

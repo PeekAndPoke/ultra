@@ -13,6 +13,8 @@ import io.peekandpoke.funktor.messaging.senders.CapturingEmailSender
 import io.peekandpoke.funktor.messaging.senders.NullEmailSender
 import io.peekandpoke.funktor.messaging.senders.applyDevConfig
 import io.peekandpoke.funktor.messaging.senders.withHooks
+import io.peekandpoke.funktor.messaging.storage.EmailStoring
+import io.peekandpoke.funktor.messaging.storage.EmailStoring.Companion.storing
 import io.peekandpoke.funktor.messaging.storage.SentMessagesStorage
 import io.peekandpoke.funktor.messaging.storage.StoringEmailHook
 import io.peekandpoke.funktor.messaging.storage.karango.KarangoSentMessagesRepo
@@ -101,10 +103,17 @@ val Funktor_Messaging = module { config: AppConfig, builder: FunktorMessagingBui
                 // for auth mail, a live reset token — into every appender, and `LogCollector` has no
                 // level filter, so it would be persisted into insights records and rendered by a GUI
                 // route with no auth floor.
+                //
+                // The subject goes through the mail's own storing policy, as it does into storage: a subject
+                // can carry a code too. Without a policy that stores content, it is not logged at all.
                 onAfterSend { email, result ->
+                    val subject = when (val storing = email.storing()) {
+                        is EmailStoring.WithContent -> "'${storing.modifyContent(email.subject)}'"
+                        else -> "(not logged)"
+                    }
+
                     effectiveLog.debug(
-                        "Email sent to ${email.destination.toAddresses}, " +
-                                "subject='${email.subject}', messageId=${result.messageId}"
+                        "Email sent to ${email.destination.toAddresses}, subject=$subject, messageId=${result.messageId}"
                     )
                 }
             }

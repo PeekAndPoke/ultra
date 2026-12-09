@@ -21,11 +21,11 @@ sealed class EmailStoring {
         fun withoutContent(refs: Set<String> = emptySet(), tags: Set<String> = emptySet()): EmailStoring =
             WithoutContent(refs, tags)
 
-        fun withContent(refs: Set<String> = emptySet(), tags: Set<String> = emptySet()): EmailStoring =
+        fun withContent(refs: Set<String> = emptySet(), tags: Set<String> = emptySet()): WithContent =
             WithContent(refs, tags)
 
         /** [withContent] with every link stripped, see [WithContent.anonymizeLinks] for what that does NOT cover. */
-        fun withAnonymizedContent(refs: Set<String> = emptySet(), tags: Set<String> = emptySet()): EmailStoring =
+        fun withAnonymizedContent(refs: Set<String> = emptySet(), tags: Set<String> = emptySet()): WithContent =
             WithContent(refs, tags).anonymizeLinks()
     }
 

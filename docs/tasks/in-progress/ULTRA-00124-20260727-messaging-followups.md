@@ -201,6 +201,64 @@ Demo suite (66 tests each): D1 start check not registered: killed by MessagingDe
 MessagingDemoTest (2); D2 template keys as before: MessagingDemoTest (1); D3 b2b realm ignores the config address:
 MessagingDemoTest (1).
 
+### Round-1 fix batch (2026-12-09)
+
+- R1-1: `dev.overrides.conf.tpl` is safe by default (`disableEmails = true`, a commented `destination` line saying how
+  to receive mail instead). `MessagingStartCheck` adds two WARN findings: `DEV_CONFIG_DELIVERS` (dev, a dev config
+  that neither disables nor redirects to a valid address, the same `isEmail` rule as the redirect) and
+  `DEV_CONFIG_OUTSIDE_DEV` (a dev config outside dev and test: mail there is prefixed, discarded or redirected).
+- m-a: `DEV_WITHOUT_DEV_CONFIG` says "pass one that disables or redirects", names `MailingDevConfig(disableEmails =
+  true)`; dev without a dev config AND without a sender reports `DEV_WITHOUT_DEV_CONFIG_NO_SENDER` (mail discarded).
+- m-b: the debug log hook logs the subject through the mail's `WithContent.modifyContent`; under `WithoutContent` or
+  no policy it logs `subject=(not logged)`.
+- m-c: `Email` refuses a `sourceName` with control characters (`isISOControl`: CR, LF, NUL, C1) in `init`, with a
+  clear message; `copy` goes through it too.
+- m-d: `EmailStoring.withContent()` and `withAnonymizedContent()` return `WithContent` (the JVM signature changes;
+  source compatible), so `.redacting(...)` chains without a cast.
+- m-e: `MessagingDemoRealmMailTest` runs the four realm resets with a config copy whose sender is
+  `realm-mail@funktor-demo.test`; `MessagingDemoTest` keeps the pin of the committed value.
+- m-f: funktor/all `createBlueprint(config, withMailSender = true)` adds `useSender { NullEmailSender() }`;
+  `StartCheckMessagingNoSenderE2eSpec` (in `StartChecksE2eSpec.kt`) starts in prod without one and asserts
+  `[Messaging] NO_SENDER`. funktor/auth `DefaultMessaging.sendAuthEmail` sets `sourceName = senderName` unless the
+  template set one (inside the try, so an invalid name degrades to a failed result); asserted end to end in
+  `PasswordResetEmailE2eSpec` (`sourceName shouldBe "Test"`).
+- Still open, later: the `isForbiddenInId` KDoc in `ultra/common/src/commonMain/kotlin/strings.kt` (RealmId).
+
+Evidence of the fix batch (XML counts): `:funktor:messaging:jvmTest` 103/0, `:funktor-demo:server:test` 66/0,
+`:funktor:auth:jvmTest` 444/0, `:funktor:all:jvmTest` 701/0.
+
+- `:funktor:auth:jvmTest`: the first run had 1 failure in `AuthRealmActivationKarangoSpec` ("an activation that lost
+  to the claim changes nothing", a retire race, no mail involved). The rerun was 444/0, so it looks flaky.
+- `:funktor:all:jvmTest`: the first run collided with another `funktor:all` run in this worktree (results file
+  deleted mid-run) and does not count. The second found the new e2e with 2 errors: the test config enables
+  insights, so the prod start was also refused by Insights. The e2e now turns insights off, and the third run was 701/0.
+
+Mutants (cp backup, mutate, run, restore, cmp):
+
+| Mutant | Killed by |
+|---|---|
+| R1 no `DEV_CONFIG_DELIVERS` | MessagingStartCheckSpec (1) |
+| R2 no `DEV_CONFIG_OUTSIDE_DEV` | MessagingStartCheckSpec (1) |
+| R3 no-sender dev text not used | MessagingStartCheckSpec (1) |
+| R4 log subject past the policy | FunktorMessagingBuilderSpec (1) |
+| R5 raw subject logged without a content policy | FunktorMessagingBuilderSpec (1) |
+| R6 `sourceName` not validated | AwsSesMimeSpec, SendgridSenderSpec (2) |
+| D3 b2b realm uses the literal address again | MessagingDemoRealmMailTest (1) |
+| D4 template delivers (`disableEmails = false`) | MessagingDemoTest (1) |
+| A1 `sendAuthEmail` drops `senderName`, A2 blueprint always has a sender (one combined run) | PasswordResetEmailE2eSpec (1), StartCheckMessagingNoSenderE2eSpec (1) |
+
+### Review ledger
+
+| Round | Sev | path:line | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 1 | MAJOR | `funktor-demo/server/src/main/resources/config/dev.overrides.conf.tpl` | The template (`disableEmails = false`, `destination = ""`) parses into a dev config that passes `DEV_WITHOUT_DEV_CONFIG` and still mails real recipients; the error text points at it | FIX | Verified by the coordinator: an empty destination is not an email, so nothing is redirected. Template safe by default; a dev config that neither disables nor redirects is a WARN; a dev config outside dev and test is a WARN |
+| 1 | MINOR | `funktor/messaging/src/jvmMain/kotlin/MessagingStartCheck.kt` | `DEV_WITHOUT_DEV_CONFIG` implies any dev config keeps mail away; no distinct text without a sender | FIX (m-a) | Coordinator-approved |
+| 1 | MINOR | `funktor/messaging/src/jvmMain/kotlin/index_jvm.kt:104` | The debug log hook logs the subject raw, past `redacting` | FIX (m-b) | Coordinator-approved |
+| 1 | MINOR | `funktor/messaging/src/jvmMain/kotlin/Email.kt` | `sourceName` with CR/LF or other control characters reaches the From header | FIX (m-c) | Coordinator-approved |
+| 1 | MINOR | `funktor/messaging/src/jvmMain/kotlin/storage/EmailStoring.kt` | `withContent()` / `withAnonymizedContent()` return `EmailStoring`, so `.redacting` needs a cast | FIX (m-d) | Coordinator-approved |
+| 1 | MINOR | `funktor-demo/server/src/test/kotlin/MessagingDemoTest.kt` | The realm cases cannot tell the config address from the old literal (same value) | FIX (m-e) | Coordinator-approved |
+| 1 | MINOR | funktor/all, funktor/auth | The BLOCKED one-liners (test blueprint sender, `sourceName = senderName`) and a `NO_SENDER` e2e | FIX (m-f) | Allowed for this fix batch |
+
 ### QUESTIONs
 
 - QUESTION (1): "production without a sender" is read as every environment that is not `test` or `dev` (prod, qa,
@@ -213,14 +271,17 @@ MessagingDemoTest (1).
 - QUESTION (2): `#redacted` as the marker ("blanks"), like `#anonymized`; and `WithoutContent` still stores the
   subject as given, the debug log hook logs the subject, `CapturedEmails` keeps everything (test mode only).
 - QUESTION (8): `MailingOverride.None` removed outright (public, no callers), not deprecated.
+- QUESTION (R1-1, coordinator decision, maintainer may tighten): a dev config in dev that neither disables nor
+  redirects is a WARN, not an error (decision 1 says "without devConfig"); a dev config outside dev and test is a
+  WARN.
 
 ### Outside this track
 
-- BLOCKED: `funktor/all` `StartCheckInsightsEnvironmentE2eSpec` boots `createBlueprint` in `prod` without a sender, so
+- (Done in the round-1 fix batch, m-f:) `funktor/all` `StartCheckInsightsEnvironmentE2eSpec` boots `createBlueprint` in `prod` without a sender, so
   it now gets 2 errors and its `shouldNameOneErrorFrom(Insights)` fails. Fix in funktor/all: add
   `useSender { NullEmailSender() }` to the `messaging` block of `createBlueprint` in `index_testJvm.kt` (test mode
   never constructs it). Not run here.
-- BLOCKED: AuthRealm `sourceName = senderName` (3), RealmId KDoc in ultra:common (8).
+- AuthRealm `sourceName = senderName` (3): done in m-f. RealmId KDoc in ultra:common (8): left for later.
 - A home for an AppSpec E2E of `NO_SENDER` is funktor/all (its own blueprint); covered here at kontainer level.
 
 ### Proposed CHANGELOG
@@ -229,6 +290,12 @@ MessagingDemoTest (1).
   `useSender { NullEmailSender() }`), and in dev without a `MailingDevConfig` (opt-out `allowDevWithoutDevConfig()`).
   Test mode logs one warning. Hand-built kontainers with `funktorMessaging` need `AppStartFindings`.
 - Breaking: `MailingOverride.None` removed.
+- Breaking (binary): `EmailStoring.withContent()` and `withAnonymizedContent()` return `EmailStoring.WithContent`
+  instead of `EmailStoring` (source compatible; recompile).
+- Breaking: `Email` refuses a `sourceName` with control characters. Warnings at start for a dev config that delivers
+  in dev, and for a dev config outside dev and test. The debug log line no longer shows a subject the policy does not
+  store.
+- Features: auth mails carry the realm's `senderName` as the From display name.
 - Features: `Email.sourceName`, the display name of the `From` header, for SES and SendGrid; stored with the sent
   message. `EmailStoring.WithContent.redacting(secrets)` blanks given secrets in the stored subject and body.
 - Fixes: SendGrid attachments kept their file name and MIME type swapped (named like the type, no type).

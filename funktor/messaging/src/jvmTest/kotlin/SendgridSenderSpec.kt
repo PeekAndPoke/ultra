@@ -1,5 +1,6 @@
 package io.peekandpoke.funktor.messaging
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
@@ -64,5 +65,9 @@ class SendgridSenderSpec : StringSpec({
         sent.filename shouldBe "invoice.pdf"
         sent.type shouldBe "application/pdf"
         sent.content shouldBe "PDF".toBase64()
+    }
+
+    "a sourceName with CR or LF is refused before the mail is built" {
+        shouldThrow<IllegalArgumentException> { sender().prepare(email(sourceName = "Acme\r\nBcc: evil@corp.test")) }
     }
 })

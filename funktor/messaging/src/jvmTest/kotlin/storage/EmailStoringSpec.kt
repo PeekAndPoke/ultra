@@ -4,7 +4,6 @@ import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
-import io.peekandpoke.funktor.messaging.storage.EmailStoring.WithContent
 
 /**
  * `withAnonymizedContent` is the control that keeps a live token out of the database — the persisted
@@ -14,7 +13,7 @@ import io.peekandpoke.funktor.messaging.storage.EmailStoring.WithContent
 class EmailStoringSpec : StringSpec({
 
     fun anonymize(content: String): String =
-        (EmailStoring.withAnonymizedContent() as WithContent).modifyContent(content)
+        EmailStoring.withAnonymizedContent().modifyContent(content)
 
     "anonymizes the href of an HTML link" {
         val result = anonymize(
@@ -82,13 +81,13 @@ class EmailStoringSpec : StringSpec({
     "withContent does NOT anonymize — the two policies must stay distinguishable" {
         val content = """<a href="https://app.test/r/S3cr3t">Reset</a>"""
 
-        (EmailStoring.withContent() as WithContent).modifyContent(content) shouldBe content
+        EmailStoring.withContent().modifyContent(content) shouldBe content
     }
 
     //  redacting (ULTRA-00124 item 2)  /////////////////////////////////////////////////////////////////////////////////
 
     fun redact(content: String, vararg secrets: String): String =
-        (EmailStoring.withContent() as WithContent).redacting(*secrets).modifyContent(content)
+        EmailStoring.withContent().redacting(*secrets).modifyContent(content)
 
     "redacting blanks a code printed as text, which link anonymization cannot see" {
         anonymize("Your code: 481516") shouldBe "Your code: 481516"
@@ -114,8 +113,8 @@ class EmailStoringSpec : StringSpec({
     "redacting composes with link anonymization, in either order" {
         val content = "Open https://app.test/r/T0K3N, or type T0K3N"
 
-        val anonymizedFirst = (EmailStoring.withAnonymizedContent() as WithContent).redacting("T0K3N")
-        val redactedFirst = (EmailStoring.withContent() as WithContent).redacting("T0K3N").anonymizeLinks()
+        val anonymizedFirst = EmailStoring.withAnonymizedContent().redacting("T0K3N")
+        val redactedFirst = EmailStoring.withContent().redacting("T0K3N").anonymizeLinks()
 
         anonymizedFirst.modifyContent(content) shouldBe "Open #anonymized or type #redacted"
         redactedFirst.modifyContent(content) shouldBe "Open #anonymized or type #redacted"
