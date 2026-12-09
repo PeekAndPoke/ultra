@@ -101,6 +101,9 @@ abstract class AwsS3Repository<in T>(
         // A path that could leave the bucket's layout is refused, as in every repository (ULTRA-00304)
         path.validateDepotPath()
 
+        // "docs" is the folder "docs/", as on the file system: without the slash the prefix also matches "docs-old"
+        val folder = if (path.isNotEmpty() && !path.endsWith("/")) "$path/" else path
+
         val folders = mutableListOf<DepotItem>()
         val files = mutableListOf<DepotItem>()
         var token: String? = null
@@ -109,8 +112,9 @@ abstract class AwsS3Repository<in T>(
         do {
             val request = ListObjectsV2Request.builder()
                 .bucket(bucketName)
-                .prefix(path)
+                .prefix(folder)
                 .delimiter("/")
+                // The SDK decodes the keys and prefixes again (DecodeUrlEncodedResponseInterceptor): do not decode here
                 .encodingType("url")
                 .apply { token?.let { continuationToken(it) } }
                 .build()
@@ -118,14 +122,21 @@ abstract class AwsS3Repository<in T>(
             val response = s3.listObjectsV2(request).await()
 
             response.commonPrefixes()
-                .filter { it.prefix() != path }
-                .mapTo(folders) { folder -> DepotS3Folder(s3 = s3, repo = this, obj = folder) }
+                .filter { it.prefix() != folder }
+                .mapTo(folders) { prefix -> DepotS3Folder(s3 = s3, repo = this, obj = prefix) }
 
             response.contents()
-                .filter { it.key() != path }
+                .filter { it.key() != folder }
                 .mapTo(files) { DepotS3File(s3 = s3, repo = this, obj = it) }
 
-            token = response.nextContinuationToken()?.takeIf { response.isTruncated == true }
+            val next = response.nextContinuationToken()?.takeIf { response.isTruncated == true }
+
+            // A store that answers with the token it was given would page forever
+            check(next == null || next != token) {
+                "S3 bucket '$bucketName' returned the same continuation token again while listing '$folder'"
+            }
+
+            token = next
         } while (token != null)
 
         // Key order is not name order: the key of folder "b/" sorts after the file "b-x", its name "b" before it

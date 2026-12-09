@@ -130,22 +130,54 @@ in `ultra/depot` and `ultra/depot-s3`, not `funktor/cluster/.../depot/` as the t
   also sorts a reversed listing with `nameOrder`. The mutants that remove the sort or the paging are the RED
   evidence for those tests.
 
+### Review ledger
+
+| Round | Sev | path:line | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 1 | MINOR | ticket, "Found, not fixed" | The "encodingType url not decoded" note is not a defect | FIX (N1) | The SDK's `DecodeUrlEncodedResponseInterceptor` decodes keys and prefixes; note rewritten, comment in the code |
+| 1 | MINOR | `ultra/depot-s3/src/main/kotlin/AwsS3Repository.kt` | `listItems("docs")` without a trailing `/` lists the prefix siblings, not the folder, against the new KDoc; insights' `parentPath` has no slash | FIX (N2) | A non-empty path gets a trailing `/` for the prefix and the self-filter, as the FS backend behaves |
+| 1 | MINOR | ticket, CHANGELOG | Cost and contract changes missing | FIX (N3) | CHANGELOG rewritten |
+| 1 | MINOR | `AwsS3Repository.kt` paging loop | A store that repeats its continuation token loops forever | FIX (N4) | `check(next != token)` |
+
+Round 1 was CLEAN (0 CRITICAL, 0 MAJOR, all three charters); the MINORs above are the coordinator-approved batch.
+
+MINOR batch evidence: `:ultra:depot:test` 119/0, `:ultra:depot-s3:test` 22/0 (XML). Three new tests in
+`AwsS3RepositoryListingSpec`:
+- `listItems("docs")` equals `listItems("docs/")`, and the request prefix is `docs/`;
+- the root is listed with an empty prefix;
+- a fake that repeats its token gets an `IllegalStateException` after 2 requests. The fake also refuses more than 10
+  requests, so a missing guard fails the test instead of hanging the suite.
+
+Mutants, each killed in AwsS3RepositoryListingSpec (1): P1 no trailing slash added; P2 no paging guard; P3 the
+self-filter compares with the raw path.
+
 ### QUESTIONs
 
 - QUESTION: "name order" is read as plain string comparison of `name` (UTF-16 code units), on both backends, with
   folders and files mixed. Folders first, or S3 key order, would be other readings.
+- QUESTION (N2, coordinator decision): S3 `listItems("docs")` lists the folder `docs/`, as the FS backend does; a
+  prefix that is not a folder can no longer be listed this way. This also gives insights (`InsightsDataLoader`,
+  `listItems(file.parentPath)`, no trailing slash) its siblings on S3; funktor/insights itself is unchanged.
 - QUESTION: a limited S3 listing now reads the whole folder (all pages) to return the first by name. Correct for the
   promise; for very large folders a limited call costs as much as a full one.
 
-### Found, not fixed (outside F4)
+### Checked, not a defect
 
-- UNVERIFIED: the S3 listing asks for `encodingType("url")` but never decodes the returned keys and prefixes, so a
-  name with a space or non-ASCII character would come back percent-encoded. Unchanged here; worth a ticket.
+- The S3 listing asks for `encodingType("url")` and does not decode the keys itself: the SDK does.
+  `DefaultS3BaseClientBuilder` (s3 2.56.0) installs `DecodeUrlEncodedResponseInterceptor`, which decodes the keys and
+  prefixes of ListObjects and ListObjectsV2 responses (verified by the coordinator). Do not add decoding: it would
+  decode twice.
 
 ### Proposed CHANGELOG
 
 - Fixes: depot `listItems` is ordered by name on every backend (it had no defined order, and the KDoc promised the
-  "newest"); the S3 listing reads every page (it stopped at 1000 entries).
+  "newest"). The S3 `listItems(path)` reads every page and returns everything (it stopped at 1000 entries; DepotApi
+  browse responses grow accordingly). S3 `listItems("docs")` lists the folder `docs/`, as the file system does (it
+  listed the keys starting with `docs`).
+- Breaking (contract): the order, folders and files mixed by name (S3 gave folders first, then key order), is part
+  of `DepotRepository`; a third-party implementation must sort with `DepotItem.nameOrder`.
+- Breaking (cost): S3 `listItems(path, limit)` reads the whole folder (about n/1000 LIST calls, all in memory)
+  before taking the first by name. S3-compatible stores must support ListObjectsV2.
 
 ### Docs
 

@@ -1,5 +1,6 @@
 package io.peekandpoke.ultra.depot.s3
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.peekandpoke.ultra.depot.domain.DepotItem
@@ -18,7 +19,7 @@ class AwsS3RepositoryListingSpec : StringSpec({
     data class Page(val folders: List<String>, val files: List<String>)
 
     /** Answers `listObjectsV2` with [pages] in turn, chained by continuation tokens; records every request. */
-    class FakeS3(private val pages: List<Page>) {
+    class FakeS3(private val pages: List<Page>, private val repeatToken: Boolean = false) {
         val requests = mutableListOf<ListObjectsV2Request>()
 
         val client = Proxy.newProxyInstance(
@@ -39,6 +40,8 @@ class AwsS3RepositoryListingSpec : StringSpec({
 
             val request = args!!.single() as ListObjectsV2Request
             requests.add(request)
+            // a listing that never ends fails here instead of hanging the suite
+            check(requests.size <= 10) { "more than 10 list requests" }
 
             val index = request.continuationToken()?.removePrefix("page-")?.toInt() ?: 0
             val page = pages[index]
@@ -49,7 +52,7 @@ class AwsS3RepositoryListingSpec : StringSpec({
                     .commonPrefixes(page.folders.map { CommonPrefix.builder().prefix(it).build() })
                     .contents(page.files.map { S3Object.builder().key(it).build() })
                     .isTruncated(!last)
-                    .apply { if (!last) nextContinuationToken("page-${index + 1}") }
+                    .apply { if (!last) nextContinuationToken(if (repeatToken && index > 0) request.continuationToken() else "page-${index + 1}") }
                     .build()
             )
         } as S3AsyncClient
@@ -112,5 +115,34 @@ class AwsS3RepositoryListingSpec : StringSpec({
         listed.described() shouldBe listOf("w", "dir:x", "x")
         // ...by the order itself, not by the folders being collected first
         listed.reversed().sortedWith(DepotItem.nameOrder).described() shouldBe listOf("w", "dir:x", "x")
+    }
+
+    "a path without a trailing slash lists the folder, not the prefix siblings" {
+        val s3 = FakeS3(listOf(Page(folders = listOf("docs/sub/"), files = listOf("docs/", "docs/a.txt"))))
+        val repo = repoOver(s3)
+
+        repo.listItems("docs").described() shouldBe repo.listItems("docs/").described()
+        repo.listItems("docs").described() shouldBe listOf("a.txt", "dir:sub")
+
+        s3.requests.map { it.prefix() }.toSet() shouldBe setOf("docs/")
+    }
+
+    "the root is listed with an empty prefix" {
+        val s3 = FakeS3(listOf(Page(folders = listOf("docs/"), files = listOf("a.txt"))))
+
+        repoOver(s3).listItems("").described() shouldBe listOf("a.txt", "dir:docs")
+        s3.requests.single().prefix() shouldBe ""
+    }
+
+    "a store that repeats its continuation token stops the listing with an error instead of looping" {
+        val s3 = FakeS3(
+            listOf(Page(emptyList(), listOf("a")), Page(emptyList(), listOf("b")), Page(emptyList(), listOf("c"))),
+            repeatToken = true,
+        )
+
+        val error = shouldThrow<IllegalStateException> { repoOver(s3).listItems("") }
+
+        error.message shouldBe "S3 bucket 'bucket' returned the same continuation token again while listing ''"
+        s3.requests.size shouldBe 2
     }
 })
