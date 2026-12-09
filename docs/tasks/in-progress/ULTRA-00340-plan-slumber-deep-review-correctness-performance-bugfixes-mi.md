@@ -1838,6 +1838,24 @@ Mutants (same protocol): duration read with a truncating `toLong()` RED (4); the
   under `ZoneId?`); a field declared `ZoneOffset` can be awoken (it threw `IllegalStateException`). Mp date writes
   build each zoned value once.
 
+41. Strict mode details (harvest D1 to D4; the maintainer, 2026-12-09: "there is no opt out. I want the codec to
+    always behave the same way. There is also no need for backward compat. This should also have lower complexity,
+    when we only have to implement and test one logical path"): the ENGINE enforces it (non-null input that any
+    awaker, built-in or an app module's, turns into null is an AwakerException naming the path; modules need no
+    change); unknown keys stay ignored; NO `strict` switch, one code path; an explicit `null` for a non-null
+    parameter with a default takes the default; every nullable position (list elements, map values, `Any?`) is
+    covered: an unreadable element is an error, not a silent null.
+42. Error messages and depth (harvest D5 to D7): AwakerException gets a short first line ("Cannot read
+    Order.items[3].price: expected Double, got ...") plus structured `path`, `expectedType`, `reason`; map keys in
+    the path quoted and capped; the internal log stays out of the message (logged). funktor-rest builds its 400 from
+    the structured parts (with ULTRA-00381). A constructor's `require(...)` message keeps reaching the 400 for
+    IllegalArgumentException / IllegalStateException only. Depth = JSON container nesting, `maxDepth = 256`.
+43. API breaks and release (harvest D8 to D11): hard breaks without a deprecation cycle for B2, B3, A5;
+    `SlumberModule`'s `attributes` stays, deprecated, once the cache is gone; all Slumber batches ship in ONE release
+    with an "Upgrading to Slumber" docs page, every stored-data and API change also a "Breaking:" CHANGELOG line.
+    NO pre-upgrade scanner in vault.
+44. Guiding principle for the rest of the plan (from 41): no backward-compatibility modes; one logical path.
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
