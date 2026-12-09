@@ -26,14 +26,14 @@ import kotlin.reflect.KProperty
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
- * Fails the spec when fixtures were requested but [installer] is the [NullFixtureInstaller]: the environment is not
- * development (ULTRA-00056), so nothing would be installed and the spec would run against missing data.
+ * Fails the spec when fixtures were requested but [installer] is the [NullFixtureInstaller], which a
+ * non-development environment binds (ULTRA-00056): nothing would be installed and the spec would run without data.
  */
 internal fun requireFixturesInstallable(installer: FixtureInstaller?, config: AppConfig) {
     if (installer is NullFixtureInstaller) {
         fail(
-            "Fixtures requested, but environment '${config.ktor.deployment.environment}' is not development " +
-                    "(dev, test, qa): no fixtures are installed there."
+            "Fixtures requested, but the bound FixtureInstaller is the NullFixtureInstaller " +
+                    "(environment '${config.ktor.deployment.environment}'; fixtures install on dev, test and qa only)."
         )
     }
 }

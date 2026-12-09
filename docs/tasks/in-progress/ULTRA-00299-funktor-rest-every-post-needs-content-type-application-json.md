@@ -1,7 +1,6 @@
 # ULTRA-00299: funktor-rest: every POST needs Content-Type application/json, with a body or without
 
-> **Status (2026-11-08): DESIGNED.** The maintainer, 2026-11-08: "Do we need the content-type check, when there is no
-> body? If this is good practice, then we will do it." Answer: yes (below). No decisions open.
+> **Status (2026-12-09): IN PROGRESS.** IN REVIEW: implemented on wt/routes, waiting for the review gate
 >
 > **Part of:** ULTRA-00251 (Epic: Funktor framework)
 
@@ -59,3 +58,4 @@ required non-simple Content-Type works the same way.
 ## History
 
 - 2026-11-08: created.
+- 2026-12-09: IN PROGRESS. IN REVIEW: implemented on wt/routes, waiting for the review gate

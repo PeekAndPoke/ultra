@@ -17,14 +17,14 @@ ownership check written with it therefore reads as full access: `canFullyAccess`
 
 ## Spec
 
-- [ ] Default `estimateFn = { ApiAccessLevel.Partial }` in both `forCall`s. A user-only `forCall` ("is admin") now
+- [x] Default `estimateFn = { ApiAccessLevel.Partial }` in both `forCall`s. A user-only `forCall` ("is admin") now (done 2026-12-09)
       reads `Partial`; its author passes `estimateFn` to say `Granted`.
-- [ ] Audit every `forCall` in the repo (funktor modules, saas, demo): pass an explicit `estimateFn` where the rule
+- [x] Audit every `forCall` in the repo (funktor modules, saas, demo): pass an explicit `estimateFn` where the rule (done: no `forCall` in any main code, see Implementation)
       depends on the caller only. Let the compiler/grep list be a lower bound — check `forAll`/`forAny` sub-builders too.
-- [ ] Rewrite the now-wrong sentences: `ApiAcl.kt` KDoc, `ultra/codegen/.../ts/runtime/acl.ts`, the docs page
+- [x] Rewrite the now-wrong sentences: `ApiAcl.kt` KDoc, `ultra/codegen/.../ts/runtime/acl.ts`, the docs page (KDoc in `ApiAcl.kt` and `acl.ts` done; the docs page and LLM mirror part SUPERSEDED: the docs follow-up is written against settled code, see Docs statements)
       (`docs-site/src/pages/ultra/funktor/auth.astro`) and LLM mirror (`docs-site/src/data/llms/funktor.md`) — "the
       built-in rules never produce `Partial`" stops being true.
-- [ ] Tests: `ApiRouteEstimateAccessSpec` pins the default; the access-matrix e2e shows an ownership route as
+- [x] Tests: `ApiRouteEstimateAccessSpec` pins the default; the access-matrix e2e shows an ownership route as (done: `ForCallEstimateSpec` pins the default, `AuthApiSpec` is the access-matrix e2e)
       `Partial`. Mutation: the default back to `Granted` must go red.
 
 ## Implementation (2026-12-09, wt/routes)
@@ -99,7 +99,26 @@ ownership check written with it therefore reads as full access: `canFullyAccess`
 - None. The default applies to superusers too (a superuser reads `Partial` on a default `forCall` route), which
   follows the ticket's words; a route that should read `Granted` for them says so in its `estimateFn`.
 
+### Review ledger
+
+| Round | Sev | path:line | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 1 | none | | Clean round: 0 CRITICAL, 0 MAJOR from all three reviewers | | |
+| 1 | MINOR | this ticket | The maintainer decision of 2026-10-19 was lost from the status line; Spec items not ticked | FIXED | "Maintainer decisions" section restored; items 1, 2, 4 ticked, item 3 docs part SUPERSEDED |
+
+### Follow-up (recorded, no code)
+
+- The per-role matrix estimates the Anonymous column with a logged-in stand-in user (`funktor/rest/src/jvmMain/kotlin/ApiRoute.kt:73-79`,
+  `funktor/inspect/src/jvmMain/kotlin/introspection/services/ApiAccessDescriptor.kt:117`), so `authenticated()`-floored
+  routes read `Granted` for Anonymous. Found in this ticket's gate; needs its own ticket.
+
+## Maintainer decisions
+
+- 2026-10-19 (relayed by Mission-Control): "yes, Partial". `forCall` estimates `Partial` by default.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00229 (was `docs/tasks/20261019-forcall-estimate-partial.md`).
 - 2026-12-09: implemented on wt/routes (`forCall` defaults to `Partial`, KDoc, `ForCallEstimateSpec`); IN REVIEW.
+- 2026-12-09: gate round 1 clean; MINOR batch (maintainer decision restored, checklist ticked, follow-up recorded).
+- 2026-12-09: full runs with MongoDB up (items 1 to 3): funktor-all 701 / 0 / 0, funktor-demo server 57 / 0 / 0 (fixtures through `AppSpec` on the real path), core 800 / 0 / 0, rest 138 / 0 / 0, testing 4 / 0 / 0, codegen 331 / 0 / 0.

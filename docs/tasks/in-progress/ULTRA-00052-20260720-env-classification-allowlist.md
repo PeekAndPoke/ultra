@@ -409,6 +409,10 @@ settles what Option B was for.
 | 1 | MINOR | `KtorConfig.kt` `requireValidEnvironment` | Should be `internal` | FIXED | `internal fun requireValidEnvironment()` |
 | 1 | MINOR | `funktor/testing/src/jvmMain/kotlin/AppSpec.kt` | `installAllFixturesBeforeSpec` / `installFixturesBeforeSpec` silently do nothing when the installer is the `NullFixtureInstaller`; they should fail the spec loudly | FIXED | `requireFixturesInstallable` in `AppSpec.kt`, `RequireFixturesInstallableSpec`; no-op mutant RED (see ULTRA-00056) |
 | 1 | MINOR | `AppConfig.kt` `of(type, Map)`; both tickets' checklists; Docs statements | KDoc line about the `ConfigError`; tick or supersede the Spec and Test-evidence checklists; docs statements gain the allow-list, the refuse-to-start rule, `qa` in the fixtures Aside | FIXED | KDoc added; both tickets' checklists ticked or marked SUPERSEDED; Docs statements extended |
+| 2 | none | | Clean round: 0 CRITICAL, 0 MAJOR from all three reviewers | | |
+| 2 | MINOR | ULTRA-00056 Proposed CHANGELOG | No line for the `AppSpec` behaviour change | FIXED | Breaking line added (funktor-testing) |
+| 2 | MINOR | `funktor/testing/src/jvmMain/kotlin/AppSpec.kt` `requireFixturesInstallable` | The message keys on the installer but blames the environment | FIXED | Reworded: "the bound FixtureInstaller is the NullFixtureInstaller (environment 'X'; ...)" |
+| 2 | MINOR | `AppSpec.kt` both fixture listeners | Deleting the `requireFixturesInstallable(...)` call in either listener survives | FIXED | `AppSpecFixtureListenersSpec` runs each listener on an AppSpec bound to the Null installer; both deletions RED |
 
 ## Review record (filled by /feature-review)
 
@@ -432,3 +436,5 @@ Fixes applied: ...
 - 2026-11-10: `isQa` tightened to `qa(-[a-z0-9-]+|[0-9]+)?`, any case (maintainer decision in ULTRA-00225).
 - 2026-12-09: implemented on wt/routes with ULTRA-00056 (fail-closed classification, refuse-to-start check in `AppConfig.of`); IN REVIEW.
 - 2026-12-09: gate round 1 (1 MAJOR, 5 MINOR) fixed on wt/routes; see Review ledger.
+- 2026-12-09: gate round 2 clean; MINOR batch done (ledger above).
+- 2026-12-09: full runs with MongoDB up (items 1 to 3): funktor-all 701 / 0 / 0, funktor-demo server 57 / 0 / 0 (fixtures through `AppSpec` on the real path), core 800 / 0 / 0, rest 138 / 0 / 0, testing 4 / 0 / 0, codegen 331 / 0 / 0.

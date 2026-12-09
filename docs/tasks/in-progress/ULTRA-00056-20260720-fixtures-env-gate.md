@@ -293,6 +293,12 @@ correctness.
   - `RequireFixturesInstallableSpec` (2, funktor/testing, its first jvmTest): Null fails and names the
     environment; a `SimpleFixtureInstaller` or none passes.
   - mutation-checked: `requireFixturesInstallable` made a no-op → red (testing 2 tests, 1 failure)
+- Round 2 MINORs (ledger in ULTRA-00052): the failure message now says what it checks ("the bound FixtureInstaller is
+  the NullFixtureInstaller (environment 'X'; fixtures install on dev, test and qa only)").
+  `AppSpecFixtureListenersSpec` (2, funktor/testing): an `AppSpec` whose kontainer binds the `NullFixtureInstaller`
+  registers each listener, runs its `beforeSpec` and expects the failure.
+  - mutation-checked: `requireFixturesInstallable(...)` call deleted from `installAllFixturesBeforeSpec` → red
+    (testing 4 tests, 1 failure); deleted from `installFixturesBeforeSpec` → red (1 failure)
 
 ### Test evidence
 
@@ -319,6 +325,8 @@ correctness.
 - Breaking: funktor-core: fixtures install only on development environments (`dev`, `test`, `qa*`); elsewhere the
   `NullFixtureInstaller` and no `fixtures:*` CLI commands. `SimpleFixtureInstaller` takes `config: AppConfig` and
   refuses `clear`, `install` and `installSelected` outside development. (ULTRA-00056)
+- Breaking: funktor-testing: `installAllFixturesBeforeSpec` / `installFixturesBeforeSpec` fail the spec when the
+  environment is not development (dev, test, qa*), instead of running without fixtures. (ULTRA-00056)
 
 ### Docs statements
 
@@ -352,3 +360,5 @@ Fixes applied: ...
 - 2026-10-21: numbered ULTRA-00056 (was `docs/tasks/20260720-fixtures-env-gate.md`).
 - 2026-12-09: implemented on wt/routes with ULTRA-00052 (gate on `isDevelopment`, guard in `SimpleFixtureInstaller`); IN REVIEW.
 - 2026-12-09: gate round 1: `AppSpec` fails a spec that asks for fixtures on a non-development environment.
+- 2026-12-09: gate round 2 clean; MINOR batch (CHANGELOG line, message, listener test) done.
+- 2026-12-09: full runs with MongoDB up (items 1 to 3): funktor-all 701 / 0 / 0, funktor-demo server 57 / 0 / 0 (fixtures through `AppSpec` on the real path), core 800 / 0 / 0, rest 138 / 0 / 0, testing 4 / 0 / 0, codegen 331 / 0 / 0.

@@ -20,7 +20,7 @@ class RequireFixturesInstallableSpec : StringSpec({
     "the NullFixtureInstaller fails the spec and names the environment" {
         val error = shouldFail { requireFixturesInstallable(NullFixtureInstaller(), configFor("staging")) }
 
-        error.message shouldContain "environment 'staging' is not development"
+        error.message shouldContain "the bound FixtureInstaller is the NullFixtureInstaller (environment 'staging'"
     }
 
     "a real installer, or none at all, passes" {
