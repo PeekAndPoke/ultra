@@ -209,6 +209,7 @@ Fixes applied: ...
 
 ## Maintainer decisions (2026-12-09)
 
+- Stored stack traces in worker, job and log records: parked (stay superuser-only). Fix now: the demo's public `ClusterShowcaseApi.getWorkers` returns worker failure text to anyone.
 - Disclosure model: **C**. Every error answer carries a generic message and an error id; the server logs the id with the full stack trace, findable by id in funktor/inspect's logging UI (superusers); a logged-in superuser caller also gets the stack trace in the response. No environment gate.
 - The 'safe for the client' marker `HasClientMessage` lives in `ultra/common` (commonMain); Karango's dependency on common becomes `api`.
 

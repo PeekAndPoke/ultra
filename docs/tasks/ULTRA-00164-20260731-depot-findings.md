@@ -97,6 +97,10 @@ silently start writing signing keys and AWS credentials into every record — no
 write path is ever migrated, each `@JsonIgnore` needs an equivalent in the new serializer **first**, and
 a test that asserts a known secret does not appear in the written record.
 
+## Maintainer decisions (2026-12-09)
+
+- Only F4 is open: listing promises name order on both backends, KDoc fixed, S3 listing paginated.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00164 (was `docs/tasks/20260731-depot-findings.md`).

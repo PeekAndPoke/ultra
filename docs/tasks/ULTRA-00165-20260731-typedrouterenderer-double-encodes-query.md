@@ -69,6 +69,10 @@ emails, paths, search strings.
 | 2. Domain expert | | |
 | 3. Security | | |
 
+## Maintainer decisions (2026-12-09)
+
+- The `{csrf}` placeholder path-encodes the token; an invalid token answers 404 (not 500).
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00165 (was `docs/tasks/20260731-typedrouterenderer-double-encodes-query.md`).

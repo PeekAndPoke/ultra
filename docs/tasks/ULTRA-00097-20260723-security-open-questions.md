@@ -49,6 +49,10 @@ capture the design when shared. Placeholder — do not design speculatively.
 - **Red-team scenarios** — ULTRA-00095 (redteam org isolation),
   ULTRA-00039 (redteam saas orgs).
 
+## Maintainer decisions (2026-12-09)
+
+- Item 2, body-embedded id smuggling, the maintainer's approach (2026-12-09, proven in another project): an **ApiMapper**. Every entity an API handler touches is resolved through it; it is created per call with the org of the calling user and provided through kontainer (it consumes the provider of the current user record). Every lookup is 'filter by org and id', e.g. `fun ApiMapper.getSomeEntity(id: String) = someEntityRepo.findByOrgAndId(org = org, id = id)`. So an id from another org, smuggled in a body, simply finds nothing. No ticket existed for it; design ticket to follow (asked).
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00097 (was `docs/tasks/20260723-security-open-questions.md`).

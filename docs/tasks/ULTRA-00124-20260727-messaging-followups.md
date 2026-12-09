@@ -123,6 +123,14 @@ covers the demo's use of it.
 - `SentMessage.Lookup` folds recipient addresses into `refs`, and `findByRefs` is un-tenanted →
   recorded as a red-team scenario in ULTRA-00125 (redteam messaging).
 
+## Maintainer decisions (2026-12-09)
+
+- (1) 'Mail goes nowhere' is an ERROR at boot: production without a sender, dev without `devConfig` stop the start, each with a one-line opt-out; test mode logs one WARN.
+- (2) `WithContent.redacting(secrets)` blanks given secrets in subject and body; refs, tags and attachments are documented as stored as given.
+- (3) `Email.sourceName: String?`, mapped per provider, an additive stored field.
+- (4) The demo sender address stays as it is and moves into demo config.
+- Item 5 struck (superseded by ULTRA-00128).
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00124 (was `docs/tasks/20260727-messaging-followups.md`).

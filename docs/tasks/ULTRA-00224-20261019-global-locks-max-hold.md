@@ -23,6 +23,10 @@ the server stops or `funktor:cluster:release-locks` frees it.
       contender then acquires it, exactly one warning; `maxHold = null` keeps today's behaviour. Mutation-checked.
 - [ ] KDoc on the provider; the docs follow-up covers it.
 
+## Maintainer decisions (2026-12-09)
+
+- `useKarango`/`useMonko` get `ttl`, `heartbeatInterval` and `maxHold` parameters.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00224 (was `docs/tasks/20261019-global-locks-max-hold.md`).

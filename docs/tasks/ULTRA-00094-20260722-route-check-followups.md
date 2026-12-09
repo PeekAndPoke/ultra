@@ -108,6 +108,11 @@ Documented inline in the code KDoc; tracked here for hardening + red-team follow
 - Each item is its own reviewed change (they are independent). Reference this doc from the part-3
   index when scheduling.
 
+## Maintainer decisions (2026-12-09)
+
+- The OrgAware entity linter (item 2) is a boot WARNING, not a failure (detection is heuristic).
+- Branch isolation, cross-org moves (`CrossOrgParam`) and the general owner-in-URI rule: parked until an app needs them.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00094 (was `docs/tasks/20260722-route-check-followups.md`).

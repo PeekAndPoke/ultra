@@ -12,6 +12,10 @@ The error-disclosure audit and its tasks, environment classification, fixture ga
 
 New tickets in this area: `ticket.py new "Title" --part-of ULTRA-00250`.
 
+## Maintainer decisions (2026-12-09)
+
+- Decisions of 2026-12-09 are recorded in ULTRA-00051, 00052, 00053, 00055, 00056, 00094, 00097, 00381. Close ULTRA-00059 (done by the auth floor).
+
 ## History
 
 - 2026-10-27: created; 10 open tickets filed under it.
