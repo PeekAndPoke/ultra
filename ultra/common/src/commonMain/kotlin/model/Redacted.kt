@@ -1,15 +1,18 @@
 package io.peekandpoke.ultra.common.model
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.AbstractDecoder
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.modules.SerializersModule
 
 /**
  * A value that can be READ IN but never written out — serializing always yields [PLACEHOLDER].
@@ -109,14 +112,20 @@ class Redacted<T>(
  * The descriptor claims a string because that is what this ever *writes*. Reading delegates to [inner],
  * so a payload carrying the real shape still awakens — the asymmetry is the contract, not a defect.
  *
- * **Kotlinx-json only.** Decoding from any other format throws. A format that drives decoding from the
- * outer descriptor (protobuf, cbor, properties) would break on a structured `T` anyway, and the
- * placeholder check below needs the raw token, which only a [JsonDecoder] hands out.
+ * **Every kotlinx format reads, with the placeholder refused BEFORE [inner] sees it:**
+ * - JSON: the raw token is checked, quoted or not (a lenient `Json` reads an unquoted one).
+ * - Other formats (HOCON, YAML, ...): a string-backed `T` (`String`, a value class over one, a custom
+ *   serializer with a `STRING` descriptor) is read with `decodeString()`, checked, then handed to [inner].
+ *   Any other `T` decodes normally; the placeholder cannot decode into a number or a structure.
  *
- * Deliberately equivalent to Slumber's `RedactedAwaker`: both compare the RAW input with
- * [Redacted.PLACEHOLDER] before the inner type sees it, so a string-backed `T` (a value class, a custom
- * serializer) cannot slip the placeholder through. A divergence between the two would mean a secret
- * survives one path and is destroyed on the other.
+ * A structured `T` still needs a format that reads whatever is present: one that drives decoding from the
+ * outer descriptor (protobuf, cbor) sees a `STRING` and breaks.
+ *
+ * Deliberately equivalent to Slumber's `RedactedAwaker`: both refuse the RAW placeholder, so a
+ * string-backed `T` cannot slip it through. A divergence between the two would mean a secret survives
+ * one path and is destroyed on the other.
+ *
+ * An error of [inner] is rethrown with a fixed message and no cause: its message may quote the input.
  */
 class RedactedSerializer<T>(private val inner: KSerializer<T>) : KSerializer<Redacted<T>> {
 
@@ -128,24 +137,70 @@ class RedactedSerializer<T>(private val inner: KSerializer<T>) : KSerializer<Red
     }
 
     override fun deserialize(decoder: Decoder): Redacted<T> {
-        val jsonDecoder = decoder as? JsonDecoder
-            ?: throw SerializationException(
-                "Redacted can only be read from JSON, not with ${decoder::class.simpleName}."
-            )
-
-        val raw = jsonDecoder.decodeJsonElement()
-
         // See RedactedAwaker for the reasoning. Reading our own output back would hand out a Redacted
-        // holding a publicly known constant where a secret belongs. The RAW token is checked, as Slumber
+        // holding a publicly known constant where a secret belongs. The RAW input is checked, as Slumber
         // checks the raw node: comparing the decoded value misses a string-backed T (ULTRA-00340 P2B-15).
-        // Quoted or not: a lenient Json reads an unquoted token as a non-string primitive with the same content.
-        if (raw is JsonPrimitive && raw.content == Redacted.PLACEHOLDER) {
-            throw SerializationException(
-                "The redaction placeholder was read back as a value. The original is gone and must be " +
-                        "supplied again; a redacted value cannot be round-tripped."
-            )
+        val value = when {
+            decoder is JsonDecoder -> {
+                val raw = decoder.decodeJsonElement()
+                // Quoted or not: a lenient Json reads an unquoted token as a non-string primitive.
+                if (raw is JsonPrimitive && raw.content == Redacted.PLACEHOLDER) throw placeholderRead()
+                decodeInner { decoder.json.decodeFromJsonElement(inner, raw) }
+            }
+
+            inner.descriptor.isStringBacked() -> {
+                val raw = decoder.readString(inner.descriptor)
+                if (raw == Redacted.PLACEHOLDER) throw placeholderRead()
+                decodeInner { inner.deserialize(OneStringDecoder(raw, decoder.serializersModule)) }
+            }
+
+            else -> decodeInner { inner.deserialize(decoder) }
         }
 
-        return Redacted(jsonDecoder.json.decodeFromJsonElement(inner, raw))
+        return Redacted(value)
+    }
+
+    private fun placeholderRead() = SerializationException(
+        "The redaction placeholder was read back as a value. The original is gone and must be " +
+                "supplied again — a redacted value cannot be round-tripped."
+    )
+
+    /** The inner error is dropped: its message may quote the secret. */
+    private inline fun decodeInner(block: () -> T): T = try {
+        block()
+    } catch (e: SerializationException) {
+        throw innerFailed()
+    } catch (e: IllegalArgumentException) {
+        throw innerFailed()
+    }
+
+    private fun innerFailed() = SerializationException(
+        "A Redacted value could not be read as ${inner.descriptor.serialName}. The input is not shown."
+    )
+
+    /** A nullable descriptor reports the kind and inline-ness of its non-null original. */
+    private fun SerialDescriptor.isStringBacked(): Boolean =
+        kind == PrimitiveKind.STRING || (isInline && getElementDescriptor(0).isStringBacked())
+
+    /** Null only for a nullable `T`; reads through each value-class layer down to the string. */
+    @OptIn(ExperimentalSerializationApi::class)
+    private fun Decoder.readString(descriptor: SerialDescriptor): String? = when {
+        descriptor.isNullable && !decodeNotNullMark() -> decodeNull()
+        descriptor.isInline -> decodeInline(descriptor).readString(descriptor.getElementDescriptor(0))
+        else -> decodeString()
+    }
+
+    /** Hands one already-read string (or null) to [inner], value classes included. */
+    @OptIn(ExperimentalSerializationApi::class)
+    private class OneStringDecoder(
+        private val value: String?,
+        override val serializersModule: SerializersModule,
+    ) : AbstractDecoder() {
+        override fun decodeNotNullMark(): Boolean = value != null
+        override fun decodeNull(): Nothing? = null
+        override fun decodeString(): String = value ?: throw SerializationException("A Redacted value is null.")
+        override fun decodeInline(descriptor: SerialDescriptor): Decoder = this
+        override fun decodeElementIndex(descriptor: SerialDescriptor): Int =
+            throw SerializationException("A Redacted string-backed value has no elements.")
     }
 }

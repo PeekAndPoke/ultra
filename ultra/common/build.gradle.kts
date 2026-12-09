@@ -64,9 +64,6 @@ kotlin {
         commonTest {
             dependencies {
                 commonTestDeps()
-
-                // Redacted<T>'s codec is only worth anything if it is exercised through a real format
-                implementation(Deps.KotlinX.serialization_json)
             }
         }
 

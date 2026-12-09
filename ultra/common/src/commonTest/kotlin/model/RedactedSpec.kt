@@ -6,12 +6,18 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.AbstractDecoder
 import kotlinx.serialization.encoding.CompositeDecoder
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.modules.EmptySerializersModule
@@ -35,7 +41,20 @@ private value class Email(val v: String)
 @Serializable
 private data class WithEmail(val email: Redacted<Email>)
 
-/** A non-JSON format that only knows strings: enough to show [RedactedSerializer] refuses it. */
+/** A string-backed custom serializer: upper-cases on read, refuses anything but letters. */
+private data class Code(val v: String)
+
+private object CodeSerializer : KSerializer<Code> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("Code", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: Code) = encoder.encodeString(value.v)
+    override fun deserialize(decoder: Decoder): Code {
+        val raw = decoder.decodeString()
+        require(raw.all { it.isLetter() }) { "Not a code: $raw" }
+        return Code(raw.uppercase())
+    }
+}
+
+/** A non-JSON format that only knows strings. */
 @OptIn(ExperimentalSerializationApi::class)
 private class StringOnlyDecoder(private val value: String) : AbstractDecoder() {
     override val serializersModule: SerializersModule = EmptySerializersModule()
@@ -170,13 +189,42 @@ class RedactedSpec : StringSpec({
         }
     }
 
-    "a non-JSON decoder is refused, even for a real value" {
-        // The placeholder check needs the raw token, which only a JsonDecoder hands out. Without it a
-        // string-backed T would slip the placeholder through, so other formats fail closed.
-        val ex = shouldThrow<SerializationException> {
-            RedactedSerializer(String.serializer()).deserialize(StringOnlyDecoder("real-secret"))
+    "a non-JSON format reads a real string-backed value (decision D1: format-agnostic)" {
+        RedactedSerializer(String.serializer()).deserialize(StringOnlyDecoder("real")).value shouldBe "real"
+        RedactedSerializer(Email.serializer()).deserialize(StringOnlyDecoder("a@b.c")).value shouldBe Email("a@b.c")
+        RedactedSerializer(CodeSerializer).deserialize(StringOnlyDecoder("abc")).value shouldBe Code("ABC")
+        RedactedSerializer(String.serializer().nullable).deserialize(StringOnlyDecoder("real")).value shouldBe "real"
+    }
+
+    "a non-JSON format refuses the placeholder for a string-backed T, before the inner serializer sees it" {
+        val serializers = listOf(
+            RedactedSerializer(String.serializer()),
+            RedactedSerializer(Email.serializer()),
+            RedactedSerializer(CodeSerializer),
+            RedactedSerializer(String.serializer().nullable),
+        )
+
+        serializers.forEach { serializer ->
+            val ex = shouldThrow<SerializationException> {
+                serializer.deserialize(StringOnlyDecoder(Redacted.PLACEHOLDER))
+            }
+            ex.message shouldContain "placeholder"
         }
-        ex.message shouldContain "JSON"
+    }
+
+    "an inner decode error never quotes the input (decision D2)" {
+        val ex = shouldThrow<SerializationException> {
+            Json.decodeFromJsonElement(RedactedSerializer(Int.serializer()), JsonPrimitive("s3cret"))
+        }
+        ex.message shouldNotContain "s3cret"
+        ex.cause shouldBe null
+
+        // The same on the non-JSON path
+        val ex2 = shouldThrow<SerializationException> {
+            RedactedSerializer(CodeSerializer).deserialize(StringOnlyDecoder("s3cret!"))
+        }
+        ex2.message shouldNotContain "s3cret"
+        ex2.cause shouldBe null
     }
 
     "toString redacts — including inside an enclosing data class" {

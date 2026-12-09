@@ -710,8 +710,8 @@ Owed and open:
 - `RandomDataStorage.load` (funktor/cluster) turns any `AwakerException`, the placeholder included, into null.
 - The Codec second pass returns success for a one-shot `Iterable` input after a failed first pass (existing TODO);
   the only remaining way to absorb the placeholder. Not reachable from HOCON, JSON or the drivers.
-- kotlinx `RedactedSerializer` (ultra/common) compares the decoded value, Slumber the raw node: for a `Redacted<T>`
-  with a string-backed `T` kotlinx accepts the placeholder. No in-repo `Redacted` other than `Redacted<String>`.
+- ~~kotlinx `RedactedSerializer` (ultra/common) compares the decoded value, Slumber the raw node~~: FIXED in
+  ULTRA-00384 (raw token on JSON, raw string on other formats; on `wt/slumber-fixes`, in review).
 - ULTRA-00175: this answers its "refuse to boot?" scenario for the optional-default case.
 
 ## Step D ledger
@@ -1240,7 +1240,7 @@ P7B-3 (C-11), P7C-1 (C-10), P7C-2 (C-9), P7C-4 (C-13, D4), P7C-F1 (C-9).
 | IDs | Verdict | Evidence | Note |
 |---|---|---|---|
 | P1A-5, P2A-3, P2B-1, P2C-1 | CONFIRMED, FIXED | section "C-1 fast fix", `RedactedCodecSpec`; merged `552130fc` | the Fable second opinion is still owed |
-| P2B-15 | CONFIRMED | C14 "P2B-15: the kotlinx RedactedSerializer rejects the placeholder ..." | ultra/common, consumer-owned: kotlinx reads `Redacted(C14Email("***redacted***"))`, Slumber throws. The KDoc "deliberately equivalent" is wrong for a non-String `T`. Listed under C-1 "Owed and open" |
+| P2B-15 | FIXED (ULTRA-00384) | C14 "P2B-15: the kotlinx RedactedSerializer rejects the placeholder ..." (marker removed) | was: kotlinx read `Redacted(C14Email("***redacted***"))`, Slumber threw. Now both refuse the raw placeholder, on every kotlinx format (decision D1 of ULTRA-00384); the KDoc "deliberately equivalent" is true |
 | P1A-11 (a to e), P2A-12 | CONFIRMED BY READING (performance) | `Codec.kt:149-157` (null via `Nothing::class`), `DataClassAwaker.kt:73` (`nullables.toMutableMap()` per object), `:98` (`withNullability` per optional field), `ValueClassAwaker.kt:71` (`callBy(mapOf)`), `DataClassSlumberer.kt:203-205` (reified types unread, `KProperty1.get` per field) | magnitude: step B, a flat 10-scalar class 540 ns and 1,000 B per slumber (median); D10 (no Lookup growth); P7A-6 (cache hashing quadratic, measured). (c) is P4A-8 (C-10) |
 | P2A-13 | CONFIRMED BY READING (dead code, wrong KDoc; 11 items) | `DataClassSlumberer.kt:162-190` (`primaryCtor`, accessibility `init`), `javaMethod` on a ctor (both classes), `DataClassAwaker.kt:41-44` (`nullables`, = D11), `:79` (`"n/a"`, = D8), `:136-141` (= D9), `ValueClassAwaker.kt:46`, `EnumCodec.kt:23` (= D13), `SlumberCache.remove` (= D6), "Raw cls of the rootType" on a `ReifiedKType` (both classes), `ValueClassSlumberer.kt:8-9` "INNER type's codec" (it dispatches on the runtime class, its own TODO says so) | |
 | P1A-16 | CONFIRMED BY READING (style) | `SlumberConfigSpec.kt:30-72` fully qualified `kotlin.reflect.KType` (8 times); `Codec.kt:43` companion `KClass<*>.createType()` shadows the imported `kotlin.reflect.full.createType` (`:10`) | |
@@ -1945,3 +1945,5 @@ Mutants (same protocol): duration read with a truncating `toLong()` RED (4); the
 - 2026-12-09: ULTRA-00384 (ultra/common, kotlinx `RedactedSerializer`) implemented on `wt/slumber-fixes`, record in
   that ticket: the raw JSON token is checked, P2B-15 fixed and its C14 marker removed; non-JSON decoders refused;
   3 mutants RED; IN REVIEW.
+- 2026-12-09: ULTRA-00384 gate round 1 CLEAN; maintainer decisions D1 (format-agnostic) and D2 (no input in inner
+  errors) recorded and implemented there; P2B-15 row and the C-1 owed list updated; round 2 pending.
