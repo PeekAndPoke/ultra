@@ -1947,3 +1947,5 @@ Mutants (same protocol): duration read with a truncating `toLong()` RED (4); the
   3 mutants RED; IN REVIEW.
 - 2026-12-09: ULTRA-00384 gate round 1 CLEAN; maintainer decisions D1 (format-agnostic) and D2 (no input in inner
   errors) recorded and implemented there; P2B-15 row and the C-1 owed list updated; round 2 pending.
+- 2026-12-09: ULTRA-00384 gate round 2 NOT clean (R2-1 MAJOR, contextual string-backed `T` on non-JSON formats);
+  R2-1 to R2-5 fixed there; round 3 pending.

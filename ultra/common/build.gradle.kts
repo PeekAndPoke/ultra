@@ -64,6 +64,9 @@ kotlin {
         commonTest {
             dependencies {
                 commonTestDeps()
+
+                // RedactedSerializer through a real tag-based format; same version as serialization_core in Deps.kt
+                implementation("org.jetbrains.kotlinx:kotlinx-serialization-properties:1.11.0")
             }
         }
 

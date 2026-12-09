@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalSerializationApi::class)
+
 package io.peekandpoke.ultra.common.model
 
 import io.kotest.assertions.throwables.shouldThrow
@@ -5,6 +7,7 @@ import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import kotlinx.serialization.ContextualSerializer
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
@@ -14,6 +17,7 @@ import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
 import kotlinx.serialization.encoding.AbstractDecoder
 import kotlinx.serialization.encoding.CompositeDecoder
 import kotlinx.serialization.encoding.Decoder
@@ -22,6 +26,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.modules.EmptySerializersModule
 import kotlinx.serialization.modules.SerializersModule
+import kotlinx.serialization.properties.Properties
 import kotlin.jvm.JvmInline
 
 @Serializable
@@ -54,12 +59,79 @@ private object CodeSerializer : KSerializer<Code> {
     }
 }
 
-/** A non-JSON format that only knows strings. */
-@OptIn(ExperimentalSerializationApi::class)
-private class StringOnlyDecoder(private val value: String) : AbstractDecoder() {
+/** Not string-backed by its descriptor, yet yields a String: only the decoded check can catch it. */
+private object SneakyAnySerializer : KSerializer<Any> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("SneakyAny")
+    override fun serialize(encoder: Encoder, value: Any) = encoder.encodeString(value.toString())
+    override fun deserialize(decoder: Decoder): Any = decoder.decodeString()
+}
+
+/** Registered contextually only, as `@Contextual ApiToken` would be. */
+private class ApiToken(val v: String)
+
+private object ApiTokenSerializer : KSerializer<ApiToken> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("ApiToken", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: ApiToken) = encoder.encodeString(value.v)
+    override fun deserialize(decoder: Decoder): ApiToken = ApiToken(decoder.decodeString())
+}
+
+private val apiTokenModule = SerializersModule { contextual(ApiToken::class, ApiTokenSerializer) }
+
+@Serializable
+@JvmInline
+private value class Checked(val v: String) {
+    init {
+        check(v.startsWith("ok")) { "bad $v" }
+    }
+}
+
+@Serializable
+@JvmInline
+private value class Wrapped(val email: Email)
+
+@Serializable
+private data class PropsConf(
+    val plain: Redacted<String>,
+    val email: Redacted<Email>,
+    val nullableEmail: Redacted<Email?>,
+    val deep: Redacted<Wrapped>,
+    val emails: List<Redacted<Email>>,
+    val aws: Redacted<Inner>,
+    val maybe: Redacted<String?>? = null,
+    val maybeInner: Redacted<String?> = Redacted("default"),
+)
+
+/** A non-JSON format that holds one string, or null. */
+private class StringOnlyDecoder(
+    private val value: String?,
+    override val serializersModule: SerializersModule = EmptySerializersModule(),
+) : AbstractDecoder() {
+    override fun decodeElementIndex(descriptor: SerialDescriptor): Int = CompositeDecoder.DECODE_DONE
+    override fun decodeNotNullMark(): Boolean = value != null
+    override fun decodeString(): String = value ?: throw SerializationException("null")
+}
+
+private val propsValid = mapOf(
+    "plain" to "p",
+    "email" to "a@b.c",
+    "nullableEmail" to "n@b.c",
+    "deep" to "d@b.c",
+    "emails.0" to "x@b.c",
+    "emails.1" to "y@b.c",
+    "aws.region" to "eu",
+    "aws.account" to "acct",
+)
+
+/**
+ * A format whose value-class layer is a DIFFERENT decoder (as for formats that encode inline values
+ * specially): the string is only reachable through one `decodeInline` per layer.
+ */
+private class InlineAwareDecoder(private val value: String, private val depth: Int) : AbstractDecoder() {
     override val serializersModule: SerializersModule = EmptySerializersModule()
     override fun decodeElementIndex(descriptor: SerialDescriptor): Int = CompositeDecoder.DECODE_DONE
-    override fun decodeString(): String = value
+    override fun decodeInline(descriptor: SerialDescriptor): Decoder = InlineAwareDecoder(value, depth - 1)
+    override fun decodeString(): String =
+        if (depth == 0) value else throw SerializationException("$depth value-class layers left")
 }
 
 /**
@@ -225,6 +297,85 @@ class RedactedSpec : StringSpec({
         }
         ex2.message shouldNotContain "s3cret"
         ex2.cause shouldBe null
+    }
+
+    "a contextual string-backed T on a non-JSON format: resolved, so the placeholder is refused (R2-1)" {
+        val serializer = RedactedSerializer(ContextualSerializer(ApiToken::class))
+
+        serializer.deserialize(StringOnlyDecoder("tok", apiTokenModule)).value.v shouldBe "tok"
+
+        val ex = shouldThrow<SerializationException> {
+            serializer.deserialize(StringOnlyDecoder(Redacted.PLACEHOLDER, apiTokenModule))
+        }
+        ex.message shouldContain "placeholder"
+    }
+
+    "any other T: the decoded value is compared with the placeholder as a last check (R2-1)" {
+        RedactedSerializer(SneakyAnySerializer).deserialize(StringOnlyDecoder("real")).value shouldBe "real"
+
+        val ex = shouldThrow<SerializationException> {
+            RedactedSerializer(SneakyAnySerializer).deserialize(StringOnlyDecoder(Redacted.PLACEHOLDER))
+        }
+        ex.message shouldContain "placeholder"
+    }
+
+    "a null for a nullable string-backed T on a non-JSON format reads as Redacted(null)" {
+        RedactedSerializer(String.serializer().nullable).deserialize(StringOnlyDecoder(null)).value shouldBe null
+    }
+
+    "any inner exception is masked, e.g. a value-class init check (R2-2)" {
+        val ex = shouldThrow<SerializationException> {
+            Json.decodeFromString(RedactedSerializer(Checked.serializer()), "\"s3cret\"")
+        }
+        ex.message shouldNotContain "s3cret"
+        ex.cause shouldBe null
+
+        Json.decodeFromString(RedactedSerializer(Checked.serializer()), "\"ok-1\"").value shouldBe Checked("ok-1")
+    }
+
+    "a missing field is named, its sibling's value is not shown (R2-3)" {
+        val ex = shouldThrow<SerializationException> {
+            Json.decodeFromString(RedactedSerializer(Inner.serializer()), """{"region":"s3cret"}""")
+        }
+        ex.message shouldContain "account"
+        ex.message shouldNotContain "s3cret"
+        ex.cause shouldBe null
+    }
+
+    "a real tag-based format (Properties) reads every shape (R2-4)" {
+        val back = Properties.decodeFromStringMap(PropsConf.serializer(), propsValid)
+
+        back.plain.value shouldBe "p"
+        back.email.value shouldBe Email("a@b.c")
+        back.nullableEmail.value shouldBe Email("n@b.c")
+        back.deep.value shouldBe Wrapped(Email("d@b.c"))
+        back.emails.map { it.value } shouldBe listOf(Email("x@b.c"), Email("y@b.c"))
+        back.aws.value shouldBe Inner(region = "eu", account = "acct")
+        back.maybe shouldBe null
+        back.maybeInner.value shouldBe "default"
+
+        val present = Properties.decodeFromStringMap(PropsConf.serializer(), propsValid + ("maybe" to "m"))
+        present.maybe?.value shouldBe "m"
+    }
+
+    "a real tag-based format (Properties) refuses the placeholder in each string-backed position (R2-4)" {
+        listOf("plain", "email", "nullableEmail", "deep", "emails.1", "maybe", "maybeInner").forEach { key ->
+            val ex = shouldThrow<SerializationException> {
+                Properties.decodeFromStringMap(PropsConf.serializer(), propsValid + (key to Redacted.PLACEHOLDER))
+            }
+            ex.message shouldContain "placeholder"
+        }
+    }
+
+    "a value class is read through one decodeInline per layer (R2-4)" {
+        RedactedSerializer(Email.serializer()).deserialize(InlineAwareDecoder("a@b.c", 1)).value shouldBe
+                Email("a@b.c")
+        RedactedSerializer(Wrapped.serializer()).deserialize(InlineAwareDecoder("d@b.c", 2)).value shouldBe
+                Wrapped(Email("d@b.c"))
+
+        shouldThrow<SerializationException> {
+            RedactedSerializer(Wrapped.serializer()).deserialize(InlineAwareDecoder(Redacted.PLACEHOLDER, 2))
+        }.message shouldContain "placeholder"
     }
 
     "toString redacts — including inside an enclosing data class" {
