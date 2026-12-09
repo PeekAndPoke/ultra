@@ -1996,6 +1996,11 @@ rows are the ones to compare).
 - Fixes: a type no module can slumber is resolved once per `Lookup`, not on every call.
 - Fixes (ultra/cache): `Cache` documents that keys must keep `equals` and `hashCode` while cached.
 
+50. F1 QUESTIONs, coordinator decisions (2026-12-09): (1) the inert `@Deprecated` `SlumberCache`/`withSlumberCache`
+    shims are a transition inside this branch only; they are deleted together with the funktor-rest change in
+    ULTRA-00381 before the release, so decision 43 (hard breaks, no deprecation cycle) holds for the release.
+    (2) FastCache keys: the KDoc contract (keys keep equals/hashCode while cached) is enough; no runtime guard.
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
