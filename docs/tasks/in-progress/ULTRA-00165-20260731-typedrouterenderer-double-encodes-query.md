@@ -76,11 +76,17 @@ Changes (in `funktor/core/src/jvmMain/kotlin/broker/` unless named):
 - `IncomingConverter.kt`: the second `URLDecoder.decode` is gone; an invalid csrf token throws
   `NotFoundException` (404) instead of `error(...)` (500). Since review round 1 the csrf check also runs for
   routes without params (Unit/Any), before the Unit branch returns, with the renderer's salt (`kotlin.Unit`).
+- Review round 2: `IncomingConverter.convert` takes the token as a parameter (`csrfToken`, default null)
+  instead of reading `routeParams["csrf"]`, which held the merged query and path parameters (Ktor puts the
+  query's first). `convertIncomingParameters` (`route.kt`) passes the `{csrf}` path value, and only when the
+  route's pattern has `{csrf}`; a direct caller of `convert` that relied on the old read now has to pass it.
 - `funktor/rest/src/jvmMain/kotlin/routing.kt`: the three handlers that never converted params
   (`handlePlain`, the inline `handle(ApiRoute.Plain, body)`, `handleWithBody`) now call
   `convertIncomingParameters` after phase 1, so a `{csrf}` in their path is checked. Before, such a route
   accepted any token. The inline `handle(ApiRoute.Plain, body)` has no e2e (`ApiFeature` mounts through
-  `handlePlain`); it carries the same line.
+  `handlePlain`); it carries the same line. Since review round 2 an e2e mounts a probe route through it on a
+  host of its own (`probe.funktor.local`); `funktor/all` gained `ktor-server-test-host` as a jvmTest
+  dependency for that (to reach the running test application).
 
 `AppUnderTest` needed no change: it builds its URLs through `typedRouteRenderer`, which is now correct.
 
@@ -113,8 +119,17 @@ implementations; the e2e proves it with one whose tokens end in `/+ %?#%41`.
   to their defaults, and `{csrf}` routes with such query params answer 404. Re-render such links.
 - **Breaking:** a `+` in a path segment is no longer read as a space. Clients that form-encode path segments
   (`URLEncoder.encode`) must send a space as `%20`.
-- **Breaking:** a `{csrf}` route without params (Plain, or with a body only) now checks its token; it accepted
-  any token before.
+- **Breaking:** every `{csrf}` route whose params type is `Unit` or `Any` now checks its token: `ApiRoute.Plain`,
+  `ApiRoute.WithBody`, `Sse<Unit>`, `WithParams<Unit>` and the `TypedRoute` handlers of funktor/core. They
+  accepted any token before, so links that used to work now answer 404 when:
+  - the app runs on the default `funktor.security` (ttl 0, secret `CHANGE_ME`): every such link;
+  - the link was rendered for another user or IP (for example a mail sent from a background job);
+  - the link is older than the csrf ttl;
+  - a `TypedRoute<Any>` was rendered with an object that is not `Unit` (the server checks against the salt
+    `kotlin.Unit`).
+  An SSE route closes the stream instead of answering 404, because the response is already committed.
+- **Breaking:** the csrf token is read from the `{csrf}` path segment only, and only on routes whose pattern
+  has `{csrf}`. A `csrf` query parameter is ignored; before, it was checked (and could fail) on any route.
 - **Fixes:** `TypedRouteRenderer` encodes query values once (ULTRA-00165); `?at=2026-07-30T10:15:30Z` renders
   as `?at=2026-07-30T10%3A15%3A30Z`.
 - **Fixes:** a `+` or `%` in a route or query value sent by a once-encoding client (browser, `ultra/remote`,
@@ -170,6 +185,11 @@ implementations; the e2e proves it with one whose tokens end in `/+ %?#%41`.
   | M2b second decode back | 4 | reserved characters; plain client; raw `+`; csrf value with reserved characters |
   The `%41` in the token suffix does not catch M2b: the csrf param is read raw from `routeParams` and never went
   through the second decode.
+- [x] Review round 2 (MINOR fixes): the spec has 11 tests. Mutants (cp backup, cmp restore, counts from the XML):
+  | Mutant | Failures | Killed by |
+  |---|---|---|
+  | C1 token read from any `csrf` parameter (the merged ones) | 1 of 11 | csrf QUERY parameter is not taken for a token |
+  | C3 inline `handle(ApiRoute.Plain)` without the csrf check | 1 of 11 | route mounted through the inline handle |
 - [x] Module suites after the round-1 fixes, via wt-gradle, counts from the XML: `:funktor:core:jvmTest` 789
       tests, 0 failures (2 skipped); `:funktor:rest:jvmTest` 134, 0; `:funktor:all:jvmTest` 698, 0 (MongoDB up;
       StoredParamMigrationE2eSpec 10, ForeignIdLookupE2eSpec 127, RouteEncodingE2eSpec 9); `:funktor-demo:server:test`
@@ -186,6 +206,11 @@ implementations; the e2e proves it with one whose tokens end in `/+ %?#%41`.
 | 1 | MINOR | `RouteEncodingE2eSpec.kt` | missing cases: csrf route with reserved characters in its value; `%41` in the token suffix; raw `+` in a path segment; class KDoc wording | fix | |
 | 1 | MINOR | `ultra/codegen/src/main/resources/ts/runtime/http.ts:125-132`, `funktor/codegen/src/main/kotlin/RestApiTsContributor.kt:266` | comments still describe the double encode / carry a line anchor | fix (coordinator decision: edit allowed) | |
 
+| 2 | (clean) | | 0 CRITICAL, 0 MAJOR | | |
+| 2 | MINOR | `IncomingConverter.kt` `checkCsrf` | The check fires on a `csrf` QUERY parameter (`call.parameters` merges query and path) | fix (coordinator decision) | check only when the pattern has `{csrf}`, read the token from the path only |
+| 2 | MINOR | this ticket, Breaking | Name every newly checked route kind and who gets 404 (default security config, other user/IP, older than ttl, `TypedRoute<Any>` with a non-Unit object, SSE closes) | fix (text) | |
+| 2 | MINOR | `routing.kt` inline `handle(ApiRoute.Plain, body)` | Its csrf line is untested | fix | probe route mounted through it, mutant |
+
 Red-team note (no code, round 1): the csrf salt is not bound to the route, so a token is valid on every route
 sharing the params class; every Plain route shares one salt.
 
@@ -199,3 +224,4 @@ sharing the params class; every Plain route shares one salt.
 - 2026-12-09: IN PROGRESS.
 - 2026-12-09: implemented on wt/kraft-msg (track kraft-msg); IN REVIEW. Suites via wt-gradle, counts from the XML: `:funktor:core:jvmTest` 789 tests, 0 failures (2 skipped); `:funktor:rest:jvmTest` 134 tests, 0 failures; `:funktor:all:jvmTest` 307 tests, 35 failures, every one a `MongoTimeoutException` (17 specs; MongoDB was down and could not be started from the track). The Mongo-backed specs and `funktor-demo:server:test` still need a run with MongoDB up.
 - 2026-12-09: review round 1 fixes (R1-1 to R1-6): csrf checked on routes without params, ticket text corrected, tests added, codegen comments; all suites green with MongoDB up.
+- 2026-12-09: review round 2 MINORs (C1 to C3): csrf token from the `{csrf}` path segment only, Breaking text, inline-handle probe. Suites after round 2, counts from the XML: `:funktor:core:jvmTest` 789/0 (2 skipped), `:funktor:rest:jvmTest` 134/0, `:kraft:semanticui:jsTest` 31/0, `:kraft:core-tests:jsTest` 626/0; `:funktor:all:jvmTest` 701 tests, 34 failures, RouteEncodingE2eSpec 11/0: 31 of the failures are NoClassDefFoundError / ClassNotFoundException in funktor/auth and ultra/depot classes (another build in this worktree recompiled them during the run, twice), 2 follow from them (SessionRevocation `my-api-access` after a failed step), 1 is StartCheckInsightsEnvironmentE2eSpec failing on the uncommitted ULTRA-00124 `MessagingStartCheck` of the other implementer. A clean funktor-all run is still owed.

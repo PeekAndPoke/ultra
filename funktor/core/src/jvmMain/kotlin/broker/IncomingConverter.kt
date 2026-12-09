@@ -21,20 +21,38 @@ class IncomingConverter(
     private val lookUp: IncomingConverterLookup,
     private val converters: Lookup<IncomingParamConverter>,
 ) {
-    suspend fun convert(routeParams: Parameters, queryParams: Parameters, type: TypeRef<*>): Any {
-        return convert(routeParams, queryParams, type.type)
+    /** Converts to [type]; a non-null [csrfToken] (the `{csrf}` path value) must be valid for the result. */
+    suspend fun convert(
+        routeParams: Parameters,
+        queryParams: Parameters,
+        type: TypeRef<*>,
+        csrfToken: String? = null,
+    ): Any {
+        return convert(routeParams, queryParams, type.type, csrfToken)
     }
 
-    suspend fun convert(routeParams: Parameters, queryParams: Parameters, type: KType): Any {
-        return convert(routeParams, queryParams, ReifiedKType(type))
+    /** Converts to [type]; a non-null [csrfToken] (the `{csrf}` path value) must be valid for the result. */
+    suspend fun convert(
+        routeParams: Parameters,
+        queryParams: Parameters,
+        type: KType,
+        csrfToken: String? = null,
+    ): Any {
+        return convert(routeParams, queryParams, ReifiedKType(type), csrfToken)
     }
 
-    suspend fun convert(routeParams: Parameters, queryParams: Parameters, type: ReifiedKType): Any {
+    /** Converts to [type]; a non-null [csrfToken] (the `{csrf}` path value) must be valid for the result. */
+    suspend fun convert(
+        routeParams: Parameters,
+        queryParams: Parameters,
+        type: ReifiedKType,
+        csrfToken: String? = null,
+    ): Any {
 
         return when (type.cls) {
 
             // No params, but a `{csrf}` in the path is still checked: the renderer signs it over Unit
-            Unit::class, Any::class -> Unit.also { checkCsrf(routeParams, it) }
+            Unit::class, Any::class -> Unit.also { checkCsrf(csrfToken, it) }
 
             else -> coroutineScope {
 
@@ -74,7 +92,7 @@ class IncomingConverter(
                     else -> ctor.callBy(callParams)
                 }
 
-                checkCsrf(routeParams, result)
+                checkCsrf(csrfToken, result)
 
                 return@coroutineScope result
             }
@@ -82,10 +100,10 @@ class IncomingConverter(
     }
 
     /** An invalid `{csrf}` token answers like a route that does not exist: [NotFoundException]. */
-    private fun checkCsrf(routeParams: Parameters, params: Any) {
-        val csrf = routeParams["csrf"] ?: return
+    private fun checkCsrf(csrfToken: String?, params: Any) {
+        if (csrfToken == null) return
 
-        if (!csrfProtection.validateToken(params.toString(), csrf)) {
+        if (!csrfProtection.validateToken(params.toString(), csrfToken)) {
             throw NotFoundException()
         }
     }

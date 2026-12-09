@@ -84,6 +84,8 @@ kotlin {
                 }
                 implementation(project(":karango:core"))
                 implementation(project(":monko:core"))
+                // RouteEncodingE2eSpec mounts a probe route on the running test application
+                implementation(Deps.Ktor.Server.Test.host)
             }
         }
     }

@@ -10,6 +10,13 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.Url
+import io.ktor.client.statement.bodyAsText
+import io.ktor.server.routing.host
+import io.ktor.server.routing.routing
+import io.peekandpoke.funktor.core.installKontainer
+import io.peekandpoke.funktor.rest.ApiStatusPages.installApiStatusPages
+import io.peekandpoke.funktor.rest.auth.currentUserProvider
+import io.peekandpoke.funktor.rest.handle
 import io.peekandpoke.funktor.core.AppKontainers
 import io.peekandpoke.funktor.core.broker.typedRouteRenderer
 import io.peekandpoke.funktor.core.funktorApp
@@ -58,6 +65,13 @@ class RouteEncodingE2eApi : ApiRoutes("route-encoding-e2e", authFloor = { public
         }
     }
 
+    /** A route without params and without `{csrf}`. */
+    val plain = route {
+        get<ApiResponse<String>>("/e2e/route-encoding/plain").handle {
+            ApiResponse.ok("plain")
+        }
+    }
+
     /** [plainCsrf] with its type, which [route] does not keep. */
     val plainCsrfTyped get() = plainCsrf as ApiRoute.Plain<*>
 
@@ -103,6 +117,12 @@ class PathHostileCsrfProtection(userProvider: UserProvider) : CsrfProtection {
     }
 }
 
+/** Mounted through the inline `handle(ApiRoute.Plain, body)`, which no [ApiFeature] reaches. */
+private val inlineCsrfProbe = ApiRoutes.RouteBuilder().get<String>("/e2e/route-encoding/inline-csrf/{csrf}")
+
+/** The host [inlineCsrfProbe] answers on. */
+private const val PROBE_HOST = "probe.funktor.local"
+
 private val routeEncodingTestApp = funktorApp<FunktorAllTestConfig>(
     kontainers = { config ->
         AppKontainers(
@@ -129,6 +149,19 @@ class RouteEncodingE2eSpec : AppSpec<FunktorAllTestConfig>(routeEncodingTestApp)
         kontainer.clone {
             with<UserProvider> { UserProvider.static(record = UserRecord.Anonymous(clientIp = "localhost")) }
         }.typedRouteRenderer
+    }
+
+    /** Mounts [inlineCsrfProbe] on [PROBE_HOST] of the running app, the way the test server mounts the API. */
+    private val probeMounted by lazy {
+        val app = testBed.value.app
+
+        engine.application.routing {
+            host(PROBE_HOST) {
+                installKontainer { call -> app.kontainers.create { with { call.currentUserProvider() } } }
+                installApiStatusPages()
+                handle(inlineCsrfProbe) { "inline" }
+            }
+        }
     }
 
     private val reserved = listOf(
@@ -220,6 +253,46 @@ class RouteEncodingE2eSpec : AppSpec<FunktorAllTestConfig>(routeEncodingTestApp)
                     request(HttpMethod.Post, valid) {
                         status shouldBe HttpStatusCode.OK
                         apiResponse<String>().data shouldBe "plain"
+                    }
+                }
+            }
+        }
+
+        "A route mounted through the inline handle(ApiRoute.Plain) checks its token: invalid 404, valid 200" {
+            probeMounted
+            val valid = callerRenderer.render(inlineCsrfProbe.route())
+
+            testApp(PROBE_HOST).anonymous {
+                request(HttpMethod.Get, "/e2e/route-encoding/inline-csrf/AAAA") {
+                    status shouldBe HttpStatusCode.NotFound
+                }
+                request(HttpMethod.Get, valid) {
+                    status shouldBe HttpStatusCode.OK
+                    bodyAsText() shouldBe "inline"
+                }
+            }
+        }
+
+        "A csrf QUERY parameter is not taken for a token" {
+            val valid = callerRenderer.render(feature.api.csrfTyped.route(RouteEncodingCsrfParams(name = "abc")))
+
+            apiApp {
+                anonymous {
+                    // no {csrf} in the pattern: nothing to check
+                    request(HttpMethod.Get, "/e2e/route-encoding/plain?csrf=x") {
+                        status shouldBe HttpStatusCode.OK
+                    }
+                    request(HttpMethod.Get, "/e2e/route-encoding/echo/n?csrf=x") {
+                        status shouldBe HttpStatusCode.OK
+                    }
+                    // a valid token in the path decides, a bogus one in the query does not
+                    request(HttpMethod.Get, "$valid?csrf=bogus") {
+                        status shouldBe HttpStatusCode.OK
+                    }
+                    // and a valid one in the query does not rescue a bogus one in the path
+                    val token = valid.removePrefix("/e2e/route-encoding/csrf/").removeSuffix("/abc")
+                    request(HttpMethod.Get, "/e2e/route-encoding/csrf/AAAA/abc?csrf=$token") {
+                        status shouldBe HttpStatusCode.NotFound
                     }
                 }
             }
