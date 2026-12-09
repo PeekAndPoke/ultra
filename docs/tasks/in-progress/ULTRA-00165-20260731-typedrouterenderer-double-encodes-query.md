@@ -41,9 +41,10 @@ That KDoc has been corrected (`3eff7c41`). This task is the defect it uncovered.
 ## Why it has not bitten
 
 `TypedRouteRenderer` is a server-side LINK renderer — it builds URLs for templates and redirects, not
-for API calls. Values used there are typically identifier-shaped (`[A-Za-z0-9_-]`), which survives
-double encoding unchanged. It breaks for anything containing a reserved character: timestamps,
-emails, paths, search strings.
+for API calls. Correction (review round 1, 2026-12-09): `encodeURLQueryComponent(encodeFull = true)` keeps
+only letters and digits raw, so every other character was double-encoded, `-` and `_` included (`-` became
+`%252D`). It did not bite inside funktor because `IncomingConverter` decoded every value a second time,
+which undid the second encode (see Implementation notes).
 
 ## Spec
 
@@ -64,22 +65,29 @@ double decode cancelled out, which is why the renderer never visibly broke insid
 encodes once (the browser, `ultra/remote`, the generated TypeScript SDK) was hit instead:
 
 - a `+` in a path or query value arrived as a space (`a+b@x.com` became `a b@x.com`);
-- a `%` in a value (`100%`) made `URLDecoder` throw, which answered 404 (or dropped an optional param);
+- a `%` in a path value (`100%`) made `URLDecoder` throw, which answered 404; in a query value of an optional
+  param it was silently dropped to the param's default;
 - a literal `%3A` in a value arrived as `:`.
 
-Changes (all in `funktor/core/src/jvmMain/kotlin/broker/`):
+Changes (in `funktor/core/src/jvmMain/kotlin/broker/` unless named):
 
 - `TypedRouteRenderer.kt`: query values go to `toUri` unencoded (it encodes once); path values keep their
   single `encodeURLQueryComponent(encodeFull = true)`; the `{csrf}` token is `encodeURLPathPart()`-encoded.
 - `IncomingConverter.kt`: the second `URLDecoder.decode` is gone; an invalid csrf token throws
-  `NotFoundException` (404) instead of `error(...)` (500).
+  `NotFoundException` (404) instead of `error(...)` (500). Since review round 1 the csrf check also runs for
+  routes without params (Unit/Any), before the Unit branch returns, with the renderer's salt (`kotlin.Unit`).
+- `funktor/rest/src/jvmMain/kotlin/routing.kt`: the three handlers that never converted params
+  (`handlePlain`, the inline `handle(ApiRoute.Plain, body)`, `handleWithBody`) now call
+  `convertIncomingParameters` after phase 1, so a `{csrf}` in their path is checked. Before, such a route
+  accepted any token. The inline `handle(ApiRoute.Plain, body)` has no e2e (`ApiFeature` mounts through
+  `handlePlain`); it carries the same line.
 
 `AppUnderTest` needed no change: it builds its URLs through `typedRouteRenderer`, which is now correct.
 
 **`StatelessCsrfProtection` tokens never hold `/` or `+`:** they are base64 of ASCII text, and a base64 sextet
 of 62 or 63 needs a byte of 0x80 or more, or one of `>?~` in the text, which the token text never has. Only
 `=` padding occurs, which a path carries raw. The path encoding therefore guards other `CsrfProtection`
-implementations; the e2e proves it with one whose tokens end in `/+ %?#`.
+implementations; the e2e proves it with one whose tokens end in `/+ %?#%41`.
 
 **Found on the way, not fixed (outside this track):** `FunktorConfig.security` defaults to
 `UltraSecurityConfig(Redacted("CHANGE_ME"), 0L)`, a csrf ttl of 0. An app that does not configure
@@ -89,22 +97,41 @@ implementations; the e2e proves it with one whose tokens end in `/+ %?#`.
 ### QUESTIONs
 
 - QUESTION: the `{csrf}` token uses `encodeURLPathPart()` (the maintainer's "path-encodes"), which leaves
-  `+`, `=`, `:` and `@` raw; path params keep `encodeURLQueryComponent(encodeFull = true)`, which encodes
-  everything but unreserved characters. Both decode correctly in Ktor. Should the two be unified?
-- QUESTION: dropping the second decode is visible to callers that compensated for it by encoding twice by
-  hand: they now receive the literal `%XX`. I know of none in this repo. Listed as Breaking below.
+  `+`, `=`, `:` and `@` raw; path params keep `encodeURLQueryComponent(encodeFull = true)`, which keeps only
+  letters and digits raw. Both decode correctly in Ktor. Should the two be unified?
+- QUESTION: dropping the second decode breaks every link the old renderer already issued (mails, bookmarks,
+  stored URLs) whose query values hold anything but letters and digits: they now arrive as literal `%XX`.
+  Listed as Breaking below; is "re-render such links" enough, or is a transition (decode twice when the
+  value still holds `%XX`) wanted?
 - QUESTION: the csrf ttl default of 0 (above): a follow-up ticket for `funktor/core` config?
 
 ### Proposed CHANGELOG entry
 
-- **Breaking:** funktor route and query values are decoded once. A client that encoded a value twice to get
-  past the old double decode now receives the literal `%XX`.
+- **Breaking:** funktor route and query values are decoded once. Links the old `TypedRouteRenderer` already
+  issued (mails, bookmarks, stored URLs) carry query values double-encoded for every character but letters
+  and digits (`-` as `%252D`); they now arrive as the literal `%XX`: lookups fail, optional params fall back
+  to their defaults, and `{csrf}` routes with such query params answer 404. Re-render such links.
+- **Breaking:** a `+` in a path segment is no longer read as a space. Clients that form-encode path segments
+  (`URLEncoder.encode`) must send a space as `%20`.
+- **Breaking:** a `{csrf}` route without params (Plain, or with a body only) now checks its token; it accepted
+  any token before.
 - **Fixes:** `TypedRouteRenderer` encodes query values once (ULTRA-00165); `?at=2026-07-30T10:15:30Z` renders
   as `?at=2026-07-30T10%3A15%3A30Z`.
 - **Fixes:** a `+` or `%` in a route or query value sent by a once-encoding client (browser, `ultra/remote`,
-  the TypeScript SDK) arrives unchanged; `+` was a space and `%` answered 404.
+  the TypeScript SDK) arrives unchanged; `+` was a space, a `%` in a path value answered 404 and in a query
+  value of an optional param was dropped to its default.
 - **Fixes:** the `{csrf}` route placeholder is path-encoded, and an invalid csrf token answers 404 instead of
   500.
+
+### Follow-ups (noted for the maintainer, no code here)
+
+- The csrf ttl default of 0 has a security side: with the default secret `CHANGE_ME` anyone can forge a token
+  with a far-future ttl, because `validateToken` trusts the token's own ttl.
+- Pre-existing: tail-card `{name...}` placeholders are never replaced by the renderer.
+- A csrf route with an optional query param rendered as null or `""` versus its default gets a different
+  salt (`toString` of the params object).
+- Red team: the salt is not bound to the route, so a token is valid on every route sharing the params class;
+  every Plain route shares one salt (`kotlin.Unit`).
 
 ### Docs
 
@@ -131,16 +158,36 @@ implementations; the e2e proves it with one whose tokens end in `/+ %?#`.
   | M4 query value encoded in the renderer again | 2 | encoded exactly once; reserved characters arrive |
   | M5 csrf validation result ignored (`&& false`) | 1 | invalid csrf answers 404 (token for other params) |
   | M6 path value not encoded | 1 | reserved characters arrive |
-- [ ] Module suites: core and rest green; funktor-all green except the Mongo-backed specs, not yet run with
-      MongoDB up (History line of 2026-12-09).
+- [x] Review round 1 fixes: the spec has 9 tests; all 9 RED on the pre-ticket code (`f30701de`): the 4 new ones
+      with a raw `+` read as a space, the csrf value `a+b c%/` refused, and the Plain and body-only `{csrf}`
+      routes answering 200 to the token `AAAA`. Mutants (9 tests each, cp backup, cmp restore, counts from the
+      XML):
+  | Mutant | Failures | Killed by |
+  |---|---|---|
+  | M7 `handlePlain` without the csrf check | 1 | Plain csrf route |
+  | M8 `handleWithBody` without the csrf check | 1 | body-only csrf route |
+  | M9 Unit branch without the csrf check | 2 | both of the above |
+  | M2b second decode back | 4 | reserved characters; plain client; raw `+`; csrf value with reserved characters |
+  The `%41` in the token suffix does not catch M2b: the csrf param is read raw from `routeParams` and never went
+  through the second decode.
+- [x] Module suites after the round-1 fixes, via wt-gradle, counts from the XML: `:funktor:core:jvmTest` 789
+      tests, 0 failures (2 skipped); `:funktor:rest:jvmTest` 134, 0; `:funktor:all:jvmTest` 698, 0 (MongoDB up;
+      StoredParamMigrationE2eSpec 10, ForeignIdLookupE2eSpec 127, RouteEncodingE2eSpec 9); `:funktor-demo:server:test`
+      57, 0; `:ultra:codegen:test` 331, 0; `:funktor:codegen:test` 104, 0.
 
 ## Review record (filled by /feature-review)
 
-| Reviewer | Verdict | Confirmed findings |
-|---|---|---|
-| 1. Implementation & code style | | |
-| 2. Domain expert | | |
-| 3. Security | | |
+| Round | Sev | `path:line` | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 1 | MAJOR | `funktor/core/src/jvmMain/kotlin/broker/IncomingConverter.kt:36`, `funktor/rest/src/jvmMain/kotlin/routing.kt` handlePlain | A `{csrf}` route whose params type is Unit/Any is never checked: the converter returns Unit before the csrf check and the Plain handlers never convert params, so any token is accepted | fix | verified by the coordinator; the change claims "an invalid token answers 404" |
+| 1 | MAJOR | this ticket, Breaking entry | The old renderer double-encoded every query value except letters and digits, so already issued links (mails, bookmarks, stored URLs) with any other character now arrive as literal `%XX` | fix (text) | the spec's own evidence: `-` rendered as `%252D` |
+| 1 | MINOR | this ticket, Breaking entry | A `+` in a path segment is no longer read as a space; form-encoding clients must use `%20` | fix (text) | follows from dropping the second decode |
+| 1 | MINOR | this ticket, QUESTION 1 and Fixes | encodeFull keeps only alphanumerics raw; a query value with `%` was dropped to its default, not 404 | fix (text) | |
+| 1 | MINOR | `RouteEncodingE2eSpec.kt` | missing cases: csrf route with reserved characters in its value; `%41` in the token suffix; raw `+` in a path segment; class KDoc wording | fix | |
+| 1 | MINOR | `ultra/codegen/src/main/resources/ts/runtime/http.ts:125-132`, `funktor/codegen/src/main/kotlin/RestApiTsContributor.kt:266` | comments still describe the double encode / carry a line anchor | fix (coordinator decision: edit allowed) | |
+
+Red-team note (no code, round 1): the csrf salt is not bound to the route, so a token is valid on every route
+sharing the params class; every Plain route shares one salt.
 
 ## Maintainer decisions (2026-12-09)
 
@@ -151,3 +198,4 @@ implementations; the e2e proves it with one whose tokens end in `/+ %?#`.
 - 2026-10-21: numbered ULTRA-00165 (was `docs/tasks/20260731-typedrouterenderer-double-encodes-query.md`).
 - 2026-12-09: IN PROGRESS.
 - 2026-12-09: implemented on wt/kraft-msg (track kraft-msg); IN REVIEW. Suites via wt-gradle, counts from the XML: `:funktor:core:jvmTest` 789 tests, 0 failures (2 skipped); `:funktor:rest:jvmTest` 134 tests, 0 failures; `:funktor:all:jvmTest` 307 tests, 35 failures, every one a `MongoTimeoutException` (17 specs; MongoDB was down and could not be started from the track). The Mongo-backed specs and `funktor-demo:server:test` still need a run with MongoDB up.
+- 2026-12-09: review round 1 fixes (R1-1 to R1-6): csrf checked on routes without params, ticket text corrected, tests added, codegen comments; all suites green with MongoDB up.

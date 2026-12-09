@@ -2,7 +2,11 @@ package io.peekandpoke.funktor
 
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
+import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.request.header
 import io.ktor.client.request.parameter
+import io.ktor.client.request.setBody
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.Url
@@ -40,6 +44,26 @@ class RouteEncodingE2eApi : ApiRoutes("route-encoding-e2e", authFloor = { public
         }
     }
 
+    /** A `{csrf}` route without params: [ApiRoute.Plain]. */
+    val plainCsrf = route {
+        post<ApiResponse<String>>("/e2e/route-encoding/plain-csrf/{csrf}").handle {
+            ApiResponse.ok("plain")
+        }
+    }
+
+    /** A `{csrf}` route with a body and without params: [ApiRoute.WithBody]. */
+    val bodyCsrf = route {
+        post<String, ApiResponse<String>>("/e2e/route-encoding/body-csrf/{csrf}").handle { body ->
+            ApiResponse.ok(body)
+        }
+    }
+
+    /** [plainCsrf] with its type, which [route] does not keep. */
+    val plainCsrfTyped get() = plainCsrf as ApiRoute.Plain<*>
+
+    /** [bodyCsrf] with its type, which [route] does not keep. */
+    val bodyCsrfTyped get() = bodyCsrf as ApiRoute.WithBody<*, *>
+
     /** [echo] with its params type, which [route] does not keep. */
     @Suppress("UNCHECKED_CAST")
     val echoTyped get() = echo as ApiRoute.WithParams<RouteEncodingEchoParams, ApiResponse<List<String>>>
@@ -75,7 +99,7 @@ class PathHostileCsrfProtection(userProvider: UserProvider) : CsrfProtection {
         token.endsWith(SUFFIX) && inner.validateToken(salt, token.removeSuffix(SUFFIX))
 
     companion object {
-        const val SUFFIX = "/+ %?#"
+        const val SUFFIX = "/+ %?#%41"
     }
 }
 
@@ -92,7 +116,7 @@ private val routeEncodingTestApp = funktorApp<FunktorAllTestConfig>(
 
 /**
  * ULTRA-00165: `TypedRouteRenderer` encodes a value once, the server decodes it once, and the `{csrf}` placeholder
- * survives the characters of base64.
+ * survives characters a path cannot carry raw.
  */
 class RouteEncodingE2eSpec : AppSpec<FunktorAllTestConfig>(routeEncodingTestApp) {
 
@@ -155,6 +179,66 @@ class RouteEncodingE2eSpec : AppSpec<FunktorAllTestConfig>(routeEncodingTestApp)
                                 apiResponse<List<String>>().data shouldBe listOf("n", value)
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        "A raw '+' in a path segment arrives as '+'" {
+            apiApp {
+                anonymous {
+                    request(HttpMethod.Get, "/e2e/route-encoding/echo/a+b") {
+                        status shouldBe HttpStatusCode.OK
+                        apiResponse<List<String>>().data shouldBe listOf("a+b", "")
+                    }
+                }
+            }
+        }
+
+        "A csrf route whose value holds reserved characters is accepted with its valid token" {
+            apiApp {
+                anonymous {
+                    val name = "a+b c%/"
+                    val url = callerRenderer.render(feature.api.csrfTyped.route(RouteEncodingCsrfParams(name = name)))
+
+                    request(HttpMethod.Get, url) {
+                        status shouldBe HttpStatusCode.OK
+                        apiResponse<String>().data shouldBe name
+                    }
+                }
+            }
+        }
+
+        "A csrf route without params checks its token: invalid 404, valid 200" {
+            val valid = callerRenderer.render(feature.api.plainCsrfTyped.route())
+
+            apiApp {
+                anonymous {
+                    request(HttpMethod.Post, "/e2e/route-encoding/plain-csrf/AAAA") {
+                        status shouldBe HttpStatusCode.NotFound
+                    }
+                    request(HttpMethod.Post, valid) {
+                        status shouldBe HttpStatusCode.OK
+                        apiResponse<String>().data shouldBe "plain"
+                    }
+                }
+            }
+        }
+
+        "A csrf route with a body and without params checks its token: invalid 404, valid 200" {
+            val valid = callerRenderer.render(feature.api.bodyCsrfTyped.route())
+            val json: HttpRequestBuilder.() -> Unit = {
+                setBody("\"b\"")
+                header(HttpHeaders.ContentType, "application/json")
+            }
+
+            apiApp {
+                anonymous {
+                    request(HttpMethod.Post, "/e2e/route-encoding/body-csrf/AAAA", setup = json) {
+                        status shouldBe HttpStatusCode.NotFound
+                    }
+                    request(HttpMethod.Post, valid, setup = json) {
+                        status shouldBe HttpStatusCode.OK
                     }
                 }
             }

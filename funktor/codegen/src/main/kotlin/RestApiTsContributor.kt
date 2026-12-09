@@ -263,7 +263,7 @@ class RestApiTsContributor(
      *
      * The split is the route PATTERN's: a constructor property whose name appears as a `{placeholder}`
      * fills that placeholder, everything else becomes a query parameter. This is exactly what
-     * `TypedRouteRenderer` does (`funktor/core/src/jvmMain/kotlin/broker/TypedRouteRenderer.kt:44`),
+     * `TypedRouteRenderer` does (`funktor/core/src/jvmMain/kotlin/broker/TypedRouteRenderer.kt`),
      * and `buildUrl` is already written against the same rule — so neither side reinvents it.
      */
     private fun paramsOf(
