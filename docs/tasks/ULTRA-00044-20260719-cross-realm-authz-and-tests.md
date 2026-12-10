@@ -65,3 +65,7 @@ Realms: `operators`, `b2b`, `b2b2c`. For every ordered pair (issuer ≠ target):
 ## History
 
 - 2026-10-21: numbered ULTRA-00044 (was `docs/tasks/20260719-cross-realm-authz-and-tests.md`).
+- 2026-12-10, maintainer (SaaS D3): "B: configurable (Rec.)": `OrgsApi` gets a configurable floor (or is not mounted
+  automatically), and the org guard lets cross-org access through only for a configured operator user type;
+  per-realm signing keys (option C) later. Today a super-user of any realm passes `OrgsApi` (floor `isSuperUser()`)
+  and every org route that does not pin the user type.

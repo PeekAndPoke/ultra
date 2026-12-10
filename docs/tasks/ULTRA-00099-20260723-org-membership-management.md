@@ -411,3 +411,6 @@ UX chosen with the user: a modal role-editor (not inline, not a separate edit pa
 ## History
 
 - 2026-10-21: numbered ULTRA-00099 (was `docs/tasks/20260723-org-membership-management.md`).
+- 2026-12-10, maintainer (SaaS D2): "B: service in saas (Rec.)": the org realm hooks (per-org lock, last owner,
+  owner-only ownership, active orgs only) and a membership service move into funktor/saas, seeding the first owner
+  when an org is created and cleaning up memberships when a user or org goes; the HTTP routes stay in the app.

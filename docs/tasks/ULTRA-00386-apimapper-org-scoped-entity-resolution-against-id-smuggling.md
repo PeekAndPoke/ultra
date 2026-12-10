@@ -97,3 +97,7 @@ the D1 start refusal with its exact message; mutants on the org comparison and t
 - 2026-12-09: created.
 - 2026-12-10: plan summary written for the maintainer (D1 body shape, D2 org source and superusers, D3 home and API,
   D4 storage filter, D5 bypass, D6 404); still DESIGNED, no code until agreed.
+- 2026-12-10, maintainer: "A: refuse + ApiMapper (Rec.)": the start refuses `Ref`/`Stored` of `OrgAware` types
+  anywhere in a request body; bodies carry plain ids, resolved per call by an `ApiMapper` in funktor/saas that loads
+  by id and checks the org (the route's `{org}`, else the session's selected org); a foreign id answers 404 like a
+  missing one; superusers only through an explicit operator mapper. (D1 to D6 as recommended in the plan summary.)

@@ -23,4 +23,10 @@ New tickets in this area: `ticket.py new "Title" --part-of ULTRA-00249`.
   org, hooks into saas, cross-realm super-users, roles vs permissions, deletion, reserved slugs) go to the
   maintainer. Proposed order: auth API changes (typo rename, memberships passed to `generateJwt`), D3, D2 (with
   owner seeding, cascade, Monko e2e), ULTRA-00386, D1, invitations, ULTRA-00048, then the red-team sessions.
-
+- 2026-12-10, maintainer decisions: onboarding "Invite-only" (invitations first; sign-up creating an org (D1)
+  parked); D2 "B: service in saas (Rec.)": the org hooks and a membership service move into funktor/saas (seed the
+  first owner on org creation, clean up memberships when a user or org goes), routes stay in the app (ULTRA-00099);
+  D3 "B: configurable (Rec.)": configurable `OrgsApi` floor (or no auto-mount), the org guard lets cross-org access
+  through only for a configured operator user type, per-realm signing keys later (ULTRA-00044); ULTRA-00386 "A:
+  refuse + ApiMapper (Rec.)". Order: ULTRA-00044 (D3), ULTRA-00099 (D2) after ULTRA-00391 merges (both touch auth
+  hooks), ULTRA-00386, invitations (ticket to be created), ULTRA-00048, red teams.
