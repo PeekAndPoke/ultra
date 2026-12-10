@@ -25,7 +25,7 @@
 
 ## Kraft
 
-- [Kraft](https://peekandpoke.io/llms/kraft.md): Build SPAs in pure Kotlin — components, reactive state, routing, forms, SemanticUI DSL, 13 addons, each in its own webpack chunk (AddonRegistry)
+- [Kraft](https://peekandpoke.io/llms/kraft.md): Build SPAs in pure Kotlin — components, reactive state, routing, forms, SemanticUI DSL, addons, each in its own webpack chunk (AddonRegistry)
 
 ## Funktor
 
@@ -49,11 +49,14 @@
   - [Repositories](https://peekandpoke.io/ultra/karango/repositories): ArangoDB repository setup, CRUD, custom queries
   - [Indexes & Hooks](https://peekandpoke.io/ultra/karango/indexes-and-hooks): Persistent, hash, fulltext indexes + lifecycle hooks
   - [Advanced Queries](https://peekandpoke.io/ultra/karango/advanced-queries): Joins, subqueries, graph traversals, aggregations
+  - [AQL Functions](https://peekandpoke.io/ultra/karango/aql-functions): Reference list of the AQL functions the DSL wraps
+  - [Kontainer Integration](https://peekandpoke.io/ultra/karango/kontainer-integration): DI wiring, repository discovery, ensuring collections and indexes
 - [Monko](https://peekandpoke.io/llms/monko.md): Type-safe MongoDB — query DSL, repositories, indexes
   - [Entity Model](https://peekandpoke.io/ultra/monko/entity-model): Stored, New, Ref wrappers (shared with Vault)
   - [Query DSL](https://peekandpoke.io/ultra/monko/query-dsl): Type-safe MongoDB filters, sorts, updates
   - [Repositories](https://peekandpoke.io/ultra/monko/repositories): CRUD, cursors, custom queries
   - [Indexes & Hooks](https://peekandpoke.io/ultra/monko/indexes-and-hooks): Persistent, unique, TTL indexes + lifecycle hooks
+  - [Kontainer Integration](https://peekandpoke.io/ultra/monko/kontainer-integration): Wire Monko into the DI container
 
 ## Optional: Complete docs in one file
 

@@ -56,7 +56,7 @@ This means:
 - **Routing** — Type-safe routes with params, middleware for auth guards, and nested layouts.
 - **Forms & Validation** — Two-way binding, field validation, draft/commit pattern — all type-safe.
 - **SemanticUI DSL** — `ui.blue.button { +"Click" }` — a fluent API for FomanticUI.
-- **13 Addons** — ChartJS, PrismJS, vis-network graphs, PDF viewer, PixiJS (2D WebGL), Three.js (3D WebGL), markdown, signature pad, and
+- **Addons** — ChartJS, PrismJS, vis-network graphs, PDF viewer, PixiJS (2D WebGL), Three.js (3D WebGL), markdown, signature pad, and
   more — loaded on demand
   via the AddonRegistry.
 
@@ -2324,6 +2324,7 @@ A load that fails is logged to the browser console (`Failed to load addon '...'`
 | `browserdetect`          | Bowser                                       | Browser and OS detection            |
 | `nxcompile`              | @nx-js/compiler-util                         | Runs JS code strings against a context object (not a security sandbox) |
 | `sourcemappedstacktrace` | sourcemapped-stacktrace                      | Map minified stack traces to source |
+| `datetime`               | @js-joda/timezone                            | Timezone data for raw kotlinx `TimeZone.of(...)` (https://peekandpoke.io/ultra/datetime/js-timezones) |
 
 ## Adding addons
 

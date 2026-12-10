@@ -1057,6 +1057,9 @@ val blueprint = kontainer {
 `Kontainer`, `KontainerBlueprint` and `InjectionContext` are managed by the container itself. Registering one of them,
 in any form, or overriding one at `create` throws `KontainerInconsistent`.
 
+`KontainerAware` (`val kontainer: Kontainer`) marks anything that holds a container; libraries hang accessors on it
+(funktor's `kronos`, `appConfig`, ...), so implementing it gives a class those accessors.
+
 ## Injection context
 
 Services can inject `InjectionContext` to know who is requesting them and what is being injected. Useful for logging and
@@ -1134,6 +1137,11 @@ debugInfo.services.forEach { service ->
 
 // One provider: how often it created its service (a global singleton counts across all kontainers of the blueprint)
 val count = kontainer.getProvider(MyService::class).created.count
+
+// Every provider, through the raw factory
+kontainer.tools.factory.getAllProviders().forEach { (cls, provider) ->
+    println("${cls.simpleName}: ${provider.type}, ${provider.kind}, created ${provider.created.count}")
+}
 ```
 
 - A global singleton is created in an internal kontainer shared by the whole blueprint: it shows as created in every

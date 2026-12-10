@@ -67,6 +67,29 @@ Two findings are worth remembering as evidence, not just history:
 - Karango claims "131 test files" (`karango/index.astro`, `llms/karango.md`); actual is ~150. Prefer
   deleting the count over updating it — it will rot again.
 
+## Re-audit against master (2026-12-10)
+
+Status per item: DONE (already fixed), FIXED (fixed now), STALE (moot), OPEN (with reason), TODO (not yet re-audited).
+
+| Item | Status | Where / why |
+|---|---|---|
+| 1 Monko value classes scalar-only | DONE | `monko/query-dsl.astro:87`, `llms/monko.md:333` state the scalar-only rule and the error |
+| 2 Funktor REST `ConsistentParam`, `AuthPhase`, `RouteBootCheck`, `RouteParamsGuard` | OPEN | funktor-rest auth and error answers change on unmerged branches now |
+| 2 Funktor auth endpoint table (`select-org`, `activate/resend`) | OPEN | auth changes on unmerged branches now |
+| 2 Kraft form-validation i18n, `I18nController` / `Translations`, `urlParam` | TODO | next batch |
+| 2 Slumber value classes, kotlinx JSON interop codecs | OPEN | Slumber decoding changes on unmerged branches now |
+| 2 Kontainer `KontainerTracker` | STALE | tracking cannot be switched on from outside `ultra:kontainer` (`KontainerBuilder.build(config)` is internal; see `KontainerCollector` KDoc); nothing a user can use |
+| 2 Kontainer `KontainerAware` | FIXED | one paragraph in `kontainer/advanced.astro` and `llms/kontainer.md` (Injecting the container) |
+| 2 Vault `BatchInsertRepository`, `QueryProfiler`, `vault*` CLI | TODO | next batch |
+| 2 funktor/inspect | TODO | next batch |
+| 3 Mutator mirror collapsed | TODO | next batch |
+| 3 Kontainer mirror lacks introspection | FIXED | the mirror's Debug tools already had types/kinds, debug info and override chains; the `tools.factory` example added |
+| 3 Streams mirror lacks `permanent()` | DONE | `llms/streams.md:692` |
+| 3 Kraft page/mirror drift (threejs, ScriptLoader, FormController detail) | TODO | next batch |
+| 3 Kraft addons table lacks `datetime` | FIXED | row in `kraft/addons.astro` and `llms/kraft.md`; the addon count ("13") dropped from the mirror and `llms.txt` |
+| 3 `llms.txt` sub-pages for Karango and Monko | FIXED | Karango `aql-functions`, `kontainer-integration`; Monko `kontainer-integration` added (Monko has no `aql-functions` page) |
+| 4 Karango "131 test files" | DONE | no count left in `karango/index.astro` or `llms/karango.md` |
+
 ## Explicitly NOT doing
 
 - A CI structural check — the user declined it for now.
@@ -82,3 +105,4 @@ Two findings are worth remembering as evidence, not just history:
 - 2026-10-21: numbered ULTRA-00135 (was `docs/tasks/20260728-docs-sync-remaining.md`).
 - 2026-11-25: the ULTRA-00356 truth audit (merged 9636ac3a) fixed the false spots this ticket lists where the code is
   settled; the new documentation it asks for is still open.
+- 2026-12-10: re-audit against master, first batch (see the table); docs-site build green.

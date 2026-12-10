@@ -110,6 +110,10 @@ val blueprint = kontainer {
 
 <p><code>Kontainer</code>, <code>KontainerBlueprint</code> and <code>InjectionContext</code> are managed by the container itself. Registering one of them, in any form, or overriding one at <code>create</code> throws <code>KontainerInconsistent</code>.</p>
 
+<p><code>KontainerAware</code> is the one-property interface (<code>val kontainer: Kontainer</code>) for anything that
+    holds a container; libraries hang their accessors on it (funktor's <code>kronos</code>, <code>appConfig</code>, ...),
+    so implementing it gives a class those accessors.</p>
+
 <h2>Injection context</h2>
 
 <p>Services can inject <code>InjectionContext</code> to know who is requesting them and what is being injected. Useful for logging and context-aware behavior:</p>
