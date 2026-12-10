@@ -293,9 +293,24 @@
   `caller.permissions` has what it had (ULTRA-00044).
 - `funktor/saas`: `OrgsApi` and `OrgsApiFeature` take a `SaasOperatorAccess`; a hand-registered `OrgsApiFeature`
   needs `operatorAccess(userType)` or fails kontainer validation (ULTRA-00044).
+- `funktor/saas`, behaviour change: a route whose request body holds a `Ref`, `Stored`, `New` or `Storable` of an
+  org-owned type refuses the start (X is `OrgAware`, or the repository storing X, or X's own hierarchy, can return an
+  `OrgAware` row); the value of a `Stored`, `New` or `Storable` is walked too. Fix: carry the id and load it with
+  `ApiMapper.load(repo, id)`; for a `New`, carry the fields and build the entity in the handler (ULTRA-00386).
+- `funktor/saas`, behaviour change: EVERY `Ref` in a request body (and every `Storable`, treated like a `Ref`) refuses
+  the start once any repository can return an `OrgAware` row, which is always the case with a saas storage backend
+  (`OrgMember`), and when there is no `Database`: a `Ref` id names its own collection, whatever its declared type.
+  A body whose types cannot be listed (`Ref<*>` or another star projection, a `childTypes` cycle, a generic
+  `Stored<T>`) refuses the start too (ULTRA-00386).
+- `funktor/saas`: the saas module needs a `UserProvider` (`ultraSecurity(...)`; `funktor(...)` installs it); a
+  kontainer with `funktorSaas` but without it fails kontainer validation (ULTRA-00386).
 
 ### New
 
+- `funktor/saas`: `ApiMapper`, per call, loads ids from request bodies scoped to the caller's selected org:
+  `load(repo, id)` returns a row only when it is `OrgAware` and in that org (missing and foreign rows alike give
+  null; also for a base-type repository); `operatorIn(org)` gives operators a loader for another org. Accessors
+  `apiMapper` on `KontainerAware`, `ApplicationCall` and `RoutingContext`; `OrgAwareBodyBootCheck` (ULTRA-00386).
 - `funktor/saas`: `operatorAccess(userType)` in the saas config names the user type that operates the SaaS: its
   super-users get the organisations API and cross-org access. Unconfigured, nobody crosses orgs (ULTRA-00044).
 - `kraft/addons/pixijs`: `Application.renderer` (after `init`) with `resize(width, height, resolution?)`, to size the

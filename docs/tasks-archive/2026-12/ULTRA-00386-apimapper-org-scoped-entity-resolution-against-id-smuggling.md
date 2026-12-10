@@ -1,7 +1,6 @@
 # ULTRA-00386: ApiMapper: org-scoped entity resolution against id smuggling (design)
 
-> **Status (2026-12-10): IN REVIEW.** Decided (A, D1 to D6 as recommended); implemented on the routes track, strict
-> gate pending.
+> **Status (2026-12-10): DONE.** Decided (A, D1 to D6 as recommended); implemented on the routes track, strict gate pending.
 >
 > **Part of:** ULTRA-00250 (Epic: Route auth and error disclosure)
 
@@ -294,6 +293,9 @@ Round 2 MINOR batch (one commit):
 
 ## History
 
+- 2026-12-10: merged into master (`29a395e6a`); master suites saas 107, rest 157, funktor/all 843, demo 68, all
+  green. CHANGELOG lines added. DOCS follow-up: ULTRA-00396. DONE.
+
 - 2026-12-09: created.
 - 2026-12-10: plan summary written for the maintainer (D1 body shape, D2 org source and superusers, D3 home and API,
   D4 storage filter, D5 bypass, D6 404); still DESIGNED, no code until agreed.
@@ -307,3 +309,4 @@ Round 2 MINOR batch (one commit):
 - 2026-12-10: gate round 1 (rung 2) NOT clean, 2 MAJOR (M1 value walk, M2 any Ref); all "to fix" rows done in
   one commit.
 - 2026-12-10: gate round 2 (rung 3) CLEAN, gate done; MINOR batch in one commit.
+- 2026-12-10: DONE.
