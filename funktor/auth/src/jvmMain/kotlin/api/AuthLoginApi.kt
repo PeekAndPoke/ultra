@@ -2,6 +2,7 @@ package io.peekandpoke.funktor.auth.api
 
 import io.peekandpoke.funktor.auth.AuthCallContext
 import io.peekandpoke.funktor.auth.AuthError
+import io.peekandpoke.funktor.auth.api.AuthAnswers.refusedPublicly
 import io.peekandpoke.funktor.auth.api.AuthApiFeature.RealmParam
 import io.peekandpoke.funktor.auth.funktorAuth
 import io.peekandpoke.funktor.auth.model.AuthActivateAccountResponse
@@ -52,7 +53,7 @@ class AuthLoginApi : ApiRoutes("login", authFloor = { public() }) {
                     .let { ApiResponse.ok(it) }
             } catch (e: AuthError) {
                 ApiResponse.forbidden<AuthSignInResponse>()
-                    .withInfo(e.message ?: "")
+                    .refusedPublicly(funktorAuth, "sign-in", e, AuthAnswers.SIGN_IN_FAILED)
             }
         }
     }
@@ -73,7 +74,7 @@ class AuthLoginApi : ApiRoutes("login", authFloor = { public() }) {
                     .let { ApiResponse.ok(it) }
             } catch (e: AuthError) {
                 ApiResponse.forbidden<AuthSignInResponse>()
-                    .withInfo(e.message ?: "")
+                    .refusedPublicly(funktorAuth, "org selection", e, AuthAnswers.SIGN_IN_FAILED)
             }
         }
     }
@@ -91,7 +92,7 @@ class AuthLoginApi : ApiRoutes("login", authFloor = { public() }) {
                     .let { ApiResponse.ok(it) }
             } catch (e: AuthError) {
                 ApiResponse.badRequest(AuthSignUpResponse.failed)
-                    .withInfo(e.message ?: "")
+                    .refusedPublicly(funktorAuth, "sign-up", e, AuthAnswers.SIGN_UP_FAILED)
             }
         }
     }
@@ -150,7 +151,7 @@ class AuthLoginApi : ApiRoutes("login", authFloor = { public() }) {
                     .let { ApiResponse.ok(it) }
             } catch (e: AuthError) {
                 ApiResponse.badRequest(AuthRecoverAccountResponse.InitPasswordReset)
-                    .withInfo(e.message ?: "")
+                    .refusedPublicly(funktorAuth, "password reset", e, AuthAnswers.PASSWORD_RESET_FAILED)
             }
         }
     }
@@ -171,7 +172,7 @@ class AuthLoginApi : ApiRoutes("login", authFloor = { public() }) {
                         .let { ApiResponse.ok(it) }
                 } catch (e: AuthError) {
                     ApiResponse.badRequest(AuthRecoverAccountResponse.ValidatePasswordResetToken(success = false))
-                        .withInfo(e.message ?: "")
+                        .refusedPublicly(funktorAuth, "password reset", e, AuthAnswers.PASSWORD_RESET_FAILED)
                 }
             }
         }
@@ -193,7 +194,7 @@ class AuthLoginApi : ApiRoutes("login", authFloor = { public() }) {
                         .let { ApiResponse.ok(it) }
                 } catch (e: AuthError) {
                     ApiResponse.badRequest(AuthRecoverAccountResponse.SetPasswordWithToken(success = false))
-                        .withInfo(e.message ?: "")
+                        .refusedPublicly(funktorAuth, "password reset", e, AuthAnswers.PASSWORD_RESET_FAILED)
                 }
             }
         }

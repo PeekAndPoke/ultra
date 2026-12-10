@@ -3,7 +3,10 @@ package io.peekandpoke.funktor.rest.codec
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldMatch
 import io.kotest.matchers.string.shouldNotContain
 import io.peekandpoke.funktor.core.broker.CouldNotConvertException
 import io.peekandpoke.ultra.datetime.MpZonedDateTime
@@ -17,13 +20,14 @@ import io.peekandpoke.ultra.slumber.SlumberConfig
  * Value classes are constructed reflectively while awaking, so the failure arrives wrapped in a
  * `java.lang.reflect.InvocationTargetException`, which is neither an `AwakerException` (slumber
  * would handle it) nor a [CouldNotConvertException] (the status pages map it to 400). Left alone it
- * became a 500 plus an internal-error log line per request — and outside production the status page
- * echoes the stack trace back to the caller. The URI-param path already normalizes this case
+ * became a 500 plus an internal-error log line per request. The URI-param path already normalizes this case
  * (`IncomingValueClassConverter` → fail-closed 404); this pins the body path.
  */
 class SlumberRestCodecSpec : StringSpec({
 
     val codec = SlumberRestCodec(SlumberConfig.default)
+
+    val secret = "Secret-Marker-4711"
 
     "a valid body deserializes normally" {
         codec.deserialize(kType<Body>().type, """{"id":"ok","note":"n"}""") shouldBe
@@ -36,17 +40,33 @@ class SlumberRestCodecSpec : StringSpec({
         }
     }
 
-    "the rejection message is carried through so the client learns what was wrong" {
+    "the rejection message is kept for the log, the answer says why in fixed words and the simple type name" {
         val thrown = shouldThrow<CouldNotConvertException> {
             codec.deserialize(kType<Body>().type, """{"id":"  ","note":"n"}""")
         }
 
         thrown.message shouldBe
                 "Could not convert request body to '${kType<Body>().type}': VcId must not be blank"
+
+        withClue("an app's require text may quote the value: not the client message (ULTRA-00053 round 1)") {
+            thrown.clientMessage shouldBe
+                    "Could not convert request body to 'Body': a value does not satisfy its type's constraints"
+        }
+    }
+
+    "a require text that ECHOES the input reaches neither the client message nor the type's package" {
+        val thrown = shouldThrow<CouldNotConvertException> {
+            codec.deserialize(kType<EchoingBody>().type, """{"code":"$secret"}""")
+        }
+
+        thrown.message shouldContain secret
+        thrown.clientMessage shouldBe
+                "Could not convert request body to 'EchoingBody': a value does not satisfy its type's constraints"
+        thrown.clientMessage shouldNotContain secret
+        thrown.clientMessage shouldNotContain "io.peekandpoke."
     }
 
     // ULTRA-00292: these were a 500 whose answer and log line quoted the whole body, a cleartext password included.
-    val secret = "Secret-Marker-4711"
 
     "a body MISSING a required field is a client error, whose message names the path but no value" {
         val thrown = shouldThrow<CouldNotConvertException> {
@@ -56,7 +76,8 @@ class SlumberRestCodecSpec : StringSpec({
         // Slumber names the object the field is missing from, not the field.
         thrown.message shouldBe "Could not convert request body to '${kType<Login>().type}': Value at path 'root' must not be null"
         thrown.message shouldNotContain secret
-        withClue("nor does the cause, whose trace a non-production answer shows (ULTRA-00300)") {
+        thrown.clientMessage shouldBe "Could not convert request body to 'Login': Value at path 'root' must not be null"
+        withClue("nor does the cause, whose trace a superuser's answer shows (ULTRA-00300)") {
             thrown.stackTraceToString() shouldNotContain secret
         }
     }
@@ -77,6 +98,10 @@ class SlumberRestCodecSpec : StringSpec({
 
         thrown.message shouldBe
                 "Could not convert request body to '${kType<Attrs>().type}': a value inside a map is missing or of the wrong type"
+
+        withClue("nor does the cause: the 400 log and a superuser's trace show it (ULTRA-00053 round 3)") {
+            thrown.stackTraceToString() shouldNotContain secret
+        }
     }
 
     "a body that is NOT JSON is a client error, whose message does not quote it" {
@@ -85,6 +110,14 @@ class SlumberRestCodecSpec : StringSpec({
         }
 
         thrown.message shouldBe "Could not convert request body to '${kType<Login>().type}': the body is not valid JSON"
+
+        withClue("nor does the cause: the 400 logs it with its trace, and kotlinx's message quotes the body") {
+            thrown.stackTraceToString() shouldNotContain secret
+        }
+
+        withClue("the cause keeps none of kotlinx's text, only the offset it names (round 3: fail closed)") {
+            thrown.cause.shouldNotBeNull().message shouldMatch Regex("Malformed JSON( at offset \\d+)?")
+        }
     }
 
     "a require() in a plain data class init is normalized the same way" {
@@ -123,6 +156,13 @@ data class Login(val email: String, val password: String)
 data class Attrs(val attrs: Map<String, String>)
 
 data class Meeting(val at: MpZonedDateTime)
+
+/** An app type whose require text quotes the caller's value. */
+data class EchoingBody(val code: String) {
+    init {
+        require(code.length < 5) { "Code '$code' is too long" }
+    }
+}
 
 data class GuardedBody(val amount: Int) {
     init {

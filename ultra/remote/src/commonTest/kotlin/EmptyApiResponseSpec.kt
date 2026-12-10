@@ -2,6 +2,7 @@ package io.peekandpoke.ultra.remote
 
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
 class EmptyApiResponseSpec : StringSpec({
@@ -54,6 +55,20 @@ class EmptyApiResponseSpec : StringSpec({
         val deserialized = Json.decodeFromString(EmptyApiResponse.serializer(), jsonStr)
 
         deserialized shouldBe original
+    }
+
+    // ULTRA-00053: the interceptors' view of an envelope keeps its error id
+    "Should read the errorId of an error answer, and null without one" {
+        val encoded = Json.encodeToString(
+            ApiResponse.serializer(String.serializer()),
+            ApiResponse.internalServerError<String>().withErrorId("0a1b2c3d4e5f"),
+        )
+
+        // The interceptors read only the head of an envelope, whose data they do not declare
+        Json { ignoreUnknownKeys = true }.decodeFromString(EmptyApiResponse.serializer(), encoded).errorId shouldBe
+                "0a1b2c3d4e5f"
+        Json.decodeFromString(EmptyApiResponse.serializer(), """{"status":{"value":200,"description":"OK"}}""")
+            .errorId shouldBe null
     }
 
     "Should hold Insights when present" {

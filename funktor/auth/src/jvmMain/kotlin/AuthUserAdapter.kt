@@ -92,7 +92,13 @@ interface AuthUserAdapter<USER : AuthUser> {
      */
     suspend fun loadByEmail(email: EmailAddress): Stored<USER>?
 
-    /** Creates a new user during sign-up. Providers call this for the given email/displayName. */
+    /**
+     * Creates a new user during sign-up. Providers call this for the given email/displayName.
+     *
+     * Refuse with `AuthError.notSupported()` or not at all: any other refusal that depends on the address (an
+     * `AuthError` thrown for some addresses only) answers a sign-up unlike the 200 every other address gets, which
+     * tells a caller something about that address (ULTRA-00051).
+     */
     suspend fun createForSignup(params: CreateUserForSignupParams): Stored<USER>
 
     /**

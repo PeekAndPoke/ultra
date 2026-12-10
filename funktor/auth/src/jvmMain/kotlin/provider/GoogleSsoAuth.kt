@@ -194,7 +194,7 @@ class GoogleSsoAuth(
     ): AuthProvider.SignUpResult<USER> {
 
         val typed = (request as? AuthSignUpRequest.OAuth)
-            ?: throw AuthError("Invalid sign-up request for Google")
+            ?: throw AuthError(AuthError.Code.INVALID_REQUEST, "Invalid sign-up request for Google")
 
         val idToken: GoogleIdToken = verify(typed.token)
 

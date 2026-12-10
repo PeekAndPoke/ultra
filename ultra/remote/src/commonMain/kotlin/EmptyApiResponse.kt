@@ -14,4 +14,6 @@ data class EmptyApiResponse(
     val messages: List<Message>? = null,
     /** Insights head */
     val insights: ApiResponse.Insights? = null,
+    /** The id of an error answer's log entry, see [ApiResponse.errorId] */
+    val errorId: String? = null,
 )

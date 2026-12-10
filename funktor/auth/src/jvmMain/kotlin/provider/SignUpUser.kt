@@ -23,5 +23,5 @@ internal suspend fun <USER : AuthUser> AuthUserAdapter<USER>.createForSignupOrRe
 } catch (e: AuthError) {
     throw e
 } catch (e: Throwable) {
-    throw AuthError("User already exists", cause = e)
+    throw AuthError.userAlreadyExists(cause = e)
 }

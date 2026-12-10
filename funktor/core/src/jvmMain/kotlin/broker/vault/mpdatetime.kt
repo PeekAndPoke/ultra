@@ -52,7 +52,7 @@ class IncomingMpDateTimeConverter : IncomingParamConverter {
             }
 
             else -> {
-                throw CouldNotConvertException("Could not convert '$value'")
+                throw CouldNotConvertException("No conversion to '$type'")
             }
         }
     }

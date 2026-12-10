@@ -108,7 +108,7 @@ class AuthSystem(
         val duplicatedRealms = findDuplicatedRealmIds()
 
         if (duplicatedRealms.isNotEmpty()) {
-            throw AuthError(duplicatedRealmsMessage(duplicatedRealms))
+            throw AuthError(AuthError.Code.INVALID_REQUEST, duplicatedRealmsMessage(duplicatedRealms))
         }
     }
 
@@ -123,7 +123,7 @@ class AuthSystem(
 
     /** Get realm by [realm] or throw [AuthError] if not present */
     fun getRealm(realm: RealmId): AuthRealm<*> {
-        return getRealmOrNull(realm) ?: throw AuthError("Realm not found: $realm")
+        return getRealmOrNull(realm) ?: throw AuthError.realmNotFound(realm.value)
     }
 
     /** Sign up a new user by [realm] and [request] */

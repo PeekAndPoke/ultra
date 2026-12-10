@@ -52,15 +52,11 @@ export type LoginOutcome<P = unknown> =
           /**
            * The server's message, or `null` when it sent none.
            *
-           * **Server-authored text — render it as TEXT, never as HTML.** It is not sanitised and it
-           * is not guaranteed to be free of caller input: `AuthSystem.kt` answers an unknown realm
-           * with `"Realm not found: $realm"`, and `{realm}` is a path segment on a public route, so
-           * an attacker can put arbitrary characters in it. Interpolating this into `v-html` or
-           * `dangerouslySetInnerHTML` is reflected XSS on the one page that is about to hold a
-           * session.
-           *
-           * It may also distinguish "no such user" from "wrong password", so treat it as an
-           * account-enumeration channel and prefer your own copy on a login form.
+           * **Server-authored text — render it as TEXT, never as HTML.** A funktor-auth server
+           * answers a fixed "Sign-in failed" for every refusal, but a server is not obliged to.
+           * Never interpolate it into `v-html` or `dangerouslySetInnerHTML`: a text that echoes
+           * caller input would be reflected XSS on the one page that is about to hold a session.
+           * Prefer your own copy on a login form.
            */
           readonly message: string | null
           readonly status: number

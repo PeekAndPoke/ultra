@@ -11,6 +11,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import java.lang.reflect.InvocationTargetException
+import kotlin.reflect.KClass
 import kotlin.reflect.KType
 import kotlin.reflect.typeOf
 
@@ -22,6 +23,15 @@ class SlumberRestCodec(
 ) : RestCodec, Codec(config) {
 
     companion object {
+        /** What a body 400 says when a constructor's `require`/`check` refused a value; its own text is not shown. */
+        const val REJECTED_VALUE_REASON = "a value does not satisfy its type's constraints"
+
+        /** What a body 400 says, and its cause, when the failing path went through a map: the path holds a raw key. */
+        private const val MAP_FAILURE = "a value inside a map is missing or of the wrong type"
+
+        /** The offset kotlinx names in a parse error: digits only, the one part of its message kept. */
+        private val OFFSET = Regex("""at offset (\d+)""")
+
         /**
          * Text layer only. Slumber does every bit of the mapping; this turns its plain tree into JSON
          * and back, which is all the Jackson `ObjectMapper` here ever did.
@@ -114,8 +124,7 @@ class SlumberRestCodec(
      * reflectively while awaking, so a violated invariant arrives wrapped in an
      * [InvocationTargetException] — which is neither an `AwakerException` (so slumber's
      * [awake] does not handle it) nor a [CouldNotConvertException] (so the status-page mapping
-     * would report it as an internal server error, log it as an internal error, and outside
-     * production echo the stack trace back to the caller).
+     * would report it as an internal server error and log it as an internal error).
      *
      * The body is CLIENT-supplied, so a rejected value is a client error. This mirrors what
      * `IncomingValueClassConverter` already does on the URI-param path, where the same failure
@@ -124,22 +133,26 @@ class SlumberRestCodec(
      * Beyond that, deliberately narrow: only a failure thrown from a CONSTRUCTOR
      * ([InvocationTargetException]) whose cause is an [IllegalArgumentException] /
      * [IllegalStateException] — i.e. a `require`/`check` in an `init` block — is translated.
-     * Anything else keeps propagating, so a genuine server-side bug still surfaces as a 500.
+     * Anything else keeps propagating, so a genuine server-side bug still surfaces as a 500. The constructor's own
+     * text never reaches the answer, which says [REJECTED_VALUE_REASON] instead.
      */
     private fun awakeBody(asType: KType, data: Any?): Any? {
         try {
             return awake(asType, data)
         } catch (e: AwakerException) {
-            // Only the failing path goes into the message, which production answers show. The cause keeps the
-            // diagnostics (root type, tracking log), for the stack trace that only a non-production answer shows.
-            // Neither quotes the input since ULTRA-00300; it stays on `AwakerException.input`.
-            throw CouldNotConvertException("Could not convert request body to '$asType': ${e.safeAwakerMessage()}", e)
+            // Only the failing path goes into the message, which every answer shows. The cause keeps the
+            // diagnostics (root type, tracking log), for the log and a superuser's trace. Neither quotes the input
+            // since ULTRA-00300; it stays on `AwakerException.input`. A path through a map holds a raw key, so then
+            // the cause is a fresh exception without it.
+            val cause = if (e.isThroughMap()) IllegalArgumentException(MAP_FAILURE) else e
+
+            throw bodyRejected(asType, e.safeAwakerMessage(), cause)
         } catch (e: Throwable) {
             val rejected = e.rejectedValueCause() ?: throw e
 
-            throw CouldNotConvertException(
-                "Could not convert request body to '$asType': ${rejected.message}", rejected,
-            )
+            // An app's `require` text may interpolate the caller's value, so it goes to the log and the superuser's
+            // trace only; the answer says why in fixed words (ULTRA-00053 round 1, reopens ULTRA-00292 NIT 1.6).
+            throw bodyRejected(asType, rejected.message, rejected, clientReason = REJECTED_VALUE_REASON)
         }
     }
 
@@ -152,16 +165,45 @@ class SlumberRestCodec(
         val first = message.orEmpty().lineSequence().first()
 
         return when {
-            "[KEY]" in first || "[VAL]" in first -> "a value inside a map is missing or of the wrong type"
+            "[KEY]" in first || "[VAL]" in first -> MAP_FAILURE
             else -> first.take(300)
         }
     }
 
-    /** The body as a plain tree; text that is not JSON is a client error, and kotlinx's message quotes it. */
+    /** True when any path in the message (the failing one, or a tracked step) went through a map's raw key. */
+    private fun AwakerException.isThroughMap(): Boolean = message.orEmpty().let { "[KEY]" in it || "[VAL]" in it }
+
+    /**
+     * The body as a plain tree; text that is not JSON is a client error. kotlinx's message quotes the body ("JSON
+     * input: ..."), a password with it, so none of its text is kept: the chained cause, which the 400 logs with its
+     * trace, says fixed words and at most the offset kotlinx names.
+     */
     private fun parseBody(asType: KType, content: String): Any? = try {
         json.parseToJsonElement(content).unwrap()
     } catch (e: SerializationException) {
-        throw CouldNotConvertException("Could not convert request body to '$asType': the body is not valid JSON", e)
+        val offset = OFFSET.find(e.message.orEmpty())?.groupValues?.get(1)
+        val fixed = SerializationException("Malformed JSON" + (offset?.let { " at offset $it" } ?: ""))
+
+        throw bodyRejected(asType, "the body is not valid JSON", fixed)
+    }
+
+    /**
+     * A rejected body. The message names the full type and [reason], for the log and a superuser's trace. The answer
+     * shows the simple type name and [clientReason], which must never carry a value: Slumber's path, or fixed words.
+     */
+    private fun bodyRejected(
+        asType: KType,
+        reason: String?,
+        cause: Throwable,
+        clientReason: String? = reason,
+    ): CouldNotConvertException {
+        val simpleName = (asType.classifier as? KClass<*>)?.simpleName ?: "the expected type"
+
+        return CouldNotConvertException(
+            message = "Could not convert request body to '$asType': $reason",
+            cause = cause,
+            clientMessage = "Could not convert request body to '$simpleName': $clientReason",
+        )
     }
 
     /** Walks the cause chain for a constructor-thrown `require`/`check` failure. */

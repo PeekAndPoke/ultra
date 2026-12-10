@@ -40,7 +40,8 @@ data class RealmTokenConfig(
      * repeats. Must not be empty. Inside the wait a sign-up again sends nothing, and answers as always.
      *
      * Per pending account, stored on its marker. Anyone who knows the address can sign it up again, so this
-     * is what bounds the mail they can cause to it.
+     * is what bounds the mail they can cause to it. The same delays space the notices to the owner of an ACTIVE
+     * account signed up again ("someone tried to sign up with your address"), stored per owner.
      */
     val activationResendDelays: List<Duration> = listOf(
         5.minutes, 15.minutes, 1.hours, 4.hours, 12.hours, 24.hours,

@@ -1,8 +1,11 @@
 package io.peekandpoke.funktor.core.broker.vault
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FreeSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
+import io.peekandpoke.funktor.core.broker.CouldNotConvertException
 import io.peekandpoke.ultra.common.tuple
 import io.peekandpoke.ultra.reflection.kType
 import java.time.Instant
@@ -15,6 +18,31 @@ import java.time.ZonedDateTime
 class IncomingJavaTimeConverterSpec : FreeSpec() {
 
     init {
+        // ULTRA-00053: what a 400 says names the format, never the input
+        "Input that is not of the type names the expected format and quotes no input" - {
+            val secret = "Secret-Marker-4711"
+
+            listOf(
+                tuple(ZoneId::class, "a time zone id like 'Europe/Berlin'"),
+                tuple(LocalTime::class, "a time like '13:45' or '13:45:00'"),
+                tuple(LocalDate::class, "a date like '2026-12-09' or a date-time like '2026-12-09T13:45:00'"),
+                tuple(Instant::class, "a date like '2026-12-09' or a date-time like '2026-12-09T13:45:00'"),
+            ).forEach { (type, expected) ->
+                "$type" {
+                    // The second input matches a date pattern and fails only in the parser
+                    listOf("$secret/x", "2019-13-45").forEach { input ->
+                        val thrown = shouldThrow<CouldNotConvertException> {
+                            IncomingJavaTimeConverter().convert(input, type.kType().type)
+                        }
+
+                        thrown.expected shouldBe expected
+                        thrown.clientMessage shouldBe "Expected $expected"
+                        thrown.message shouldNotContain secret
+                    }
+                }
+            }
+        }
+
         "Supported types" - {
 
             listOf(

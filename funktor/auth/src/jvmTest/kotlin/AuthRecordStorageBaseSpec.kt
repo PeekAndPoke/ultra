@@ -704,6 +704,85 @@ abstract class AuthRecordStorageBaseSpec : FreeSpec() {
                 .shouldNotBeNull().value.resends shouldBe 1
         }
 
+        "a sign-up-attempt notice round-trips under its fixed key, and only the first insert lands (ULTRA-00051)" {
+            val kontainer = createKontainer()
+            val authRecords = kontainer.funktorAuth.deps.storage.authRecords
+            authRecords.adapter.removeAll()
+
+            val realm = RealmId("realm")
+            val owner = UserId("users/owner1")
+            val first = AuthRecord.SignUpAttemptNotice(
+                realm = realm, ownerId = owner, createdAt = MpInstant.parse("2026-12-10T10:00:00Z"),
+            )
+
+            authRecords.findSignUpAttemptNotice(realm, owner).shouldBeNull()
+
+            val inserted = coroutineScope {
+                (1..20).map {
+                    async(Dispatchers.IO) { authRecords.insertSignUpAttemptNotice(first) }
+                }.awaitAll()
+            }
+
+            withClue("of 20 parallel first notices exactly one inserts, none throws") {
+                inserted.count { it } shouldBe 1
+            }
+
+            val loaded = authRecords.findSignUpAttemptNotice(realm, owner).shouldNotBeNull()
+
+            withClue("it decodes to what was stored: realm, owner, no resend yet, no expiry") {
+                loaded._key shouldBe AuthRecord.SignUpAttemptNotice.keyOf(realm, owner)
+                loaded.value.realm shouldBe realm
+                loaded.value.ownerId shouldBe owner
+                loaded.value.resends shouldBe 0
+                loaded.value.lastSentAt.shouldBeNull()
+                loaded.value.expiresAt.shouldBeNull()
+            }
+
+            withClue("another owner, or another realm, has its own record") {
+                authRecords.findSignUpAttemptNotice(realm, UserId("users/owner2")).shouldBeNull()
+                authRecords.findSignUpAttemptNotice(RealmId("other"), owner).shouldBeNull()
+            }
+
+            val sentAt = MpInstant.parse("2026-12-10T10:05:00Z")
+
+            val replaced = coroutineScope {
+                (1..20).map {
+                    async(Dispatchers.IO) {
+                        authRecords.replaceSignUpAttemptNoticeIfUnchanged(
+                            read = loaded, next = loaded.modify { it.copy(resends = 1, lastSentAt = sentAt) },
+                        )
+                    }
+                }.awaitAll()
+            }
+
+            withClue("of 20 parallel notices from the same read exactly one replaces, none throws") {
+                replaced.count { it != null } shouldBe 1
+            }
+
+            withClue("the reserved slot survives save and reload") {
+                val reloaded = authRecords.findSignUpAttemptNotice(realm, owner).shouldNotBeNull()
+                reloaded.value.resends shouldBe 1
+                reloaded.value.lastSentAt shouldBe sentAt
+            }
+
+            withClue("a restarted cycle's fields survive save and reload (round 3)") {
+                val read = authRecords.findSignUpAttemptNotice(realm, owner).shouldNotBeNull()
+                val cycleAt = MpInstant.parse("2026-12-17T10:01:00Z")
+
+                authRecords.replaceSignUpAttemptNoticeIfUnchanged(
+                    read = read,
+                    next = read.modify { it.copy(resends = 2, lastSentAt = cycleAt, cycleStartedAt = cycleAt, cycleFirst = 2) },
+                ).shouldNotBeNull()
+
+                authRecords.findSignUpAttemptNotice(realm, owner).shouldNotBeNull().value.let {
+                    it.resends shouldBe 2
+                    it.cycleStartedAt shouldBe cycleAt
+                    it.cycleFirst shouldBe 2
+                    it.lastSentAt shouldBe cycleAt
+                }
+            }
+        }
+
         "removeIfUnclaimed under a real burst: exactly one of 50 parallel removers removes it, none throws" {
             // Activation's commit (it removes the marker) racing another activation or a retire's claim.
             val kontainer = createKontainer()

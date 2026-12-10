@@ -349,12 +349,16 @@ class KarangoAuthRecordsRepo(
     override suspend fun adoptGeneration(realm: RealmId, owner: UserId, password: String): Boolean =
         insertGeneration(AuthRecord.AuthGeneration(realm = realm, ownerId = owner, generation = 0, password = password))
 
+    /** Inserts [record] under its fixed key; false when the key is taken. */
+    private suspend fun insertGeneration(record: AuthRecord.AuthGeneration): Boolean =
+        insertUnderKey(AuthRecord.AuthGeneration.keyOf(record.realm, record.ownerId), record)
+
     /**
-     * Inserts [record] under its fixed key; false when the key is taken. An insert racing another of the same key may
-     * be aborted with a conflict (1200) instead: re-run, it then finds the key taken.
+     * Inserts [record] under [key]; false when the key is taken. An insert racing another of the same key may be
+     * aborted with a conflict (1200) instead: re-run, it then finds the key taken.
      */
-    private suspend fun insertGeneration(record: AuthRecord.AuthGeneration): Boolean = try {
-        retryOnConflict { insert(AuthRecord.AuthGeneration.keyOf(record.realm, record.ownerId), record) }
+    override suspend fun insertUnderKey(key: String, record: AuthRecord): Boolean = try {
+        retryOnConflict { insert(key, record) }
         true
     } catch (e: KarangoQueryException) {
         if (e.errorNum == UNIQUE_CONSTRAINT_VIOLATED) false else throw e
