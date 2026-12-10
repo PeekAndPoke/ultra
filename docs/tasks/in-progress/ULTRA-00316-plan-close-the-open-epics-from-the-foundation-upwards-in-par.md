@@ -123,6 +123,20 @@ Across the waves:
   (ULTRA-00165, 00203, then 00124, 00164, 00224), and the **docs backlog** (ULTRA-00260, docs-site only). First a
   decision harvest, so the tracks can run unattended ("find open decisions, take and note them down").
 
+- 2026-12-10, state of the three tracks and the docs backlog (nothing pushed; three machine crashes, heavy Gradle runs
+  now one at a time under `flock /tmp/ultra-heavy-build.lock`):
+  - **Routes:** items 1 to 3 MERGED (`6f293441d`: ULTRA-00052, 00056, 00229, 00299 DONE). ULTRA-00053/00055 (disclosure
+    model C) at `19a1584a9`, two unclean rounds, the maintainer chose "Fix, round 3"; round 3 on Fable after
+    2026-12-11 12:00. ULTRA-00051 in progress. New: ULTRA-00387 (kraft-msg), 00389, 00390.
+  - **Kraft then messaging:** ULTRA-00165, 00164 F4 and 00203 DONE on the branch (00203 needs a rung-2 rerun, incident
+    2026-12-10); ULTRA-00387 round 1 fixed, round 2 on Fable; ULTRA-00224 and the ULTRA-00124 batch in progress.
+    The branch merges as a whole once all its items have a clean gate.
+  - **Slumber (ULTRA-00340):** F1, F2, F3, F4, F5 committed on wt/slumber-fixes; strict Fable gate after 2026-12-11
+    12:00; F8 in progress.
+  - **Docs backlog:** ULTRA-00388, 00137, 00100 DONE; ULTRA-00179 partly (the `@Slumber.As` part waits on
+    ULTRA-00180); ULTRA-00135 re-audit two batches, the rest OPEN until auth, REST, Slumber and inspect merge. Auth
+    docs (00091, 00177, 00189) wait for ULTRA-00051.
+
 ## History
 
 - 2026-11-13: created on the maintainer's word.
