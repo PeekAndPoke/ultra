@@ -326,6 +326,38 @@ Key methods: `generateJwt()`, `signIn()`, `signUp()`, `activate()`, `refreshToke
 `AuthError.notSupported()` from both. Ids and emails are `@JvmInline value class`es — `UserId`, `OrgId`, `RealmId`,
 `EmailAddress` — so an `EmailAddress` lookup is case-insensitive by type.
 
+### JWT signing keys and rotation
+
+```hocon
+funktor {
+  auth {
+    jwt {
+      issuer = "my-app"
+      audience = "api"
+      permissionsNs = "permissions"
+      userNs = "user"
+      keys = [
+        # the FIRST key signs, every key verifies
+        { id = "2026-12", secret = ${JWT_SIGNING_KEY}, alg = "HS512", issued = "2026-12-10" }
+        { id = "2026-06", secret = ${JWT_SIGNING_KEY_PREVIOUS} }
+      ]
+    }
+  }
+}
+```
+
+`id` is the token's `kid`; `alg` only `HS512`; `issued` is metadata, read by nothing. **The first key signs, all
+verify.** Secrets out of the repo (env var or an included, ignored file). Generate: `openssl rand -base64 64`; 64
+bytes is the HS512 floor (RFC 7518 §3.2), below it the app refuses to start. The start logs the signing `kid`, never
+the secret.
+
+- One node: prepend the new key, deploy, drop the old one once its tokens have expired.
+- Fleet: append first (every node verifies), deploy everywhere, then reorder to put it first. One step bounces users
+  to anonymous mid-rollout.
+- Trap: appending without the reorder is a silent no-op; the old key keeps signing. Check the logged `kid`.
+- COMPROMISED key: not a rotation. Remove it at once; everyone is signed out. A grace period lets a forged token be
+  refreshed onto the new key; a verify-only flag would not help. Individual sessions: revoke them (Sessions).
+
 ### Providers
 
 - `EmailAndPasswordAuth` — sign up, sign in, password recovery, password change

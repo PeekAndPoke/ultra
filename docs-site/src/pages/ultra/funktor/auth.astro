@@ -111,6 +111,45 @@ import {githubRepo} from '../../../data/site';
     <p><code>selectedOrg</code> is <code>null</code> for an org-less realm. <code>JwtUserData.id</code> is a
         <code>UserId</code>, not a string &mdash; see <a href="#typed-identifiers">typed identifiers</a>.</p>
 
+    <h3 id="jwt-keys">Signing keys and rotation</h3>
+
+    <Code code={`funktor {
+  auth {
+    jwt {
+      issuer = "my-app"
+      audience = "api"
+      permissionsNs = "permissions"
+      userNs = "user"
+      keys = [
+        # the FIRST key signs, every key verifies
+        { id = "2026-12", secret = $${'{'}JWT_SIGNING_KEY}, alg = "HS512", issued = "2026-12-10" }
+        { id = "2026-06", secret = $${'{'}JWT_SIGNING_KEY_PREVIOUS} }
+      ]
+    }
+  }
+}`} lang="text" theme="vitesse-dark"/>
+
+    <p>Each key has an <code>id</code> (written into every token as <code>kid</code>), a <code>secret</code>, an
+        <code>alg</code> (<code>HS512</code>, the only one) and an optional <code>issued</code> date, which is
+        metadata only. <strong>The first key signs; all of them verify.</strong> Keep secrets out of the repository
+        (an environment variable or an included, ignored file). Generate one with <code>openssl rand -base64 64</code>:
+        64 bytes is the floor for HS512 (RFC 7518 &sect;3.2), and the app refuses to start below it. At start the app
+        logs which <code>kid</code> signs; the secret never appears in a log.</p>
+
+    <ul>
+        <li><strong>Rotation, one node:</strong> prepend the new key, deploy, drop the old one once no token signed
+            with it can still be unexpired.</li>
+        <li><strong>Rotation, a fleet:</strong> two deploys. First append the new key, so every node can verify it;
+            once all nodes run that, reorder to put it first. In one step, updated nodes sign with a
+            <code>kid</code> the others reject, and users bounce to anonymous.</li>
+        <li><strong>The trap:</strong> appending a new key without the second step is a silent no-op: the old key
+            keeps signing. Check the logged signing <code>kid</code>, or the <code>kid</code> of a fresh token.</li>
+        <li><strong>A compromised key is not a rotation.</strong> Remove it at once and accept that everyone is
+            signed out. A grace period gives containment away: a token forged with the leaked key could be refreshed
+            onto the new key. A verify-only flag would not help, since the attacker's tokens still verify. To end
+            particular sessions, revoke them (<a href="#sessions">sessions</a>).</li>
+    </ul>
+
     <h2>Providers</h2>
 
     <p>Each provider handles a specific authentication mechanism:</p>
