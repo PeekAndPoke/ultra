@@ -57,6 +57,7 @@ class C7ConcurrencySpec : StringSpec({
         repeat(5) { round ->
             val config = SlumberConfig.default.copy(lookup = SlumberConfig.Lookup())
             val seen = Collections.synchronizedList(mutableListOf<Pair<KType, Awaker>>())
+            val seenSlumberers = Collections.synchronizedList(mutableListOf<Pair<KType, Slumberer>>())
             val errors = Collections.synchronizedList(mutableListOf<Throwable>())
             val start = CountDownLatch(1)
 
@@ -66,7 +67,7 @@ class C7ConcurrencySpec : StringSpec({
                     types.shuffled(Random(t.toLong() + round * 100L)).forEach { type ->
                         try {
                             seen.add(type to config.getAwaker(type))
-                            config.getSlumberer(type)
+                            seenSlumberers.add(type to config.getSlumberer(type))
                         } catch (e: Throwable) {
                             errors.add(e)
                         }
@@ -77,6 +78,8 @@ class C7ConcurrencySpec : StringSpec({
             start.countDown()
             threads.forEach { it.join(60_000) }
 
+            // A thread still running would let the checks below pass on a partial state.
+            threads.count { it.isAlive } shouldEqualStrictly 0
             errors.toList() shouldEqualStrictly emptyList<Throwable>()
 
             val keys = config.lookup.awakers.keys.toList()
@@ -85,6 +88,9 @@ class C7ConcurrencySpec : StringSpec({
 
             // Every caller got the instance the Lookup kept, so a racing resolution never hands out a second one.
             seen.count { (type, awaker) -> config.lookup.awakers[type] !== awaker } shouldEqualStrictly 0
+            seenSlumberers.size shouldEqualStrictly 8 * types.size
+            seenSlumberers.count { (type, slumberer) -> config.lookup.slumberers[type] !== slumberer }
+                .shouldEqualStrictly(0)
         }
     }
 

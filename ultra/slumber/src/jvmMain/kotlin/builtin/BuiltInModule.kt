@@ -252,13 +252,14 @@ object BuiltInModule : SlumberModule {
                         return jsonNullAware(type, KotlinXJsonElementCodec as Slumberer)
                     // Collections, not every Iterable: a range or a Path has no awaker, so it gets the "no known way"
                     // error (decision 46, P1B-3). A data class that is a Collection or Map is a data class (P1A-2).
-                    !cls.isData && (cls == Iterable::class || Collection::class.java.isAssignableFrom(cls.java)) ->
+                    // The cheap class test first: isData reads the Kotlin metadata.
+                    (cls == Iterable::class || Collection::class.java.isAssignableFrom(cls.java)) && !cls.isData ->
                         CollectionSlumberer
                     // Arrays — an Array is not an Iterable, so it needs its own branch. Handled by the
                     // same slumberer, which reads any array shape element-wise.
                     cls.java.isArray -> CollectionSlumberer
                     // Maps
-                    !cls.isData && Map::class.java.isAssignableFrom(cls.java) -> MapSlumberer
+                    Map::class.java.isAssignableFrom(cls.java) && !cls.isData -> MapSlumberer
                     // Enum, also an entry with a body, whose class is a subclass of the enum (C2).
                     // An enum (or an entry with a body) under a polymorphic parent is refused (decision 12).
                     cls.isSubclassOf(Enum::class) && PolymorphicChildUtil.hasPolymorphicParent(cls) ->

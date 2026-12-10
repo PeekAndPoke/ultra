@@ -10,12 +10,13 @@ import kotlinx.serialization.json.JsonPrimitive
 /**
  * Utilities for converting between kotlinx.serialization [JsonElement] trees and plain Kotlin types.
  *
- * Both directions refuse more than `maxDepth` nested containers (default [DEFAULT_MAX_DEPTH]) instead of
- * overflowing the stack.
+ * Both directions refuse a container enclosed by more than `maxDepth` containers (default [DEFAULT_MAX_DEPTH])
+ * instead of overflowing the stack. This is the engine's count (`SlumberConfig.maxDepth`), so whatever the engine
+ * writes is rendered (ULTRA-00340 strict gate round 1, MAJOR A).
  */
 object JsonUtil {
 
-    /** The default nesting limit: 256 containers, as `SlumberConfig.maxDepth`. */
+    /** The default nesting limit: 256 enclosing containers, as `SlumberConfig.maxDepth`. */
     const val DEFAULT_MAX_DEPTH: Int = 256
 
     /** The longest integer literal read beyond the Long range. */
@@ -33,14 +34,15 @@ object JsonUtil {
 
     /**
      * Unwraps a [JsonElement] into plain Kotlin: null, Map, List, String, Boolean, Long, Double, or a `BigInteger`
-     * for an integer beyond the `Long` range (on the JVM; refused elsewhere).
+     * for an integer beyond the `Long` range (on the JVM; refused elsewhere). The codec refuses that value at its path
+     * (ULTRA-00340 decision 54); the exact value is kept so the refusal can name it.
      *
      * Only JSON is accepted: a literal that is not `true`, `false` or a JSON number (`abc`, `TRUE`, `NaN`, `1d`,
      * `0x1p3`, `007`) is refused, as is a number whose Double is infinite (`1e999`) or zero although its digits are
      * not (`1e-400`). A string literal stays a String. Each literal is read once, without exceptions.
      *
-     * @throws SerializationException for such a literal, or for more than [maxDepth] nested containers. The
-     *   message never quotes the input.
+     * @throws SerializationException for such a literal, or for a container enclosed by more than [maxDepth]
+     *   containers. The message never quotes the input.
      */
     fun JsonElement.unwrap(maxDepth: Int = DEFAULT_MAX_DEPTH): Any? = unwrapElement(this, 0, maxDepth)
 
@@ -58,7 +60,8 @@ object JsonUtil {
      * Boolean, Number, a Map with String keys, any Iterable and any array.
      *
      * @throws IllegalArgumentException naming the type for anything else (ULTRA-00340 decision 8) or for a map key
-     *   that is not a String, and for more than [maxDepth] nested containers. The message never quotes the value.
+     *   that is not a String, and for a container enclosed by more than [maxDepth] containers. The message never
+     *   quotes the value.
      */
     fun Any?.toJsonElement(maxDepth: Int = DEFAULT_MAX_DEPTH): JsonElement = toElement(this, 0, maxDepth)
 
@@ -69,14 +72,14 @@ object JsonUtil {
         is JsonPrimitive -> unwrapPrimitive(element)
 
         is JsonObject -> {
-            checkDepth(depth + 1, maxDepth) { SerializationException(it) }
+            checkDepth(depth, maxDepth) { SerializationException(it) }
             val result = LinkedHashMap<String, Any?>(element.size)
             element.forEach { (key, value) -> result[key] = unwrapElement(value, depth + 1, maxDepth) }
             result
         }
 
         is JsonArray -> {
-            checkDepth(depth + 1, maxDepth) { SerializationException(it) }
+            checkDepth(depth, maxDepth) { SerializationException(it) }
             element.map { unwrapElement(it, depth + 1, maxDepth) }
         }
     }
@@ -171,7 +174,7 @@ object JsonUtil {
         is Char -> JsonPrimitive(value.toString())
 
         is Map<*, *> -> {
-            checkDepth(depth + 1, maxDepth) { IllegalArgumentException(it) }
+            checkDepth(depth, maxDepth) { IllegalArgumentException(it) }
             val result = LinkedHashMap<String, JsonElement>(value.size)
             value.forEach { (key, item) ->
                 val name = key as? String ?: throw IllegalArgumentException(
@@ -200,11 +203,11 @@ object JsonUtil {
 
     /** A [JsonArray] of [items], which lie inside the array at [depth] + 1. */
     private fun elements(items: Sequence<Any?>, depth: Int, maxDepth: Int): JsonArray {
-        checkDepth(depth + 1, maxDepth) { IllegalArgumentException(it) }
+        checkDepth(depth, maxDepth) { IllegalArgumentException(it) }
         return JsonArray(items.map { toElement(it, depth + 1, maxDepth) }.toList())
     }
 
-    /** Throws the exception of [error] when [depth] nested containers exceed [maxDepth]. */
+    /** Throws the exception of [error] when a container enclosed by [depth] containers lies deeper than [maxDepth]. */
     private inline fun checkDepth(depth: Int, maxDepth: Int, error: (String) -> Throwable) {
         if (depth > maxDepth) throw error("Nested deeper than $maxDepth levels")
     }

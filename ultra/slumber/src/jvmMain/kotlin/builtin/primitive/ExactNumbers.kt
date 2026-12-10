@@ -95,14 +95,15 @@ internal object ExactNumbers {
     }
 
     /**
-     * The input as a [Number]: a [Number] as itself; a String of digits as a [Long], or a [BigInteger] beyond the Long
-     * range; plain decimal text as the nearest [Double] by [toDouble]; anything else `null`.
+     * The input as a [Number]: a [Number] as itself; a String of digits as a [Long], `null` beyond the Long range
+     * (decision 54); plain decimal text as the nearest [Double] by [toDouble]; anything else `null`.
      */
     fun toNumber(data: Any?): Number? = when (data) {
         is Number -> data
         is String -> when {
             data.length > MAX_TEXT_LENGTH -> null
-            integerText.matches(data) -> data.toLongOrNull() ?: data.toBigInteger()
+            // Beyond the Long range: not read (decision 54).
+            integerText.matches(data) -> data.toLongOrNull()
             else -> toDouble(data)
         }
 

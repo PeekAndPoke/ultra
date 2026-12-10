@@ -2,6 +2,7 @@ package io.peekandpoke.ultra.slumber
 
 import io.peekandpoke.ultra.common.TypedAttributes
 import java.lang.reflect.InvocationTargetException
+import java.math.BigInteger
 import kotlin.reflect.KClass
 import kotlin.reflect.KFunction
 import kotlin.reflect.KParameter
@@ -67,14 +68,14 @@ internal class PathNode(val parent: PathNode?, val kind: StepKind, val step: Any
             }
 
             val sb = StringBuilder(minOf(text.length, MAX_KEY_CHARS) + 8).append('"')
-            text.take(MAX_KEY_CHARS).forEach { c ->
+            cutAt(text, MAX_KEY_CHARS).forEach { c ->
                 when {
                     c == '"' -> sb.append("\\\"")
                     c == '\\' -> sb.append("\\\\")
                     c == '\n' -> sb.append("\\n")
                     c == '\r' -> sb.append("\\r")
                     c == '\t' -> sb.append("\\t")
-                    c.code < 0x20 || c.code == 0x7F || c == Char(0x2028) || c == Char(0x2029) -> sb.append('?')
+                    isUnsafeChar(c) -> sb.append('?')
                     else -> sb.append(c)
                 }
             }
@@ -142,10 +143,33 @@ internal fun kindOf(input: Any?): String = when (input) {
     }
 }
 
-/** A message part from a throwable's own message: one line, at most 200 characters. */
+/** A message part from a throwable's own message: one line, at most 200 characters; `reject` filters it. */
 internal fun oneLine(text: String?): String? = text
     ?.lineSequence()?.firstOrNull()
-    ?.let { if (it.length > 200) it.take(200) + "..." else it }
+    ?.let { if (it.length > 200) cutAt(it, 200) + "..." else it }
+
+/**
+ * True for a character a message must not carry raw: C0 and C1 controls, DEL, the line and paragraph separators
+ * and the bidi controls (embeddings, overrides, isolates).
+ */
+internal fun isUnsafeChar(c: Char): Boolean = c.code < 0x20 ||
+        c.code in 0x7F..0x9F ||
+        c == Char(0x2028) || c == Char(0x2029) ||
+        c in Char(0x202A)..Char(0x202E) ||
+        c in Char(0x2066)..Char(0x2069)
+
+/** [text] with every [isUnsafeChar] replaced by `?`. */
+internal fun safeText(text: String): String = when (text.any(::isUnsafeChar)) {
+    true -> text.map { if (isUnsafeChar(it)) '?' else it }.joinToString("")
+    false -> text
+}
+
+/** [text] cut to at most [max] characters, never between the two halves of a surrogate pair. */
+internal fun cutAt(text: String, max: Int): String = when {
+    text.length <= max -> text
+    text[max - 1].isHighSurrogate() -> text.substring(0, max - 1)
+    else -> text.substring(0, max)
+}
 
 /** The [Awaker.Context] every [Codec] call uses: path, depth budget and capped diagnostics. */
 internal class AwakerContext private constructor(
@@ -201,7 +225,7 @@ internal class AwakerContext private constructor(
         cause: Throwable?,
         recoverable: Boolean,
     ): Nothing {
-        val why = reason ?: note ?: defaultReason(input, expectedType)
+        val why = safeText(reason ?: note ?: defaultReason(input, expectedType))
         val where = path
 
         throw AwakerException(
@@ -295,6 +319,58 @@ internal fun fitsDepth(data: Any?, steps: Int): Boolean = when {
     else -> true
 }
 
+/** The reason an integer beyond the Long range is refused on awake (ULTRA-00340 decision 54). */
+internal const val BIG_INTEGER_REASON = "an integer beyond the Long range is not read"
+
+/** True for a [BigInteger] beyond the Long range (decision 54). */
+internal fun isBeyondLong(data: Any?): Boolean = data is BigInteger && data.bitLength() > 63
+
+/** True when [data] is or holds an integer beyond the Long range in its maps, collections and arrays. */
+internal fun holdsBigInteger(data: Any?): Boolean = when (data) {
+    is BigInteger -> isBeyondLong(data)
+    is Map<*, *> -> data.values.any(::holdsBigInteger)
+    is Collection<*> -> data.any(::holdsBigInteger)
+    is Array<*> -> data.any(::holdsBigInteger)
+    else -> false
+}
+
+/**
+ * Refuses an integer beyond the Long range in [data] with a non-recoverable [AwakerException] at its own path
+ * (decision 54). For free-form values (`Any`, `JsonElement`), which are not stepped into; call it after the depth
+ * check.
+ */
+internal fun Awaker.Context.refuseBigIntegers(data: Any?) {
+    if (!holdsBigInteger(data)) return
+
+    var at: Awaker.Context = this
+    var cur: Any? = data
+
+    while (!isBeyondLong(cur)) {
+        when (cur) {
+            is Map<*, *> -> {
+                val (key, value) = cur.entries.first { holdsBigInteger(it.value) }
+                at = at.stepIntoMapValue(key)
+                cur = value
+            }
+
+            is Collection<*> -> {
+                val index = cur.indexOfFirst(::holdsBigInteger)
+                at = at.stepIntoIndex(index)
+                cur = cur.elementAt(index)
+            }
+
+            else -> {
+                val array = cur as Array<*>
+                val index = array.indexOfFirst(::holdsBigInteger)
+                at = at.stepIntoIndex(index)
+                cur = array[index]
+            }
+        }
+    }
+
+    at.reject(input = cur, expectedType = null, reason = BIG_INTEGER_REASON, recoverable = false)
+}
+
 /** The reason of the depth limit, in both directions. */
 internal fun depthReason(maxDepth: Int) = "nested deeper than $maxDepth levels (SlumberConfig.maxDepth)"
 
@@ -318,7 +394,7 @@ internal fun Awaker.Context.noteReason(reason: String) {
 /**
  * Calls [ctor] with [args]; a failure is a non-recoverable [AwakerException] at this path, the failure as its cause
  * (P2A-7, decision 18). A `require`/`check` message is the reason (decision 42); other failures name only their
- * class. A [SlumberException] thrown inside the constructor passes unchanged.
+ * class. A [SlumberException] or a JVM [Error] thrown inside the constructor passes unchanged.
  */
 internal fun Awaker.Context.callConstructor(
     ctor: KFunction<*>,
@@ -331,11 +407,17 @@ internal fun Awaker.Context.callConstructor(
     } catch (e: InvocationTargetException) {
         e.targetException ?: e
     } catch (e: IllegalArgumentException) {
-        // Thrown by reflection itself, e.g. an argument of the wrong type.
-        e
+        // Thrown by reflection itself (an argument type mismatch): its message names JVM types, so a fixed reason.
+        reject(
+            input = input,
+            expectedType = expectedType,
+            reason = "an argument does not fit its constructor parameter",
+            cause = e,
+            recoverable = false,
+        )
     }
 
-    if (failure is SlumberException) throw failure
+    if (failure is SlumberException || failure is Error) throw failure
 
     val reason = when (failure) {
         is IllegalArgumentException, is IllegalStateException ->

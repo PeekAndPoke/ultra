@@ -220,7 +220,7 @@ class C9HostileInputSpec : StringSpec({
         // kotlinx parses nested objects of this depth; nested arrays overflow inside kotlinx itself (C-13).
         val parsed = Json.parseToJsonElement("{\"a\":".repeat(100_000) + "1" + "}".repeat(100_000))
 
-        // Fixed in F2: refused past 256 nested containers.
+        // Fixed in F2: refused for a container enclosed by more than 256 (one rule with the engine since MAJOR A).
         shouldThrow<SerializationException> { parsed.unwrap() }.message shouldEqualStrictly
                 "Nested deeper than 256 levels"
     }

@@ -181,8 +181,8 @@ val wrongTyped: Map<String, Map<Probe, Dev>> = mapOf(
     ),
     "JsonArray" to mapOf(Probe.ListOfText to gives(JsonArray(listOf(JsonPrimitive("abc"))))),
     "JsonPrimitive" to jsonScalars.mapValues { (_, v) -> gives(v) },
-    // Anything at all awakes to JsonNull.
-    "JsonNull" to allProbes("A-3") { JsonNull },
+    // Only a null awakes to JsonNull (A-3, strict gate round 1 m3; was anything at all).
+    "JsonNull" to emptyMap(),
     // Collections ////////////////////////////////////////////////////////////////////////////////////////////
     "List" to emptyMap(),
     "Iterable" to emptyMap(),

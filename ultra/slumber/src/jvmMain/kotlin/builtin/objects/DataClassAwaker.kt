@@ -130,11 +130,12 @@ interface DataClassAwaker : Awaker {
         private fun awakeParam(awakers: Array<Awaker?>, idx: Int, raw: Any?, context: Awaker.Context): Any? {
             val type = params[idx].type
             val awaker = awakers[idx] ?: context.codec.getAwaker(type).also { awakers[idx] = it }
-            val value = awaker.awake(raw, context)
+            // Through the codec: its checks apply to every position (an integer beyond Long, decision 54).
+            val value = context.codec.awake(awaker, type, raw, context)
 
-            // A present value never awakes to null; nor does a null under a non-null type whose awaker is not
-            // wrapped (e.g. `Unit`).
-            if (value == null && (raw != null || !type.isMarkedNullable)) {
+            // A present value never awakes to null (checked above); nor does a null under a non-null type whose
+            // awaker is not wrapped (e.g. `Unit`).
+            if (value == null && !type.isMarkedNullable) {
                 context.reject(input = raw, expectedType = type.withNullability(false))
             }
 

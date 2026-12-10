@@ -4,11 +4,13 @@ import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.JsonUtil.toJsonElement
 import io.peekandpoke.ultra.slumber.JsonUtil.unwrap
 import io.peekandpoke.ultra.slumber.Slumberer
+import io.peekandpoke.ultra.slumber.SlumbererException
 import io.peekandpoke.ultra.slumber.defaultReason
 import io.peekandpoke.ultra.slumber.depthReason
 import io.peekandpoke.ultra.slumber.fitsDepth
 import io.peekandpoke.ultra.slumber.noteReason
 import io.peekandpoke.ultra.slumber.oneLine
+import io.peekandpoke.ultra.slumber.refuseBigIntegers
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -19,14 +21,17 @@ import kotlin.reflect.KType
  * JSON cannot (a map key that is not a String, a type `toJsonElement` refuses). Deeper input is refused for good.
  */
 internal fun Awaker.Context.jsonElementOrNull(data: Any): JsonElement? {
+    // Steps left below this position; JsonUtil counts enclosing containers the same way (MAJOR A).
     val steps = maxDepth - depth
 
     if (!fitsDepth(data, steps)) {
         reject(input = data, expectedType = null, reason = depthReason(maxDepth), recoverable = false)
     }
 
+    refuseBigIntegers(data)
+
     return try {
-        data.toJsonElement(maxDepth = steps + 1)
+        data.toJsonElement(maxDepth = steps)
     } catch (e: IllegalArgumentException) {
         val reason = oneLine(e.message) ?: "not convertible to JSON"
         log { reason }
@@ -35,11 +40,23 @@ internal fun Awaker.Context.jsonElementOrNull(data: Any): JsonElement? {
     }
 }
 
-/** [data] unwrapped within the context's depth budget; a literal that is not JSON is a [SlumbererException]. */
-internal fun Slumberer.Context.unwrapOrReject(data: JsonElement): Any? = try {
-    data.unwrap(maxDepth = maxDepth - depth + 1)
-} catch (e: SerializationException) {
-    reject(input = data, reason = oneLine(e.message) ?: "not JSON", cause = e)
+/**
+ * [data] unwrapped within the context's depth budget, counted as on awake; a literal that is not JSON is a
+ * [SlumbererException].
+ */
+internal fun Slumberer.Context.unwrapOrReject(data: JsonElement): Any? {
+    val steps = maxDepth - depth
+
+    // A JsonObject is a Map and a JsonArray a List, so the walk is the one of the awake side.
+    if (!fitsDepth(data, steps)) {
+        reject(input = data, reason = depthReason(maxDepth))
+    }
+
+    return try {
+        data.unwrap(maxDepth = steps)
+    } catch (e: SerializationException) {
+        reject(input = data, reason = oneLine(e.message) ?: "not JSON", cause = e)
+    }
 }
 
 /**

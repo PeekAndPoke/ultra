@@ -1,11 +1,13 @@
 package io.peekandpoke.ultra.slumber
 
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.ints.shouldBeLessThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import io.peekandpoke.ultra.datetime.MpInstant
 import io.peekandpoke.ultra.slumber.JsonUtil.toJsonElement
 import io.peekandpoke.ultra.slumber.JsonUtil.unwrap
 import kotlinx.serialization.KSerializer
@@ -19,13 +21,19 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.math.BigInteger
+import kotlin.reflect.full.primaryConstructor
 import kotlin.reflect.typeOf
 
 // ULTRA-00340 fix batch F2: hostile input, error content and JsonUtil.
 
 data class HiNode(val next: HiNode? = null)
+
+data class HiTagged(val next: HiTagged? = null, val tags: List<String> = emptyList())
+
+data class HiDated(val next: HiDated? = null, val at: MpInstant = MpInstant.Epoch)
 
 data class HiTags(val tags: Map<String, Int>)
 
@@ -46,6 +54,30 @@ data class HiGuarded(val amount: Int) {
 data class HiBroken(val v: Int) {
     init {
         if (v == 13) throw UnsupportedOperationException("unlucky")
+    }
+}
+
+/** Free-form fields for an integer beyond Long (decision 54). */
+data class HiFree(
+    val any: Any? = null,
+    val number: Number? = null,
+    val map: Map<String, Any?>? = null,
+    val json: JsonObject? = null,
+    val double: Double? = null,
+)
+
+class HiFatal : Error("fatal")
+
+data class HiErrorThrowing(val v: Int) {
+    init {
+        if (v == 13) throw HiFatal()
+    }
+}
+
+/** Its require message carries a C1 control and bidi controls. */
+data class HiHostileMessage(val v: Int) {
+    init {
+        require(v >= 0) { "a${Char(0x85)}b${Char(0x202E)}c${Char(0x2066)}d${Char(0x9F)}" }
     }
 }
 
@@ -147,13 +179,63 @@ class HostileInputSpec : StringSpec({
         (codec.awake(typeOf<HiNode>(), chain(256)) as HiNode).levels() shouldBe 256
         shouldThrow<AwakerException> { codec.awake(typeOf<HiNode>(), chain(257)) }
 
-        val ok = "[".repeat(256) + "]".repeat(256)
-        val tooDeep = "[".repeat(257) + "]".repeat(257)
+        // JsonUtil counts as the engine does: the innermost of 257 lists is enclosed by 256.
+        val ok = "[".repeat(257) + "]".repeat(257)
+        val tooDeep = "[".repeat(258) + "]".repeat(258)
 
         // kotest compares at most 64 levels.
         (Json.parseToJsonElement(ok).unwrap().toJsonElement() == Json.parseToJsonElement(ok)) shouldBe true
         shouldThrow<SerializationException> { Json.parseToJsonElement(tooDeep).unwrap() }
-        shouldThrow<IllegalArgumentException> { lists(257).toJsonElement() }
+        shouldThrow<IllegalArgumentException> { lists(258).toJsonElement() }
+
+        // The deepest chain the engine writes (its null `next` at step 256) renders as JSON.
+        codec.slumber(typeOf<HiNode>(), codec.awake(typeOf<HiNode>(), chain(255))).toJsonElement()
+    }
+
+    "whatever the engine writes, toJsonElement renders: an empty list or a date map at the deepest step (MAJOR A)" {
+        // chain(255): the innermost object is at step 255; its defaulted field at step 256 writes a container.
+        val tagged = codec.awake(typeOf<HiTagged>(), chain(255)) as HiTagged
+        val taggedOut = codec.slumber(typeOf<HiTagged>(), tagged)
+        (taggedOut.toJsonElement().unwrap() == taggedOut) shouldBe true
+
+        val dated = codec.awake(typeOf<HiDated>(), chain(255)) as HiDated
+        val datedOut = codec.slumber(typeOf<HiDated>(), dated)
+        (datedOut.toJsonElement().unwrap() == datedOut) shouldBe true
+
+        // And the rendered JSON reads back through the codec.
+        codec.awake(typeOf<HiTagged>(), taggedOut.toJsonElement().unwrap()) shouldBe tagged
+    }
+
+    "JsonUtil refuses a container enclosed by more than maxDepth containers, as the engine counts" {
+        // lists(k) is k nested lists: the innermost is enclosed by k - 1.
+        (lists(6).toJsonElement(maxDepth = 5).unwrap(maxDepth = 5) == lists(6)) shouldBe true
+        shouldThrow<IllegalArgumentException> { lists(7).toJsonElement(maxDepth = 5) }
+        shouldThrow<SerializationException> { Json.parseToJsonElement("[[[[[[[]]]]]]]").unwrap(maxDepth = 5) }
+
+        // A scalar is not a container: the date map's fields lie one deeper than the map.
+        mapOf("a" to mapOf("ts" to 1)).toJsonElement(maxDepth = 1) shouldBe
+                Json.parseToJsonElement("""{"a":{"ts":1}}""")
+    }
+
+    "maxDepth = Int.MAX_VALUE reads and writes a JsonElement at the root" {
+        val unlimited = SlumberConfig.default.copy(maxDepth = Int.MAX_VALUE).codec()
+        val element = Json.parseToJsonElement("""{"a":[1,{"b":null}]}""")
+
+        unlimited.awake(typeOf<JsonElement>(), element.unwrap()) shouldBe element
+        unlimited.slumber(typeOf<JsonElement>(), element) shouldBe element.unwrap()
+    }
+
+    "a JsonElement awakes and slumbers to the same depth" {
+        // At the root, lists(k)'s innermost is at step k - 1; a scalar in it at step k.
+        val fits = Json.parseToJsonElement("[[[[[1]]]]]")
+        val deeper = Json.parseToJsonElement("[[[[[[1]]]]]]")
+
+        shallow.awake(typeOf<JsonElement>(), fits.unwrap()) shouldBe fits
+        shallow.slumber(typeOf<JsonElement>(), fits) shouldBe fits.unwrap()
+
+        shouldThrow<AwakerException> { shallow.awake(typeOf<JsonElement>(), deeper.unwrap()) }
+        shouldThrow<SlumbererException> { shallow.slumber(typeOf<JsonElement>(), deeper) }.reason shouldBe
+                "nested deeper than 5 levels (SlumberConfig.maxDepth)"
     }
 
     "maxDepth takes part in equality, survives module changes and must be positive" {
@@ -220,6 +302,85 @@ class HostileInputSpec : StringSpec({
         error.message shouldBe "Cannot read root: its constructor threw UnsupportedOperationException"
         error.message!! shouldNotContain "unlucky"
         (error.cause is UnsupportedOperationException) shouldBe true
+    }
+
+    "a JVM Error thrown by a constructor passes unchanged (m1, strict gate round 1)" {
+        shouldThrow<HiFatal> { codec.awake(typeOf<HiErrorThrowing>(), mapOf("v" to 13)) }
+    }
+
+    "reflection's own IllegalArgumentException gets a fixed reason, not its message (m1)" {
+        val ctor = HiGuarded::class.primaryConstructor!!
+        val context = codec.createAwakerContext(typeOf<HiGuarded>())
+
+        val error = shouldThrow<AwakerException> {
+            context.callConstructor(ctor, mapOf(ctor.parameters.single() to "x"), mapOf("amount" to "x"), null)
+        }
+
+        error.reason shouldBe "an argument does not fit its constructor parameter"
+        error.recoverable shouldBe false
+        (error.cause is IllegalArgumentException) shouldBe true
+    }
+
+    "a reason carries no C1 or bidi control, and a key is cut between surrogate pairs (m2)" {
+        shouldThrow<AwakerException> {
+            codec.awake(typeOf<HiHostileMessage>(), mapOf("v" to -1))
+        }.reason shouldBe "a?b?c?d?"
+
+        val key = "a".repeat(63) + "${Char(0xD83D)}${Char(0xDE00)}" + "${Char(0x202E)}${Char(0x9B)}"
+        shouldThrow<AwakerException> {
+            codec.awake(typeOf<HiTags>(), mapOf("tags" to mapOf(key to null)))
+        }.path shouldBe "root.tags[\"${"a".repeat(63)}...\"]"
+
+        val bidi = "x${Char(0x202A)}${Char(0x2069)}${Char(0x80)}y"
+        shouldThrow<AwakerException> {
+            codec.awake(typeOf<HiTags>(), mapOf("tags" to mapOf(bidi to null)))
+        }.path shouldBe "root.tags[\"x???y\"]"
+
+        // A custom reason through the interface default of reject is filtered too.
+        shouldThrow<SlumbererException> {
+            codec.createSlumbererContext().reject(input = null, reason = "p${Char(0x202D)}q")
+        }.reason shouldBe "p?q"
+    }
+
+    // Integers beyond Long (decision 54, strict gate round 1 m7) ///////////////////////////////////////////////
+
+    "an integer literal beyond Long is refused when read, at its own path, in every free-form field" {
+        val big = "123456789012345678901234567890"
+
+        fun read(json: String): AwakerException = shouldThrow<AwakerException> {
+            codec.awake(typeOf<HiFree>(), Json.parseToJsonElement(json).unwrap())
+        }
+
+        mapOf(
+            """{"any": [1, $big]}""" to "root.any[1]",
+            """{"any": {"a": {"b": -$big}}}""" to "root.any[\"a\"][\"b\"]",
+            """{"number": $big}""" to "root.number",
+            """{"map": {"k": $big}}""" to "root.map[\"k\"]",
+            """{"json": {"k": [0, $big]}}""" to "root.json[\"k\"][1]",
+            """{"double": $big}""" to "root.double",
+        ).forEach { (json, path) ->
+            val error = withClue(json) { read(json) }
+
+            error.path shouldBe path
+            error.reason shouldBe "an integer beyond the Long range is not read"
+            error.recoverable shouldBe false
+        }
+
+        // At the root too, and as text into a Number.
+        shouldThrow<AwakerException> { codec.awake(typeOf<Any>(), BigInteger(big)) }.path shouldBe "root"
+        shouldThrow<AwakerException> { codec.awake(typeOf<HiFree>(), mapOf("number" to big)) }.path shouldBe
+                "root.number"
+    }
+
+    "an integer within Long reads as before, a BigInteger holding one included" {
+        val edge = Long.MAX_VALUE.toString()
+
+        val parsed = Json.parseToJsonElement("""{"any": [$edge], "number": -$edge}""").unwrap()
+
+        codec.awake(typeOf<HiFree>(), parsed) shouldBe HiFree(any = listOf(Long.MAX_VALUE), number = -Long.MAX_VALUE)
+        codec.awake(typeOf<HiFree>(), mapOf("number" to BigInteger.valueOf(5))) shouldBe
+                HiFree(number = BigInteger.valueOf(5))
+        codec.awake(typeOf<Long>(), BigInteger.TWO.pow(63).negate()) shouldBe Long.MIN_VALUE
     }
 
     // JsonUtil (P6A-2, P6A-3, P6A-4, R3-4, decision 5) /////////////////////////////////////////////////////////

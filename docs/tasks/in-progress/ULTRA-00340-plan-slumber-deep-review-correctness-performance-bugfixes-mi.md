@@ -2339,7 +2339,9 @@ codegen ticket of decision 45.
   abstract non-sealed class), and an instance of a `Polymorphic.Parent` class itself are refused on write.
 - Breaking: `indexedSubClasses()` is deprecated and no longer swallows failures; `PolymorphicAwaker`,
   `PolymorphicParentSlumberer` and `PolymorphicChildSlumberer` have new constructors.
-- Breaking (written shape): the discriminator is written as the first key.
+- Breaking (written shape): the discriminator is written as the first key. MongoDB compares embedded documents
+  field by field in order, so an equality filter or a unique index on an embedded polymorphic value no longer
+  matches documents written before this release; re-save them, or query by fields (decision 53).
 - Fixes: generic sealed children are awoken with the parent's type arguments; a field typed as an intermediate sealed
   class reads the root's custom discriminator and default; a non-data child class can be read back; a declared
   open or abstract child writes the runtime class; no stack overflow for self-referencing parents or defaults.
@@ -2500,6 +2502,18 @@ running with `--no-build-cache` fixed it.
 
 52. F3 QUESTION 4, coordinator (2026-12-10): accepted; the two test-only files in karango and monko
     (`E2E-Crud-StrictRead-Spec`, `MonkoStrictReadSpec`) stay, no other track owns those modules. D7 joins the F5 row.
+
+53. Strict gate round 1, F4 Q3, maintainer (2026-12-10), discriminator order: **"First, accept risk"**. F4's
+    discriminator-first key order stays. The proposed CHANGELOG (Breaking) carries the MongoDB caveat: embedded
+    documents compare field by field in order, so an equality filter or a unique index on an embedded polymorphic
+    value no longer matches documents written before this release; re-save them, or query by fields.
+
+54. Strict gate round 1, MINOR 7, maintainer (2026-12-10), integers beyond `Long`: **"Refuse on read"**. An integer
+    beyond the `Long` range is refused when read: a non-recoverable `AwakerException` at its path (a 400 on REST),
+    never a `BigInteger`. Replaces m7's "record only". This NARROWS decision 5: "keep exact" now means the JSON reader
+    hands the exact value to the engine so the refusal can name its path; "an `Any`/`Number` field receives the
+    exact value" no longer holds, every target refuses it. A `BigInteger`/`BigDecimal` value codec stays for later
+    (decisions 30 and 47).
 
 ## Fix batch F5 (2026-12-10)
 
@@ -2711,6 +2725,80 @@ taken as one batch, no new gate (the coordinator checks the diff):
 After the batch: `:ultra:slumber:jvmTest` 106 files, 3,112 tests, 0 failures (XML). N5, N6, N6b restored `cmp`
 identical.
 
+## Strict gate F1 to F5, round 1 (rung 2, Fable, 2026-12-10)
+
+Not clean: one MAJOR per charter. Round 2 runs at rung 3 (strict gate 2, 3, 3). Verdicts after the fixer's check
+against the code; "RED" names the experiment run before the fix.
+
+| # | Charter | Finding | Verdict | Change |
+|---|---|---|---|---|
+| A | security | Depth rules disagree: `JsonUtil` counts containers (the 257th throws), the engine counts steps; the date slumberer's `toMap` and an empty collection emit a container without a step. A 256-level self-recursive DTO awakes, slumbers and is stored, then `toJsonElement` throws on every render. Regression against master. Also m: `json_codecs.kt:22,29,40` overflow at `maxDepth = Int.MAX_VALUE`; `JsonElement` slumbers one level deeper than it awakes | CONFIRMED. RED before the fix: chain(255) of `Node(next, tags = emptyList())` and of a defaulted `MpInstant` awoke and slumbered, then `toJsonElement` threw "Nested deeper than 256 levels"; `maxDepth = Int.MAX_VALUE` gave "Nested deeper than -2147483648 levels"; a JsonElement one level deeper slumbered but did not awake (4 RED) | One rule, the engine's: `JsonUtil` refuses a container enclosed by more than `maxDepth` containers (was: more than `maxDepth` containers counting itself), so whatever the engine writes renders. Chosen over charging a step per written container because that would refuse on awake what master stored and what decision 4 tests pin (chain(5) at `maxDepth = 5`), and one more level is harmless to the stack. `json_codecs`: no `+ 1` (no overflow), slumber walks `fitsDepth` before unwrapping, as awake does. `HostileInputSpec` 4 tests; mutants A1 (JsonUtil back to `depth + 1`) RED 4, A2 (slumber walk off) RED 1, A3 (`steps + 1`) RED 1 |
+| B | domain | `RandomCacheStorage.put` / `getOrPut` on Monko awake `result.resolve()`, the typed object there, not a map; F3's `checkPresent` throws after the write | CONFIRMED. RED before the fix: `MonkoRandomCacheStorageSpec` 4 of 5 failed with "Cannot read root: expected RcsItem, got RcsItem" (the write had happened); Karango 5 of 5 green | `Adapter.Vault.put` builds the result from the value in hand: `result.resolve().asTyped { data }`, not an awake of the saved entity. `RandomCacheStorageSpecBase` with Karango and Monko subclasses (5 tests each: put, put over an entry, getOrPut produces once, storage put). The pre-fix run is the mutant |
+| C | impl | F5 writes scalar map keys as text to both stores with no backend test (`Map<Double, V>` with a fractional key is a dotted BSON field name) | CONFIRMED (no test existed). Not a defect in the code: MongoDB accepts the dotted field names `"1.5"` and `"-0.25"` (the server allows dots in field names; only `$`-prefixed top-level names are refused) and both stores round-trip every key type | Both-backend round-trip specs `E2E-Crud-ScalarKeys-Spec` (karango) and `MonkoScalarKeysSpec` (monko): `Map<Int>`, `Map<Long>` (`Long.MAX_VALUE`), `Map<Double>` with fractional and negative keys, `Map<Boolean>`, enum keys; insert, read back, compare, and the stored key texts. Mutant MC1 (F5's M1: raw keys, not text): RED on Monko (1, `ClassCastException`); on Karango EQUIVALENT, the ArangoDB driver writes number and Boolean keys as the same text, so no test there can tell |
+| m1 | | `callConstructor`: rethrow a JVM `Error`; reflection's own `IllegalArgumentException` gets a fixed reason | CONFIRMED | `callConstructor` rethrows an `Error` with a `SlumberException`; reflection's own `IllegalArgumentException` is "an argument does not fit its constructor parameter". 2 tests; M1a, M1b RED 1 each |
+| m2 | | reason text through the key character filter; filter extended to C1 and bidi controls; surrogate-safe cut | CONFIRMED | `isUnsafeChar` (C0, DEL, C1, U+2028/9, U+202A..E, U+2066..9), `safeText` in both `reject`s (the interface defaults too), `cutAt` never splits a surrogate pair (path keys and `oneLine`). 1 test; M2a to M2d RED 1 each; M2e (`safeText` in `oneLine` too) survived as redundant, removed |
+| m3 | | `KotlinXJsonNullCodec` reads any input as `JsonNull` | CONFIRMED | only a null reads as `JsonNull`; the matrix pin A-3 changed. M3 RED 15 |
+| m4 | | a `defaultType` not in `childTypes` reads but cannot be written | CONFIRMED | refused at the parent when the codec is built (`resolveDefaultType`): writing it would make a class readable through a parent that does not list it. 1 test; M4 RED 1 |
+| m5 | | unresolved KDoc `[SlumbererException]` in `json_codecs.kt` | CONFIRMED | `SlumbererException` imported |
+| m6 | | `C7ConcurrencySpec`: slumberer identity, no thread alive after join | CONFIRMED | slumberer identity and size, no thread alive after join. M6 (`put` for `putIfAbsent`, slumberer side) RED 1 |
+| m7 | | BigInteger beyond Long in a `JsonObject` and an `Any` field: what each driver does (no semantic change) | SUPERSEDED by decision 54 (refuse on read) | Decision 54 implemented: `JsonUtil` still reads the exact value (so the refusal names its path); `Codec.awake` refuses a `BigInteger` beyond `Long` at every engine position (`DataClassAwaker` now awakes its fields through the codec, it bypassed it), `AnyAwaker` and the `JsonElement` awakers walk free-form values for one, `Number` refuses integer text beyond `Long`; a `BigInteger` within `Long` still reads. Tests: `HostileInputSpec` (6 free-form paths, the root, text into `Number`, the within-Long side), C10, C13, `NumberCodecSpec` updated. Mutants B1 (codec check off) RED 4, B2 (Any walk off) RED 1, B3 (JsonElement walk off) RED 1, B4 (`>= 63`) RED 5, B5 (Number text back to `BigInteger`) RED 5, B6 (`DataClassAwaker` past the codec) RED 15. Drivers on write: QUESTION 5 |
+| m8 | | stale comment `karango/core/.../aql/printer.kt:21-23` | CONFIRMED | comment rewritten (toJsonElement throws since decision 8) |
+| n4 | | operand order `BuiltInModule.kt:255,261` | CONFIRMED | the class test first, `isData` (Kotlin metadata) second |
+
+Runs after the batch (counts from the XML; heavy runs under the machine-wide lock, once each):
+
+| Suite | Tests | Failures | Notes |
+|---|---|---|---|
+| slumber | 3,122 | 0 | 106 files |
+| codegen | 331 | 0 | |
+| vault | 398 | 3 | `StoredAwakerSpec`, ULTRA-00382, as before |
+| karango | 1,719 | 0 | +2 (`E2E-Crud-ScalarKeys-Spec`) |
+| monko | 445 | 0 | +2 (`MonkoScalarKeysSpec`) |
+| funktor-rest | 134 | 4 | `SlumberRestCodecSpec`, ULTRA-00381, as before |
+| funktor-core | 789 | 0 | 2 skipped |
+| funktor-cluster | 187 | 0 | incl. the 10 `RandomCacheStorage` tests |
+| funktor-insights | 120 | 0 | |
+| funktor-auth | 444 | 0 | |
+| funktor-messaging | 67 | 0 | |
+| funktor-all | 689 | 0 | |
+
+No new failure outside the ULTRA-00381 and ULTRA-00382 lists.
+
+**Proposed CHANGELOG entries:**
+
+- Breaking: an integer beyond the `Long` range is refused when read, at its path (`AwakerException`, a 400 on REST),
+  for every target, `Any`, `Number`, `Map` values and `JsonElement`s included; it was a `BigInteger` (decision 54).
+- Breaking: `JsonUtil.unwrap` and `toJsonElement` count depth as the codec does: a container enclosed by more than
+  `maxDepth` containers is refused, one level more than before. Whatever the codec writes now renders.
+- Breaking: a `JsonNull` field reads only a null; anything else is an `AwakerException`.
+- Breaking: a `defaultType` that is not among its parent's children fails when the codec is built.
+- Fixes: a JVM `Error` from a constructor passes unchanged; reflection's own argument mismatch no longer leaks JVM
+  type names into the reason; C1 and bidi control characters in a reason or a key become `?`; a key is never cut
+  inside a surrogate pair; `maxDepth = Int.MAX_VALUE` works for `JsonElement`s.
+- funktor-cluster: `RandomCacheStorage.put` and `getOrPut` work for a data-class category on MongoDB (they threw
+  after the write since strict mode).
+
+QUESTIONs for the maintainer from this round (recorded, no code):
+
+1. Decision 12 also refuses an enum or a value class that implements a sealed interface when the field is declared
+   as the enum or value class itself: it reads, but writing it fails. Allow writing it as its own type?
+2. The 400 for an unknown polymorphic identifier lists the qualified class names as the known identifiers. Keep, or
+   list only the `@SerialName` identifiers?
+3. `JsonUtil`'s default of 256 is not tied to a raised `SlumberConfig.maxDepth` in `SlumberRestCodec` (m8 of the
+   gate): a raised config still parses at most 256. For ULTRA-00381 (funktor-rest).
+4. `BackgroundJob`'s `dataHash` changes once after the upgrade (keys are now written in another order or form), so
+   a job queued before the upgrade does not deduplicate against the same job queued after it. Accept?
+
+5. Decision 54 refuses an integer beyond `Long` on read only. Recorded on write (both-backend specs): in an `Any`
+   field Slumber refuses it (`IllegalStateException`, no slumberer for `BigInteger`, A-6); in a `JsonObject` field it
+   is written as a `BigInteger`, and then ArangoDB stores it ROUNDED to a double without a word
+   (`1.2345678901234566E29`), while the MongoDB driver throws `CodecConfigurationException`. Refuse it on write too
+   (a `SlumbererException` at its path), so neither store gets it?
+6. A typed value handed to an awaker is reported as "expected RcsItem, got RcsItem" (MAJOR B's RED): `kindOf` names
+   the class, so the message reads like a contradiction. Say "got an already typed RcsItem"?
+
+F4 Q3 (discriminator order) is answered by decision 53, m7 by decision 54.
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
@@ -2808,3 +2896,8 @@ identical.
   experiment; no consumer change needed; standard gate pending.
 - 2026-12-10: F8 gate round 1 (rung 1) CLEAN in all three charters; MINOR batch applied (nested `awake(KClass)`
   checked, P6A-9 test widened, CHANGELOG entry moved to Breaking, three NITs); N5 and N6b RED, N6 equivalent.
+- 2026-12-10: strict gate F1 to F5 round 1 (rung 2) NOT clean; batch applied: MAJOR A (one depth rule, JsonUtil
+  counts as the engine), B (`RandomCacheStorage` result from the value in hand), C (both-backend scalar-key specs;
+  MongoDB takes dotted keys), MINORs 1 to 8 and n4; decisions 53 (discriminator order, accept risk) and 54 (an
+  integer beyond `Long` refused on read) recorded and 54 implemented; 19 mutants RED, M2e redundant (removed), MC1
+  equivalent on Karango; six QUESTIONs for the maintainer. Round 2 at rung 3 next.

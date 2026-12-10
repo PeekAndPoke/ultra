@@ -2,6 +2,7 @@ package io.peekandpoke.ultra.slumber.adjudication
 
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
+import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
 import io.peekandpoke.ultra.slumber.JsonUtil.toJsonElement
 import io.peekandpoke.ultra.slumber.JsonUtil.unwrap
@@ -73,10 +74,12 @@ class C13KotlinxInteropSpec : StringSpec({
     "P6B-5 P6C-5 P6A-F2 I1: an integer beyond Long is refused or kept exact, never rounded" {
         val big = "12345678901234567890"
 
-        // Fixed in F2 (decision 5): kept exact, also through a JsonElement field.
+        // Fixed in F2 (decision 5): kept exact by the reader. Decision 54: the codec refuses it at its path.
         unwrapped("[$big]") shouldEqualStrictly listOf(BigInteger(big))
         val element = Json.parseToJsonElement(big)
-        codec.awake(typeOf<JsonElement>(), codec.slumber(typeOf<JsonElement>(), element)) shouldEqualStrictly element
+        shouldThrow<AwakerException> {
+            codec.awake(typeOf<JsonElement>(), codec.slumber(typeOf<JsonElement>(), element))
+        }.reason shouldEqualStrictly "an integer beyond the Long range is not read"
     }
 
     // The JSON codecs ////////////////////////////////////////////////////////////////////////////////////////////

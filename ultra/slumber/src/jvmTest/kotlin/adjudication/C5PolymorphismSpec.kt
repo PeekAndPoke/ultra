@@ -136,6 +136,17 @@ sealed class C5ForeignDefault {
     data class A(val a: Int) : C5ForeignDefault()
 }
 
+abstract class C5Unlisted {
+    companion object : Polymorphic.Parent {
+        override val defaultType: KClass<*> = C5UnlistedDefault::class
+        override val childTypes: Set<KClass<*>> = setOf(C5UnlistedChild::class)
+    }
+}
+
+data class C5UnlistedChild(val a: Int) : C5Unlisted()
+
+data class C5UnlistedDefault(val b: Int) : C5Unlisted()
+
 // Identifiers, properties, shapes (E4, E7, P3B-5, P3B-11) /////////////////////////////////////////////////////
 
 sealed class C5Dup {
@@ -356,6 +367,14 @@ class C5PolymorphismSpec : StringSpec({
         shouldThrow<IllegalStateException> {
             codec.awake(typeOf<C5ForeignDefault>(), mapOf("s" to "y"))
         }.message shouldContain "The defaultType ${C5Stranger::class.qualifiedName} of"
+    }
+
+    "m4 (strict gate round 1): a defaultType that is not among the children is an error when the codec is built" {
+        // Was: read as the default, then refused on write.
+        shouldThrow<IllegalStateException> {
+            codec.awake(typeOf<C5Unlisted>(), mapOf("b" to 1))
+        }.message shouldContain "The defaultType ${C5UnlistedDefault::class.qualifiedName} of " +
+                "${C5Unlisted::class.qualifiedName} is not among its children"
     }
 
     // Identifiers, properties and shapes ///////////////////////////////////////////////////////////////////////

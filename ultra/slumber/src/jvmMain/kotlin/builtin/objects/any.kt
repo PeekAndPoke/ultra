@@ -7,6 +7,7 @@ import io.peekandpoke.ultra.slumber.SlumbererException
 import io.peekandpoke.ultra.slumber.depthReason
 import io.peekandpoke.ultra.slumber.fitsDepth
 import io.peekandpoke.ultra.slumber.kindOf
+import io.peekandpoke.ultra.slumber.refuseBigIntegers
 import java.math.BigDecimal
 import java.math.BigInteger
 import kotlin.reflect.KClass
@@ -17,7 +18,8 @@ import kotlin.reflect.KType
  * the input document, so mutating one mutates the other.
  *
  * The raw data is walked once for its nesting: maps, collections and arrays deeper than the context's depth
- * budget are refused with a non-recoverable [AwakerException], as everywhere else (ULTRA-00340 decision 4).
+ * budget are refused with a non-recoverable [AwakerException], as everywhere else (ULTRA-00340 decision 4), and so
+ * is an integer beyond the Long range, at its own path (decision 54).
  */
 object AnyAwaker : Awaker {
     override fun awake(data: Any?, context: Awaker.Context): Any? {
@@ -29,6 +31,8 @@ object AnyAwaker : Awaker {
                 recoverable = false,
             )
         }
+
+        context.refuseBigIntegers(data)
 
         return data
     }

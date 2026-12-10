@@ -102,7 +102,7 @@ val matrixRows: List<MatrixRow> = listOf(
     ),
     // kotlinx JSON ///////////////////////////////////////////////////////////////////////////////////////////
     // A non-null JsonElement or JsonPrimitive awakes a null to JsonNull, a nullable one to null (decision 7, F2;
-    // was JsonNull for a nullable JsonElement too, A-1). JsonNull awakes anything to JsonNull.
+    // was JsonNull for a nullable JsonElement too, A-1). JsonNull awakes only a null (m3).
     mxRow<JsonElement>(
         "JsonElement", JsonPrimitive("el"), rt("el"), ::MxJsonElementChild,
         pins = listOf(

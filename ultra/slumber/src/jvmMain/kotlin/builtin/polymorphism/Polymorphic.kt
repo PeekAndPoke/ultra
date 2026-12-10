@@ -304,7 +304,8 @@ object PolymorphicParentUtil {
      *
      * [PolymorphicAwaker] awakes it when the discriminator is missing or holds an unknown identifier; without one
      * both are an `AwakerException`. Every default declared at or above [cls] is checked (decision 45): it must be
-     * a concrete proper subclass of the class declaring it, and not a polymorphic parent itself.
+     * a concrete proper subclass of the class declaring it, not a polymorphic parent itself, and among its children
+     * so that it can be written too.
      */
     fun resolveDefaultType(cls: KClass<*>): KClass<*>? {
         val declaring = selfAndSuperclasses(cls)
@@ -321,6 +322,12 @@ object PolymorphicParentUtil {
             ) {
                 "The defaultType ${default.qualifiedName} of ${parent.qualifiedName} must be a concrete subclass " +
                         "of it that is not a polymorphic parent itself"
+            }
+
+            // Read as the default, it must also be writable: the child slumberer asks the same (m4, round 1).
+            check(default in getChildren(parent)) {
+                "The defaultType ${default.qualifiedName} of ${parent.qualifiedName} is not among its children: " +
+                        "list it in childTypes, or make every class between them sealed"
             }
         }
 

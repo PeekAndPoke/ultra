@@ -25,11 +25,10 @@ private val awakeNonNull = listOf(
     tuple(0L, 0L),
     tuple(0.0, 0.0),
     tuple(0.0f, 0.0f),
-    tuple(BigInteger.TWO.pow(64), BigInteger.TWO.pow(64)),
+    tuple(BigInteger.TWO.pow(62), BigInteger.TWO.pow(62)),
     tuple(BigDecimal("0.10"), BigDecimal("0.10")),
     tuple("0", 0L),
     tuple("9007199254740993", 9007199254740993L),
-    tuple("18446744073709551616", BigInteger.TWO.pow(64)),
     tuple("0.0", 0.0),
     tuple("4.5", 4.5)
 )
@@ -38,6 +37,8 @@ private val awakeNonNull = listOf(
  * Samples that are refused. Awaking a Number must throw. Awaking a Number? must give null.
  */
 private val awakeNullable = listOf(
+    // Beyond the Long range: not read (ULTRA-00340 decision 54; was a BigInteger).
+    "18446744073709551616",
     "NaN",
     "Infinity",
     "1e999",

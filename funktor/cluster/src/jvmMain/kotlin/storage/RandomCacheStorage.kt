@@ -166,7 +166,9 @@ class RandomCacheStorage(
 
                 if (result == null) return null
 
-                return inner.encode(key.type, result.resolve())
+                // Built from the value in hand: the saved entity holds the typed value on Monko and the raw one on
+                // Karango, and awaking a typed value is refused (ULTRA-00340 strict gate round 1, MAJOR B).
+                return result.resolve().asTyped { data }
             }
 
             override suspend fun clear() {

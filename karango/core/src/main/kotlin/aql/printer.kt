@@ -18,9 +18,8 @@ class AqlPrinter {
         /**
          * Bind values reach this printer RAW — `queryVars` holds what the caller bound
          * (`base_expr.kt`'s `p.value(name, value)`), and slumbering happens later, in `KarangoDriver`.
-         * So this has to slumber before rendering; otherwise `JsonUtil.toJsonElement`'s
-         * `else -> JsonPrimitive(toString())` fallback turns a bound data class into the JSON *string*
-         * `"Person(name=x, age=3)"`, and a `Map` with non-String keys throws `ClassCastException`.
+         * So this has to slumber before rendering: `JsonUtil.toJsonElement` refuses a bound data class and a
+         * `Map` with non-String keys with an `IllegalArgumentException` (ULTRA-00340 decision 8).
          */
         private val codec = Codec.default
 

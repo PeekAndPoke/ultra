@@ -73,6 +73,7 @@ interface Awaker {
          *
          * Without a [reason] it says what was expected ([expectedType]) and what came (the input's kind, never its
          * value, ULTRA-00300). [recoverable] only marks the exception; nothing swallows a failure (decision 1).
+         * Control and bidi characters in the reason become `?`.
          */
         @Throws(AwakerException::class)
         fun reject(
@@ -82,7 +83,7 @@ interface Awaker {
             cause: Throwable? = null,
             recoverable: Boolean = true,
         ): Nothing {
-            val why = reason ?: defaultReason(input, expectedType)
+            val why = safeText(reason ?: defaultReason(input, expectedType))
             val where = path
 
             throw AwakerException(

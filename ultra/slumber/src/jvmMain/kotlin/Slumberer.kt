@@ -51,16 +51,20 @@ interface Slumberer {
         /** Recursively slumbers a value, picking the slumberer from the RUNTIME class of [data]. */
         fun slumber(data: Any?): Any? = codec.slumber(data, this)
 
-        /** Throws a [SlumbererException] for [input] at this path: `Cannot write <path>: <reason>`. */
+        /**
+         * Throws a [SlumbererException] for [input] at this path: `Cannot write <path>: <reason>`. Control and bidi
+         * characters in the reason become `?`.
+         */
         @Throws(SlumbererException::class)
         fun reject(input: Any?, reason: String, cause: Throwable? = null): Nothing {
             val where = path
+            val why = safeText(reason)
 
             throw SlumbererException(
-                message = "Cannot write $where: $reason",
+                message = "Cannot write $where: $why",
                 input = input,
                 path = where,
-                reason = reason,
+                reason = why,
                 cause = cause,
             )
         }
