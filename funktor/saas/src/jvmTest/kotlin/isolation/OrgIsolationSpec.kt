@@ -2,8 +2,10 @@ package io.peekandpoke.funktor.saas.isolation
 
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
+import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.ktor.http.HttpMethod
 import io.peekandpoke.funktor.core.broker.TypedRoute
 import io.peekandpoke.funktor.core.broker.UriPattern
@@ -20,7 +22,11 @@ import io.peekandpoke.ultra.remote.ApiResponse
 import io.peekandpoke.ultra.security.user.OrgId
 import io.peekandpoke.ultra.security.user.UserPermissions
 import io.peekandpoke.ultra.slumber.Polymorphic
+import io.peekandpoke.ultra.vault.Database
+import io.peekandpoke.ultra.vault.New
 import io.peekandpoke.ultra.vault.Ref
+import io.peekandpoke.ultra.vault.RemoveResult
+import io.peekandpoke.ultra.vault.Repository
 import io.peekandpoke.ultra.vault.Storable
 import io.peekandpoke.ultra.vault.Stored
 import kotlin.reflect.KClass
@@ -56,6 +62,50 @@ internal abstract class OicCycle {
     }
 }
 
+// Round 3, scenario A: an open intermediate (no companion of its own) under a Parent root
+internal abstract class OicRoot {
+    companion object : Polymorphic.Parent {
+        override val childTypes: Set<KClass<*>> get() = setOf(OicRootInvoice::class, OicRootMemo::class)
+    }
+}
+
+internal abstract class OicRootBilling : OicRoot()
+
+internal data class OicRootInvoice(override val org: Ref<Organisation>) : OicRootBilling(), OrgAware
+
+// Round 3, scenario B: a sibling of the OrgAware type in the same repository
+internal data class OicRootMemo(val text: String) : OicRoot()
+
+// A part of a hierarchy kept in a repository of its own: no OrgAware row there
+internal sealed class OicPlainPart : OicRoot() {
+    data class Note(val text: String) : OicPlainPart()
+}
+
+// An OrgAware default type that is not among the childTypes
+internal abstract class OicDefaulted {
+    companion object : Polymorphic.Parent {
+        override val childTypes: Set<KClass<*>> get() = setOf(OicDefaultedPlain::class)
+        override val defaultType: KClass<*> get() = OicDefaultedOwned::class
+    }
+}
+
+internal data class OicDefaultedPlain(val text: String) : OicDefaulted()
+
+internal data class OicDefaultedOwned(override val org: Ref<Organisation>) : OicDefaulted(), OrgAware
+
+// Reflection cannot read the companion of a private class: listing fails with an IllegalAccessException
+private abstract class OicHidden {
+    companion object : Polymorphic.Parent {
+        override val childTypes: Set<KClass<*>> get() = emptySet()
+    }
+}
+
+private data class BillingParams(val doc: Stored<OicRootBilling>)
+private data class MemoParams(val memo: Stored<OicRootMemo>)
+private data class PlainPartParams(val note: Stored<OicPlainPart>)
+private data class DefaultedParams(val d: Stored<OicDefaulted>)
+private data class HiddenParams(val h: Stored<OicHidden>)
+
 private data class DocParams(val doc: Stored<OicDoc>)
 private data class DocStorableParams(val doc: Storable<OicDoc>)
 private data class OrgDocParams(override val org: Stored<Organisation>, val doc: Stored<OicDoc>) : OrgAwareParam
@@ -68,6 +118,22 @@ private data class CycleParams(val c: Stored<OicCycle>)
 private class AliasedParams(override val org: Stored<Organisation>, w: Stored<OwnedThing>) : OrgAwareParam {
     @Suppress("unused")
     val thing: Stored<OwnedThing> = w
+}
+
+private class OicRootRepo : OicRepo<OicRoot>("oic_root", kType())
+
+private class OicPlainPartRepo : OicRepo<OicPlainPart>("oic_plain_part", kType())
+
+private abstract class OicRepo<T : Any>(override val name: String, override val storedType: TypeRef<T>) :
+    Repository<T> {
+    override val connection: String = "default"
+
+    override suspend fun ensureRepository() {}
+    override suspend fun findById(id: String?): Stored<T>? = null
+    override suspend fun <X : T> insert(new: New<X>): Stored<X> = error("not implemented")
+    override suspend fun <X : T> save(stored: Stored<X>): Stored<X> = error("not implemented")
+    override suspend fun remove(idOrKey: String): RemoveResult = RemoveResult.empty
+    override suspend fun removeAll(): RemoveResult = RemoveResult.empty
 }
 
 class OrgIsolationSpec : StringSpec({
@@ -106,7 +172,7 @@ class OrgIsolationSpec : StringSpec({
                 withClue("$type: $errors") {
                     errors.size shouldBe 1
                     errors.single() shouldContain "Route 'GET /d/{doc}'"
-                    errors.single() shouldContain "(doc (OrgAware subtypes of 'OicDoc': Invoice))"
+                    errors.single() shouldContain "(doc (the hierarchy of 'OicDoc' also returns OrgAware Invoice))"
                     errors.single() shouldContain "does not implement OrgAwareParam"
                 }
             }
@@ -121,9 +187,50 @@ class OrgIsolationSpec : StringSpec({
     "boot: a param whose subtypes cannot be listed (childTypes cycle) refuses the start, explained" {
         OrgIsolationBootCheck().validate(paramRoute(kType<CycleParams>(), "/c/{c}")).let { errors ->
             errors.size shouldBe 1
-            errors.single() shouldContain
-                    "Route 'GET /c/{c}': the subtypes of params 'CycleParams' (c (StackOverflowError)) cannot be listed"
+            errors.single() shouldContain "Route 'GET /c/{c}': what params 'CycleParams' can resolve cannot be " +
+                    "listed (c: StackOverflowError, a Polymorphic.Parent whose childTypes lead back to itself)"
         }
+    }
+
+    "boot: any other listing failure refuses the start too, naming the exception, not a cycle" {
+        OrgIsolationBootCheck().validate(paramRoute(kType<HiddenParams>(), "/h/{h}")).let { errors ->
+            errors.size shouldBe 1
+            errors.single() shouldContain "(h: IllegalAccessException: "
+            errors.single() shouldNotContain "childTypes lead back"
+        }
+    }
+
+    // Round 3, MAJOR: the converter loads ANY row of the repository storing X
+    "boot: an open intermediate (A) and a sibling (B) of an OrgAware type are refused, by repository and without one" {
+        val database = Database.of { listOf(OicRootRepo()) }
+
+        listOf(OrgIsolationBootCheck(database) to "repository 'oic_root'", OrgIsolationBootCheck() to
+                "the hierarchy of 'OicRoot'").forEach { (check, source) ->
+            listOf(kType<BillingParams>() to "doc", kType<MemoParams>() to "memo").forEach { (type, field) ->
+                check.validate(paramRoute(type, "/x/{$field}")).let { errors ->
+                    withClue("$source, $type: $errors") {
+                        errors.size shouldBe 1
+                        errors.single() shouldContain "($field ($source also returns OrgAware OicRootInvoice))"
+                    }
+                }
+            }
+        }
+    }
+
+    "boot: with a Database the repository decides: a part of a hierarchy kept apart without OrgAware rows passes" {
+        val database = Database.of { listOf(OicPlainPartRepo()) }
+
+        OrgIsolationBootCheck(database).validate(paramRoute(kType<PlainPartParams>(), "/n/{note}")) shouldBe
+                emptyList()
+
+        withClue("without one the whole hierarchy counts") {
+            OrgIsolationBootCheck().validate(paramRoute(kType<PlainPartParams>(), "/n/{note}")) shouldHaveSize 1
+        }
+    }
+
+    "boot: an OrgAware default type outside the childTypes counts" {
+        OrgIsolationBootCheck().validate(paramRoute(kType<DefaultedParams>(), "/d/{d}")).single() shouldContain
+                "(d (the hierarchy of 'OicDefaulted' also returns OrgAware OicDefaultedOwned))"
     }
 
     "boot: the runner + OrgIsolationBootCheck reports an unbound OrgAware route" {

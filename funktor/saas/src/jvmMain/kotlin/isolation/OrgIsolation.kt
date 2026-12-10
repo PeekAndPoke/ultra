@@ -21,8 +21,9 @@ import io.peekandpoke.ultra.vault.Stored
  * resolve `{org}` (`NoConverterFoundException` → HTTP 500) — non-functional, never a cross-org read.
  * A boot-time backstop for that (fail start when a marker-typed param has no covering guard) is the
  * open decision of ULTRA-00094 item 6 (first note): WITHOUT saas nothing is checked and nothing warns.
- * WITH saas installed, `OrgIsolationBootCheck` also refuses a base-typed param, a `Stored<Base>` whose
- * base is not `OrgAware` while one of its subtypes is, unless the params are [OrgAwareParam].
+ * WITH saas installed, `OrgIsolationBootCheck` also refuses, unless the params are [OrgAwareParam], a
+ * `Stored<X>` param whose resolving repository can return an `OrgAware` row (a base, an open
+ * intermediate or a sibling type: the converter loads any row of that repository).
  *
  * Marking an entity `OrgAware` is the developer's OPT-IN; `OrgAwareEntityLintOnAppStarting` warns at
  * start about entities that look org-owned but are not marked (a heuristic, never an error). Once

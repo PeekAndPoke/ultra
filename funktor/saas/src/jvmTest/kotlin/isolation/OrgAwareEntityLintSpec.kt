@@ -60,6 +60,9 @@ class OrgAwareEntityLintSpec : StringSpec({
             OrgAwareEntityLintOnAppStarting.orgOwnershipHint(cls) shouldBe
                     "field '$field' is named like an organisation reference"
         }
+
+        OrgAwareEntityLintOnAppStarting.ORG_FIELD_NAMES shouldBe
+                setOf("org", "orgId", "orgRef", "organisation", "organisationId", "organization", "organizationId")
     }
 
     "an OrgAware entity, one without org fields, an abstract and a sealed type are not flagged" {
@@ -220,8 +223,6 @@ data class OalN6(val organization: String)
 data class OalN7(val organizationId: String)
 
 data class OalByName(val orgId: String)
-
-data class OalByOrgRef(val orgRef: String)
 
 data class OalByOtherName(val organisation: String)
 
