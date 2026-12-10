@@ -14,7 +14,8 @@ throwing. After the last `OnAppStarting` hook, and before any server, worker or 
 with one `AppStartException` listing every error; warnings are logged once. Every check runs, and a check that throws
 is a finding too (no try/catch needed); once an error exists, no hook after the checks runs (repairs, migrations,
 ensured data). Funktor's checks: repository hooks, the
-session store and duplicate realms (auth), insights environment and collector keys, route validation.
+csrf secret, the session store and duplicate realms (auth), insights environment and collector keys, the messaging
+sender, route validation.
 `EnsureRepositoriesOnAppStarting` runs after them, writes nothing when an error exists, and reports each repository it
 cannot set up; a refused index is only logged. Below the checks, a hook that throws `AppStartException` stops the start
 (no later hook runs); any other failure of such a hook is only logged.
@@ -48,9 +49,21 @@ case) are development (`KtorConfig.isDevelopment`); every other name (`staging`,
 start: loading the config (`App.run`, `TestBed`, `AppConfig.of`) throws `ConfigError`; a `KtorConfig` built in code is
 not checked.
 
+Outside `dev` and `test` (qa included) the start stops while `funktor.security.csrfSecret`, trimmed, is the default
+`CHANGE_ME`, blank, or the `UltraSecurityConfig.testOnly` secret. Set both keys, or the block falls back to the default:
+`funktor { security { csrfSecret = ${?CSRF_SECRET}, csrfTtlMillis = 300000 } }`.
+
 Fixtures install only on development environments: elsewhere the `NullFixtureInstaller` is bound, the `fixtures:*` CLI
 commands do not exist, `SimpleFixtureInstaller` refuses to clear or install, and in `funktor/testing`
 `installFixturesBeforeSpec` / `installAllFixturesBeforeSpec` fail the spec.
+
+### Typed route links: encoding and `{csrf}`
+
+`TypedRouteRenderer` encodes path and query values once; the server decodes once. A `+` in a path segment stays `+`
+(send a space as `%20`). A pattern with `{csrf}` gets a token there when rendered, signed over the params, the user
+and the client IP, valid for `csrfTtlMillis`. Every `{csrf}` route checks it, `Unit` params included; an invalid or
+expired token answers 404 (SSE: the stream closes). Only the path segment counts; a `csrf` query parameter is ignored.
+A link rendered for another user or IP (a mail sent from a background job) fails.
 
 ### Admin UI (inspect)
 
@@ -617,6 +630,20 @@ Every app:
   sessions taken that way before the upgrade survive — rotate the JWT signing key to end them;
 - `RealmTokenConfig` throws at construction for `randomTokenByteLength < 32` or `maxSignUpCancelTokens < 2`.
 
+## Cluster Module
+
+Global locks (`cluster.locks.global.lock(key, timeout) { }`, `tryToLock`) stay alive by heartbeat; a lock whose last
+beat is older than `ttl` is dead and may be taken over. `useKarango`/`useMonko` (in `funktor(config, cluster = { ... })`) take `ttl` (60 s),
+`heartbeatInterval` (`ttl / 3`, keep it there or below) and `maxHold` (off), checked when the blueprint is built, the same
+on every server. Past `maxHold` the heartbeat stops with one warning; the lock dies about one `heartbeatInterval` (plus
+the last beat's duration) before `maxHold + ttl`, never later. The handler is not cancelled: its work may run twice and
+stuck handlers can pile up, so give them their own timeouts. `maxHold` applies to every lock of the provider,
+`tryToLockReloadAndSave` included.
+
+Depot: `listItems(path)` returns folders and files mixed, by name (`DepotItem.nameOrder`), on every backend; a
+third-party `DepotRepository` must sort the same way. On S3 it reads every page of the folder;
+`listItems(path, limit)` lists the whole folder before taking the first `limit` by name.
+
 ## Logging Module
 
 `logging = { useKarango() }` or `useMonko()` stores the app's log lines in `system_logs`. A line expires 30 days after it
@@ -643,6 +670,12 @@ funktorMessaging(config) {
 
 Tests read what was "sent" from the capture rather than from storage, because auth mails are
 persisted with anonymized links (see below).
+
+A start check (`MessagingStartCheck`) stops the start outside `dev` and `test` without `useSender` (discard on purpose:
+`useSender { NullEmailSender() }`), and in `dev` without a `MailingDevConfig` (allow: `allowDevWithoutDevConfig()`).
+It warns in test mode, for a dev config that neither disables nor redirects, and for a dev config outside dev, test and
+qa. `Email.sourceName` is the `From` display name (SES, SendGrid), stored with the message; control characters are
+refused; auth mails use the realm's `senderName`.
 
 ### Auth email templates
 
@@ -710,9 +743,9 @@ re-asserts the envelope, so a template cannot:
 
 ### Sent-message storage and anonymization
 
-`EmailStoring.withAnonymizedContent(refs, tags)` strips links from the PERSISTED copy, so the
-sent-messages inspector — which support staff can read — never holds a live activation or reset
-token. Both the body and the subject go through the policy. Use `withoutContent` to store metadata
+`EmailStoring.withAnonymizedContent(refs, tags)` strips links from the PERSISTED copy (body and subject), so the
+sent-messages inspector, which support staff can read, holds no activation or reset link. Links only: a secret that is
+not a URL (a code) is stored verbatim unless passed to `.redacting(secret)`, which blanks it in the stored copy. Use `withoutContent` to store metadata
 only, `withContent` to store verbatim.
 
 ## SaaS Module

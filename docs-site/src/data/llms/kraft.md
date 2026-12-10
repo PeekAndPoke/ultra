@@ -1287,6 +1287,23 @@ logout) gets no prompt. Hash routing: `#/...` link clicks go through the router;
 typed hash and a Forward are held but leave one extra history entry; a held Back drops the forward history. Page loads (reload, typed address under path routing, external
 links, Back out of the app) only see the `beforeUnload` prompt.
 
+## Back closes an overlay
+
+```kotlin
+class Drawer(ctx: Ctx<Props>) : Component<Props>(ctx) {
+    // Active while mounted: Back closes the drawer instead of leaving the page
+    private val backTrap = trapBackNavigation {
+        props.onClose()
+        BackNavigationTrap.TrapResult.Continue   // or Stop: stay, and the trap re-arms
+    }
+}
+```
+
+`trapBackNavigation` (as `FadingModal` uses it) pushes one history entry while the component is mounted; Back runs the
+block, unmount goes back over the entry. An in-page anchor (`href="#section"`) does not run it, also after a
+`replaceUri` while the trap is up; after a pushed same-page `navToUri` an anchor still does. Stacked traps: a Back that
+closes the upper trap does not run the lower one's block. After a reload on a trap's entry one extra Back is needed.
+
 ## Setting the page title
 
 Kraft provides a `PageTitle` component:

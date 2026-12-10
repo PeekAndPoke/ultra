@@ -256,6 +256,27 @@ fun A.href(route: Route.Bound) {
         held Back drops the forward history.</li>
 </ul>
 
+<h2>Back closes an overlay</h2>
+
+<p><code>trapBackNavigation</code> lets Back close something that is open on the page, the way
+    <code>FadingModal</code> closes on Back. While the component is mounted it pushes one history entry; Back runs the
+    block, and on unmount the trap goes back over its entry:</p>
+
+<Code code={`class Drawer(ctx: Ctx<Props>) : Component<Props>(ctx) {
+    // Active while mounted: Back closes the drawer instead of leaving the page
+    private val backTrap = trapBackNavigation {
+        props.onClose()
+        BackNavigationTrap.TrapResult.Continue   // or Stop: stay, and the trap re-arms
+    }
+}`} lang="kotlin" theme="vitesse-dark" />
+
+<ul>
+    <li>An in-page anchor (<code>href="#section"</code>) does not run the block, also after a <code>replaceUri</code>
+        while the trap is up. After a pushed <code>navToUri</code> on the same page an anchor still runs it.</li>
+    <li>Stacked traps (a modal over a modal): a Back that closes the upper one does not run the lower one's block.</li>
+    <li>After a reload on a trap's entry one extra Back is needed.</li>
+</ul>
+
 <h2>Setting the page title</h2>
 
 <p>Kraft provides a <code>PageTitle</code> component:</p>

@@ -25,6 +25,23 @@ Each ticket's "Docs" section and its CHANGELOG entry (CHANGELOG.md, Unreleased) 
 - ULTRA-00164: depot `listItems` ordered by name on every backend; S3 reads every page.
 - ULTRA-00203: `BackNavigationTrap` and in-page anchors; the known gaps worth a line.
 
+## Done (2026-12-10)
+
+Each statement checked against master's code (CsrfSecretStartCheck, TypedRouteRenderer, IncomingConverter, broker
+`route.kt`, StatelessCsrfProtection, MessagingStartCheck, EmailStoring, Email, the SES and SendGrid senders,
+VaultGlobalLocksProvider, FunktorClusterBuilder, DepotRepository, AwsS3Repository, BackNavigationTrap, FadingModal).
+
+| Ticket | Page | Mirror |
+|---|---|---|
+| 00387 | `funktor/core.astro` Configuration (csrf secret, both keys); start checks list | `llms/funktor.md` Environments and fixtures; checks list |
+| 00165 | `funktor/core.astro` Type-safe routing (encoded once, `{csrf}` token, 404, path segment only) | `llms/funktor.md` "Typed route links: encoding and `{csrf}`" |
+| 00124 | `funktor/messaging.astro`: start check, `sourceName`, the dev-config Aside (was false), storage (links only, `redacting`) | `llms/funktor.md` Messaging; the "sent-messages inspector" line fixed (was "never holds a live token") |
+| 00224 | `funktor/cluster.astro` Distributed locks: heartbeat, `maxHold`, death window, `useKarango`/`useMonko` params | `llms/funktor.md` new "Cluster Module" |
+| 00164 | `funktor/cluster.astro` depot listing order | same section |
+| 00203 | `kraft/routing.astro` "Back closes an overlay" (`trapBackNavigation`, anchors, stacked traps, reload) | `llms/kraft.md` same |
+
+`MailingOverride` had no statement in the docs. docs-site build green; no em or en dashes added.
+
 ## Acceptance
 
 - Every statement above is on the page and in the mirror, checked against the code on master; compact.
@@ -33,3 +50,4 @@ Each ticket's "Docs" section and its CHANGELOG entry (CHANGELOG.md, Unreleased) 
 ## History
 
 - 2026-12-10: created at the kraft-msg merge (maintainer: one DOCS ticket per merge).
+- 2026-12-10: written; DONE-ready.

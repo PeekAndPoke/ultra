@@ -72,7 +72,7 @@ customerFiles.putFile(customer, "photos/avatar.jpg", imageBytes, mapOf("mime-typ
 val repo = cluster.depot.getRepo("uploads")
 repo?.putFile(DepotSubjectId.system, "reports/latest.json", report)
 
-// List, and read the metadata
+// List (folders and files mixed, by name, on every backend), and read the metadata
 val files = customerFiles.listItems("photos/")
 val meta = customerFiles.getMeta("photos/avatar.jpg")   // mime-type, depot-subject=customers/42, depot-sha256=...
 
@@ -137,6 +137,26 @@ cluster.locks.global.lock("invoice-generation", timeout = 10.seconds) {
 val result = cluster.locks.global.tryToLock("resource", timeout = 5.seconds) {
     doWork()
 }`} lang="kotlin" theme="vitesse-dark"/>
+
+    <p>While a handler runs, its lock is kept alive by a heartbeat; a lock whose last beat is older than
+        <code>ttl</code> is dead and may be taken over. <code>maxHold</code> (off by default) caps how long one
+        acquisition keeps its lock: past it the heartbeat stops with one warning, and the lock dies about one
+        <code>heartbeatInterval</code> (plus the last beat's duration) before <code>maxHold + ttl</code>, never later.
+        The handler is not cancelled, so its work may run twice, and stuck handlers can pile up: give them their own
+        timeouts. It applies to every lock of the provider, <code>tryToLockReloadAndSave</code> included.</p>
+
+    <Code code={`funktor(
+    config = config,
+    cluster = {
+        useKarango(              // or useMonko(...)
+            ttl = 60.seconds,
+            heartbeatInterval = 20.seconds,   // ttl / 3 or below
+            maxHold = 10.minutes,             // must be longer than ttl
+        )
+    },
+)`} lang="kotlin" theme="vitesse-dark"/>
+
+    <p>The values are checked when the kontainer blueprint is built, and must be the same on every server.</p>
 
     <h2>Workers</h2>
 

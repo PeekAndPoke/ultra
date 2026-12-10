@@ -30,6 +30,9 @@ if (result.success) {
     log.info("Sent email: ${'$'}{result.messageId}")
 }`} lang="kotlin" theme="vitesse-dark"/>
 
+    <p><code>sourceName</code> sets the display name of the <code>From</code> header (SES and SendGrid) and is stored
+        with the sent message; control characters are refused. Auth mails take the realm's <code>senderName</code>.</p>
+
     <h2>Configuring a sender</h2>
 
     <p>Supply your provider and nothing else. Dev overrides, test-mode capture, persisting what was
@@ -54,6 +57,13 @@ if (result.success) {
         // ...
     )
 }`} lang="kotlin" theme="vitesse-dark"/>
+
+    <p>A start check stops the start when mail would go nowhere or to the wrong people without a sign: outside
+        <code>dev</code> and <code>test</code> without <code>useSender</code> (discard on purpose with
+        <code>useSender {'{'} NullEmailSender() {'}'}</code>), and in <code>dev</code> without a
+        <code>MailingDevConfig</code> (allow it with <code>allowDevWithoutDevConfig()</code> in the
+        <code>messaging</code> block). It warns in test mode, for a dev config that neither disables nor redirects
+        mail, and for a dev config outside dev, test and qa.</p>
 
     <Aside>Do <strong>not</strong> register an <code>EmailSender</code> yourself. It is deliberately
         not a Kontainer service &mdash; the provider lives behind <code>useSender</code> so nothing can
@@ -98,7 +108,7 @@ if (result.success) {
         adds a banner to the body and, when its <code>destination</code> is set, redirects every email to that
         inbox. <code>disableEmails</code> sends nothing at all.</p>
 
-    <Aside>Without a dev config the real sender is used directly. With one that sets a
+    <Aside>Without a dev config, <code>dev</code> refuses to start (see above). With one that sets a
         <code>destination</code> email, the emails go to that address, with the original recipient recorded in the send
         result.
     </Aside>
@@ -197,8 +207,9 @@ AuthEmailTemplates.default(branded)`} lang="kotlin" theme="vitesse-dark"/>
 
     <p>Sent emails are persisted to a <code>SentMessagesStorage</code> via the storing hook, for any
         mail carrying an <code>EmailStoring</code> policy. Mail without one is not stored. Auth mails
-        use <code>withAnonymizedContent</code>, which strips every link so a live token never
-        reaches the database.
+        use <code>withAnonymizedContent</code>, which strips every link from the stored subject and body. Links only: a
+        secret that is not a URL (a 6-digit code) is stored as it is, so pass it to
+        <code>.redacting(code)</code>, which blanks it in the stored copy.
         Query by reference (e.g. user ID) to see what was sent and when.
         Storage backends: <code>useKarango()</code> for ArangoDB, <code>useMonko()</code> for MongoDB.</p>
 

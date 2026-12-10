@@ -37,8 +37,8 @@ import {Code} from 'astro:components';
         stops with one <code>AppStartException</code> listing every error; warnings are logged once. Every check runs,
         and a check that throws is a finding too, so a check needs no try/catch. Once an error exists, no hook after
         the checks runs (repairs, migrations, ensured data). Funktor's own
-        checks: the repository hook check, the session store and duplicate realm checks of auth, the insights
-        environment and collector key checks, and route validation. <code>EnsureRepositoriesOnAppStarting</code> runs
+        checks: the repository hook check, the csrf secret check, the session store and duplicate realm checks of auth,
+        the insights environment and collector key checks, the messaging sender check, and route validation. <code>EnsureRepositoriesOnAppStarting</code> runs
         after them, writes nothing when an error exists, and reports each repository it cannot set up. Below the
         checks, a hook that throws <code>AppStartException</code> stops the start (no later hook runs); any other
         failure of such a hook is only logged.</p>
@@ -78,6 +78,16 @@ get(UserRoutes.getUser) { params ->
     val user = userService.get(params.id)
     call.respond(user)
 }`} lang="kotlin" theme="vitesse-dark"/>
+
+    <p><code>TypedRouteRenderer</code> encodes path and query values once, and the server decodes them once. A
+        <code>+</code> in a path segment stays a <code>+</code>: send a space as <code>%20</code>.</p>
+
+    <p>A pattern with <code>{'{csrf}'}</code> (<code>"/files/{'{csrf}'}/{'{id}'}"</code>) gets a token there when
+        rendered, signed over the params, the user and the client IP, and valid for <code>csrfTtlMillis</code>. Every
+        route with <code>{'{csrf}'}</code> checks it, also when its params are <code>Unit</code>; an invalid or expired
+        token answers 404 (an SSE route closes the stream). The token is read from the path segment only; a
+        <code>csrf</code> query parameter is ignored. Such a link only works for the user it was rendered for: one
+        rendered in a background job (a mail) fails.</p>
 
     <h2>CLI framework</h2>
 
@@ -130,6 +140,18 @@ val MyModule = module {
         there too. A blank environment, or one holding an unresolved <code>{'${...}'}</code>, refuses to start: loading
         the config (<code>App.run</code>, <code>TestBed</code>, <code>AppConfig.of</code>) throws
         <code>ConfigError</code>. A <code>KtorConfig</code> built in code is not checked.</p>
+
+    <p>Outside <code>dev</code> and <code>test</code> (qa included) the start stops while
+        <code>funktor.security.csrfSecret</code>, trimmed, is the default <code>CHANGE_ME</code>, blank, or the secret of
+        <code>UltraSecurityConfig.testOnly</code>: anyone could forge <code>{'{csrf}'}</code> tokens with it. Set both
+        keys; with only the secret, the block falls back to the default:</p>
+
+    <Code code={`funktor {
+  security {
+    csrfSecret = $${'{'}?CSRF_SECRET}
+    csrfTtlMillis = 300000   # how long a {csrf} token stays valid
+  }
+}`} lang="text" theme="vitesse-dark"/>
 
     <h2>Repair system</h2>
 
