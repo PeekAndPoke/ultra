@@ -272,8 +272,8 @@
   hierarchies (`Doc` over `Invoice : OrgAware` and a global `Memo`) now need `{org}` on every such route, `Memo`
   routes included: lay routes out from biggest to finest (`/org/{org}/invoice/{invoice}`) (ULTRA-00094).
 - `funktor/core`, `funktor/rest`, behaviour change: a route whose non-optional param is missing from its URI pattern
-  no longer throws when the route object is built; the start fails instead, with one error listing every such route
-  and the fix ("add {id} to the pattern or give it a default"). `funktor/codegen` refuses to generate for such a
+  no longer throws when the route object is built; the start fails instead, with an error per such route (all shown
+  together) and the fix ("add {id} to the pattern or give it a default"). `funktor/codegen` refuses to generate for such a
   route. A `TypedRoute` built directly, and routes of the `Routes` DSL outside the REST `ApiFeature`s, are no longer
   checked at all (ULTRA-00094).
 - `funktor/rest`, `funktor/saas`, behaviour change: an app composed by hand without `funktorSaas` no longer starts

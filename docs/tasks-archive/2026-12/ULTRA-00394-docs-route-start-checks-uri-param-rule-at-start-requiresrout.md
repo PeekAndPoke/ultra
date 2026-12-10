@@ -1,6 +1,6 @@
 # ULTRA-00394: DOCS: route start checks (URI param rule at start, RequiresRouteGuard and covers, body markers refused)
 
-> **Status (2026-12-10): DESIGNED.**
+> **Status (2026-12-10): DONE.** docs in af83e697c, checked by the coordinator
 >
 > **Part of:** ULTRA-00260 (Docs backlog epic)
 
@@ -47,3 +47,4 @@ name what to state. Page and LLM mirror together, compact.
 
 - 2026-12-10: created at the merge of ULTRA-00094 items 1 and 6.
 - 2026-12-10: written against master; DONE-ready.
+- 2026-12-10: DONE. docs in af83e697c, checked by the coordinator
