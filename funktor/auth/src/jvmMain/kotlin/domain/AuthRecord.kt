@@ -122,6 +122,69 @@ sealed interface AuthRecord : Timestamped {
     }
 
     /**
+     * When the owner of an ACTIVE account was last told that someone signed up with its address (ULTRA-00051): the
+     * same growing delay as re-sent activation mails (`RealmTokenConfig.activationResendDelays`) keeps that notice
+     * from becoming a mail faucet. One per owner and realm, under the fixed key [keyOf]: inserted by the first notice,
+     * then only replaced while [resends] is unchanged, so of concurrent sign-ups one sends.
+     *
+     * The delays run in CYCLES as long as a pending account lives (`RealmTokenConfig.pendingAccountLifetime`): an
+     * expired pending address signs up anew and starts again at the first delay, so an active one must too, or the
+     * mail pattern tells them apart.
+     */
+    data class SignUpAttemptNotice(
+        override val realm: RealmId,
+        override val ownerId: UserId,
+        /** When the first notice was sent. */
+        override val createdAt: MpInstant = MpInstant.Epoch,
+        override val updatedAt: MpInstant = createdAt,
+        /**
+         * Notices sent after the very first, over all cycles: only ever grows, so the conditional replace (which
+         * checks this field, as for [PendingActivation.resends]) also tells two cycle restarts apart.
+         */
+        val resends: Int = 0,
+        /** When the last notice was sent; null means the first, at [createdAt]. */
+        val lastSentAt: MpInstant? = null,
+        /** When the current cycle began, with a notice; null means [createdAt]. */
+        val cycleStartedAt: MpInstant? = null,
+        /** [resends] at the start of the current cycle: `resends - cycleFirst` indexes the delays. */
+        val cycleFirst: Int = 0,
+    ) : AuthRecord {
+        companion object : Polymorphic.TypedChild<SignUpAttemptNotice> {
+            override val identifier = "sign-up-attempt-notice"
+
+            /**
+             * The notice record an account activated out of [marker] starts with: the pending account's re-send
+             * schedule, continued, so activating inside a delay does not change which sign-ups mail (ULTRA-00051).
+             */
+            fun continuing(marker: PendingActivation) = SignUpAttemptNotice(
+                realm = marker.realm,
+                ownerId = marker.ownerId,
+                createdAt = marker.createdAt,
+                resends = marker.resends,
+                lastSentAt = marker.lastSentAt,
+            )
+
+            /** The fixed `_key` of the record of [owner] in [realm]: a valid Arango key and Mongo `_id`. */
+            fun keyOf(realm: RealmId, owner: UserId): String =
+                "sun-" + Base64.getUrlEncoder().withoutPadding().encodeToString(
+                    MessageDigest.getInstance("SHA-256")
+                        .digest((realm.value + Char(0) + owner.value).toByteArray(Charsets.UTF_8))
+                )
+        }
+
+        /** Never expires: a record that went away would reset the delay. */
+        override val expiresAt: Long? = null
+
+        /** Carries no secret. */
+        override val token: String? = null
+
+        override val tokenHash: TokenHash? = null
+
+        override fun withCreatedAt(instant: MpInstant) = copy(createdAt = instant)
+        override fun withUpdatedAt(instant: MpInstant) = copy(updatedAt = instant)
+    }
+
+    /**
      * Single-use token sent to a user's email address to verify ownership at sign-up time.
      * Consumed by `EmailAndPasswordAuth.activateAccount`, which also removes the [PendingActivation]
      * marker. The activation page's own cancel button may also present it to `cancelSignUp`; the mail's cancel

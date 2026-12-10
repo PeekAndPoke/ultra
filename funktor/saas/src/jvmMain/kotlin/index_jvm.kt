@@ -8,6 +8,7 @@ import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks
 import io.peekandpoke.funktor.core.security.PermissionsChangedListener
 import io.peekandpoke.funktor.saas.api.OrgsApiFeature
 import io.peekandpoke.funktor.saas.domain.normalizeSlug
+import io.peekandpoke.funktor.saas.isolation.OrgAwareEntityLintOnAppStarting
 import io.peekandpoke.funktor.saas.isolation.OrgIsolationBootCheck
 import io.peekandpoke.funktor.saas.isolation.OrgIsolationGuard
 import io.peekandpoke.funktor.saas.storage.OrgMembersStorage
@@ -49,6 +50,8 @@ val Funktor_Saas = module { builder: FunktorSaasBuilder.() -> Unit ->
     // guard (RouteParamsGuard) enforces caller-binding + entity-org consistency at request time.
     singleton(OrgIsolationBootCheck::class)
     singleton(OrgIsolationGuard::class)
+    // Warns at start about entities that look org-owned but are not OrgAware (heuristic, never an error)
+    singleton(OrgAwareEntityLintOnAppStarting::class)
 
     /////////////////////////////////////////////////////////////////////////////////
     // Apply external configuration

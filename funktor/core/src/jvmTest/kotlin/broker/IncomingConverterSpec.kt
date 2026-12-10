@@ -4,14 +4,17 @@ import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldNotContain
 import io.ktor.http.parametersOf
 import io.ktor.server.plugins.NotFoundException
+import io.peekandpoke.funktor.core.broker.vault.IncomingJavaTimeConverter
 import io.peekandpoke.funktor.core.broker.vault.IncomingPrimitiveConverter
 import io.peekandpoke.ultra.common.SimpleLookup
 import io.peekandpoke.ultra.reflection.TypeRef
 import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.security.csrf.StatelessCsrfProtection
 import io.peekandpoke.ultra.security.user.UserProvider
+import java.time.LocalTime
 import kotlin.reflect.KType
 
 class IncomingConverterSpec : StringSpec() {
@@ -116,6 +119,26 @@ class IncomingConverterSpec : StringSpec() {
                     kType<MyClass>()
                 )
             }
+        }
+
+        // ULTRA-00053: a 400 for a bad URL parameter names the parameter and the format, never the value
+        "A parameter that cannot be converted names the parameter and the format, never the value" {
+
+            data class MyClass(val at: LocalTime)
+
+            val subject = IncomingConverter(
+                csrf,
+                IncomingConverterLookup(),
+                SimpleLookup { listOf(IncomingJavaTimeConverter()) }
+            )
+
+            val thrown = shouldThrow<CouldNotConvertException> {
+                subject.convert(parametersOf("at", "Secret-Marker-4711"), parametersOf(), kType<MyClass>())
+            }
+
+            thrown.clientMessage shouldBe "Parameter 'at' must be a time like '13:45' or '13:45:00'"
+            thrown.message shouldNotContain "Secret-Marker-4711"
+            thrown.clientMessage shouldNotContain "Secret-Marker-4711"
         }
     }
 }

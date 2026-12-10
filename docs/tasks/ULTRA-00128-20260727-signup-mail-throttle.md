@@ -11,6 +11,10 @@
 mechanism for a different consumer (activation RESEND). This is the same task with a second, already
 shipped, consumer.
 
+> **Update (2026-12-10, ULTRA-00051 merged):** sign-up with an existing address now answers 200 like a fresh one; an
+> active account's owner gets a throttled notice, a pending one a throttled re-send. Sections 1 and 3 describe the
+> state before that.
+
 ## The exposure
 
 `POST /login/{realm}/signup` is anonymous and `public()` (`funktor/auth/src/jvmMain/kotlin/api/AuthApi.kt`).
@@ -28,8 +32,8 @@ concurrency, and on a coroutine it costs the server nothing to hold.
 
 ### Why it amplifies
 
-A given address STRING can only be signed up once — the second attempt hits `"User already exists"`
-(`provider/EmailAndPasswordAuth.kt`) and mails nothing. So the multiplier is **aliasing**:
+A given address STRING can only be signed up once — before ULTRA-00051 the second attempt hit `"User already exists"`
+(`provider/EmailAndPasswordAuth.kt`) and mailed nothing; since then it mails on the throttled schedule. So the multiplier is **aliasing**:
 `EmailAddress.of` (`ultra/security/src/commonMain/kotlin/user/EmailAddress.kt`) trims, lowercases and
 rejects non-ASCII, but folds neither subaddress tags nor dots. Therefore
 `victim+1@gmail.com` … `victim+N@gmail.com` (and `v.i.ctim@gmail.com`) are N distinct accounts, N
@@ -82,8 +86,8 @@ Recorded with the trade-offs as assessed during the gate. Not decided.
 
 ### C. Fold subaddresses in `EmailAddress`
 
-Canonicalize `+tag` (and gmail dots) so the 2nd..Nth aliased sign-up hits "user already exists" and
-mails nothing.
+Canonicalize `+tag` (and gmail dots) so the 2nd..Nth aliased sign-up lands on the same account and
+its throttle (since ULTRA-00051 a repeat no longer answers "user already exists").
 
 - Attacks the amplification rather than the rate, and is cheap.
 - Changes ACCOUNT IDENTITY semantics globally — some users legitimately use `+tags` as separate
@@ -98,7 +102,7 @@ Captcha / proof-of-work on sign-up, or not granting `Capability.SignUp` on publi
 ## Also worth folding in
 
 - **Sign-up's enumeration asymmetry.** A fresh address returns `200 {success=true,
-  requiresActivation=true}`; an existing one returns `400` + `withInfo("User already exists")`. Both
+  requiresActivation=true}`; an existing one returned `400` + `withInfo("User already exists")` (done in ULTRA-00051). Both
   status and body differ. Sign-in, recover-account and activate are all correctly uniform — sign-up is
   the odd one out. Pre-existing. The fix that also helps here: answer with the SAME shape for an
   existing address and mail THAT address a "someone tried to sign up with your address" notice instead

@@ -215,7 +215,7 @@ private val dl0TestApp = funktorApp<FunktorAllTestConfig>(
 /**
  * A driver or codec error that escapes a handler leaves no trace of the stored or queried value (ULTRA-00300) in:
  * the app log, the persisted log (both stores, Karango and Monko), the insights record (its log slice) and the
- * error answer, which outside production carries the stack trace. On both backends: a duplicate key, and a stored
+ * error answer, which carries the stack trace for the superuser these cases call as. On both backends: a duplicate key, and a stored
  * record that cannot be awoken. A persisted entry counts only when it was written by the case's own request.
  */
 class DriverErrorsLeakE2eSpec : AppSpec<FunktorAllTestConfig>(dl0TestApp) {
@@ -416,7 +416,7 @@ class DriverErrorsLeakE2eSpec : AppSpec<FunktorAllTestConfig>(dl0TestApp) {
                         val persisted = newPersistedEntries(path, persistedBefore)
 
                         assertSoftly {
-                            withClue("the error answer, outside production with the stack trace") {
+                            withClue("the error answer, a superuser's with the stack trace") {
                                 answer shouldNotContain secret
                             }
                             withClue("the app log") {

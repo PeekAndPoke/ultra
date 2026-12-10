@@ -38,6 +38,11 @@ class IncomingJavaTimeConverter : IncomingParamConverter {
     companion object {
         private val zZoneId = ZoneId.of("Z")
 
+        // What a 400 says the input should have been; never the input itself (ULTRA-00053)
+        private const val EXPECTED_ZONE_ID = "a time zone id like 'Europe/Berlin'"
+        private const val EXPECTED_TIME = "a time like '13:45' or '13:45:00'"
+        private const val EXPECTED_DATE = "a date like '2026-12-09' or a date-time like '2026-12-09T13:45:00'"
+
         // Taken from https://stackoverflow.com/questions/3389348/parse-any-date-in-java
         private val DATE_FORMAT_REGEXPS: Map<Regex, NamedFormat> = mapOf(
             "^\\d{4}-\\d{1,2}-\\d{1,2}$".toRegex()
@@ -100,23 +105,23 @@ class IncomingJavaTimeConverter : IncomingParamConverter {
                     ZoneId.SHORT_IDS.getOrDefault(value, value)
                 )
             } catch (e: DateTimeException) {
-                throw CouldNotConvertException("Could not parse ZoneId '$value'", e)
+                throw CouldNotConvertException.expecting(EXPECTED_ZONE_ID, e)
             }
 
             LocalTime::class -> try {
                 LocalTime.parse(value)
             } catch (e: DateTimeParseException) {
-                throw CouldNotConvertException("Could not parse LocalTime '$value'", e)
+                throw CouldNotConvertException.expecting(EXPECTED_TIME, e)
             }
 
             else -> {
                 val format = determineDateFormat(value)
-                    ?: throw CouldNotConvertException("Unknown date format '$value'")
+                    ?: throw CouldNotConvertException.expecting(EXPECTED_DATE)
 
                 val parsed = try {
                     format.format.parse(value)
                 } catch (e: Throwable) {
-                    throw CouldNotConvertException("Could not parse '$value'", e)
+                    throw CouldNotConvertException.expecting(EXPECTED_DATE, e)
                 }
 
                 val parsedDate = try {

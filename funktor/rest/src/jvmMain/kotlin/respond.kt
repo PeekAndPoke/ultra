@@ -10,7 +10,6 @@ import io.ktor.server.plugins.origin
 import io.ktor.server.request.httpMethod
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
-import io.peekandpoke.funktor.core.appConfig
 import io.peekandpoke.funktor.core.kontainerOrNull
 import io.peekandpoke.funktor.core.metrics.RequestMetricsProvider
 import io.peekandpoke.funktor.rest.auth.AuthRule
@@ -71,7 +70,8 @@ suspend fun <T : Any?> ApplicationCall.apiRespondUnauthorized(
         .let { if (refused != null) it.withError(refused) else it }
         .withError("Access to the resource '${method.value} $uri' is not authorized.")
         .let {
-            when (appConfig.ktor.isNotProduction) {
+            // Which rules failed is a diagnostic: for a superuser caller only, as on the error path (ULTRA-00053)
+            when (ApiStatusPages.exposesDiagnostics(this)) {
                 true -> {
                     it.withInfo(
                         "Failed auth rules: " + failedRules.joinToString(" AND ") { failed -> failed.description }

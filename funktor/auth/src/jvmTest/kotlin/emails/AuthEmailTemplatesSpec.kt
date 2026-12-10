@@ -71,6 +71,16 @@ class AuthEmailTemplatesSpec : StringSpec({
         preferred = preferred,
     )
 
+    fun signUpAttempt(preferred: List<Locale>) = templates.signUpAttempt.render(
+        params = SignUpAttemptEmailTemplate.Params(
+            recipient = recipient,
+            senderEmail = "sender@test.com",
+            senderName = "Sender Name",
+            applicationName = "Demo App",
+        ),
+        preferred = preferred,
+    )
+
     "AuthEmailTemplates REJECTS a template that cannot render its own fallback locale" {
         // The constructor is the wiring point, so a broken template must fail HERE — at boot —
         // rather than 500 the first sign-up that reaches it.
@@ -187,6 +197,15 @@ class AuthEmailTemplatesSpec : StringSpec({
                 ),
                 de,
             ),
+            custom.signUpAttempt.render(
+                SignUpAttemptEmailTemplate.Params(
+                    recipient = recipient,
+                    senderEmail = "s@test.com",
+                    senderName = "S",
+                    applicationName = "A",
+                ),
+                de,
+            ),
         )
 
         mails.forEach { mail ->
@@ -277,7 +296,9 @@ class AuthEmailTemplatesSpec : StringSpec({
         // the args map and ship a literal `{{senderName}}` to real recipients with the whole suite
         // green. It is a constructor parameter now, but the assertion is still what proves it is
         // actually rendered rather than merely accepted.
-        listOf(activation(en), recovery(en), passwordChanged(en), activation(de)).forEach { mail ->
+        listOf(
+            activation(en), recovery(en), passwordChanged(en), signUpAttempt(en), activation(de), signUpAttempt(de),
+        ).forEach { mail ->
             withClue(mail.subject) { mail.body.content shouldContain "Sender Name" }
         }
     }
@@ -315,6 +336,19 @@ class AuthEmailTemplatesSpec : StringSpec({
     "the password-changed mail carries NO link" {
         // It exists to make an unexpected change visible; a link in it is a phishing template.
         passwordChanged(en).hrefs() shouldBe emptyList()
+    }
+
+    "the sign-up-attempt notice carries NO link, in either language" {
+        // Anyone can make it go out: a link in it would be a phishing template anyone can trigger.
+        signUpAttempt(en).hrefs() shouldBe emptyList()
+        signUpAttempt(de).hrefs() shouldBe emptyList()
+    }
+
+    "the sign-up-attempt notice in English and German" {
+        signUpAttempt(en).subject shouldBe "Demo App: Someone tried to sign up with your address"
+        signUpAttempt(de).subject shouldBe "Demo App: Jemand wollte sich mit deiner Adresse registrieren"
+        signUpAttempt(de).body.content shouldContain "Du hast bereits ein Konto"
+        signUpAttempt(de).body.content shouldContain """lang="de""""
     }
 
     "the password-changed and recovery mails in German" {
@@ -386,6 +420,7 @@ class DefaultMessagingRetiredRecipientSpec : StringSpec({
             .success shouldBe false
         messaging.sendPasswordRecoveryEmil(user, resetUrl = "https://r").success shouldBe false
         messaging.sendPasswordChangedEmail(user).success shouldBe false
+        messaging.sendSignUpAttemptEmail(user).success shouldBe false
     }
 })
 

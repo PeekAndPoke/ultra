@@ -5,6 +5,7 @@ import io.ktor.server.auth.principal
 import io.peekandpoke.funktor.auth.AuthCallContext
 import io.peekandpoke.funktor.auth.AuthError
 import io.peekandpoke.funktor.auth.SessionClaims
+import io.peekandpoke.funktor.auth.api.AuthAnswers.refusedWithCode
 import io.peekandpoke.funktor.auth.funktorAuth
 import io.peekandpoke.funktor.auth.model.AuthSessionModel
 import io.peekandpoke.funktor.auth.model.AuthSetPasswordResponse
@@ -51,7 +52,7 @@ class AuthUserApi : ApiRoutes("login", authFloor = { authenticated() }) {
                     .let { ApiResponse.ok(it) }
             } catch (e: AuthError) {
                 ApiResponse.badRequest(AuthSetPasswordResponse.failed)
-                    .withInfo(e.message ?: "")
+                    .refusedWithCode(funktorAuth, "password change", e)
             }
         }
     }
@@ -77,7 +78,7 @@ class AuthUserApi : ApiRoutes("login", authFloor = { authenticated() }) {
                     .let { ApiResponse.ok(it) }
             } catch (e: AuthError) {
                 ApiResponse.forbidden<AuthSignInResponse>()
-                    .withInfo(e.message ?: "")
+                    .refusedWithCode(funktorAuth, "token refresh", e)
             }
         }
     }

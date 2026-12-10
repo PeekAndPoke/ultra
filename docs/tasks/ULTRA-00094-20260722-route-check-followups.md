@@ -1,6 +1,7 @@
 # ULTRA-00094: Route-check extension-point follow-ups (param-names, entity linter, branch isolation)
 
-> **Status (2026-07-22): NOT STARTED.** (created 2026-07-22) — spun out of ULTRA-00090 (two phase auth consistent params)
+> **Status (2026-12-10): IN REVIEW.** Item 2 implemented on wt/routes (round 4 clean, its MINORs in; merge next);
+> items 1 and 6 (first note) are open decisions; items 3 to 5 parked. (created 2026-07-22) Spun out of ULTRA-00090 (two phase auth consistent params)
 >
 > **Part of:** ULTRA-00250 (Route auth and error disclosure epic)
 
@@ -33,6 +34,58 @@ one runner (the user's "push all the other checks into the same structure").
 NOTE: this is a behavior shift (construction-time failure → boot-time failure) — verify nothing
 relies on the earlier failure point, and keep the message actionable.
 
+### Item 1: OPEN DECISION (2026-12-10, routes track; not implemented)
+
+Checked before implementing: moving the check is a behaviour change for existing apps and removes the check for
+callers outside the boot runner. Nobody has decided that yet.
+
+What the code does today: `TypedRoute.Plain`, `WithParams` and `WithParamsAndBody` call `validateUriPattern()` in
+`init` (`funktor/core/src/jvmMain/kotlin/broker/TypedRoute.kt:84-131`, check at `:170`). It throws
+`IllegalStateException("Route '...': misses route parameters [...] for route object '...'")` the moment a route is
+built.
+
+Who builds a `TypedRoute` without an app boot, and would lose the check if it moved to a `RouteBootCheck`:
+
+- `funktor/codegen` (`RestApiTsContributor`) reads `feature.getRouteGroups()` without starting the app. Its fixture
+  `funktor/codegen/src/test/kotlin/rest_fixtures.kt:85-91` documents that it relies on this rule: "that rule is also
+  why every QUERY parameter is optional in the emitted signature".
+- `TypedRoute` is public in funktor/core; app code may build one directly (rendering links through
+  `TypedRouteRenderer`). `RouteBootCheck.validate(route: ApiRoute<*>)` only sees `ApiRoute`s, so such routes would
+  never be checked.
+- Unit tests that construct `ApiRoutes` without booting.
+
+Example of the change for an app (a non-optional `id` missing from the pattern):
+
+```kotlin
+data class ItemParams(val id: String)               // not optional
+val item = route { get<ItemParams, ApiResponse<Item>>("/items").handle { ... } }
+```
+
+Today: the `ApiRoutes` constructor throws while the kontainer builds it (a wrapped `IllegalStateException`), and
+codegen refuses too. Moved (option A): the app gets as far as `ValidateRoutesOnAppStarting`, which lists every bad
+route in one message; codegen, which does not boot the app, would no longer refuse the route and would treat
+`id` as a query parameter without a default, against the fixture's stated assumption (not run, read from the
+code).
+
+Options:
+
+- A. Move: delete the `init` calls, add `UriParamsBootCheck : RouteBootCheck`. All route checks run in one place
+  with one aggregated message. Cost: a behaviour change (failure point moves from construction to boot); codegen
+  and direct `TypedRoute` users lose the check unless codegen calls the check itself; tests that relied on the
+  constructor throwing must change.
+- B. Both: keep the constructor check, and register a `UriParamsBootCheck` that runs the same rule. Since a bad
+  route already throws at construction, the boot check never sees one: dead code that only lists the rule in the
+  runner.
+- C. Keep it at construction, close item 1 with this reasoning, and improve the message only (it prints the full
+  `KClass` of the params object; name the missing parameters and say "add {id} to the pattern or give it a
+  default").
+
+Recommendation: C. The rule is an invariant of the `TypedRoute` value itself, like a `require` in a constructor; it
+needs no app context, unlike the boot checks that do (auth chain, outgoing converter, org isolation). Construction
+is the earliest possible failure and covers every consumer, codegen included. A and B buy a single place to list
+checks at the price of a later failure (A) or dead code (B). C changes nothing for existing apps and nothing is
+expensive to reverse.
+
 ## 2. Entity `OrgAware` linter
 
 Marking a domain entity `OrgAware` (funktor/saas) is the developer's opt-in; the boot check only
@@ -40,6 +93,182 @@ forces the PARAM side once an org-owned entity is actually resolved. A dev who f
 org-owned entity `OrgAware` gets no signal. Add a lint/boot rule that flags entity types that look
 org-owned (e.g. have an `org`/`orgId` field, or a `Ref<Organisation>`) but do not implement
 `OrgAware`. Likely a detekt rule and/or a startup scan over the vault repositories.
+
+### Item 2: implemented (2026-12-10, wt/routes)
+
+Superseded in part below: the type matching (round 2, decision 2: single references only), the failure handling
+(rounds 1 and 2), and the base over `OrgAware` subtypes (round 1 warned, round 2 moved it to the boot check as an
+error, decision 1). The round sections below are current.
+
+Per the maintainer decision (2026-12-09): a boot WARNING, never a failure.
+
+- `funktor/saas/src/jvmMain/kotlin/isolation/OrgAwareEntityLintOnAppStarting.kt` (new): an
+  `AppLifeCycleHooks.OnAppStarting` at `StartChecks`, registered by `Funktor_Saas` (one line in `index_jvm.kt`). It walks
+  `Database.getRepositories()` and every stored class of each (`getAllStoredClasses`, polymorphic children included),
+  and warns about a concrete class that does not implement `OrgAware` but has a primary-constructor field typed
+  `Organisation` or with `Organisation` as a type argument (`Ref<Organisation>`, `Stored<Organisation>`), or a field
+  named `org`, `orgId`, `organisation`, `organisationId`, `organization` or `organizationId`. One warning per class,
+  naming the class, its repositories, the field and the fix. A detekt rule was not built: the boot scan sees what
+  the app really stores, polymorphic children included.
+- The warning goes to `AppStartFindings` (logged once at start, never stops it). `findings` is an optional
+  dependency: `funktorSaas` also runs in kontainers without funktor core (the saas module's own test kontainer),
+  where a hard dependency made the kontainer inconsistent; there the warning goes to the log. A lint that throws is
+  one warning ("could not run"), never an error.
+- QUESTION: no opt-out. An entity that is not org-owned but has an `orgId` field (e.g. a reference to some other
+  system's org) warns at every start. An opt-out (an annotation, or a config list) is new public API, so not added;
+  cheap to add later if the warning proves noisy.
+- QUESTION: only primary-constructor fields are read, the shape of every vault entity in this repo.
+- The polymorphic note of item 6: a stored base that is not `OrgAware` while some subtypes are is warned about
+  (round 1, MAJOR), once per repository: "Entity base 'Doc' (repository 'x') is not OrgAware but its subtypes
+  Invoice are: a route param Stored<Doc> is not forced to declare its org. ...". The precondition of the unguarded
+  `Stored<Base>` route param is visible from the entities alone; the lint warns about the base whether or not a
+  route uses it.
+- QUESTION (maintainer): the names matched are exact (`org`, `orgId`, `orgRef`, `organisation`, `organisationId`,
+  `organization`, `organizationId`). Wider matching (any name containing "org", `tenant`, `company`) finds more and
+  warns more falsely; left as it is until you decide.
+- Tests: `OrgAwareEntityLintSpec` (funktor/saas, 6): each detection path (`Ref`, `Stored`, the type itself, two
+  names), no flag for an `OrgAware`, a plain or an abstract class, one warning per flagged class with its repository
+  and no error, a failing lint is a warning, runs at `StartChecks`. `OrgAwareEntityLintE2eSpec` (funktor/all): a real
+  start with a Karango and a Monko repository of entities that look org-owned (by type, by name) and one `OrgAware`
+  entity: the app starts, no error, exactly the two warnings, none for the marked entity.
+- Test evidence: `:funktor:saas:jvmTest` 66/0/0; `OrgAwareEntityLintE2eSpec` 1/0/0 (XML counts).
+- Mutants (all RED, restored, cmp-identical): O1 OrgAware exemption removed (saas 2 of 66 fail); O2 type branch
+  dropped (2 of 66); O3 name branch dropped (1 of 66); O4 warning raised as `findings.error` (e2e 1 of 1); O5
+  registration removed from `Funktor_Saas` (e2e 1 of 1).
+- Docs: nothing became false (`saas.astro:64-79`, `funktor.md:715-720` describe the marked case). For the DOCS
+  follow-up: the warning and its heuristic.
+
+### Item 2, round 1 fixes (2026-12-10)
+
+Superseded in part by round 2: the base warning is gone (decision 1), `List<OrgId>` no longer warns (decision 2),
+and only an `OutOfMemoryError` is rethrown.
+
+- MAJOR: `orgAwareSubtypes(root, stored)`; per repository, a root stored class that is not `OrgAware` over
+  `OrgAware` subtypes is one warning naming them.
+- `OrgId` (ultra/security) is recognised as a field type and as a type argument; `orgRef` joins the names.
+- Each repository and each class is checked in its own `attempt`: a failure is one warning naming it ("could not
+  check repository 'x' (E), see the log"), its stack trace in the log, and the rest is still checked. No
+  `CancellationException` clause (`report` does not suspend); a `VirtualMachineError` is rethrown. The source is
+  no longer repeated in the message.
+- `ORG_FIELD_NAMES` and `orgOwnershipHint` are internal.
+- KDocs of `OrgAware` (`OrgIsolation.kt`) and `OrgIsolationBootCheck` name the lint and what it covers; no
+  "follow-up" or "future scope" left.
+- Tests: `OrgAwareEntityLintSpec` (funktor/saas): `OrgId` and `List<OrgId>`, `orgRef`, the base warning (exact
+  text, once), no warning for an `OrgAware` base or one without `OrgAware` subtypes, one warning for a class
+  stored by two repositories naming both, the could-not-run text, a broken repository named while the next is
+  still checked. The value-echo test of `executionOrder` is deleted. `OrgAwareEntityLintE2eSpec`: a Karango
+  repository of a sealed base with one `OrgAware` subtype; the start's lint warnings are exactly three (the
+  framework's own entities add none).
+- Mutants (all RED, restored, cmp-identical): Q1 base branch dropped (`orgAwareSubtypes` empty): saas 1 of 70, e2e
+  1 of 1; Q2 no grouping (one entry per repository): saas 1; Q3 `OrgId` not a type: saas 1; Q4 no catch per
+  repository: saas 1; Q5 `orgRef` dropped: saas 1; Q6 the source back in the message: saas 2. A first Q2
+  (`groupBy({ it }, ...)`) did not compile and was replaced; it counts for nothing.
+- Green (XML counts, under the heavy-build lock, after the last change): `:funktor:saas:jvmTest` 70 / 0 / 0,
+  `:funktor:all:jvmTest` 782 / 0 / 0.
+
+### Item 2, round 2 fixes (2026-12-10)
+
+- Decision 1: `OrgIsolationBootCheck` refuses the start for a `Stored<X>` or `Storable<X>` param (its existing
+  scope; `Ref` params are not resolved from the URL) of params that are not `OrgAwareParam`, when X or any of
+  `PolymorphicParentUtil.getChildren(X)` is `OrgAware`. The error names the route, the param and the `OrgAware`
+  subtypes: "... resolve org-owned (OrgAware) entities (doc (OrgAware subtypes of 'Doc': Invoice)) but ...". The
+  lint's base warning (`orgAwareSubtypes`, `warnBase`, and its dead `it != root`) is gone.
+- `getChildren` and its recursion (`Polymorphic.kt:232-233`): decided fail closed, explained. A failure listing
+  the subtypes (a `StackOverflowError` from a `childTypes` cycle, or reflection failing, e.g. on an inaccessible
+  companion) is a start error naming the param and the error: "the subtypes of params 'P' (c (StackOverflowError))
+  cannot be listed, so whether they are org-owned is unknown ...". Only an `OutOfMemoryError` is rethrown. The
+  lint meets the same recursion in `getAllStoredClasses`: there it is a warning naming the repository.
+- Decision 2: the lint counts the field type itself and the argument of a single reference (`Ref`, any
+  `Storable`: `Stored`, `New`); `LazyRef` no longer exists (merged into `Ref`). A `List<OrgId>`,
+  `List<Ref<Organisation>>` or `Map<String, OrgId>` does not warn.
+- The lint rethrows only `OutOfMemoryError`; a `StackOverflowError` is a warning. One outer attempt around the
+  whole report, so a failure outside the per-repository and per-class attempts (reading `repo.name`) is one
+  warning too. The KDoc says so.
+- `funktorSaas()` and `Database`: made optional (`Database?`). Saas runs on its Null storages without a vault;
+  then the lint has nothing to check and says nothing.
+- `OrgIsolation.kt` KDoc scoped: with saas the boot check covers base-typed params; without saas nothing is
+  checked and nothing warns, pointing to item 6 (first note).
+- Tests, `OrgAwareEntityLintSpec`: every `ORG_FIELD_NAMES` entry as a literal through the detection; `OrgId`
+  single, and no warning for a list or map of org references; a sealed class with a constructor (`isSealed`); a
+  class whose check throws (`IllegalStateException`, `StackOverflowError`) named while the next is still checked
+  (through the internal `hintOf` seam: the kontainer builds the class by its primary constructor); a failure
+  outside the inner attempts (a repository whose name throws); the `findings == null` arm through a capturing
+  logger, the source named once; no `Database`; a base over `OrgAware` subtypes gives no lint warning.
+  `OrgIsolationSpec`: a base-typed `Stored` and `Storable` param over an `OrgAware` subtype two levels down fails
+  naming route, param and subtype; the same in `OrgAwareParam` passes; a base without `OrgAware` subtypes passes; a
+  `childTypes` cycle fails explained. `OrgBaseParamRefusedE2eSpec` / `OrgBaseParamBoundE2eSpec` (funktor/all): a
+  real start refused with an `AppStartException` naming route and param; the `OrgAwareParam` route starts with no
+  error. `OrgAwareEntityLintE2eSpec`: two lint warnings in the whole start, none for the base.
+- ULTRA-00095 lines 31 and 33 call the lint a follow-up; not this track's ticket, the coordinator fixes them on
+  master.
+- Mutants (all RED, restored, cmp-identical): S1 subtypes ignored in the boot check: saas 2 of 77, e2e 1 of 2
+  (the refused start); S2 the boot check rethrows a `StackOverflowError`: saas 1; S3 collection arguments counted
+  again: saas 1; S4 the lint rethrows every `VirtualMachineError`: saas 1; S5 no outer attempt: saas 1; S6 the
+  `isSealed` exemption dropped: saas 1; S7 a missing `Database` dereferenced: saas 1; S8 the source dropped from the
+  log-only warning: saas 1.
+- Green (XML counts, under the heavy-build lock, after the last change): `:funktor:saas:jvmTest` 77 / 0 / 0,
+  `:funktor:all:jvmTest` 784 / 0 / 0. `:funktor:rest:jvmTest` not run: nothing in funktor/rest changed.
+
+### Item 2, round 3 fixes (2026-12-10)
+
+- MAJOR, within the maintainer's mechanism (no converter change): `OrgIsolationBootCheck(database: Database?)`
+  decides by what the resolving repository can return: `getRepositoryStoringOrNull(X)` and all its
+  `getAllStoredClasses()`, not only X's subtypes. Without a `Database` or a repository for X it takes the root of
+  X's polymorphic ancestors (sealed or with a `Polymorphic.Parent` companion) and all its children. Each set adds
+  the parents' `defaultType`. The error names the source: "doc (repository 'x' also returns OrgAware Invoice)" or
+  "(the hierarchy of 'Doc' also returns ...)". Under `OrgAwareParam` the guard checks the runtime value, so a
+  foreign `OrgAware` row in such a slot answers 404.
+- "cannot be listed": the cycle explanation only for a `StackOverflowError`; otherwise the exception class and its
+  message ("reflection on 'X' failed" without one). `@Suppress("TooGenericExceptionCaught")` added. A null
+  `simpleName` falls back to the Java class name.
+- KDocs: `OrgIsolationBootCheck` and `OrgIsolation.kt` say exactly this. Item 6 text names the boot check.
+- NITs: the lint spec asserts `ORG_FIELD_NAMES` equals the literal set; the unused `OalByOrgRef` is gone.
+- Tests, `OrgIsolationSpec`: scenario A (an open intermediate under a Parent root) and B (a sibling), each refused
+  with a repository and without one; a hierarchy part kept in its own repository without `OrgAware` rows passes
+  with the `Database` and is refused without it; an `OrgAware` `defaultType` outside `childTypes` counts; an
+  `IllegalAccessException` (a private class's companion) refuses naming the exception, not a cycle.
+  `OrgBaseParamBootCheckE2eSpec` (funktor/all): A and B refused at a real start (Karango), and bound by
+  `OrgAwareParam` they start and, on Karango and on Monko, an own row answers 200 while a foreign `OrgAware`
+  Invoice in the intermediate slot and in the sibling slot answers 404.
+- Mutants (all RED, restored, cmp-identical): T1 the repository ignored (always the hierarchy): saas 2 of 81; T2
+  the hierarchy from X itself, not its root: saas 2; T3 default types dropped: saas 1; T4 only the repository's
+  subclasses of X: saas 1; T5 every failure explained as a cycle: saas 1; T6e the round-2 logic
+  (`getChildren(X)`) back: e2e 3 of 3 (A, B and the sealed base refused at start). A first T6e run used a wildcard
+  `--tests` filter that matched nothing ("No tests found"); it counts for nothing and was rerun with class names.
+- Green (XML counts, under the heavy-build lock, after the last change): `:funktor:saas:jvmTest` 81 / 0 / 0,
+  `:funktor:all:jvmTest` 788 / 0 / 0 (all six `OrgBaseParam*` cases in it). A targeted run with a wildcard
+  `--tests` filter had looked green while the round-2 e2e still asserted the old message; the full run caught it
+  and the assertion was fixed before the run above.
+
+### Item 2, round 4 fixes (2026-12-10)
+
+- Default types are closed to a fixpoint: each default adds itself, its `getChildren` and their own defaults, each
+  class once (a default that names itself ends). In both arms.
+- The hierarchy arm takes the union over ALL polymorphic ancestors of X, not only the topmost: a non-sealed top
+  whose companion does not list a lower Parent's subtree no longer hides it. The KDoc says the arm exists for
+  custom converters (the vault converter cannot load X without a repository). With a `Database` but no repository
+  for X the error says "no repository stores 'X'; the hierarchy of '...' holds OrgAware ...".
+- KDocs: an `OutOfMemoryError` is rethrown to the runner (`ValidateRoutesOnAppStarting` for the boot check, the
+  StartChecks band of the app start for the lint), which reports it as a start error. Checked in the code.
+- The lint's null `simpleName` falls back to the Java class name, as in the boot check. `OrgIsolationSpec`
+  formatting.
+- For the DOCS follow-up: under `OrgAwareParam` the guard refuses a FOREIGN org's row in any slot, but an own-org
+  row of another type (an Invoice id in a `Stored<Memo>` slot of the same repository) passes it and reaches the
+  handler as the wrong type (a 500 on use, or an id-only use); not cross-org, and following the maintainer's
+  answer it is the route's `ConsistentParam` that checks the params fit together.
+- Tests (`OrgIsolationSpec`): a sealed default over an `OrgAware` subtype outside `childTypes` is refused; a
+  default naming itself passes and ends; a sibling under a lower Parent not listed by the top is refused without a
+  `Database`, and with one but no repository the error says so.
+- Mutants (all RED, restored, cmp-identical): U1 a default's children dropped: saas 1 of 84; U2 only the topmost
+  ancestor: saas 1; U3 the "no repository" wording never chosen: saas 1. Not mutated: the visited set (a mutant
+  would hang, not fail; the self-default test bounds it by finishing).
+- Green (XML counts, under the heavy-build lock, after the last change): `:funktor:saas:jvmTest` 84 / 0 / 0,
+  `:funktor:all:jvmTest` 788 / 0 / 0.
+
+### Items 3, 4, 5: parked
+
+Branch isolation (3), user-level isolation (4) and cross-org moves (5) are parked by the maintainer decision of
+2026-12-09 ("parked until an app needs them"). Not started.
 
 ## 3. Branch-level (sub-org) isolation (user request, 2026-07-22)
 
@@ -97,11 +326,48 @@ Documented inline in the code KDoc; tracked here for hardening + red-team follow
 - **Polymorphic/base-typed params (MEDIUM, low likelihood).** Boot-forcing detects org-ownership by
   the DECLARED `Stored<X>` type arg, so `Stored<Base>` (Base not `OrgAware`, concrete rows are) is
   not boot-forced. The guard now checks the RUNTIME value, so it catches this IF the params are
-  `OrgAwareParam`; a base-typed param that also omits `OrgAwareParam` is unguarded. The entity-linter
-  (item 2) is the backstop. Red-team: a base-typed entity route param.
+  `OrgAwareParam`; a base-typed param that also omits `OrgAwareParam` is unguarded. Since item 2 round 3
+  the boot check refuses it: it decides by everything the resolving repository can return. Red-team: a
+  base-typed entity route param.
 - **Body-embedded entity refs (INFO).** Org-isolation covers only URL-resolved `Stored`/`Storable`
   params (converter `findById`); a `Stored<OrgAware>` deserialized from a request BODY is not
   guarded (and not converter-loaded, so no pre-auth oracle). Red-team: body-trust IDOR.
+
+### Item 6, first note: OPEN DECISION (2026-12-10, routes track; not implemented)
+
+The fail-open without the saas module: an app that marks entities `OrgAware` but does not install `funktorSaas`
+gets neither `OrgIsolationBootCheck` nor `OrgIsolationGuard`, and no signal. (Apps built through funktor/all's
+`funktor(...)` always install it; the risk is an app composing modules by hand.) The new lint of item 2 does not
+help: it is registered by the same module.
+
+Closing it means a check OUTSIDE the saas module that knows which param markers need a guard, which is new public
+API in funktor/rest or funktor/core. Example of the gap:
+
+```kotlin
+// funktor-saas on the classpath, but kontainer { funktorCore(); funktorRest(); /* no funktorSaas() */ }
+data class InvoiceParams(override val org: Stored<Organisation>, val invoice: Stored<Invoice>) : OrgAwareParam
+// Today: the app starts, the route serves any org's invoice to anyone its auth floor admits.
+```
+
+Options:
+
+- A. A guard registry in funktor/rest: a marker interface that needs a guard is annotated
+  (`@RequiresRouteGuard` on `OrgAwareParam`), each `RouteParamsGuard` declares the markers it covers, and
+  `ValidateRoutesOnAppStarting` fails the start (an ERROR) when a route's params implement an annotated marker that
+  no registered guard covers. Fail closed; touches funktor/rest (annotation, a `covers` member on
+  `RouteParamsGuard`) and funktor/saas.
+- B. The same detection, but a WARNING.
+- C. Document only (the `OrgAware` KDoc already says it): no code.
+
+Recommendation: A. The situation it refuses is a cross-org IDOR by construction, which only a misconfigured app
+can reach, so failing its start breaks nothing that works safely today. B leaves the hole open on a line in the
+log; C relies on reading the KDoc. Cost of A: new public API on `RouteParamsGuard`, a breaking change for any
+custom guard if the member has no default (give it a default of "covers nothing" to keep it source compatible).
+
+The other two notes of item 6 (base-typed params, body-embedded refs) stay red-team scenarios. Base-typed params
+are covered by `OrgIsolationBootCheck` since item 2 round 3 (an error, not a warning): a `Stored<X>` param whose
+resolving repository can return an `OrgAware` row (a base, an open intermediate, a sibling) must be
+`OrgAwareParam`. Body-embedded refs it does not cover.
 
 ## Acceptance
 
@@ -113,6 +379,94 @@ Documented inline in the code KDoc; tracked here for hardening + red-team follow
 - The OrgAware entity linter (item 2) is a boot WARNING, not a failure (detection is heuristic).
 - Branch isolation, cross-org moves (`CrossOrgParam`) and the general owner-in-URI rule: parked until an app needs them.
 
+## Review record
+
+### Item 2, round 1 ledger (2026-12-10; rung 1; NOT clean: 1 MAJOR)
+
+Commit 5e84135a2 was never gated; the coordinator ran round 1. Each finding checked against the code before acting.
+
+| Round | Sev | path:line | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 1 | MAJOR (domain M1 = security S1) | `isolation/OrgAwareEntityLintOnAppStarting.kt:40-41` | A stored base that is not `OrgAware` over `OrgAware` subtypes gets no warning, yet `OrgIsolationBootCheck.kt:20-21`, `OrgIsolation.kt:22-27` and item 6 name the lint as the backstop for exactly that shape (`Stored<Base>` param without `OrgAwareParam`: a silent cross-org read). | CONFIRMED, fix | Abstract and sealed classes return null at :41, and nothing compares a repository's root with its subtypes. "The lint sees entities, not routes" was wrong: the precondition is visible from the entities alone. |
+| 1 | MINOR | `OrgIsolation.kt:22-27`, `OrgIsolationBootCheck.kt:20-21`, ticket | The KDocs and the ticket still say "linter (follow-up)" and "future scope". | CONFIRMED, fix | |
+| 1 | MINOR | `orgOwnershipHint` | `OrgId` (ultra/security) is not recognised as a type or a type argument; `orgRef` is not among the names. | CONFIRMED, fix | Wider name matching: QUESTION for the maintainer. |
+| 1 | MINOR | `report` | One throw anywhere ends the whole lint; the failing class is not named. | CONFIRMED, fix | Caught per repository and per class. |
+| 1 | MINOR | `report` | The `CancellationException` clause is dead: `report` does not suspend. | CONFIRMED, fix | |
+| 1 | MINOR | companion | `ORG_FIELD_NAMES` and `orgOwnershipHint` are public API for no caller. | CONFIRMED, fix (internal) | |
+| 1 | MINOR | `OrgAwareEntityLintSpec` "runs with the start checks" | Echoes a value, proves no behaviour. | CONFIRMED, deleted | A behaviour test needs a start that fails another check; the e2e start already shows the warning in a real start. |
+| 1 | MINOR | `report` (`groupBy`) | One warning per class over overlapping repositories is untested. | CONFIRMED, fix (test and mutant) | |
+| 1 | MINOR | `OrgAwareEntityLintE2eSpec` | Asserts only the fixture's warnings, not the total of the start: framework noise would go unseen. | CONFIRMED, fix | |
+| 1 | MINOR | `report` | The could-not-run message names the source twice ("Org-aware entity lint: Org-aware entity lint could not run"). | CONFIRMED, fix | |
+| 1 | MINOR | ticket | The status line still says NOT STARTED. | CONFIRMED, fix | |
+
+### Item 2, round 2 ledger (2026-12-10; rung 2; CLEAN in all three charters)
+
+0 CRITICAL, 0 MAJOR. The MINORs below were each checked against the code at 18a7c1440.
+
+| Round | Sev | path:line | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 2 | MINOR | `OrgIsolation.kt:23-25` | Unscoped: reads as if base-typed params were always covered; without saas nothing is checked and nothing warns. | CONFIRMED, fix | |
+| 2 | MINOR | `OrgAwareEntityLintOnAppStarting` (`attempt`) | `VirtualMachineError` is rethrown, so a `StackOverflowError` from `getChildren` (no cycle guard, `Polymorphic.kt:232-233`) stops the start unexplained; `repo.name` and `nameOf` run outside any attempt. | CONFIRMED, fix | |
+| 2 | MINOR | `OrgAwareEntityLintSpec` | No table over all `ORG_FIELD_NAMES`; the per-class attempt, the `findings == null` arm and the `isSealed` exemption are untested. | CONFIRMED, fix | |
+| 2 | MINOR | `orgAwareSubtypes` | `it != root` is dead (the root is not `OrgAware` there). | CONFIRMED, gone with the base warning (decision 1) | |
+| 2 | MINOR | ticket | The Item 2 bullets superseded by round 1 read as current; ULTRA-00095 lines 31 and 33 call the lint a follow-up. | CONFIRMED; Item 2 marked; ULTRA-00095 is not this track's, the coordinator fixes it on master | |
+| 2 | MINOR | `index_jvm.kt` (`funktorSaas`) | The lint needs a `Database` in the kontainer. | CONFIRMED, decided below (Item 2, round 2 fixes) | |
+
+### Item 2, round 3 ledger (2026-12-10; rung 2; NOT clean: 1 MAJOR)
+
+Each finding checked against the code at be8fbe709 before acting.
+
+| Round | Sev | path:line | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 3 | MAJOR (security) | `OrgIsolationBootCheck.kt` (`getChildren(inner)`); `Polymorphic.kt:240-247`; `broker/vault/vault.kt:31` | The check decides by `getChildren(X)`, but the converter loads `Stored<X>` through `getRepositoryStoring(X).findById`: ANY row of that repository (`Repository.stores` accepts subtypes, nothing checks the row is an X). Missed: (A) an open or abstract intermediate without its own Parent companion over `OrgAware` rows (`getChildren(Billing)` is empty); (B) a sibling `Stored<Memo>` in a repository that also stores an `OrgAware` Invoice: an Invoice id loads into the Memo param. Both a silent cross-org read. | CONFIRMED, fix | `getChildren` seeds only from the class's own companion and its sealed subclasses (`Polymorphic.kt:240-247`); the converter resolves by repository. No converter change (maintainer, below). |
+| 3 | MINOR | `OrgIsolationBootCheck.kt` ("cannot be listed") | The message explains a childTypes cycle whatever the failure was. | CONFIRMED, fix | |
+| 3 | MINOR | `OrgIsolationBootCheck.kt` | No `@Suppress("TooGenericExceptionCaught")` as on the lint's catch. | CONFIRMED, fix | |
+| 3 | MINOR | ticket item 6 | The base-typed-params text names the lint as the backstop; it is the boot check now. | CONFIRMED, fix | |
+| 3 | MINOR | `OrgIsolationBootCheck.kt` | A `Polymorphic.Parent.defaultType` outside `childTypes` is never considered. | CONFIRMED, fix | |
+| 3 | NIT | `OrgAwareEntityLintSpec` | "exactly these" is not asserted; unused fixtures remain. | CONFIRMED, fix | |
+| 3 | NIT | `OrgIsolationBootCheck.kt` | A null `simpleName` prints "null". | CONFIRMED, fix | Falls back to the class name. |
+
+### Item 2, round 4 ledger (2026-12-10; rung 2; CLEAN in all three charters)
+
+0 CRITICAL, 0 MAJOR. Each MINOR checked against the code at 71fd48e69 before acting.
+
+| Round | Sev | path:line | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 4 | MINOR (two reviewers) | `OrgIsolationBootCheck.kt` (`returnable`) | A `defaultType` is added, but not its own children nor its own `defaultType`: a sealed default over an `OrgAware` subtype is missed. | CONFIRMED, fix | Closed to a fixpoint with a visited set. |
+| 4 | MINOR | `OrgIsolationBootCheck.kt` (`rootsOf`) | Only the topmost ancestor's children count: a non-sealed top whose companion does not list a lower Parent's subtree misses it. The arm's purpose (custom converters) and the "no repository" case are not said. | CONFIRMED, fix | Union over all polymorphic ancestors. |
+| 4 | MINOR | `OrgIsolationBootCheck.kt:32`, `OrgAwareEntityLintOnAppStarting.kt` KDoc | "Only an `OutOfMemoryError` is rethrown" does not say where it goes. | CONFIRMED, fix | `ValidateRoutesOnAppStarting.report` and the StartChecks band of `AppLifeCycleBuilder` turn it into a start error. |
+| 4 | MINOR | `OrgAwareEntityLintOnAppStarting.nameOf` | A null `simpleName` prints the KClass, unlike the boot check. | CONFIRMED, fix | |
+| 4 | NIT | `OrgIsolationSpec.kt:207-208` | Formatting of the A/B test's pairs. | CONFIRMED, fix | |
+| 4 | MINOR | ticket | Under `OrgAwareParam` an own-org row of another type passes the guard and reaches the handler as the wrong type; not cross-org; unsaid. | CONFIRMED, one sentence for the DOCS follow-up | Follows from the maintainer's ConsistentParam answer. |
+
+## Maintainer decisions (2026-12-10)
+
+- Round 3, asked whether to add an instance check to the converter: "The mechanism to check this is the
+  ConsistentParam interface. So the route param should implement this and check that all params in the route fit
+  together. This is why the route layout should always follow the pattern "from biggest to finest", like
+  /org/{org}/invoice/{invoice}. And isConsistent() would check something like: invoice.org hasSameIdAs org". So: no
+  converter change; the boot check forces `OrgAwareParam` whenever the resolving repository can return an
+  `OrgAware` row.
+
+- Decision 1, "Exact boot-check error (Rec.)": `OrgIsolationBootCheck` refuses the start when a route param
+  `Stored<X>` (keeping the check's existing scope) is not `OrgAwareParam` and X or ANY of
+  `PolymorphicParentUtil.getChildren(X)` (transitive) is `OrgAware`. An error, like the existing rule. The lint's
+  base warning (`orgAwareSubtypes`, `warnBase`) is dropped as surplus.
+- Decision 2, "Single refs only (Rec.)": the lint counts the field type itself and the argument of single-reference
+  wrappers (`Ref`, `Stored`, `LazyRef`, `Storable` if present), not `Collection`/`Map` arguments; `List<OrgId>` no
+  longer warns.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00094 (was `docs/tasks/20260722-route-check-followups.md`).
+- 2026-12-10: item 1 checked on wt/routes; open decision written (move vs keep at construction), recommendation C; not implemented.
+- 2026-12-10: item 2 implemented on wt/routes (start warning); items 3 to 5 parked by decision; item 6 first note: open decision, recommendation A.
+- 2026-12-10: item 2 round 1 (rung 1) NOT clean: MAJOR, a base over `OrgAware` subtypes was not warned about; it
+  and the MINORs fixed on wt/routes; round 2 at rung 2 next. IN REVIEW.
+- 2026-12-10: round 2 (rung 2) CLEAN; maintainer decisions "Exact boot-check error" and "Single refs only" and the
+  MINORs done on wt/routes. Decision 1 adds a start refusal: gate round 3 (rung 2) next. IN REVIEW.
+- 2026-12-10: round 3 NOT clean (security MAJOR: the converter loads any row of the repository, the check looked
+  only at subtypes); maintainer: no converter change, the ConsistentParam / OrgAwareParam mechanism; fixed on
+  wt/routes by deciding per resolving repository. Round 4 (rung 2) next. IN REVIEW.
+- 2026-12-10: round 4 (rung 2) CLEAN in all three charters; its MINORs fixed on wt/routes (default closure, all
+  ancestors, KDocs, DOCS note). The coordinator checks the diff and merges.

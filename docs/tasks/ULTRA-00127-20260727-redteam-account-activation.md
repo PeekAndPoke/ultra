@@ -12,6 +12,10 @@ ULTRA-00125 (redteam messaging)
 Ordered by expected severity. Each was raised or confirmed during the review gate and verified to be
 reachable in the code; none has been attempted.
 
+> **Update (2026-12-10, ULTRA-00051 merged):** sign-up with an existing address now answers 200 like a fresh one; an
+> active account's owner gets a throttled notice, a pending one a throttled re-send. Sections 1 and 3 describe the
+> state before that.
+
 ## 1. Sign-up as an outbound-mail amplifier
 
 `POST /login/{realm}/signup` is `public()`, and as of this feature it SENDS AN EMAIL to an
@@ -19,7 +23,8 @@ attacker-chosen address. There is no rate limiting anywhere in the repo (grep fo
 `ratelimit|throttl` returns only an unrelated kraft signature-pad option); `letTheBotsWait()` is a
 250–500 ms per-request `delay` that bounds neither rate nor concurrency.
 
-A given address string can only be signed up once ("User already exists" → no mail), so the
+A given address string mailed once per sign-up before ULTRA-00051 ("User already exists" → no mail); since then a
+repeat mails on the throttled schedule. So the
 amplification comes from ALIASING: `EmailAddress.of` trims and lowercases but folds neither
 subaddress tags nor dots, so `victim+1@gmail.com` … `victim+N@gmail.com` are N distinct accounts
 delivering to one inbox.
@@ -48,8 +53,8 @@ sign up, ignore this", no requesting IP, no time.
 
 ## 3. Sign-up as an account-enumeration oracle
 
-A fresh address returns `200 {success=true, requiresActivation=true}`; an existing one returns `400`
-with `withInfo("User already exists")` (`provider/EmailAndPasswordAuth.kt`, `api/AuthApi.kt`). Both
+Before ULTRA-00051: a fresh address returned `200 {success=true, requiresActivation=true}`; an existing one `400`
+with `withInfo("User already exists")`. Fixed by ULTRA-00051 (same 200 for every address) (`provider/EmailAndPasswordAuth.kt`, `api/AuthApi.kt`). Both
 status and body differ. Sign-in, recover-account and activate are all correctly uniform — sign-up is
 the odd one out. **Pre-existing**, but it compounds §1: enumeration tells the attacker which
 addresses will generate mail.

@@ -6,10 +6,50 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.peekandpoke.ultra.model.Message
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+
+/** The envelope as an older ultra declared it: no errorId. */
+@Serializable
+private data class EnvelopeBeforeErrorId(val status: HttpStatusCode, val messages: List<Message>? = null)
 
 class ApiResponseSpec : StringSpec() {
 
     init {
+        // ULTRA-00053: an error answer names its log entry in a typed field
+        "withErrorId() sets the error id, and map() keeps it" {
+            val response = ApiResponse.internalServerError<String>().withErrorId("0a1b2c3d4e5f")
+
+            response.errorId shouldBe "0a1b2c3d4e5f"
+            response.map { 42 }.errorId shouldBe "0a1b2c3d4e5f"
+            ApiResponse.ok("x").errorId shouldBe null
+        }
+
+        "the error id is serialized, and an envelope without one still reads" {
+            val serializer = ApiResponse.serializer(String.serializer())
+            val original = ApiResponse.badRequest<String>().withError("bad").withErrorId("0a1b2c3d4e5f")
+
+            val encoded = Json.encodeToString(serializer, original)
+
+            encoded.contains("""errorId":"0a1b2c3d4e5f""") shouldBe true
+            Json.decodeFromString(serializer, encoded) shouldBe original
+
+            Json.decodeFromString(serializer, """{"status":{"value":200,"description":"OK"},"data":"x"}""").errorId shouldBe
+                    null
+        }
+
+        "a client built before the error id existed reads an envelope carrying one, when it ignores unknown keys" {
+            val lenient = Json { ignoreUnknownKeys = true }
+            val encoded = Json.encodeToString(
+                ApiResponse.serializer(String.serializer()),
+                ApiResponse.internalServerError<String>().withErrorId("0a1b2c3d4e5f"),
+            )
+
+            lenient.decodeFromString(EnvelopeBeforeErrorId.serializer(), encoded).status shouldBe
+                    HttpStatusCode.InternalServerError
+        }
+
         "withInsights() should add insights to the ApiResponse" {
             val originalResponse = ApiResponse.ok("test data")
             val insights = ApiResponse.Insights(

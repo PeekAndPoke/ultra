@@ -98,6 +98,13 @@ function checkApiResponse(report: Report, generatedDir: string): void {
         'apiResponse: accepts an envelope without messages or insights',
     )
 
+    // ULTRA-00053: an error answer names its log entry.
+    report(
+        schema.parse({ status: { value: 500, description: 'Internal Server Error' }, data: null, errorId: '0a1b2c3d4e5f' })
+            .errorId === '0a1b2c3d4e5f',
+        'apiResponse: keeps the errorId of an error answer',
+    )
+
     report(
         !isSuccess({ status: { value: 404, description: 'Not Found' }, data: null }),
         'apiResponse: isSuccess is false for 404',

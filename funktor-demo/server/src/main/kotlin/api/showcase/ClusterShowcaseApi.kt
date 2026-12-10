@@ -139,7 +139,8 @@ class ClusterShowcaseApi : ApiRoutes("showcase-cluster", authFloor = { public() 
                     lastRunResult = lastRun?.result?.let { r ->
                         when (r) {
                             is WorkerModel.Run.Result.Success -> "success"
-                            is WorkerModel.Run.Result.Failure -> "failure: ${r.message}"
+                            // A public route: the failure's text stays with the superuser-only workers API (ULTRA-00055)
+                            is WorkerModel.Run.Result.Failure -> "failure"
                         }
                     },
                     totalRuns = worker.runs.size,

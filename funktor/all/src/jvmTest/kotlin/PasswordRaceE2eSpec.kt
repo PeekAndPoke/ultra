@@ -334,7 +334,8 @@ abstract class PasswordRaceE2eSpec(app: App.Definition<FunktorAllTestConfig>) : 
                 withClue("the late sign-in is refused") {
                     answer.token shouldBe null
                     answer.status shouldBe HttpStatusCode.Forbidden
-                    answer.messages.map { it.text } shouldBe listOf("Session ended")
+                    // A public route: one fixed text, no code (ULTRA-00051)
+                    answer.messages.map { it.text } shouldBe listOf("Sign-in failed")
                 }
                 withClue("and leaves no session row") { sessionRowsOf(user) shouldBe emptyList() }
             }
@@ -416,7 +417,10 @@ abstract class PasswordRaceE2eSpec(app: App.Definition<FunktorAllTestConfig>) : 
 
                 withClue("the late change is refused with a clear message") {
                     answer.status shouldBe HttpStatusCode.BadRequest
-                    answer.messages.map { it.text } shouldBe listOf("Password changed meanwhile, try again")
+                    answer.messages.map { it.type to it.text } shouldBe listOf(
+                        Message.Type.info to "Password changed meanwhile, try again",
+                        Message.Type.error to "password_changed_meanwhile",
+                    )
                 }
             }
         }
@@ -645,7 +649,10 @@ abstract class PasswordRaceE2eSpec(app: App.Definition<FunktorAllTestConfig>) : 
 
                 withClue("the late change is refused with a clear message") {
                     answer.status shouldBe HttpStatusCode.BadRequest
-                    answer.messages.map { it.text } shouldBe listOf("Password changed meanwhile, try again")
+                    answer.messages.map { it.type to it.text } shouldBe listOf(
+                        Message.Type.info to "Password changed meanwhile, try again",
+                        Message.Type.error to "password_changed_meanwhile",
+                    )
                 }
                 withClue("the victim's session row is still stored") {
                     val claims = claimsOf(victim)

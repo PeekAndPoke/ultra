@@ -93,8 +93,8 @@ class B2bRealm(
 
         override suspend fun createForSignup(params: AuthUserAdapter.CreateUserForSignupParams): Stored<B2bUser> {
             // B2B is invite-only (users are created inside an organisation). AuthError — not
-            // error() — so if a capability change ever exposes sign-up, the API fails closed as a
-            // 403, not a 500.
+            // error() — so if a capability change ever exposes sign-up, the API fails closed (no
+            // account), not a 500.
             throw AuthError.notSupported()
         }
 

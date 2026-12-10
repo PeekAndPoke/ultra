@@ -92,6 +92,10 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
                 return false
             }
 
+            override suspend fun insertRecordUnderKey(key: String, record: AuthRecord): Boolean {
+                return false
+            }
+
             override suspend fun advanceGeneration(
                 realm: RealmId, owner: UserId, expected: Long, password: String?, keep: TokenHash?,
             ): Boolean {
@@ -139,6 +143,8 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
                 suspend fun raiseSessionGeneration(id: String, owner: UserId, generation: Long): Boolean
 
                 suspend fun adoptGeneration(realm: RealmId, owner: UserId, password: String): Boolean
+
+                suspend fun insertUnderKey(key: String, record: AuthRecord): Boolean
 
                 suspend fun advanceGeneration(
                     realm: RealmId, owner: UserId, expected: Long, password: String?, keep: TokenHash?,
@@ -219,6 +225,10 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
 
             override suspend fun adoptGeneration(realm: RealmId, owner: UserId, password: String): Boolean {
                 return inner.adoptGeneration(realm, owner, password)
+            }
+
+            override suspend fun insertRecordUnderKey(key: String, record: AuthRecord): Boolean {
+                return inner.insertUnderKey(key, record)
             }
 
             override suspend fun advanceGeneration(
@@ -308,6 +318,9 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
          * the user has one already (then nothing is written).
          */
         suspend fun adoptGeneration(realm: RealmId, owner: UserId, password: String): Boolean
+
+        /** Inserts [record] under the fixed [key]; false when the key is taken (then nothing is written). */
+        suspend fun insertRecordUnderKey(key: String, record: AuthRecord): Boolean
 
         /**
          * One atomic conditional write: while the [AuthRecord.AuthGeneration] of [owner] in [realm] is at [expected]
@@ -426,6 +439,35 @@ class AuthRecordStorage(adapter: Lazy<Adapter>, kronos: Lazy<Kronos>) {
         next: Stored<AuthRecord.PendingActivation>,
     ): Stored<AuthRecord.PendingActivation>? {
         require(next._id == read._id) { "next must be the marker that was read" }
+
+        val stamped = next.modify { it.withUpdatedAt(kronos.instantNow()) }
+
+        return adapter.replaceRecordIfClaimedBy(stamped, expected = null, expectedResends = read.resolve().resends)
+    }
+
+    /** The [AuthRecord.SignUpAttemptNotice] of [owner] in [realm], read by its fixed key; null when there is none. */
+    suspend fun findSignUpAttemptNotice(realm: RealmId, owner: UserId): Stored<AuthRecord.SignUpAttemptNotice>? {
+        val found = adapter.findByKey(AuthRecord.SignUpAttemptNotice.keyOf(realm, owner)) ?: return null
+
+        @Suppress("UNCHECKED_CAST")
+        return found.takeIf { it.value is AuthRecord.SignUpAttemptNotice } as Stored<AuthRecord.SignUpAttemptNotice>?
+    }
+
+    /** Inserts the first [AuthRecord.SignUpAttemptNotice] of its owner under its fixed key; false when one exists. */
+    suspend fun insertSignUpAttemptNotice(record: AuthRecord.SignUpAttemptNotice): Boolean {
+        return adapter.insertRecordUnderKey(AuthRecord.SignUpAttemptNotice.keyOf(record.realm, record.ownerId), record)
+    }
+
+    /**
+     * Replaces the notice record with [next] only while it still holds the `resends` of [read], stamping `updatedAt`;
+     * null otherwise. Atomic on both backends: of two notices that read the same record, only the first write lands,
+     * so only it may send.
+     */
+    suspend fun replaceSignUpAttemptNoticeIfUnchanged(
+        read: Stored<AuthRecord.SignUpAttemptNotice>,
+        next: Stored<AuthRecord.SignUpAttemptNotice>,
+    ): Stored<AuthRecord.SignUpAttemptNotice>? {
+        require(next._id == read._id) { "next must be the record that was read" }
 
         val stamped = next.modify { it.withUpdatedAt(kronos.instantNow()) }
 

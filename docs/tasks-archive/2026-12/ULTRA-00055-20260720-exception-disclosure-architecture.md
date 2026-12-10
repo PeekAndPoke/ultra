@@ -1,6 +1,6 @@
 # ULTRA-00055: Exception architecture: separate client-safe message from diagnostic detail
 
-> **Status (2026-10-19): NOT STARTED.** design decision first, then implement
+> **Status (2026-12-10): DONE.** merged into master 2026-12-10 (0390aaf88), gates clean, MINORs checked by the coordinator
 >
 > **Part of:** ULTRA-00250 (Route auth and error disclosure epic)
 
@@ -195,6 +195,30 @@ identifier looks like the strongest reuse candidate.
 - [ ] Full: `./gradlew :funktor:rest:jvmTest :funktor:core:jvmTest :funktor:cluster:jvmTest
       :karango:core:test`
 
+## Implementation (2026-12-10, wt/routes, with ULTRA-00053)
+
+Model C as decided; the code and its test evidence are recorded in ULTRA-00053 (error messages generic in
+production). Against this ticket's Spec:
+
+- Decision A/B/C: C (maintainer, 2026-12-09). Done.
+- `HasClientMessage` in `ultra/common` commonMain; the channel-A render boundary (`ApiStatusPages`) default-denies;
+  `Throwable.message` is rendered in no environment. Done. The second boundary, the 401 in `respond.kt`, gates on
+  the same superuser predicate. Done.
+- Correlation id: none existed to reuse (ULTRA-00053 section 5); a fresh one per failure, in the typed
+  `ApiResponse.errorId` and on the log line. Done.
+- `KarangoQueryException` without AQL in `message`: BLOCKED, `karango/core` is outside this track. Not rendered
+  any more, so no longer a disclosure through an answer.
+- `AuthLoginApi`'s `withInfo(e.message)` sites: ULTRA-00051 (the next item of this track).
+- Channel B typing: PARKED by the maintainer decision (stored traces stay superuser-only).
+- `ClusterShowcaseApi.getWorkers`: a failed run reads "failure", without its text
+  (`funktor-demo/server/src/main/kotlin/api/showcase/ClusterShowcaseApi.kt`). Done, `ShowcaseWorkersDisclosureTest`.
+- Guard test: `ErrorDisclosureE2eSpec` (funktor/all) runs every case in a `prod` and a `test` app, anonymous and
+  regular callers, and pins the exact messages plus the absence of the cause's text, AQL keywords, a path, `java.`,
+  `io.peekandpoke.`, `Exception` and stack frames in the whole body. It is a behaviour guard, not a source grep for
+  `withError(cause.message)`.
+- Migration guide for downstream exceptions: for the DOCS follow-up (implement `HasClientMessage`).
+- SSE (`routing.kt`): not touched (the kraft-msg track edits that file); still unproven.
+
 ## Review record (filled by /feature-review)
 
 | Reviewer | Verdict | Confirmed findings |
@@ -216,3 +240,6 @@ Fixes applied: ...
 ## History
 
 - 2026-10-21: numbered ULTRA-00055 (was `docs/tasks/20260720-exception-disclosure-architecture.md`).
+- 2026-12-10: channel A and the demo leak implemented on wt/routes with ULTRA-00053; IN REVIEW.
+- 2026-12-10: IN PROGRESS. IN REVIEW: implemented on wt/routes, waiting for the review gate
+- 2026-12-10: DONE. merged into master 2026-12-10 (0390aaf88), gates clean, MINORs checked by the coordinator
