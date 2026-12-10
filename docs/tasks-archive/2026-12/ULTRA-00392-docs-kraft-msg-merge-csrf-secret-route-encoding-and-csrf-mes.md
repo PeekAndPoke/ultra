@@ -1,6 +1,6 @@
 # ULTRA-00392: DOCS: kraft-msg merge (csrf secret, route encoding and csrf, messaging, locks maxHold, depot order, BackNavigationTrap)
 
-> **Status (2026-12-10): DESIGNED.** 
+> **Status (2026-12-10): DONE.** docs in 1c900310b, spot-checked by the coordinator
 
 ## Why this exists
 
@@ -51,3 +51,4 @@ VaultGlobalLocksProvider, FunktorClusterBuilder, DepotRepository, AwsS3Repositor
 
 - 2026-12-10: created at the kraft-msg merge (maintainer: one DOCS ticket per merge).
 - 2026-12-10: written; DONE-ready.
+- 2026-12-10: DONE. docs in 1c900310b, spot-checked by the coordinator
