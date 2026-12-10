@@ -1,5 +1,6 @@
 package io.peekandpoke.funktor.core.lifecycle
 
+import com.typesafe.config.ConfigFactory
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -10,6 +11,13 @@ import io.peekandpoke.funktor.core.config.funktor.FunktorConfig
 import io.peekandpoke.funktor.core.config.ktor.KtorConfig
 import io.peekandpoke.ultra.common.model.Redacted
 import io.peekandpoke.ultra.security.UltraSecurityConfig
+
+/** An app config awoken from HOCON, as an app's own config type is. */
+data class CsrfSecretTestConfig(
+    override val ktor: KtorConfig,
+    override val funktor: FunktorConfig = FunktorConfig(),
+    override val keys: Map<String, Redacted<String>> = emptyMap(),
+) : AppConfig
 
 /** ULTRA-00387: outside dev and test the placeholder or a blank csrf secret is a start error. */
 class CsrfSecretStartCheckSpec : StringSpec({
@@ -29,12 +37,39 @@ class CsrfSecretStartCheckSpec : StringSpec({
         return AppStartFindings().also { CsrfSecretStartCheck(config, it).check() }.errors
     }
 
-    "the default of FunktorConfig is the placeholder the check looks for" {
-        FunktorConfig().security.csrfSecret.value shouldBe CsrfSecretStartCheck.PLACEHOLDER
+    "a config whose security block holds only csrfSecret falls back to the placeholder, and the error names the ttl" {
+        val hocon = ConfigFactory.parseString(
+            """
+            ktor { deployment { environment = "prod" } }
+            funktor { security { csrfSecret = "a-long-random-secret" } }
+            """.trimIndent()
+        )
+
+        val config = AppConfig.of<CsrfSecretTestConfig>(hocon)
+
+        config.funktor.security.csrfSecret.value shouldBe CsrfSecretStartCheck.PLACEHOLDER
+
+        AppStartFindings().also { CsrfSecretStartCheck(config, it).check() }.errors.single().message.let {
+            it shouldContain "is the placeholder"
+            it shouldContain "csrfTtlMillis"
+        }
+    }
+
+    "the same block with csrfTtlMillis starts in prod" {
+        val hocon = ConfigFactory.parseString(
+            """
+            ktor { deployment { environment = "prod" } }
+            funktor { security { csrfSecret = "a-long-random-secret", csrfTtlMillis = 300000 } }
+            """.trimIndent()
+        )
+
+        val config = AppConfig.of<CsrfSecretTestConfig>(hocon)
+
+        AppStartFindings().also { CsrfSecretStartCheck(config, it).check() }.errors.shouldBeEmpty()
     }
 
     "outside dev and test, the default secret is one error naming the key and the environment" {
-        listOf("prod", "live", "staging", "qa", "qa-eu", "").forEach { environment ->
+        listOf("prod", "live", "staging", "qa", "qa-eu", "development", "local", "ci", "").forEach { environment ->
             withClue(environment) {
                 errorsOf(environment).single().let {
                     it.source shouldBe CsrfSecretStartCheck.SOURCE
