@@ -7,6 +7,9 @@ import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks.ExecutionOrder
 import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import org.slf4j.Logger
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.reflect.full.allSuperclasses
+import kotlin.reflect.full.hasAnnotation
+import kotlin.reflect.full.isSubclassOf
 
 /**
  * Runs every registered [RouteBootCheck] over every route at app-start and reports each failure as an error to
@@ -15,11 +18,16 @@ import kotlin.coroutines.cancellation.CancellationException
  * A thin runner: each concern (converter compatibility, auth-chain soundness, org-isolation, …)
  * lives in its own injected [RouteBootCheck], so a module contributes a domain check without this
  * class knowing its types.
+ *
+ * It also refuses a route whose params implement a [RequiresRouteGuard] marker that none of the registered [guards]
+ * covers: the module that enforces the marker is missing, and its routes would go unchecked (ULTRA-00094 item 6).
  */
 class ValidateRoutesOnAppStarting(
     private val checks: Lazy<List<RouteBootCheck>>,
     private val features: Lazy<List<ApiFeature>>,
     private val findings: AppStartFindings,
+    /** The registered guards; none by default, so a marker needing one fails closed. */
+    private val guards: Lazy<List<RouteParamsGuard>> = lazy { emptyList() },
 ) : AppLifeCycleHooks.OnAppStarting {
 
     companion object {
@@ -62,10 +70,32 @@ class ValidateRoutesOnAppStarting(
                     for (check in checks.value) {
                         errors.addAll(check.validate(route))
                     }
+
+                    errors.addAll(unguarded(route))
                 }
             }
         }
 
         return errors
+    }
+
+    /** One error naming the [RequiresRouteGuard] markers of [route]'s params that no registered guard covers. */
+    private fun unguarded(route: ApiRoute<*>): List<String> {
+        val params = route.typedRoute.reifiedParamsType.cls
+
+        val uncovered = (listOf(params) + params.allSuperclasses)
+            .filter { it.hasAnnotation<RequiresRouteGuard>() }
+            .filter { marker -> guards.value.none { guard -> guard.covers.any { marker.isSubclassOf(it) } } }
+            .takeIf { it.isNotEmpty() }
+            ?: return emptyList()
+
+        val name = params.simpleName ?: params.java.name
+        val markers = uncovered.joinToString { "'${it.simpleName ?: it.java.name}'" }
+
+        return listOf(
+            "Route '${route.method.value} ${route.pattern.pattern}': params '$name' implement $markers, which " +
+                    "needs a route guard (@RequiresRouteGuard), but no registered RouteParamsGuard covers it, so " +
+                    "the route would go unchecked. Fix: install the module that registers its guard."
+        )
     }
 }

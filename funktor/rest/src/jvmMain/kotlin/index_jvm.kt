@@ -45,6 +45,7 @@ val Funktor_Rest = module { config: AppConfig, builder: FunktorRestBuilder.() ->
     // (e.g. saas contributes org-isolation) without this module knowing their types.
     singleton(ConverterCompatBootCheck::class)
     singleton(AuthChainBootCheck::class)
+    singleton(UriParamsBootCheck::class)
 
     val codecConfig = SlumberConfig.default.prependModules(VaultSlumberModule)
 

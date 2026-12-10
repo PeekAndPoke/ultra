@@ -1,7 +1,7 @@
 # ULTRA-00094: Route-check extension-point follow-ups (param-names, entity linter, branch isolation)
 
-> **Status (2026-12-10): IN REVIEW.** Item 2 implemented on wt/routes (round 4 clean, its MINORs in; merge next);
-> items 1 and 6 (first note) are open decisions; items 3 to 5 parked. (created 2026-07-22) Spun out of ULTRA-00090 (two phase auth consistent params)
+> **Status (2026-12-10): IN REVIEW.** Item 2 done and merged; items 1 and 6 (first note) decided (A, A) and
+> implemented on wt/routes, gate next; items 3 to 5 parked. (created 2026-07-22) Spun out of ULTRA-00090 (two phase auth consistent params)
 >
 > **Part of:** ULTRA-00250 (Route auth and error disclosure epic)
 
@@ -85,6 +85,47 @@ needs no app context, unlike the boot checks that do (auth chain, outgoing conve
 is the earliest possible failure and covers every consumer, codegen included. A and B buy a single place to list
 checks at the price of a later failure (A) or dead code (B). C changes nothing for existing apps and nothing is
 expensive to reverse.
+
+### Item 1: decided A (maintainer, 2026-12-10); plan
+
+- `TypedRoute`: the `init` calls of `validateUriPattern()` are deleted; the rule stays as one public function,
+  `missingUriParams()` (non-optional constructor params not in the pattern), so every caller runs the same rule.
+  The `TypedRoute` KDoc says the rule is checked at start (and by codegen), no longer at construction.
+- funktor/rest: `UriParamsBootCheck : RouteBootCheck`, registered by the rest module next to
+  `ConverterCompatBootCheck`. One error per bad route naming the missing params: "add {id} to the pattern or give
+  it a default". The runner lists every bad route in the one start message.
+- funktor/codegen: `RestApiTsContributor` runs `missingUriParams()` itself and refuses to generate for a bad route,
+  so the fixture's assumption (every query parameter is optional) stays true.
+- Tests: unit tests of the rule and the check; a route that used to throw at construction is built now; an e2e
+  start refused with the error; a codegen refusal; mutants.
+- CHANGELOG, Breaking (behaviour): a route whose non-optional params are missing from its pattern no longer fails
+  at construction (`ApiRoutes` init) but at start; codegen refuses it. Not storage: one backend is enough.
+
+### Item 1: implemented (2026-12-10, wt/routes)
+
+- `funktor/core` `TypedRoute`: the three `init { validateUriPattern() }` blocks are gone; `missingUriParams()`
+  returns the names of the non-optional constructor params of the params class that are not in the pattern. The
+  class KDoc says the rule is checked at start by `UriParamsBootCheck` and by codegen.
+- `funktor/rest` `UriParamsBootCheck`, registered in `index_jvm.kt` with the other boot checks (after
+  `AuthChainBootCheck`): one error per bad route, e.g. "Route 'GET /x': params 'P' have 'a', 'b' neither in the
+  pattern nor optional. Fix: add {a} to the pattern or give it a default, add {b} to the pattern or give it a
+  default." The runner joins all of them into the one start error.
+- `funktor/codegen` `RestApiTsContributor.paramsOf`: `check(missing.isEmpty())`, "Route '...' (...) has parameters
+  'x' neither in the pattern nor optional; the app would not start with it. Fix: add {x} to the pattern or give it a
+  default." Fixture `FxMissingParamApiRoutes`.
+- Tests: `ValidateRoutesOnAppStartingSpec` (the route is built without throwing; the exact message for three
+  missing params; passing cases; the runner lists every bad route), `RestApiTsContributorSpec` (codegen refuses),
+  e2e `UriParamsStartRefusedE2eSpec` in funktor/all (the start refused with the exact message).
+- No existing test relied on the constructor throwing: the old text "misses route parameters" occurs nowhere else.
+- Mutants (all RED, restored, cmp-identical): V1 `UriParamsBootCheck` reports nothing: rest 2 of 151, e2e 1 of 1
+  (V1e); V2e its registration removed: e2e 1 of 1; V3 the codegen check disabled: codegen 1 of 105; V4 optional params
+  counted as missing (`missingUriParams` filter dropped): rest 1 of 151.
+- Suites for items 1 and 6 together (XML counts): core 815/0/0 (2 skipped), rest 151/0/0, codegen 105/0/0, saas
+  84/0/0, all 815/0/0 (with the three new e2e specs), demo 67/0/0.
+- CHANGELOG line (Breaking, behaviour): "funktor: a route whose non-optional params are neither in its URI pattern
+  nor optional no longer fails when the `ApiRoutes` are constructed; the app start refuses it (`UriParamsBootCheck`,
+  one message naming every bad route and the fix), and funktor codegen refuses to generate for it.
+  `TypedRoute.missingUriParams()` exposes the rule."
 
 ## 2. Entity `OrgAware` linter
 
@@ -364,6 +405,47 @@ can reach, so failing its start breaks nothing that works safely today. B leaves
 log; C relies on reading the KDoc. Cost of A: new public API on `RouteParamsGuard`, a breaking change for any
 custom guard if the member has no default (give it a default of "covers nothing" to keep it source compatible).
 
+### Item 6, first note: decided A (maintainer, 2026-12-10); plan
+
+- funktor/rest: `@RequiresRouteGuard`, an annotation for marker interfaces of route params. `RouteParamsGuard` gets
+  `val covers: Set<KClass<*>>` with a default of nothing (source compatible).
+  `ValidateRoutesOnAppStarting` gets the registered guards and fails the start (an error) when a route's params
+  implement an annotated marker that no registered guard covers (a guard covers a marker when the marker is one of
+  its `covers` or a subtype of one).
+- funktor/saas: `OrgAwareParam` is annotated `@RequiresRouteGuard`; `OrgIsolationGuard` covers `OrgAwareParam`.
+- Tests: unit tests of the coverage rule; e2e: a hand-composed kontainer without `funktorSaas` and an
+  `OrgAwareParam` route refuses to start, with saas it starts. Mutants.
+- CHANGELOG: Breaking (behaviour) for apps that compose modules by hand without saas and serve `OrgAwareParam`
+  routes (they no longer start); Added: the annotation and `covers`. Not storage: one backend is enough.
+
+### Item 6, first note: implemented (2026-12-10, wt/routes)
+
+- `funktor/rest`: `RequiresRouteGuard` (runtime annotation on classes); `RouteParamsGuard.covers` defaults to
+  `emptySet()`; `ValidateRoutesOnAppStarting` takes `guards: Lazy<List<RouteParamsGuard>>` and, per route, reports
+  every annotated marker among the params class and its supertypes that no guard covers (`marker.isSubclassOf(c)`
+  for some `c` in some `covers`): "Route 'GET /x': params 'P' implement 'M', which needs a route guard
+  (@RequiresRouteGuard), but no registered RouteParamsGuard covers it, so the route would go unchecked. Fix:
+  install the module that registers its guard."
+- `funktor/saas`: `OrgAwareParam` is `@RequiresRouteGuard`; `OrgIsolationGuard.covers = setOf(OrgAwareParam::class)`.
+  The `OrgAware` / `OrgAwareParam` KDocs say a route with such params does not start without the saas module.
+- Tests: `ValidateRoutesOnAppStartingSpec` (no guard, a guard with empty `covers`, a guard covering something else:
+  each the exact error; a guard covering the marker or a supertype of it passes; unmarked params need none; the
+  default `covers` is empty); e2e in funktor/all: `OrgAwareParamWithoutSaasRefusedE2eSpec` (a hand-composed
+  kontainer without `funktorSaas` and an `OrgAwareParam` route: start refused with the exact message) and
+  `OrgAwareParamWithSaasStartsE2eSpec` (the same kontainer with `funktorSaas` starts without start errors).
+- Docs made false (for the DOCS follow-up; docs-site is not edited here): `docs-site/src/data/llms/funktor.md`
+  lines 867-868 and the Aside of `docs-site/src/pages/ultra/funktor/saas.astro` (lines 136-138) say a blueprint
+  without saas gets the interfaces and no checks; now an `OrgAwareParam` route refuses to start without saas. No docs mention the
+  construction-time check of item 1.
+- Mutants (all RED, restored, cmp-identical): W1 the coverage check not run: rest 1 of 151, e2e without saas 1 of 2
+  (W1e); W2 `isSubclassOf` replaced by equality: rest 1 of 151 (the supertype case); W3e `OrgIsolationGuard.covers`
+  empty: e2e with saas 1 of 2; W4e `@RequiresRouteGuard` removed from `OrgAwareParam`: e2e without saas 1 of 2.
+- CHANGELOG lines. Breaking (behaviour): "funktor: an app composed by hand without `funktorSaas` no longer starts
+  when a route's params implement `OrgAwareParam`; before, the route ran without the org check. `funktor(...)`
+  always installs saas and is unaffected." Added: "funktor rest: `@RequiresRouteGuard` for marker interfaces of route
+  params, and `RouteParamsGuard.covers` (default: nothing); the start fails when a route's params implement a marked
+  interface no registered guard covers."
+
 The other two notes of item 6 (base-typed params, body-embedded refs) stay red-team scenarios. Base-typed params
 are covered by `OrgIsolationBootCheck` since item 2 round 3 (an error, not a warning): a `Stored<X>` param whose
 resolving repository can return an `OrgAware` row (a base, an open intermediate, a sibling) must be
@@ -441,6 +523,19 @@ Each finding checked against the code at be8fbe709 before acting.
 
 ## Maintainer decisions (2026-12-10)
 
+- Item 1: "A: move to boot check" (against the recommendation C). Delete the init calls of validateUriPattern in
+  TypedRoute, add UriParamsBootCheck : RouteBootCheck with one aggregated message listing every bad route, missing
+  params named ("add {id} to the pattern or give it a default"). Because codegen and direct TypedRoute users lose
+  the construction check: make funktor/codegen call the same rule itself (refuse to generate for a bad route,
+  keeping the fixture's assumption true), and say in the TypedRoute KDoc that the rule is checked at start. Tests
+  that relied on the constructor throwing change. CHANGELOG Breaking (behaviour): the failure point moves from
+  construction to start.
+- Item 6 (first note): "A: fail the start (Rec.)". @RequiresRouteGuard annotation on marker interfaces (on
+  OrgAwareParam), RouteParamsGuard gets a `covers` member with a default of nothing (source compatible),
+  OrgIsolationGuard covers OrgAwareParam, ValidateRoutesOnAppStarting fails the start when a route's params
+  implement an annotated marker no registered guard covers. E2e: a hand-composed kontainer without funktorSaas and
+  an OrgAwareParam route refuses to start; with saas it starts.
+
 - Round 3, asked whether to add an instance check to the converter: "The mechanism to check this is the
   ConsistentParam interface. So the route param should implement this and check that all params in the route fit
   together. This is why the route layout should always follow the pattern "from biggest to finest", like
@@ -470,3 +565,6 @@ Each finding checked against the code at be8fbe709 before acting.
   wt/routes by deciding per resolving repository. Round 4 (rung 2) next. IN REVIEW.
 - 2026-12-10: round 4 (rung 2) CLEAN in all three charters; its MINORs fixed on wt/routes (default closure, all
   ancestors, KDocs, DOCS note). The coordinator checks the diff and merges.
+- 2026-12-10: master merged into wt/routes (fast-forward to a70991c98); items 1 and 6 (first note) implemented per
+  the maintainer decisions (A, A): `UriParamsBootCheck` and the codegen refusal; `@RequiresRouteGuard` and
+  `RouteParamsGuard.covers`. Suites green, 10 mutants RED. Gate next. IN REVIEW.
