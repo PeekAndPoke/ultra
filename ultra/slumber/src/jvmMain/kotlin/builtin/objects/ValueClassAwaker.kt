@@ -30,45 +30,32 @@ interface ValueClassAwaker : Awaker {
 
     private class Default(type: KType) : ValueClassAwaker {
         private val reified = ReifiedKType(type)
-        private val primaryCtor = reified.ctor
 
-        /** A value class has exactly one ctor parameter — the underlying value. */
+        /** Always present for a value class: [ReifiedKType.ctorParams2Types] has its single parameter. */
+        private val ctor = requireNotNull(reified.ctor) { "${reified.type} has no primary constructor" }
+
+        /** A value class has exactly one ctor parameter: the underlying value. */
         private val param = reified.ctorParams2Types.first().first
 
         /** The reified type of that parameter, so a generic value class resolves its argument. */
         private val innerType = reified.ctorParams2Types.first().second
 
         init {
-            // Value classes usually have a synthetic/private constructor — make it callable.
-            primaryCtor?.isAccessible = true
-            primaryCtor?.javaConstructor?.isAccessible = true
+            // Value classes usually have a synthetic/private constructor: make it callable.
+            ctor.isAccessible = true
+            ctor.javaConstructor?.isAccessible = true
         }
 
         override fun awake(data: Any?, context: Awaker.Context): Any? {
-            val ctor = primaryCtor ?: return null
-
-            // A null raw value cannot construct a value class whose underlying is non-null. Short-circuit
-            // BEFORE awaking the inner: awaking `null` against a non-null inner type resolves to a
-            // NonNullAwaker and would THROW here. A nullable UNDERLYING (`value class N(val v: String?)`)
-            // still proceeds and constructs `N(null)`. (For a null nullable value-class TYPE, this awaker
-            // is bare — not NonNull-wrapped — so returning null yields a null field.)
-            // TODO(scan): the guard reads only the INNER nullability, never reified.type's. For a
-            //   nullable use site of a value class over a nullable inner (`val x: N?`), null awakes to
-            //   N(null) rather than null, so N(null) and an absent value are indistinguishable and the
-            //   round trip breaks.
-            if (data == null && !innerType.isMarkedNullable) {
+            // A null is null for a nullable use site (`val x: N?`, D2), and for a non-null underlying, which a
+            // value class cannot hold. Only a non-null use site of a nullable underlying constructs `N(null)`,
+            // which is how `N(null)` slumbers.
+            if (data == null && (reified.type.isMarkedNullable || !innerType.isMarkedNullable)) {
                 return null
             }
 
-            // Awake the raw scalar to the underlying type — its codec selects string/number/etc.
+            // Awake the raw scalar to the underlying type; a present value never comes back null (the engine).
             val inner = context.awake(innerType, data)
-
-            // Defensive backstop: with the built-in modules a non-null inner type is NonNull-wrapped and
-            // never returns null (it throws), so this is unreachable for them — it only fires if a
-            // third-party SlumberModule returns an un-wrapped awaker for a non-null type.
-            if (inner == null && !innerType.isMarkedNullable) {
-                return null
-            }
 
             return context.callConstructor(ctor, mapOf(param to inner), data, reified.type)
         }

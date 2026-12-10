@@ -13,8 +13,8 @@ import java.lang.constant.ConstantDesc
 import java.math.BigDecimal
 import kotlin.reflect.typeOf
 
-// ULTRA-00340 step D, cluster C-3: a generic data class reads nullability from the declared T, and
-// ReifiedKType maps a star projection to non-null Any instead of the upper bound (fixed in ULTRA-00383).
+// ULTRA-00340 step D, cluster C-3: a generic data class read nullability from the declared T (P1A-4, fixed in F3),
+// and ReifiedKType mapped a star projection to non-null Any instead of the upper bound (fixed in ULTRA-00383).
 
 data class C3Box<T>(val v: T)
 
@@ -86,15 +86,17 @@ class C3GenericNullabilitySpec : StringSpec({
     val codec = Codec.default
 
     "P1A-4 P2A-1 P7A-2: C3Box<String?> awakes an explicit null" {
-        knownDefect("P1A-4", AwakerException::class) {
-            codec.awake(typeOf<C3Box<String?>>(), mapOf("v" to null)) shouldEqualStrictly C3Box<String?>(null)
-        }
+        codec.awake(typeOf<C3Box<String?>>(), mapOf("v" to null)) shouldEqualStrictly C3Box<String?>(null)
+    }
+
+    "P1A-4 (F3): an absent key under a T reified as nullable reads null, as for a declared nullable field" {
+        codec.awake(typeOf<C3Box<String?>>(), emptyMap<String, Any?>()) shouldEqualStrictly C3Box<String?>(null)
+        // A T reified as non-null keeps it required.
+        shouldThrow<AwakerException> { codec.awake(typeOf<C3Box<String>>(), emptyMap<String, Any?>()) }
     }
 
     "P1A-4 P2A-1 P2B-4: the KClass overload (C3Box<Any?>) awakes an explicit null" {
-        knownDefect("P1A-4", AwakerException::class) {
-            codec.awake(C3Box::class, mapOf("v" to null)) shouldEqualStrictly C3Box(null)
-        }
+        codec.awake(C3Box::class, mapOf("v" to null)) shouldEqualStrictly C3Box(null)
     }
 
     "P2B-4: Pair<String, Int?> with a null second round-trips" {
@@ -103,37 +105,27 @@ class C3GenericNullabilitySpec : StringSpec({
 
         codec.slumber(type, pair) shouldEqualStrictly mapOf("first" to "a", "second" to null)
 
-        knownDefect("P2B-4", AwakerException::class) {
-            codec.awake(type, codec.slumber(type, pair)) shouldEqualStrictly pair
-        }
+        codec.awake(type, codec.slumber(type, pair)) shouldEqualStrictly pair
     }
 
     "P2B-4: under an optional field the generic null does not turn into the default" {
-        knownDefect("P2B-4") {
-            codec.awake(C3Outer::class, mapOf("box" to mapOf("v" to null))) shouldEqualStrictly
-                    C3Outer(C3Box(null))
-        }
+        codec.awake(C3Outer::class, mapOf("box" to mapOf("v" to null))) shouldEqualStrictly
+                C3Outer(C3Box(null))
     }
 
     "P7A-2: a stored null in a T field with a default awakes to null, not the default" {
-        knownDefect("P7A-2") {
-            codec.awake(typeOf<C3DefaultBox<String?>>(), mapOf("v" to null)) shouldEqualStrictly
-                    C3DefaultBox<String?>(null)
-        }
+        codec.awake(typeOf<C3DefaultBox<String?>>(), mapOf("v" to null)) shouldEqualStrictly
+                C3DefaultBox<String?>(null)
     }
 
     "P7A-3a P7B-6 P2A-1: C3Box<*> awakes an explicit null (the bound of T is Any?)" {
         // The ReifiedKType half (P7A-3a) is fixed in ULTRA-00383: T reifies to its bound Any?.
         ReifiedKType(typeOf<C3Box<*>>()).ctorParams2Types.single().second shouldEqualStrictly typeOf<Any?>()
 
-        // What remains is P1A-4: DataClassAwaker reads the declared nullability of T, not the reified type.
-        knownDefect("P1A-4", AwakerException::class) {
-            codec.awake(typeOf<C3Box<*>>(), mapOf("v" to null)) shouldEqualStrictly C3Box(null)
-        }
-        knownDefect("P1A-4", AwakerException::class) {
-            codec.awake(typeOf<C3StarHolder>(), mapOf("box" to mapOf("v" to null))) shouldEqualStrictly
-                    C3StarHolder(C3Box(null))
-        }
+        // P1A-4, fixed in F3: DataClassAwaker reads the nullability of the reified type.
+        codec.awake(typeOf<C3Box<*>>(), mapOf("v" to null)) shouldEqualStrictly C3Box(null)
+        codec.awake(typeOf<C3StarHolder>(), mapOf("box" to mapOf("v" to null))) shouldEqualStrictly
+                C3StarHolder(C3Box(null))
     }
 
     "P7A-3b P7C-8 P7B-6: C3NumBox<*> refuses a non-Number with an AwakerException" {
@@ -154,17 +146,13 @@ class C3GenericNullabilitySpec : StringSpec({
     }
 
     "R1-5 (ULTRA-00383): a nullable holder of C3Box<*> keeps a stored box with a null inside" {
-        // Until P1A-4 the inner null is refused and the nullable field silently turns null.
-        knownDefect("P1A-4") {
-            codec.awake(typeOf<C3NullableStarHolder>(), mapOf("box" to mapOf("v" to null))) shouldEqualStrictly
-                    C3NullableStarHolder(C3Box(null))
-        }
+        // P1A-4 and decision 1, fixed in F3: the inner null is read, and an unreadable box would be an error.
+        codec.awake(typeOf<C3NullableStarHolder>(), mapOf("box" to mapOf("v" to null))) shouldEqualStrictly
+                C3NullableStarHolder(C3Box(null))
     }
 
     "R1-5 (ULTRA-00383): a null stored for a nullable value class W<*>? awakes to null, not W(null)" {
-        knownDefect("D2") {
-            codec.awake(typeOf<C3WStarHolder>(), mapOf("w" to null)) shouldEqualStrictly C3WStarHolder(null)
-        }
+        codec.awake(typeOf<C3WStarHolder>(), mapOf("w" to null)) shouldEqualStrictly C3WStarHolder(null)
     }
 
     "R1-1 (ULTRA-00383): a star-projected type whose bound has no codec of its own round-trips" {
@@ -253,23 +241,17 @@ class C3GenericNullabilitySpec : StringSpec({
         codec.awake(typeOf<Map<String, CharSequence>>(), mapOf("a" to "b")) shouldEqualStrictly mapOf("a" to "b")
     }
 
-    "M5 (ULTRA-00383): a stored null for a non-null field of a type without a codec is refused, also under an optional" {
-        // Today: the NonNull error is recoverable, so the default or the optional ancestor's null is taken.
-        knownDefect("decision 1") {
-            shouldThrow<AwakerException> { codec.awake(typeOf<C3ThemeDefault>(), mapOf("t" to null)) }
-        }
-        knownDefect("decision 1") {
-            shouldThrow<AwakerException> { codec.awake(typeOf<C3ThemeOuter>(), mapOf("x" to mapOf("t" to null))) }
-        }
+    "M5 (ULTRA-00383): a stored null for a non-null field of a type without a codec is refused under an optional" {
+        // Decision 1, fixed in F3: no optional ancestor swallows the NonNull error.
+        shouldThrow<AwakerException> { codec.awake(typeOf<C3ThemeOuter>(), mapOf("x" to mapOf("t" to null))) }
+        // Decision 41 (an explicit null for a non-null parameter with a default takes the default) overrides the
+        // M5 pin's "refused" for the field's own default.
+        codec.awake(typeOf<C3ThemeDefault>(), mapOf("t" to null)) shouldEqualStrictly C3ThemeDefault()
     }
 
     "M5 (ULTRA-00383): a value not of a concrete-codec bound is refused in a nullable or optional field" {
-        // Today: the optional or nullable path reads the bound's awaker unwrapped, which returns null for "x".
-        knownDefect("decision 1") {
-            shouldThrow<AwakerException> { codec.awake(typeOf<C3NullableNum<*>>(), mapOf("v" to "x")) }
-        }
-        knownDefect("decision 1") {
-            shouldThrow<AwakerException> { codec.awake(typeOf<C3OptionalNum<*>>(), mapOf("v" to "x")) }
-        }
+        // Decision 1, fixed in F3: the engine refuses a present value that awakes to null.
+        shouldThrow<AwakerException> { codec.awake(typeOf<C3NullableNum<*>>(), mapOf("v" to "x")) }
+        shouldThrow<AwakerException> { codec.awake(typeOf<C3OptionalNum<*>>(), mapOf("v" to "x")) }
     }
 })

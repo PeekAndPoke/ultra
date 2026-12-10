@@ -179,14 +179,15 @@ class RedactedCodecSpec : StringSpec({
         }
     }
 
-    "C-1: every OTHER AwakerException under an optional ancestor still falls back to the default" {
-        // The lenient default is a recorded decision; only the placeholder is exempt from it. A null for the
-        // non-null csrfSecret THROWS (NonNullAwaker), so this reaches the catch, unlike a merely unreadable value.
-        val out = codec.awake<OptionalAncestor>(
-            mapOf("security" to mapOf("csrfSecret" to null, "csrfTtlMillis" to 1)),
-        )!!
+    "C-1, decision 1: every other AwakerException under an optional ancestor propagates too (strict, F3)" {
+        // Was: the lenient default took over for anything but the placeholder. Strict since F3: no default
+        // swallows a failure, so a null for the non-null csrfSecret is reported at its path.
+        shouldThrow<AwakerException> {
+            codec.awake<OptionalAncestor>(mapOf("security" to mapOf("csrfSecret" to null, "csrfTtlMillis" to 1)))
+        }.path shouldBe "root.security.csrfSecret"
 
-        out.security shouldBe Security(Redacted("CHANGE_ME"), 0L)
+        // An absent section still takes its default.
+        codec.awake<OptionalAncestor>(emptyMap<String, Any?>())!!.security shouldBe Security(Redacted("CHANGE_ME"), 0L)
     }
 
     "nothing else is disturbed — the branch claims Redacted and only Redacted" {

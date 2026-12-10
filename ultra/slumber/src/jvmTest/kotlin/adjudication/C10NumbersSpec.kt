@@ -333,7 +333,8 @@ class C10NumbersSpec : StringSpec({
         codec.awake(typeOf<Boolean>(), true) shouldEqualStrictly true
         codec.awake(typeOf<Boolean>(), "true") shouldEqualStrictly true
         codec.awake(typeOf<Boolean>(), "false") shouldEqualStrictly false
-        codec.awake(typeOf<Boolean?>(), "yes") shouldEqualStrictly null
+        // Strict (decision 1, F3): refused as nullable too (was null).
+        shouldThrow<AwakerException> { codec.awake(typeOf<Boolean?>(), "yes") }
 
         listOf<Any>("yes", "", "TRUE", "1", "0", "2147483648", "1.0", 1, 0, 1.0, 0.5, 4294967296L, Double.NaN).forEach {
             shouldThrow<AwakerException> { codec.awake(typeOf<Boolean>(), it) }
@@ -352,9 +353,10 @@ class C10NumbersSpec : StringSpec({
 
         // Today: four entries in, one out; the input order picks the winner.
         codec.awake(typeOf<Map<Int, String>>(), aliases) shouldEqualStrictly mapOf(1 to "d")
-        // With a nullable key type every unreadable key collapses onto null.
-        codec.awake(typeOf<Map<Int?, String>>(), linkedMapOf("x" to "a", "y" to "b")) shouldEqualStrictly
-                mapOf(null to "b")
+        // With a nullable key type an unreadable key is refused (decision 1, F3; collapsed onto null before).
+        shouldThrow<AwakerException> {
+            codec.awake(typeOf<Map<Int?, String>>(), linkedMapOf("x" to "a", "y" to "b"))
+        }
     }
 
     // Cost and test defects //////////////////////////////////////////////////////////////////////////////////////

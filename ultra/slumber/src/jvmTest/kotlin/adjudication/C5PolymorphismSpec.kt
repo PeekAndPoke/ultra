@@ -425,11 +425,11 @@ class C5PolymorphismSpec : StringSpec({
     }
 
     "P3B-16 P2A-14 P2B-10: a plain object writes its @Slumber.Field properties, as a sealed object does" {
-        knownDefect("P3B-16") {
-            codec.slumber(C5PlainObject) shouldEqualStrictly mapOf("x" to 1)
-        }
+        codec.slumber(C5PlainObject) shouldEqualStrictly mapOf("x" to 1)
+        // It still reads back as the singleton.
+        codec.awake(C5PlainObject::class, mapOf("x" to 1)) shouldEqualStrictly C5PlainObject
 
-        // Today the same object under a sealed parent keeps the field:
+        // The same object under a sealed parent keeps the field too:
         (codec.slumber(C5WithObject.O) as Map<*, *>)["x"] shouldEqualStrictly 1
     }
 

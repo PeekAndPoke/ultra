@@ -72,7 +72,7 @@ interface Awaker {
          * Throws an [AwakerException] for [input] at this path: `Cannot read <path>: <reason>`.
          *
          * Without a [reason] it says what was expected ([expectedType]) and what came (the input's kind, never its
-         * value, ULTRA-00300). [recoverable] `false` keeps an optional parameter from swallowing it.
+         * value, ULTRA-00300). [recoverable] only marks the exception; nothing swallows a failure (decision 1).
          */
         @Throws(AwakerException::class)
         fun reject(

@@ -330,11 +330,14 @@ class RoundTripMatrixSpec : StringSpec({
                 Res.Throws(AwakerException::class)
     }
 
-    "A null value class over a nullable inner comes back as N(null) [D2]" {
+    "A null value class over a nullable inner comes back as null, not N(null) [D2, fixed in F3]" {
         val slumbered = codec.slumber(typeOf<MxVcNullableHolder>(), MxVcNullableHolder(null))
 
         slumbered shouldEqualStrictly mapOf("x" to null)
-        codec.awake(typeOf<MxVcNullableHolder>(), slumbered) shouldEqualStrictly MxVcNullableHolder(MxVcNullable(null))
+        codec.awake(typeOf<MxVcNullableHolder>(), slumbered) shouldEqualStrictly MxVcNullableHolder(null)
+        codec.awake(typeOf<MxVcNullable?>(), null) shouldEqualStrictly null
+        // A non-null use site still reads N(null), which is how N(null) slumbers.
+        codec.awake(typeOf<MxVcNullable>(), null) shouldEqualStrictly MxVcNullable(null)
     }
 
     "An unregistered child is refused on write, its parent could not read it back [E3]" {

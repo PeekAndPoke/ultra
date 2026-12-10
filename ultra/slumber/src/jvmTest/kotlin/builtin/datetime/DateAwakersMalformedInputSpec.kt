@@ -3,7 +3,6 @@ package io.peekandpoke.ultra.slumber.builtin.datetime
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
-import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import io.peekandpoke.ultra.datetime.MpInstant
 import io.peekandpoke.ultra.datetime.MpLocalDate
@@ -68,11 +67,11 @@ class DateAwakersMalformedInputSpec : StringSpec({
     val noTs = listOf(mapOf("timezone" to "UTC"), mapOf("ts" to "yesterday", "timezone" to "UTC"), emptyMap<String, Any>())
     val notAMap = listOf("2022-04-05", 42, listOf(1), true)
 
-    /** Read as [type] at the root and in a box, non-null: refused; in a nullable box: null. */
+    /** Read as [type] at the root, in a box and in a nullable box: refused (strict, decision 1; was null in F7). */
     fun refused(type: KType, input: Any?) = withClue("$type <- $input") {
         shouldThrow<AwakerException> { codec.awake(type, input) }
         shouldThrow<AwakerException> { codec.awake(boxOf(type), mapOf("value" to input)) }
-        (codec.awake(nullableBoxOf(type), mapOf("value" to input)) as NullableBox<*>).value.shouldBeNull()
+        shouldThrow<AwakerException> { codec.awake(nullableBoxOf(type), mapOf("value" to input)) }
     }
 
     "a zone that is missing or not a string is refused by the awakers that need one" {

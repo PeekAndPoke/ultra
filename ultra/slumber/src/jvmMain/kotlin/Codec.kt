@@ -8,6 +8,7 @@ import kotlin.reflect.KClass
 import kotlin.reflect.KType
 import kotlin.reflect.KTypeProjection
 import kotlin.reflect.full.createType
+import kotlin.reflect.full.withNullability
 
 /**
  * Orchestrates serialization (slumber) and deserialization (awake) using a [SlumberConfig].
@@ -89,10 +90,10 @@ open class Codec(
     /**
      * Deserializes [data] into an object of the given [type], throwing [AwakerException] on failure.
      *
+     * Strict: a present value that cannot be read is an error at any depth, under a nullable type too.
+     *
      * Awakes the input once; the reported error names the failing path.
      */
-    // TODO(scan): the contract below is unsound - `awake(typeOf<Unit>(), 1)` and
-    //  `awake(typeOf<Int?>(), "abc")` both return null for non-null data.
     @OptIn(ExperimentalContracts::class, ExperimentalExtendedContracts::class)
     fun awake(type: KType, data: Any?): Any? {
         contract {
@@ -111,9 +112,21 @@ open class Codec(
         return awake(type.createType(), data, context) as T?
     }
 
-    /** Nested awake that reuses the caller's [context], so path tracking and logs keep accumulating. */
+    /**
+     * Nested awake that reuses the caller's [context], so path tracking and logs keep accumulating.
+     *
+     * Strict (ULTRA-00340 decision 1): a present value that the awaker turns into null is an [AwakerException],
+     * whatever the module and whether [type] is nullable or not; only a null input may give null.
+     */
     internal fun awake(type: KType, data: Any?, context: Awaker.Context): Any? {
-        return getAwaker(type).awake(data, context)
+        return getAwaker(type).awake(data, context).also { checkPresent(type, data, it, context) }
+    }
+
+    /** Throws when [data] was present but awoke to null; see [awake]. */
+    private fun checkPresent(type: KType, data: Any?, result: Any?, context: Awaker.Context) {
+        if (result == null && data != null) {
+            context.reject(input = data, expectedType = type.withNullability(false))
+        }
     }
 
     // TODO(scan): `as? T?` is erased and never checks anything (B6, F8).
@@ -123,7 +136,8 @@ open class Codec(
 
         @Suppress("UNCHECKED_CAST")
         return try {
-            awaker.awake(data, createAwakerContext(type))
+            val context = createAwakerContext(type)
+            awaker.awake(data, context).also { checkPresent(type, data, it, context) }
         } catch (e: SlumberException) {
             e.recordStackTraceOnce()
             throw e
@@ -146,17 +160,14 @@ open class Codec(
         return slumberInternal(targetType, data)
     }
 
-    /** Nested slumber that picks the slumberer from the RUNTIME class of [data] (`Nothing` when null). */
+    /** Nested slumber that picks the slumberer from the RUNTIME class of [data]; a null is written as null (P1A-11). */
     // TODO(scan): the `T` here is the SOURCE type, but the returned value is raw data (Map/List/scalar),
     //  and the cast is unchecked - a caller that names T gets a silently mistyped reference.
     internal fun <T : Any> slumber(data: Any?, context: Slumberer.Context): T? {
-        val cls = when {
-            data != null -> data::class
-            else -> Nothing::class
-        }
+        if (data == null) return null
 
         @Suppress("UNCHECKED_CAST")
-        return slumber(cls, data, context) as T?
+        return slumber(data::class, data, context) as T?
     }
 
     /** Nested slumber against an approximated type; see `Codec.Companion.createType` for the approximation. */

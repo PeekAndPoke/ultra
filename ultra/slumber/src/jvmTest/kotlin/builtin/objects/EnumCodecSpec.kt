@@ -1,7 +1,9 @@
 package io.peekandpoke.ultra.slumber.builtin.objects
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
+import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
 import io.peekandpoke.ultra.slumber.awake
 import io.peekandpoke.ultra.slumber.slumber
@@ -18,13 +20,13 @@ class EnumCodecSpec : StringSpec({
         codec.awake<TestColor>("BLUE") shouldBe TestColor.BLUE
     }
 
-    "Awake from invalid string returns null for nullable type" {
-        codec.awake<TestColor?>("INVALID") shouldBe null
+    "Awake from invalid string is refused (decision 1) for nullable type" {
+        shouldThrow<AwakerException> { codec.awake<TestColor?>("INVALID") }
     }
 
-    "Awake from non-string returns null for nullable type" {
-        codec.awake<TestColor?>(123) shouldBe null
-        codec.awake<TestColor?>(mapOf("a" to 1)) shouldBe null
+    "Awake from non-string is refused (decision 1) for nullable type" {
+        shouldThrow<AwakerException> { codec.awake<TestColor?>(123) }
+        shouldThrow<AwakerException> { codec.awake<TestColor?>(mapOf("a" to 1)) }
     }
 
     "Awake from null returns null for nullable type" {
@@ -32,8 +34,8 @@ class EnumCodecSpec : StringSpec({
     }
 
     "Enum names are case-sensitive" {
-        codec.awake<TestColor?>("red") shouldBe null
-        codec.awake<TestColor?>("Red") shouldBe null
+        shouldThrow<AwakerException> { codec.awake<TestColor?>("red") }
+        shouldThrow<AwakerException> { codec.awake<TestColor?>("Red") }
     }
 
     "Slumber produces enum name" {

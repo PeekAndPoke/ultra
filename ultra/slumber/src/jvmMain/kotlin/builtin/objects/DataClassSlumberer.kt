@@ -11,9 +11,6 @@ import io.peekandpoke.ultra.slumber.Slumberer
 import kotlin.reflect.KClass
 import kotlin.reflect.KProperty1
 import kotlin.reflect.KType
-import kotlin.reflect.jvm.isAccessible
-import kotlin.reflect.jvm.javaConstructor
-import kotlin.reflect.jvm.javaMethod
 
 /**
  * Serializes data class instances into Maps by iterating over constructor properties plus any
@@ -88,29 +85,8 @@ interface DataClassSlumberer : Slumberer {
     }
 
     private class Default(type: KType) : DataClassSlumberer {
-        /** Raw cls of the rootType */
-        val reified = ReifiedKType(type)
-
-        /** Gets the primary Ctor */
-        val primaryCtor = reified.ctor
-
         /** The fields written, see [slumberFields]. */
-        val allSlumberFields = slumberFields(reified)
-
-        init {
-            // We need to make all constructors accessible.
-            // This is necessary so that overloaded constructors with default values can be called correctly.
-            // We need to also make the java underlying java methods accessible, as the Kotlin impl is sometimes buggy.
-            primaryCtor?.isAccessible = true
-            primaryCtor?.javaMethod?.isAccessible = true
-            primaryCtor?.javaConstructor?.isAccessible = true
-
-            reified.cls.constructors.forEach {
-                it.isAccessible = true
-                it.javaMethod?.isAccessible = true
-                it.javaConstructor?.isAccessible = true
-            }
-        }
+        val allSlumberFields = slumberFields(ReifiedKType(type))
 
         // Steps into every field, so a nested failure names its path (P2A-11) and the depth limit counts objects.
         override fun slumber(data: Any?, context: Slumberer.Context): Map<String, Any?>? {

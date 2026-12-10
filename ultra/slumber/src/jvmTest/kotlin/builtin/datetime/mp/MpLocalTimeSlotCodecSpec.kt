@@ -1,9 +1,12 @@
 package io.peekandpoke.ultra.slumber.builtin.datetime.mp
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.peekandpoke.ultra.datetime.MpLocalTime
 import io.peekandpoke.ultra.datetime.MpLocalTimeSlot
+import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
 import io.peekandpoke.ultra.slumber.awake
 import io.peekandpoke.ultra.slumber.slumber
@@ -55,35 +58,41 @@ class MpLocalTimeSlotCodecSpec : StringSpec({
                 86_399_999.milliseconds
     }
 
-    "neither duration nor to, or no from, awakes to null, as an incomplete data class did" {
-        codec.awake<MpLocalTimeSlot?>(mapOf("from" to 0L)) shouldBe null
-        codec.awake<MpLocalTimeSlot?>(mapOf("to" to 0L)) shouldBe null
-        codec.awake<MpLocalTimeSlot?>("nonsense") shouldBe null
-        codec.awake<NullableWrapper>(mapOf("slot" to mapOf("from" to 0L))) shouldBe NullableWrapper(null)
+    "neither duration nor to, or no from, is refused, also as nullable (decision 1)" {
+        shouldThrow<AwakerException> { codec.awake<MpLocalTimeSlot?>(mapOf("from" to 0L)) }
+        shouldThrow<AwakerException> { codec.awake<MpLocalTimeSlot?>(mapOf("to" to 0L)) }
+        shouldThrow<AwakerException> { codec.awake<MpLocalTimeSlot?>("nonsense") }
+        shouldThrow<AwakerException> { codec.awake<NullableWrapper>(mapOf("slot" to mapOf("from" to 0L))) }
+        codec.awake<NullableWrapper>(mapOf("slot" to null)) shouldBe NullableWrapper(null)
     }
 
     // ULTRA-00340 decision 38: a duration is lossless only; it was truncated and saturated before.
     "a BigDecimal with a huge exponent is refused fast, no exception" {
-        fun awakeWithin(duration: BigDecimal): MpLocalTimeSlot? {
+        /** The slot, or the AwakerException that refused it (strict, decision 1). */
+        fun awakeWithin(duration: BigDecimal): Any? {
             val worker = Executors.newSingleThreadExecutor { Thread(it).apply { isDaemon = true } }
 
             return try {
-                worker.submit<MpLocalTimeSlot?> {
-                    codec.awake<MpLocalTimeSlot?>(mapOf("from" to 0L, "duration" to duration))
+                worker.submit<Any?> {
+                    try {
+                        codec.awake<MpLocalTimeSlot?>(mapOf("from" to 0L, "duration" to duration))
+                    } catch (e: AwakerException) {
+                        e
+                    }
                 }.get(5, TimeUnit.SECONDS)
             } finally {
                 worker.shutdownNow()
             }
         }
 
-        awakeWithin(BigDecimal("1e400000000")) shouldBe null
-        awakeWithin(BigDecimal("-1e400000000")) shouldBe null
-        awakeWithin(BigDecimal("1e-400000000")) shouldBe null
+        awakeWithin(BigDecimal("1e400000000")).shouldBeInstanceOf<AwakerException>()
+        awakeWithin(BigDecimal("-1e400000000")).shouldBeInstanceOf<AwakerException>()
+        awakeWithin(BigDecimal("1e-400000000")).shouldBeInstanceOf<AwakerException>()
     }
 
     "NaN and Infinity are no duration (decision 38; Infinity gave the longest or an empty slot before)" {
         listOf(Double.NaN, Float.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY).forEach { duration ->
-            codec.awake<MpLocalTimeSlot?>(mapOf("from" to 0L, "duration" to duration)) shouldBe null
+            shouldThrow<AwakerException> { codec.awake<MpLocalTimeSlot?>(mapOf("from" to 0L, "duration" to duration)) }
         }
     }
 
@@ -95,13 +104,17 @@ class MpLocalTimeSlotCodecSpec : StringSpec({
         awake(BigInteger("9007199254740992")) shouldBe longest
         awake(9.007199254740993e15) shouldBe longest
         awake(Long.MAX_VALUE) shouldBe longest
-        awake(BigDecimal("9007199254740990.5")) shouldBe null
-        awake(BigDecimal("9007199254740991.5")) shouldBe null
+        shouldThrow<AwakerException> { awake(BigDecimal("9007199254740990.5")) }
+        shouldThrow<AwakerException> { awake(BigDecimal("9007199254740991.5")) }
     }
 
-    "only an ABSENT duration falls back to to: an explicit null or a non-number duration awakes to null" {
-        codec.awake<MpLocalTimeSlot?>(mapOf("from" to 0L, "duration" to null, "to" to 3_600_000L)) shouldBe null
-        codec.awake<MpLocalTimeSlot?>(mapOf("from" to 0L, "duration" to "x", "to" to 3_600_000L)) shouldBe null
+    "only an ABSENT duration falls back to to: an explicit null or a non-number duration is refused" {
+        shouldThrow<AwakerException> {
+            codec.awake<MpLocalTimeSlot?>(mapOf("from" to 0L, "duration" to null, "to" to 3_600_000L))
+        }
+        shouldThrow<AwakerException> {
+            codec.awake<MpLocalTimeSlot?>(mapOf("from" to 0L, "duration" to "x", "to" to 3_600_000L))
+        }
     }
 
     "a duration beyond Long or with a fraction is refused (decision 38); a whole one in any Number type is read" {
@@ -111,7 +124,7 @@ class MpLocalTimeSlotCodecSpec : StringSpec({
             BigInteger("18446744073709551621"), BigInteger("-18446744073709551621"), BigDecimal("1e30"),
             BigDecimal("1e19"), BigDecimal("-1e19"), BigDecimal("14400000.9"), 14_400_000.5, -1e30,
             BigInteger("-18446744073709551611"),
-        ).forEach { awake(it) shouldBe null }
+        ).forEach { shouldThrow<AwakerException> { awake(it) } }
 
         listOf<Number>(14_400_000, 14_400_000L, 14_400_000.0, BigInteger.valueOf(14_400_000), BigDecimal("14400000.0"))
             .forEach { awake(it) shouldBe night }

@@ -37,15 +37,17 @@ enum class Probe(val label: String, val value: Any) {
     TsNaN("{ts: NaN, timezone: \"UTC\"}", mapOf("ts" to Double.NaN, "timezone" to "UTC")),
 }
 
-/** What awaking a [Probe] does, as the non-null type, the nullable type and an optional field. */
+/**
+ * What awaking a [Probe] does, as the non-null type, the nullable type and an optional field.
+ *
+ * Strict (ULTRA-00340 decision 1, batch F3): a present value is read or refused alike in all three; before F3 the
+ * nullable type gave null and the optional field its default for a refused value.
+ */
 sealed interface Wt {
-    /** Refused: [AwakerException] as non-null, null as nullable, the default as an optional field. */
+    /** Refused: [AwakerException] as non-null, as nullable and as an optional field. */
     data object Rejects : Wt
 
-    /** Refused below the root: [AwakerException] as non-null AND as nullable; the default as an optional field. */
-    data object RejectsNested : Wt
-
-    /** Accepted as [value], for the non-null and the nullable type alike. */
+    /** Accepted as [value], for the non-null and the nullable type and the optional field alike. */
     data class Gives(val value: Any?) : Wt
 
     /** A raw [type] escapes, past the nullable type and past an optional field's fallback. */
@@ -56,14 +58,11 @@ sealed interface Wt {
 class Dev(val outcome: Wt, val ids: String)
 
 private fun gives(value: Any?, ids: String = "") = Dev(Wt.Gives(value), ids)
-private fun rejectsNested(ids: String = "") = Dev(Wt.RejectsNested, ids)
 private fun raw(type: KClass<out Throwable>, ids: String = "") = Dev(Wt.Raw(type), ids)
 
 /** Every probe [block] gives, with [ids]. */
 private fun allProbes(ids: String, block: (Probe) -> Any?): Map<Probe, Dev> =
     Probe.entries.associateWith { gives(block(it), ids) }
-
-private val listAndMapProbes = listOf(Probe.ListOfText, Probe.MapOfText, Probe.MapWithIntKey, Probe.TsNaN)
 
 /** What the String awaker makes of each scalar probe; lists and maps it refuses. */
 private val stringCoercions: Map<Probe, String> = mapOf(
@@ -165,7 +164,8 @@ val wrongTyped: Map<String, Map<Probe, Dev>> = mapOf(
     // Any, Serializable, Unit ///////////////////////////////////////////////////////////////////////////////
     "Any" to allProbes("") { it.value },
     "Serializable" to allProbes("") { it.value },
-    "Unit" to allProbes("C6") { null },
+    // Unit reads only a null: a present value is refused (decision 1, F3; was null, C6).
+    "Unit" to emptyMap(),
     // kotlinx JSON ///////////////////////////////////////////////////////////////////////////////////////////
     "JsonElement" to jsonScalars.mapValues { (_, v) -> gives(v) } + mapOf(
         Probe.ListOfText to gives(JsonArray(listOf(JsonPrimitive("abc")))),
@@ -183,37 +183,30 @@ val wrongTyped: Map<String, Map<Probe, Dev>> = mapOf(
     // Anything at all awakes to JsonNull.
     "JsonNull" to allProbes("A-3") { JsonNull },
     // Collections ////////////////////////////////////////////////////////////////////////////////////////////
-    "List" to mapOf(Probe.ListOfText to rejectsNested()),
-    "Iterable" to mapOf(Probe.ListOfText to rejectsNested()),
+    "List" to emptyMap(),
+    "Iterable" to emptyMap(),
     "Set" to mapOf(Probe.ListOfText to gives(setOf("abc"))),
-    "Map" to mapOf(
-        Probe.MapOfText to rejectsNested(),
-        Probe.MapWithIntKey to rejectsNested(),
-        Probe.TsNaN to rejectsNested(),
-    ),
+    "Map" to emptyMap(),
     "Array" to mapOf(Probe.ListOfText to gives(arrayOf("abc"))),
-    "BooleanArray" to mapOf(Probe.ListOfText to rejectsNested()),
-    "ByteArray" to mapOf(Probe.ListOfText to rejectsNested()),
-    "CharArray" to mapOf(Probe.ListOfText to rejectsNested()),
-    "ShortArray" to mapOf(Probe.ListOfText to rejectsNested()),
-    "IntArray" to mapOf(Probe.ListOfText to rejectsNested()),
-    "LongArray" to mapOf(Probe.ListOfText to rejectsNested()),
-    "FloatArray" to mapOf(Probe.ListOfText to rejectsNested()),
-    "DoubleArray" to mapOf(Probe.ListOfText to rejectsNested()),
+    "BooleanArray" to emptyMap(),
+    "ByteArray" to emptyMap(),
+    "CharArray" to emptyMap(),
+    "ShortArray" to emptyMap(),
+    "IntArray" to emptyMap(),
+    "LongArray" to emptyMap(),
+    "FloatArray" to emptyMap(),
+    "DoubleArray" to emptyMap(),
     // Objects ////////////////////////////////////////////////////////////////////////////////////////////////
     "Enum" to emptyMap(),
     "EnumWithBody" to emptyMap(),
     "Object" to allProbes("D7") { MxObject },
-    "DataClass" to mapOf(Probe.MapOfText to rejectsNested()),
+    "DataClass" to emptyMap(),
     // Any Map makes an instance: a no-arg class has no parameters to miss, and unknown keys are ignored.
     "NoArgClass" to listOf(Probe.MapOfText, Probe.MapWithIntKey, Probe.TsNaN).associateWith { gives(MxNoArg()) },
-    // Refused for the nullable type too: not a map, or no known identifier (decision 1 (a), batch F4).
-    "SealedParent" to Probe.entries.associateWith { rejectsNested("decision 1") },
-    // The inner awaker is non-null even for a nullable use site: unreadable input throws, never null (A-4).
-    "ValueClass" to stringCoercions.mapValues { (_, v) -> gives(MxVc(v)) } +
-            listAndMapProbes.associateWith { rejectsNested("A-4") },
-    "Redacted" to stringCoercions.mapValues { (_, v) -> gives(Redacted(v)) } +
-            listAndMapProbes.associateWith { rejectsNested("A-4") },
+    // Not a map, or no known identifier (decision 1 (a), batch F4).
+    "SealedParent" to emptyMap(),
+    "ValueClass" to stringCoercions.mapValues { (_, v) -> gives(MxVc(v)) },
+    "Redacted" to stringCoercions.mapValues { (_, v) -> gives(Redacted(v)) },
     // java.util and java.time ////////////////////////////////////////////////////////////////////////////////
     // A ts of NaN is refused (ULTRA-00340 decision 26, batch F7; was 1970-01-01, ULTRA-00211).
     "j.u.Date" to emptyMap(),
@@ -273,16 +266,13 @@ class WrongTypeAwakeSpec : StringSpec({
 
             "${row.name} <- ${probe.label}$ids" {
                 val (nonNull, nullable) = when (val outcome = dev?.outcome ?: Wt.Rejects) {
-                    Wt.Rejects -> Res.Throws(AwakerException::class) to Res.Is(null)
-                    Wt.RejectsNested -> Res.Throws(AwakerException::class) to Res.Throws(AwakerException::class)
+                    Wt.Rejects -> Res.Throws(AwakerException::class) to Res.Throws(AwakerException::class)
                     is Wt.Gives -> Res.Is(outcome.value) to Res.Is(outcome.value)
                     is Wt.Raw -> Res.Throws(outcome.type) to Res.Throws(outcome.type)
                 }
 
-                // An optional field awakes as the nullable type and falls back to its default on null or on an
-                // AwakerException -- silently (ULTRA-00340 section 4, risk 3).
+                // A present value never takes the default (strict, decision 1; was the default on a refusal).
                 val optional = when (nullable) {
-                    Res.Is(null), Res.Throws(AwakerException::class) -> Res.Is(MxDefault(row.name, row.value))
                     is Res.Is -> Res.Is(MxDefault(row.name, nullable.value))
                     else -> nullable
                 }

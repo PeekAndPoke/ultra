@@ -41,9 +41,9 @@ class RedactedAwaker(private val innerType: KType) : Awaker {
         // holding a Redacted, fetched and PUT back — which is why the check lives here, at the single
         // point every awake path goes through, rather than in a per-secret boot guard.
         //
-        // NOT recoverable: an optional parameter on the way up (the field itself or any ancestor) would
-        // otherwise swallow this and silently take its default, e.g. a placeholder `csrfSecret` booting
-        // with "CHANGE_ME" (ULTRA-00340 C-1). DataClassAwaker rethrows it instead.
+        // An optional parameter on the way up (the field itself or any ancestor) must not swallow this and
+        // silently take its default, e.g. a placeholder `csrfSecret` booting with "CHANGE_ME" (ULTRA-00340 C-1).
+        // Since decision 1 no default swallows any failure; it stays marked not recoverable.
         if (data == Redacted.PLACEHOLDER) {
             context.reject(
                 input = null, // deliberately not echoed

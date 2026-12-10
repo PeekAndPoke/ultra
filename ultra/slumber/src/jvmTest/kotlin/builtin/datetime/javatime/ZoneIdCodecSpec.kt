@@ -1,8 +1,9 @@
 package io.peekandpoke.ultra.slumber.builtin.datetime.javatime
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
-import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
+import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
 import io.peekandpoke.ultra.slumber.awake
 import io.peekandpoke.ultra.slumber.slumber
@@ -34,26 +35,22 @@ class ZoneIdCodecSpec : StringSpec({
         result shouldBe DataClass(ZoneId.of("UTC"))
     }
 
-    "Awaking a ZoneId from invalid data must return null" {
+    "Awaking a ZoneId from invalid data is refused (decision 1)" {
 
         val codec = Codec.default
 
         val data = mapOf<String, String>()
 
-        val result = codec.awake<ZoneId?>(data)
-
-        result.shouldBeNull()
+        shouldThrow<AwakerException> { codec.awake<ZoneId?>(data) }
     }
 
-    "Awaking a ZoneId from invalid id must return null" {
+    "Awaking a ZoneId from invalid id is refused (decision 1)" {
 
         val codec = Codec.default
 
         val data = "Invalid/ZoneId"
 
-        val result = codec.awake<ZoneId?>(data)
-
-        result.shouldBeNull()
+        shouldThrow<AwakerException> { codec.awake<ZoneId?>(data) }
     }
 
     "Slumbering a ZoneId must work" {

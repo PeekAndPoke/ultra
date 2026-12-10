@@ -2338,6 +2338,160 @@ codegen ticket of decision 45.
   class reads the root's custom discriminator and default; a non-data child class can be read back; a declared
   open or abstract child writes the runtime class; no stack overflow for self-referencing parents or defaults.
 
+## Fix batch F3 (2026-12-10)
+
+Data-class and value-class integrity (row F3 of the Step D ledger) plus decision 1 (strict everywhere), gate STANDARD,
+on `wt/slumber-fixes`. Not yet through the review gate. Files: `Codec.kt`, `NonNullAwaker.kt`, `NonNullSlumberer.kt`,
+`exceptions.kt`, `Awaker.kt` (KDoc), `builtin/BuiltInModule.kt`, `builtin/objects/DataClassAwaker.kt` (rewritten),
+`DataClassSlumberer.kt`, `ValueClassAwaker.kt`, `ValueClassSlumberer.kt`, `EnumCodec.kt`, `ObjectInstanceCodec.kt`,
+`builtin/model/RedactedCodec.kt` (comment).
+
+**Design.** Decision 1 as decision 41 states it: the ENGINE enforces it. `Codec.awake` (root and nested) refuses a
+present value that any awaker, built-in or a module's, turns into null: `Cannot read <path>: expected <T>, got <kind>`
+(the note of the awaker, e.g. "missing field 'zip'", wins as the reason). `DataClassAwaker` has no catch any more:
+per parameter, by the REIFIED type's nullability, an absent key gives the default, else null when nullable, else
+"missing"; an explicit null gives null when nullable, else the default, else is read under the non-null type (a
+non-null `JsonElement` gets `JsonNull`, anything else the NonNull error); any other value is read and a failure
+propagates. One logical path, no switch (decision 44). `AwakerException.recoverable` stays as a marker; nothing reads
+it any more.
+
+**Fixed** (markers removed, assertions kept unless a decision chose otherwise):
+
+- Decision 1 (C-15: P1B-1, P2B-2, P5C-6; sub-cases (a) for an optional field, the nullable half was F4, and (b) P2B-7),
+  decisions 9 and 41: as above. Every nullable position is covered: list elements, map keys and values, `Any?`, the
+  top-level nullable type. The C-15 spec now states the decided behaviour; `WrongTypeAwakeSpec` refuses in all three
+  columns (`Wt.RejectsNested` merged into `Wt.Rejects`).
+- P1A-4 (C-3; P2A-1, P2B-4, P7A-2, and the Slumber half of P7A-3 a, P7B-6, R1-5 of ULTRA-00383): a generic `T` reads
+  null when its reified type is nullable (`C3Box<String?>`, `C3Box<*>`, the KClass overload, `Pair<String, Int?>`), also
+  under an optional field or with a default.
+- D1 / P2A-2 (P2B-3, P7B-4), decision 9: an absent key on a nullable parameter with a default takes the default (56
+  matrix "nullable default" cells); an unreadable value is an error.
+- D11, D10, P2A-12 (awake side), P1A-11 (b, d, e): `nullables` gone; no `withNullability` per call; a
+  `DataClassAwaker` resolves its child awakers once per `SlumberConfig.Lookup` (lazily, so recursive types work), and
+  re-resolves when run with another lookup; a null nested value is slumbered without a lookup.
+- D2 (P2A-10, P2B-8, R1-5): a null under a nullable use site of a value class over a nullable inner (`val x: N?`) is
+  null, not `N(null)`; a non-null use site still reads `N(null)`, which is how it slumbers.
+- D9 (part of P2A-13): `DataClassAwaker(type)` without a primary constructor is an `IllegalArgumentException` when
+  built (was a null with the wrong "missing" log).
+- D13: `EnumCodec(type)` for a non-enum is an `IllegalArgumentException` naming the type (was an NPE); the inert
+  `@Suppress` is gone.
+- D14: `NonNullAwaker` and `NonNullSlumberer` are final and expose `inner` and `type` (codegen's workaround in
+  `TsModelValidator` can use them; not changed here).
+- C4 (P1A-11 e): `primaryConstructor` is computed lazily in `BuiltInModule`, only for the branches that read it.
+- P3B-16 (P2A-14 first half, P2B-10): a plain `object` is written by `DataClassSlumberer`, so its `@Slumber.Field`
+  properties are kept, as for an object under a sealed parent; it still awakes as the singleton.
+- P2A-13: dead code and wrong KDoc removed (`DataClassSlumberer`'s `primaryCtor` and accessibility `init`, `javaMethod`
+  on constructors in both classes, `nullables`, the `"n/a"` key, the null-constructor arm, `ValueClassAwaker`'s dead
+  `primaryCtor ?: return null` and backstop, `EnumCodec`'s `@Suppress`, "Raw cls of the rootType",
+  `ValueClassSlumberer`'s "INNER type's codec"). `SlumberCache.remove` (D6) was F1.
+- P2A-15: `DataClassAwakerSpec` asserts the explicit-null default (was a call without an assertion) and expects
+  `AwakerException` with message or path instead of `Throwable`.
+- P2A-11 (D5, B10) was fixed in F2; P7A-3 b by ULTRA-00383.
+- Codegen (F2 leftover): `KotlinxJsonClaimParitySpec` "a NON-NULLABLE JsonElement holding JsonNull" now pins
+  decision 7 (it slumbers to null, as kotlinx writes it); the codegen side needed no change, the `unknown` claim
+  matches exactly now. Only the pin changed.
+
+**Not fixed, with the reason:**
+
+- P2A-12 / P1A-11, slumber side (QUESTION 2): the per-value runtime-class lookup in `DataClassSlumberer`, `KProperty1.get`
+  per field, and `ValueClassAwaker`'s `callBy(mapOf(...))` stay. A slumber short-cut for String/Number/Boolean would
+  bypass a prepended module that handles them; worth it only if step B's benchmark rerun shows it.
+- ULTRA-00383 MINOR-3 (`T & Any` use sites reify nullable) and MINOR-4 (`in` projections reify to the projected type),
+  deferred to F3 there: BLOCKED, both are `ReifiedKType` (ultra/reflection, read-only for this track). Needed: in
+  `ReifiedKType.reifyType`, a definitely-non-null use site (`T & Any`) keeps non-null after substitution, and an `in`
+  projection reifies to the parameter's bound.
+- Decision 11 (a null for a NON-NULL type passing an unwrapped module, P7B-9 / P7C-6): not in F3's row and BLOCKED on
+  vault (ULTRA-00382: `StoredAwaker` is deliberately unwrapped, a missing row reads null). Pinned under
+  `knownDefect("decision 11")` in C14. F3 implements the other half (a present value never awakes to null).
+- D7 / P2B-13 (an object singleton from any input, decision 2 (d)) is in no batch row; unchanged, flagged for the
+  coordinator.
+
+**Stored and wire data** (documents written by master), pinned on both backends by `E2E-Crud-StrictRead-Spec`
+(Karango) and `MonkoStrictReadSpec` (Monko):
+
+- No longer read (`AwakerException` naming the path, was null or the default): any present but unreadable value under
+  a nullable field or a parameter with a default, at any depth, including a nested object with a missing required
+  field under a nullable or optional field (it took the whole section's default or null); an unreadable list element,
+  map key or map value under a nullable element type (was a null element, or keys collapsing onto null); an unknown
+  polymorphic identifier under an OPTIONAL field (the nullable case was F4); any value a module's awaker returns null
+  for (vault: a `Stored` map without a String `_id`, a `Ref?` read without a `Database` in the attributes).
+- Read differently: an absent key on a nullable parameter with a default gives the default (was null, D1); a stored
+  null under `val x: N?` (value class over a nullable inner) gives null (was `N(null)`, D2); a stored null under a
+  generic `T` reified as nullable reads (was an error or the default, P1A-4).
+- Written differently: a plain `object` with `@Slumber.Field` properties writes them (was `{}`); such a document still
+  reads.
+
+**QUESTIONs** (my reading, implemented; the maintainer may overrule):
+
+1. Decision 41 vs the ULTRA-00383 M5 pin: `X(val t: C3Theme = C3ThemeImpl)` with `{t: null}`. M5 said "refused";
+   decision 41 says an explicit null for a non-null parameter with a default takes the default. I followed decision 41
+   (the pin now expects the default); the optional-ancestor half of M5 (`{x: {t: null}}`) is refused. Same rule for a
+   non-null `JsonElement` with a default: an explicit null gives the default, not `JsonNull`.
+2. P2A-12 slumber side, as above: leave until the benchmark says otherwise?
+3. `AwakerException.recoverable` is now read by nothing; remove it in F8 (API) or keep it as a marker?
+
+**Mutants** (`cp` backup, mutate, full `:ultra:slumber:jvmTest`, restore, `cmp` identical; counts from the XML):
+10 + 1, all RED. M1 engine check off (853 failures), M2 nullability from the declared parameter type, not the reified
+one (1, P7A-2; the absent-key case had no test: added, then 2), M3 absent key nullable before optional (58: the matrix
+column, C4, StrictAwake), M4 explicit null on a non-null parameter with a default read instead of the default (3),
+M5 the per-field null check off (14), M6 the awaker memo ignores the lookup (1), M7 D2 use-site nullability ignored
+(1), M8 objects written by `ObjectInstanceCodec` (1, P3B-16), M9 `EnumCodec` without its guard (1, D13), M10
+`DataClassAwaker` without its constructor guard (1, D9). DB: M5 against `:monko:core:test` RED (1,
+`MonkoStrictReadSpec`). Equivalent, not run: the slumber null short-cut (behaviour identical by construction).
+
+**Tests** (XML): `:ultra:slumber:jvmTest` 104 files, 3,096 tests, 0 failures (before F3: 103 files, 3,083). New:
+`StrictAwakeSpec` (11), C3 absent-key test, C4 D1 test. Changed pins, decision named in each: `WrongTypeAwakeSpec`
+(decision 1, all rows; Unit now refuses a present value), `MatrixFixtures` nullable default (decision 9), matrix D2,
+C3 (markers removed; M5 per QUESTION 1), C4, C5 P3B-16, C9 P1C-1 (the wide body now fails at its first item) and B2
+(awake half of the contract holds), C10 (Boolean? and Int? keys), C12 (MpTimezone?), C14 (decision 41, plus the
+decision 11 marker), C15 (rewritten to the decision), `AwakerSpecHelper` (nullable samples: null gives null, a value
+throws), the date, zone, enum, null, slot and end-of-day codec specs ("returns null" became "is refused"),
+`DateAwakersMalformedInputSpec` (the nullable box refuses), `RedactedCodecSpec` C-1, `DataClassAwakerSpec`.
+Consumers, one after another via `wt-gradle.sh`: `:ultra:vault:jvmTest` 398, 3 failures, all `StoredAwakerSpec`
+"awake returns null when `_id` is missing / not a String / more than one slash": intended by decision 1 (a malformed
+`Stored` document is now an `AwakerException`, not null); vault-owned, the pins and `StoredAwaker`'s KDoc change with
+ULTRA-00382. `:karango:core:test` 1,717/0 (3 new); `:monko:core:test` 443/0 (3 new); `:funktor:rest:jvmTest` 134, 4
+failures, the same four `SlumberRestCodecSpec` message pins F2 recorded (BLOCKED on ULTRA-00381), nothing new;
+`:funktor:core:jvmTest` 789/0 (2 skipped); `:ultra:codegen:test` 331/0. Karango's KSP test outputs went stale once
+(generated accessors missing after a cached `kspTestKotlin`); deleting `generated/ksp/test` and `kspCaches/test` and
+running with `--no-build-cache` fixed it.
+
+**Docs** (for the docs track; not edited here), statements now false:
+
+- `pages/ultra/slumber/index.astro:64-65`, `data/llms/slumber.md:40`: "Graceful Degradation: a nullable field
+  receives bad data, returns null".
+- `getting-started.astro:86-88`, `slumber.md:174-176`: "Invalid data on nullable field -> null (graceful
+  degradation)".
+- `error-handling.astro:7` (description), `:28`, `:36-38`; `slumber.md:792`, `:801-803`: "nullable fields absorb
+  errors, non-nullable fields report them".
+- `error-handling.astro:116-127`, `slumber.md:891-903`: "Default parameter fallback": invalid data for a defaulted
+  field is now an error; only an absent key (or an explicit null for a non-null parameter) takes the default.
+- `custom-modules.astro:77`, `slumber.md:982`: "`Money?` (nullable) returns null gracefully": a present value the awaker
+  returns null for is now an `AwakerException`.
+- `data-classes.astro:62-74`, `slumber.md:269-280`: true for the example (no `@Slumber.Field`); missing that an
+  object's `@Slumber.Field` properties are written.
+- Missing, not false: decisions 9 and 41 (absent key, explicit null), a generic `T?` reads null, the KDoc of
+  `DataClassAwaker` states the rules.
+
+**Proposed CHANGELOG entries:**
+
+- Breaking (strict, decision 1): a present value that cannot be read is an `AwakerException` naming its path, under a
+  nullable type and under a parameter with a default too, at any depth and in every position (list elements, map keys
+  and values, `Any?`, a custom module's awaker returning null). Stored documents with such values no longer load; REST
+  bodies get a 400. Only a null or an absent key gives null or the default.
+- Breaking (stored data): an absent key on a nullable parameter with a default now takes the default (was null); a
+  null for `val x: N?` (value class over a nullable inner) reads null (was `N(null)`).
+- Breaking (written shape): a plain `object` writes its `@Slumber.Field` properties (was `{}`).
+- Breaking: `NonNullAwaker` and `NonNullSlumberer` are final (they expose `inner` and `type`); `DataClassAwaker(type)`
+  and `EnumCodec(type)` throw `IllegalArgumentException` for a type they cannot handle.
+- Fixes: a generic `T` whose argument is nullable reads a null (`Box<String?>`, `Box<*>`, `Pair<A, B?>`); an explicit
+  null for a non-null parameter with a default takes the default; fewer allocations per data-class read.
+
+**Decision recorded for the coordinator:**
+
+51. F2 QUESTION 1, maintainer (2026-12-10): keep the `root.` prefix in error paths (vault and funktor-rest parse it;
+    the root type stays on the exception as a field).
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
@@ -2421,3 +2575,7 @@ codegen ticket of decision 45.
 - 2026-12-09: fix batch F4 (polymorphism, with ULTRA-00154) on `wt/slumber-fixes` (section "Fix batch F4"): every ID
   of the F4 row fixed, decisions 1 (a), 2 (discriminator), 10, 12, 13, 14, 15, 16 and 45 applied; 22 mutants RED;
   three QUESTIONs, nothing BLOCKED; strict gate on Dec 11.
+- 2026-12-10: fix batch F3 (data-class and value-class integrity, decision 1) on `wt/slumber-fixes` (section "Fix
+  batch F3"): decisions 1, 9 and 41 applied in the engine and `DataClassAwaker`; P1A-4, D1, D2, D9, D10, D11, D13, D14,
+  C4, P3B-16, P2A-13, P2A-15 and the awake side of P2A-12/P1A-11 fixed; 11 mutants RED; two BLOCKED (ULTRA-00383
+  MINOR-3/4 in reflection, decision 11 on vault), three QUESTIONs; decision 51 recorded; standard gate pending.

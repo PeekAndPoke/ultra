@@ -35,8 +35,8 @@ open class SlumberException(message: String, cause: Throwable? = null) : Throwab
  * them quotes the input, which may be a stored secret (ULTRA-00300); it is on [input].
  *
  * [logs] holds the diagnostics collected while awaking (capped); they are not part of the message.
- * [recoverable] `false` exempts it from the default fallback of an optional parameter (see `DataClassAwaker`), at
- * any depth: the redaction placeholder, a constructor that refused its arguments and the depth limit set it.
+ * [recoverable] is `false` for the redaction placeholder, a constructor that refused its arguments and the depth limit.
+ * Slumber no longer reads it: since ULTRA-00340 decision 1 no default or nullable type absorbs any failure.
  */
 class AwakerException(
     message: String,

@@ -147,10 +147,10 @@ class C9HostileInputSpec : StringSpec({
 
         error.message!!.length shouldBeLessThan 10_000
 
-        // Fixed in F2: one line, no logs in it; the logs are capped at 100 lines plus a count of the rest.
-        error.message shouldEqualStrictly "Cannot read root: missing field 'must'"
-        error.logs.size shouldEqualStrictly 101
-        error.logs.last() shouldEqualStrictly "  - ... 901 more"
+        // Fixed in F2: one line, no logs in it. Strict since F3 (decision 1): the first unreadable item ends the read,
+        // the default of `x` no longer absorbs it (before: 1,000 log lines, capped at 100, and "missing field 'must'").
+        error.message shouldEqualStrictly "Cannot read root.items[0].x: missing field 'a'"
+        error.logs.size shouldEqualStrictly 1
     }
 
     "P1C-2 P4C-1 P4C-4: a long map key is not copied whole into the path" {
@@ -298,12 +298,14 @@ class C9HostileInputSpec : StringSpec({
 
     // Pinned today /////////////////////////////////////////////////////////////////////////////////////////////
 
-    "P1A-9 P1B-8 B2 pin: the contract lets a null pass as non-null" {
+    "P1A-9 P1B-8 B2 pin: the contract lets a null pass as non-null on slumber" {
         // Compiles because of `(data != null) implies (returnsNotNull())`; removing the contract breaks this line.
-        val awoken: Any = codec.awake(typeOf<Int?>(), "abc")
         val slumbered: Any = codec.slumber(typeOf<Unit>(), 1)
 
-        listOf<Any?>(awoken, slumbered) shouldEqualStrictly listOf(null, null)
+        listOf<Any?>(slumbered) shouldEqualStrictly listOf(null)
+
+        // On awake the contract holds since F3 (decision 1): a present value never awakes to null.
+        shouldThrow<AwakerException> { codec.awake(typeOf<Int?>(), "abc") }
     }
 
     "B3 P1A-15 P1B-8 pin: slumber(KClass<T>) types raw data as T" {

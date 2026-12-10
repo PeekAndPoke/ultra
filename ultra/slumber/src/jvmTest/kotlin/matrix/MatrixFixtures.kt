@@ -78,7 +78,7 @@ data class MxBox<T>(override val v: T) : MxHasV
 /** The "default" column: an absent `v` takes the matrix sample of the row named [key]. */
 data class MxDefault<T>(val key: String, override val v: T = matrixDefault(key)) : MxHasV
 
-/** The "nullable default" column: as [MxDefault], but `v` is nullable (D1). */
+/** The "nullable default" column: as [MxDefault], but `v` is nullable (D1, fixed in F3). */
 data class MxNullDefault<T>(val key: String, override val v: T? = matrixDefault(key)) : MxHasV
 
 /** The "under a sealed parent" column: one concrete child per row, its identifier the row name. */
@@ -189,7 +189,7 @@ enum class Dim(val label: String, val ids: String = "") {
     NullIntoNullable("null as nullable"),
     NullIntoNonNull("null as non-null"),
     Default("default"),
-    NullableDefault("nullable default", ids = "D1"),
+    NullableDefault("nullable default"),
     InList("in List"),
     InMapValue("in Map value"),
     AsMapKey("as Map key"),
@@ -275,7 +275,8 @@ class MatrixRow(
         Dim.NullableDefault -> MxNullDefault(name, value) to {
             Cell(
                 slumber = base.slumber.map { mapOf("key" to name, "v" to it) },
-                awake = Res.Is(MxNullDefault<Any?>(name, null)),
+                // An absent key takes the default (decision 9, F3; was null, D1).
+                awake = Res.Is(MxNullDefault(name, value)),
                 awakeInput = mapOf("key" to name),
             )
         }

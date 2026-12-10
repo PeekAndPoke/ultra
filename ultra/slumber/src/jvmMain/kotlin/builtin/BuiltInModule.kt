@@ -105,10 +105,8 @@ object BuiltInModule : SlumberModule {
 
         if (cls is KClass<*>) {
 
-            // TODO(scan): computed for EVERY class although only the last branch reads it. Kotlin
-            //  reflection throws KotlinReflectionInternalError (an Error, not an Exception) for
-            //  synthetic classes such as lambdas, so this masks the clean "no known way to ..." error.
-            val primaryCtor = cls.primaryConstructor
+            // Only the last branches read it (C4).
+            val primaryCtor by lazy(LazyThreadSafetyMode.NONE) { cls.primaryConstructor }
 
             return when {
                 // Null or Nothing
@@ -172,7 +170,7 @@ object BuiltInModule : SlumberModule {
                     // Data classes
                     cls.isData -> DataClassAwaker(type)
                     // No param ctor (objects)
-                    primaryCtor != null && primaryCtor.parameters.isEmpty() -> DataClassAwaker(type)
+                    primaryCtor?.parameters?.isEmpty() == true -> DataClassAwaker(type)
                     // A concrete polymorphic child that is not a data class reads what its slumberer writes (P3B-5)
                     primaryCtor != null && !cls.isAbstract && PolymorphicChildUtil.isPolymorphicChild(cls) ->
                         DataClassAwaker(type)
@@ -204,8 +202,8 @@ object BuiltInModule : SlumberModule {
 
         if (cls is KClass<*>) {
 
-            // TODO(scan): see getAwaker -- eagerly computed for every class, only the last branch uses it.
-            val primaryCtor = cls.primaryConstructor
+            // Only the last branches read it (C4).
+            val primaryCtor by lazy(LazyThreadSafetyMode.NONE) { cls.primaryConstructor }
 
             return when {
                 // Null or Nothing
@@ -281,12 +279,13 @@ object BuiltInModule : SlumberModule {
                     PolymorphicChildUtil.isPolymorphicChild(cls) &&
                             (cls.objectInstance != null || primaryCtor != null || cls.isAbstract) ->
                         PolymorphicChildUtil.createChildSlumberer(type)
-                    // Singleton Object instance
-                    cls.objectInstance != null -> ObjectInstanceCodec(cls.objectInstance!!) as Slumberer
+                    // Singleton Object instance: written like a data class, so its @Slumber.Field properties are
+                    // kept, as for an object under a sealed parent (P3B-16)
+                    cls.objectInstance != null -> DataClassSlumberer(type)
                     // Data classes
                     cls.isData -> DataClassSlumberer(type)
                     // No param ctor (objects)
-                    primaryCtor != null && primaryCtor.parameters.isEmpty() ->
+                    primaryCtor?.parameters?.isEmpty() == true ->
                         DataClassSlumberer(type)
                     // Type cannot be handled by this module
                     else -> null

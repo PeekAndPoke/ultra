@@ -63,15 +63,22 @@ object C14EmailSerializer : KSerializer<C14Email> {
 /** Step D of ULTRA-00340, cluster C-14 and leftovers. */
 class C14CallersSpec : StringSpec({
 
-    "P7B-9 P7C-6 pin (decision): a module's unwrapped null passes a non-null root and a non-null List element" {
+    "P7B-9 P7C-6 (decision 41): a module's unwrapped null for a present value is refused by the engine" {
         val codec = Codec(SlumberConfig.default.prependModules(C14UnwrappedModule))
 
-        // The root: B2 (the contract `data != null implies returnsNotNull()`), run D3.
-        codec.awake(typeOf<C14Doc>(), mapOf("x" to 1)) shouldBe null
+        // The root: B2 (the contract `data != null implies returnsNotNull()`) holds now (F3; was null).
+        shouldThrow<AwakerException> { codec.awake(typeOf<C14Doc>(), mapOf("x" to 1)) }
 
-        // A List element: nothing between the module and the list checks the declared non-null element type.
-        val docs = codec.awake(typeOf<C14Docs>(), mapOf("items" to listOf(1, "x", emptyMap<String, Any?>())))
-        (docs as C14Docs).items shouldBe listOf<C14Doc?>(null, null, null)
+        // A List element: the engine checks every position (F3; was a list of nulls).
+        shouldThrow<AwakerException> {
+            codec.awake(typeOf<C14Docs>(), mapOf("items" to listOf(1, "x", emptyMap<String, Any?>())))
+        }.path shouldBe "root.items[0]"
+
+        // A stored null under the non-null element type still passes an unwrapped module: decision 11 (the engine
+        // refuses a null for every non-null type) waits for vault (ULTRA-00382, `Stored` is deliberately unwrapped).
+        knownDefect("decision 11") {
+            shouldThrow<AwakerException> { codec.awake(typeOf<C14Docs>(), mapOf("items" to listOf(null))) }
+        }
 
         // A data-class parameter, by contrast, refuses the null: DataClassAwaker counts it as missing.
         shouldThrow<AwakerException> {

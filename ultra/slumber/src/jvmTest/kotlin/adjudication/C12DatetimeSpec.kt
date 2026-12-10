@@ -87,7 +87,8 @@ class C12DatetimeSpec : StringSpec({
 
     "P5A-6 P5C-2 H7 (decision 27): MpTimezone accepts only a zone kotlinx knows, with a length cap" {
         shouldThrow<AwakerException> { codec.awake(C12Tz::class, mapOf("zone" to "Mars/Olympus_Mons")) }
-        codec.awake(C12TzOpt::class, mapOf("zone" to "Mars/Olympus_Mons")) shouldEqualStrictly C12TzOpt(null)
+        // Strict (decision 1, F3): refused in a nullable field too (was null).
+        shouldThrow<AwakerException> { codec.awake(C12TzOpt::class, mapOf("zone" to "Mars/Olympus_Mons")) }
 
         // 65 characters, a valid offset id would be shorter: refused before any lookup.
         shouldThrow<AwakerException> { codec.awake(C12Tz::class, mapOf("zone" to "A".repeat(65))) }
