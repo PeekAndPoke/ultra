@@ -40,6 +40,50 @@ what actually ends a session. Neither replaces the other, and only revocation ma
 - [ ] Browser smoke test per SPA: inline script blocked, app still functions.
 - [ ] Nothing regresses in the four demo frontends (ops / b2b / b2b2c / admin).
 
+## Triage and plan summary for the maintainer (2026-12-10, routes track)
+
+### Against master (a17b0c955)
+
+| Item | State | Evidence |
+|---|---|---|
+| CSP with nonces | OPEN | no `Content-Security-Policy` anywhere in the code; the demo server serves no SPA HTML (`funktor-demo/server/src/main/kotlin/server.kt:111` serves `assets` only), the SPAs come from their own dev servers or hosts |
+| Trusted Types | OPEN | one known DOM sink in Kraft itself: `ScriptLoader` writes an inline module script through `innerHTML` (`kraft/core/src/jsMain/kotlin/utils/ScriptLoader.kt:191`), which a nonce CSP blocks and Trusted Types refuses |
+| Shorter access-token TTL | OPEN, premise weakened | the JWT lifetime is set per realm in app code (demo `withExpiresAt(... plus(1.hours))`, e.g. `B2bRealm.kt:147`); the framework has no access-token lifetime setting (`RealmTokenConfig.kt` has session lifetimes only) |
+| "Not a substitute for ULTRA-00136" | DONE there | ULTRA-00136 (archived): server sessions, checked on every request (cached 30 s), revocable |
+
+Since ULTRA-00136 the TTL item is worth less: a stolen token dies with its session (revocation, sign-out,
+`sessionMaxLifetime`) within the 30 s cache; and while the session lives, the thief can call `refreshToken` with
+the stolen token and get a new one, so a short TTL does not end the theft by itself.
+
+### Decisions, the expensive-to-reverse first
+
+**D1. Who sets the CSP (expensive: where the SPA's HTML comes from decides what is possible).**
+Example: an app's SPA is served as static files from a CDN; a nonce needs a fresh value per response, which a static
+host cannot write.
+- A: funktor serves SPA HTML (a small Ktor helper that writes the nonce into `index.html` and the header).
+- B: the host that serves the SPA sets a hash- or `'strict-dynamic'`-based CSP; Kraft is made CSP-clean (no inline
+  scripts) and the docs give the header per hosting style.
+- C: docs only.
+- Recommendation: B. It works on static hosting, which is how SPAs usually ship; A ties apps to serving HTML from
+  Ktor. The first app's hosting decides; if it serves HTML from Ktor, A can follow.
+
+**D2. Trusted Types rollout (expensive: enforcing breaks any library writing `innerHTML`).**
+- A: Kraft ships CSP- and Trusted-Types-clean (the `ScriptLoader` inline module replaced by a policy or a dynamic
+  `import()`), apps start with `Content-Security-Policy-Report-Only` and enforce when the reports are empty.
+- B: enforce at once.
+- Recommendation: A. Which third-party libraries of the first app write to sinks is unknown until reports come in.
+
+**D3. Access-token TTL (cheap to change later, but it touches every realm).**
+- A: a framework setting (`RealmTokenConfig`, e.g. 15 minutes) that `generateJwt` uses by default.
+- B: leave it to each realm (today), document a recommendation.
+- C: drop the item: revocation (ULTRA-00136) is what ends a session, and refresh extends a stolen token anyway.
+- Recommendation: B, with a short note in the docs. Spend the effort on D1 and D2, which address the cause (XSS).
+
+What breaks: nothing in the framework for B/B/B; an app turning on an enforced CSP finds its own inline scripts and
+sinks, which is the point of Report-Only first.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00188 (was `docs/tasks/20260802-csp-and-token-ttl.md`).
+- 2026-12-10: triage (CSP and Trusted Types open, one Kraft sink at `ScriptLoader.kt:191`; TTL weakened by ULTRA-00136)
+  and plan summary (D1 CSP by the SPA host, D2 Report-Only first, D3 TTL left to realms).
