@@ -1,8 +1,6 @@
 # ULTRA-00396: DOCS: funktor saas ApiMapper and the request-body refusal
 
-> **Status (2026-12-10): DESIGNED.** DOCS follow-up of ULTRA-00386 (org-owned entities refused in request bodies;
-> `ApiMapper`), merged `29a395e6a`. Settled API (maintainer decision "A: refuse + ApiMapper", coordinator decision
-> (a) for every `Ref` in a body; a later typed `RefCodec` may relax it).
+> **Status (2026-12-10): DONE.** DOCS follow-up of ULTRA-00386 (org-owned entities refused in request bodies; `ApiMapper`), merged `29a395e6a`. Settled API (maintainer decision "A: refuse + ApiMapper", coordinator decision (a) for every `Ref` in a body; a later typed `RefCodec` may relax it).
 
 **Plan:** ULTRA-00250 (routes)
 
@@ -53,3 +51,4 @@ and `OrgAwareBodyBootCheck.kt`.
   a type parameter classifier lands in `unknown`), `index_jvm.kt`, `ApiRoutes.kt` (`mount(params)` with
   `handle { params, body -> }`) and `ApiMapperE2eSpec`. No docs example posts a Ref, Stored or New of an org-owned
   type in a body (grepped rest/saas/auth pages and the mirror). `pnpm run build` green; no dashes added.
+- 2026-12-10: DONE.
