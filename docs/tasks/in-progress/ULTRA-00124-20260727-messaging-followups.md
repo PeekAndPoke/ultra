@@ -270,6 +270,10 @@ Mutants (cp backup, mutate, run, restore, cmp):
 | 2 | MINOR | `funktor/messaging/src/jvmMain/kotlin/MessagingStartCheck.kt` | `DEV_CONFIG_DELIVERS` in dev without a sender claims delivery | FIX (s3) | Coordinator-approved |
 | 2 | MINOR | ticket, Proposed CHANGELOG | The `sourceName` control-character check is listed as Breaking; the auth realm effect is missing | FIX (s4) | Coordinator-approved |
 | 2 | MINOR (record only) | `funktor/auth` `sendAuthEmail` | The reset, activation and cancel URL or token should go to `.redacting(...)` | RECORDED (s5) | Outside this track, see "Outside this track" |
+| 3 (rung 2) | MINOR (all three) | `funktor/messaging/src/jvmMain/kotlin/senders/aws/AwsSesSender.kt:59` | The simple request is built outside the try; since s2 parses the source strictly, a blank or malformed source with a sourceName throws out of `send()`, no hook runs, `AuthRealm.sendAuthEmail` gets an exception | FIX (r3-1) | Verified by the coordinator |
+| 3 | MINOR (impl, domain) | `funktor/messaging/src/jvmMain/kotlin/MessagingStartCheck.kt:48-51` | `DEV_CONFIG_DELIVERS`, reported outside dev since round 2, advises `disableEmails = true`, which in production discards all customer mail; the spec's `shouldNotContain "dev"` is case-sensitive and means nothing | FIX (r3-2) | Coordinator-approved |
+| 3 | MINOR (record) | several | Debug line logs recipients; local/development/staging environments without a dev config; a redirecting dev config in prod only warns; ignoreDomains matches the redirected address; SendGrid without s2 parsing; `EmailAndPasswordAuth.kt:806` logs the address at WARN | RECORDED (r3-3) | QUESTIONs for the maintainer |
+| 3 | NIT | `funktor/messaging/src/jvmMain/kotlin/index_jvm.kt:110` | The local `storing` shadows the import | FIX | Renamed to `policy` |
 
 ### Round-2 fix batch (2026-12-10)
 
@@ -295,7 +299,30 @@ Mutants (cp backup, mutate, run, restore, cmp):
 - Suites of record (XML counts, at HEAD b91a62991): `:funktor:messaging:jvmTest` 109/0, `:funktor:auth:jvmTest`
   444/0, `:funktor-demo:server:test` 66/0, `:funktor:all:jvmTest` 713/0 (heavy runs under the heavy-build lock).
 
+### Round-3 fix batch (2026-12-10)
+
+- r3-1: `AwsSesSender` builds the simple request inside the try, like the raw message: a source that does not parse
+  (blank, malformed) with a sourceName is a failed send (`success = false`), hooks run, nothing throws. Test on both
+  paths.
+- r3-2: outside dev a delivering dev config reports the new `DEV_CONFIG_DELIVERS_OUTSIDE_DEV` ("In production pass no
+  devConfig to useSender; on staging or qa set destination to an inbox of yours"), which never advises
+  `disableEmails`; `DEV_CONFIG_DELIVERS` is the dev text again ("runs in dev"). The spec asserts both, case and all.
+- r3-3: recorded as QUESTIONs below. NIT: the debug hook's local `storing` is `policy`.
+- Mutants: R1 the simple request built once more outside the try: KILLED (1, `AwsSesMimeSpec`); R2 outside dev the
+  dev text reported again: KILLED (1, `MessagingStartCheckSpec`). Both restored, `cmp` clean.
+- Suite: `:funktor:messaging:jvmTest` 110/0 (XML).
+
 ### QUESTIONs
+
+- QUESTION (round 3): the debug line logs the recipient addresses, and insights serves logs without an auth floor
+  today. Log a count or a user reference instead?
+- QUESTION (round 3): environments named `local`, `development` or `staging` with a provider and no dev config mail
+  real recipients without any finding (only `dev` counts as dev, only `test` as test).
+- QUESTION (round 3): a redirecting dev config in production is only a WARN.
+- QUESTION (round 3): `ignoreDomains` matches the redirected address, so the template's example could swallow
+  redirected mail.
+- QUESTION (round 3, NIT, pre-existing): SendGrid gets no s2 source parsing (a source carrying its own name).
+- Note for the routes track (outside this ticket): `EmailAndPasswordAuth.kt:806` logs the user's address at WARN.
 
 - QUESTION (1): "production without a sender" is read as every environment that is not `test` or `dev` (prod, qa,
   staging, ...), since in all of them the provider is consulted and mail would vanish. Narrower would be
@@ -334,14 +361,14 @@ Mutants (cp backup, mutate, run, restore, cmp):
 - Breaking: `MailingOverride.None` removed.
 - Breaking (binary): `EmailStoring.withContent()` and `withAnonymizedContent()` return `EmailStoring.WithContent`
   instead of `EmailStoring` (source compatible; recompile).
-- Warnings at start for a dev config that neither disables nor redirects (with a provider), and for a dev config
-  outside dev, test and qa. The debug log line no longer shows a subject the policy does not store.
+- Warnings at start for a dev config that neither disables nor redirects (with a provider; its own text outside dev),
+  and for a dev config outside dev, test and qa. The debug log line no longer shows a subject the policy does not store.
 - Features: auth mails carry the realm's `senderName` as the From display name.
 - Features: `Email.sourceName`, the display name of the `From` header, for SES and SendGrid; stored with the sent
   message. `Email` refuses a `sourceName` with control characters: an auth realm whose `senderName` holds one now
   fails its auth mails. On SES a `source` that carries its own name (`Acme <noreply@acme.com>`) takes the
   `sourceName` instead. `EmailStoring.WithContent.redacting(secrets)` blanks given secrets in the stored subject and body.
-- Fixes: the dev config's overriding sender no longer copies the subject into the send result's attributes, which
+- Fixes: SES fails the send instead of throwing when the source does not parse. The dev config's overriding sender no longer copies the subject into the send result's attributes, which
   were stored as they are, past `redacting`. SendGrid attachments kept their file name and MIME type swapped (named like the type, no type).
   funktor-demo: the dev overrides template used keys that config loading ignored.
 
@@ -360,3 +387,4 @@ Mutants (cp backup, mutate, run, restore, cmp):
 - 2026-10-21: numbered ULTRA-00124 (was `docs/tasks/20260727-messaging-followups.md`).
 - 2026-12-09: IN PROGRESS. IN REVIEW: implemented on wt/kraft-msg, waiting for the review gate.
 - 2026-12-10: round 2 not clean (domain MAJOR on DEV_CONFIG_OUTSIDE_DEV); maintainer "Skip QA, reword"; fix batch D, s1 to s4 done, s5 recorded; waiting for round 3.
+- 2026-12-10: round 3 (rung 2) clean; MINOR batch r3-1, r3-2, NIT done, r3-3 recorded as QUESTIONs.

@@ -1,6 +1,7 @@
 package io.peekandpoke.funktor.messaging
 
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -130,6 +131,16 @@ class AwsSesMimeSpec : StringSpec({
         val from = sender().prepareWithAttachments(named).from.single()
         (from as InternetAddress).personal shouldBe "Acme Support"
         from.address shouldBe "noreply@acme.test"
+    }
+
+    "a source that does not parse fails the send on both paths, without throwing (ULTRA-00124 review r3-1)" {
+        listOf("", "not an address <", "a@b@c").forEach { source ->
+            val simple = emailWith(sourceName = "Acme Support").copy(source = source)
+            val raw = emailWith(attachment, sourceName = "Acme Support").copy(source = source)
+
+            withClue("simple, source '$source'") { sender().send(simple).success shouldBe false }
+            withClue("raw, source '$source'") { sender().send(raw).success shouldBe false }
+        }
     }
 
     "a sourceName that is not ASCII is MIME-encoded, a name with a comma is quoted" {

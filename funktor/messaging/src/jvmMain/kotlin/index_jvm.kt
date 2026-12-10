@@ -107,8 +107,8 @@ val Funktor_Messaging = module { config: AppConfig, builder: FunktorMessagingBui
                 // The subject goes through the mail's own storing policy, as it does into storage: a subject
                 // can carry a code too. Without a policy that stores content, it is not logged at all.
                 onAfterSend { email, result ->
-                    val subject = when (val storing = email.storing()) {
-                        is EmailStoring.WithContent -> "'${storing.modifyContent(email.subject)}'"
+                    val subject = when (val policy = email.storing()) {
+                        is EmailStoring.WithContent -> "'${policy.modifyContent(email.subject)}'"
                         else -> "(not logged)"
                     }
 

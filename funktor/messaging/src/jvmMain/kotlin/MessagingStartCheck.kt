@@ -12,8 +12,8 @@ import io.peekandpoke.ultra.common.isEmail
  * - Errors: no provider outside test and dev ([NO_SENDER]); dev without a [MailingDevConfig]
  *   ([DEV_WITHOUT_DEV_CONFIG], [DEV_WITHOUT_DEV_CONFIG_NO_SENDER]).
  * - Warnings: test mode, which captures mail in memory ([TEST_MODE]), so a test config deployed by mistake shows; a
- *   dev config that neither disables nor redirects, with a provider ([DEV_CONFIG_DELIVERS]); a dev config outside dev,
- *   test and qa ([DEV_CONFIG_OUTSIDE_DEV]).
+ *   dev config that neither disables nor redirects, with a provider ([DEV_CONFIG_DELIVERS] in dev,
+ *   [DEV_CONFIG_DELIVERS_OUTSIDE_DEV] elsewhere); a dev config outside dev, test and qa ([DEV_CONFIG_OUTSIDE_DEV]).
  */
 class MessagingStartCheck internal constructor(
     private val ktor: KtorConfig,
@@ -44,11 +44,17 @@ class MessagingStartCheck internal constructor(
                     "is discarded while reporting success. Configure both with funktorMessaging { useSender(devConfig " +
                     "= ...) { ... } }, or allow it deliberately with funktorMessaging { allowDevWithoutDevConfig() }."
 
-        /** A [MailingDevConfig] that neither disables mail nor redirects it to a valid address, with a provider. */
+        /** Dev with a [MailingDevConfig] that neither disables mail nor redirects it to a valid address. */
         const val DEV_CONFIG_DELIVERS: String =
+            "funktor messaging runs in dev with a MailingDevConfig that neither disables mail nor redirects it to a " +
+                    "valid address, so mail from this box goes to the real recipients, prefixed. Set disableEmails " +
+                    "= true, or destination to your own inbox."
+
+        /** The same outside dev and test, where disabling mail would discard the customers' mail. */
+        const val DEV_CONFIG_DELIVERS_OUTSIDE_DEV: String =
             "funktor messaging has a MailingDevConfig that neither disables mail nor redirects it to a valid " +
-                    "address, so mail goes to the real recipients, prefixed. Set disableEmails = true, or destination " +
-                    "to your own inbox."
+                    "address, so mail goes to the real recipients, prefixed. In production pass no devConfig to " +
+                    "useSender; on staging or qa set destination to an inbox of yours."
 
         /** A [MailingDevConfig] that disables or redirects mail, outside dev, test and qa. */
         const val DEV_CONFIG_OUTSIDE_DEV: String =
@@ -85,7 +91,7 @@ class MessagingStartCheck internal constructor(
             devConfig == null -> Unit
 
             // Without a provider NO_SENDER already says that nothing is delivered
-            devConfig.delivers() -> if (builder.senderConfigured) findings.warning(SOURCE, DEV_CONFIG_DELIVERS)
+            devConfig.delivers() -> if (builder.senderConfigured) findings.warning(SOURCE, DEV_CONFIG_DELIVERS_OUTSIDE_DEV)
 
             // maintainer, 2026-12-10: "Skip QA"
             ktor.isQa -> Unit

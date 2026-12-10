@@ -56,19 +56,20 @@ class AwsSesSender(private val client: SesAsyncClient) : EmailSender {
     }
 
     private suspend fun sendWithoutAttachments(email: Email): EmailResult {
-        val request = prepareWithoutAttachments(email) {
-            when (email.body) {
-                is EmailBody.Html -> html {
-                    it.data(email.body.content)
-                }
+        // Built inside the try, like the raw message: a source that does not parse is a failed send, not a throw
+        return try {
+            val request = prepareWithoutAttachments(email) {
+                when (email.body) {
+                    is EmailBody.Html -> html {
+                        it.data(email.body.content)
+                    }
 
-                is EmailBody.Text -> text {
-                    it.data(email.body.content)
+                    is EmailBody.Text -> text {
+                        it.data(email.body.content)
+                    }
                 }
             }
-        }
 
-        return try {
             val sendResult: SendEmailResponse = client.sendEmail(request).await()
 
             EmailResult.ofMessageId(sendResult.messageId())

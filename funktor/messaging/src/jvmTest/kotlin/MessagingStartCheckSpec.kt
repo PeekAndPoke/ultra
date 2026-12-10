@@ -133,7 +133,7 @@ class MessagingStartCheckSpec : StringSpec({
             val findings = findingsOf(environment) { useSender(devConfig = MailingDevConfig()) { NullEmailSender() } }
 
             findings.errors.shouldBeEmpty()
-            findings.warnings shouldBe listOf(Finding(MessagingStartCheck.SOURCE, MessagingStartCheck.DEV_CONFIG_DELIVERS))
+            findings.warnings shouldBe listOf(Finding(MessagingStartCheck.SOURCE, MessagingStartCheck.DEV_CONFIG_DELIVERS_OUTSIDE_DEV))
         }
     }
 
@@ -168,7 +168,10 @@ class MessagingStartCheckSpec : StringSpec({
         MessagingStartCheck.DEV_CONFIG_DELIVERS shouldContain "disableEmails = true"
         MessagingStartCheck.DEV_CONFIG_OUTSIDE_DEV shouldContain "no devConfig"
         MessagingStartCheck.DEV_CONFIG_OUTSIDE_DEV shouldContain "On staging a redirect is intended"
-        MessagingStartCheck.DEV_CONFIG_DELIVERS shouldNotContain "dev"
+        MessagingStartCheck.DEV_CONFIG_DELIVERS shouldContain "runs in dev"
+        // outside dev, disabling mail would discard the customers' mail: never advised there
+        MessagingStartCheck.DEV_CONFIG_DELIVERS_OUTSIDE_DEV shouldContain "In production pass no devConfig to useSender"
+        MessagingStartCheck.DEV_CONFIG_DELIVERS_OUTSIDE_DEV shouldNotContain "disableEmails"
         MessagingStartCheck.TEST_MODE shouldContain "ktor.deployment.environment"
     }
 })
