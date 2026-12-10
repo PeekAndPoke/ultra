@@ -266,6 +266,10 @@ installKontainer { call ->
         id in the URI segment of the same name, before the handler runs; a miss answers 404. Name params classes
         after the entity (<code>EventParam</code>), not a generic <code>IdParam</code>.</p>
 
+    <p>A non-optional param that is not in the URI pattern fails the start, which names every such route and the fix (add <code>{'{id}'}</code> to the pattern, or give the param a default); the code generator refuses
+        such a route too. Only the routes of <code>ApiFeature</code>s are checked, not a <code>TypedRoute</code> built
+        directly or the <code>Routes</code> DSL.</p>
+
     <Code code={`data class EventParam(val id: Stored<Event>)   // "/events/{id}": loaded by its id
 
 val get = GetEvent.mount(EventParam::class) {
@@ -294,7 +298,25 @@ val get = GetEvent.mount(EventParam::class) {
         (<code>validate(route)</code> returns error messages; every one runs over every route at start and stops it)
         and a <code>RouteParamsGuard</code> (<code>guard(params, permissions)</code> returns <code>Pass</code> or
         <code>DenyAsNotFound</code> in phase 2). Register them in the kontainer; saas contributes its org isolation
-        this way.</p>
+        this way. A check that reports one error over several routes overrides <code>validateAll(routes)</code>.</p>
+
+    <p>A params marker interface annotated <code>@RequiresRouteGuard</code> is safe only with a guard: the start fails
+        while a route's params implement it and no registered guard lists it in <code>covers</code> (the exact class;
+        covering a supertype does not count). Your own guard for such a marker must list it there. Guards never see
+        the body, so a route whose body type (or a type argument of it) implements a marker fails the start
+        whatever the guards: move the marker to the params.</p>
+
+    <Code code={`@RequiresRouteGuard
+interface TeamScopedParam { val team: Stored<Team> }
+
+class TeamGuard : RouteParamsGuard {
+    override val covers = setOf(TeamScopedParam::class)
+
+    override fun guard(params: Any, permissions: UserPermissions) = when (params) {
+        is TeamScopedParam -> if (isMember(permissions, params.team)) GuardVerdict.Pass else GuardVerdict.DenyAsNotFound
+        else -> GuardVerdict.Pass
+    }
+}`} lang="kotlin" theme="vitesse-dark"/>
 
     <h2>SSE routes</h2>
 

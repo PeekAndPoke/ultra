@@ -134,8 +134,11 @@ data class InvoiceParams(
         confusing outage, so get it right.</p>
 
     <Aside>Enforcement lives in the saas module (<code>funktorSaas</code>, which <code>funktor(...)</code> always
-        installs), not in the marker interfaces. A blueprint without that module gets the interfaces and none of the
-        checks.
+        installs). A blueprint composed by hand without it refuses to start on any route whose params are
+        <code>OrgAwareParam</code>: the marker requires a guard that covers it. A route that resolves an
+        <code>OrgAware</code> entity without declaring <code>OrgAwareParam</code> is caught only by saas's boot check.
+        An entity carried in the request body is never covered, and a body that implements <code>OrgAwareParam</code>
+        refuses the start.
     </Aside>
 
     <div class="not-prose mt-8">

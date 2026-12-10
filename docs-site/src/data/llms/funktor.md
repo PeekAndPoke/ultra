@@ -269,7 +269,9 @@ a request, powering the API access matrix and admin dashboards.
 ### Params loaded from the URI
 
 A `Stored<T>` / `Storable<T>` field of a params class is loaded by the id in the URI segment of the same name, before
-the handler; a miss answers 404. Name params classes after the entity (`EventParam`), not `IdParam`.
+the handler; a miss answers 404. Name params classes after the entity (`EventParam`), not `IdParam`. A non-optional
+param missing from the URI pattern fails the start (an error per such route, all at once: add `{id}` or a default);
+codegen refuses such a route. Only `ApiFeature` routes are checked, not a direct `TypedRoute` or the `Routes` DSL.
 
 ```kotlin
 data class EventParam(val id: Stored<Event>)   // "/events/{id}": loaded by its id
@@ -290,7 +292,13 @@ val get = GetEvent.mount(EventParam::class) {
 caller, so it is NOT a tenant boundary; org isolation is saas's forced `OrgAware` / `OrgAwareParam`.
 Extension points, registered in the kontainer: `RouteBootCheck.validate(route): List<String>` (every check over every
 route at start; a message stops the start) and `RouteParamsGuard.guard(params, permissions): GuardVerdict`
-(`Pass` / `DenyAsNotFound`, phase 2). saas adds its org isolation this way.
+(`Pass` / `DenyAsNotFound`, phase 2). saas adds its org isolation this way. `validateAll(routes)` (default: `validate`
+per route) for one error over several routes.
+
+`@RequiresRouteGuard` on a params marker interface: the start fails while a route's params implement it and no
+registered guard lists it in `RouteParamsGuard.covers` (exact class; a supertype does not count). A custom guard must
+list its markers in `covers`. A route whose body type (or one of its type arguments) implements a marker fails the
+start whatever the guards (guards never see bodies): put the marker on the params.
 
 ### API features
 
@@ -942,8 +950,10 @@ data class InvoiceParams(
 - **Start warning:** a stored entity type that looks org-owned (a field typed `Organisation`/`OrgId`, a single `Ref`
   or `Storable` of one, or named `org`, `orgId`, `orgRef`, `organisation`, `organisationId`, `organization`,
   `organizationId`) but is not `OrgAware`. Warning only; collections of org refs do not count.
-- Enforcement lives in the saas module (`funktorSaas`, which `funktor(...)` always installs): a blueprint without it
-  gets the interfaces and no checks.
+- Enforcement lives in the saas module (`funktorSaas`, which `funktor(...)` always installs). Composed by hand
+  without it, an `OrgAwareParam` route refuses to start (the marker is `@RequiresRouteGuard`, no guard covers it); a
+  route resolving an `OrgAware` entity without `OrgAwareParam` is caught only by saas's boot check. Body entities are
+  never covered; a body implementing `OrgAwareParam` refuses the start.
 
 **Contract:** `OrgAware.org` must carry the org's CANONICAL `_id` (collection-qualified, e.g.
 `organisation/acme`), because the guard compares on `_id`. A persisted `Ref<Organisation>` satisfies
