@@ -50,13 +50,13 @@ private suspend fun AppSpec<FunktorAllTestConfig>.shouldStart() {
 
 private fun String.shouldBeTheOneCsrfError(environment: String) {
     shouldNameOneErrorFrom(CsrfSecretStartCheck.SOURCE)
-    this shouldContain "'${CsrfSecretStartCheck.CONFIG_KEY}'"
+    this shouldContain "'funktor.security.csrfSecret'"
     this shouldContain "'$environment'"
 }
 
 /** prod with the default secret: the app does not start, and the one error names the key. */
 class CsrfSecretProdDefaultE2eSpec :
-    AppSpec<FunktorAllTestConfig>(csrfSecretApp("prod", CsrfSecretStartCheck.PLACEHOLDER)) {
+    AppSpec<FunktorAllTestConfig>(csrfSecretApp("prod", "CHANGE_ME")) {
     init {
         "an app in prod with the placeholder csrf secret does not start, and names the key" {
             failedStartMessage().let {
@@ -81,7 +81,7 @@ class CsrfSecretProdBlankE2eSpec : AppSpec<FunktorAllTestConfig>(csrfSecretApp("
 
 /** qa with the default secret: qa is not dev for this check (QUESTION in ULTRA-00387). */
 class CsrfSecretQaDefaultE2eSpec :
-    AppSpec<FunktorAllTestConfig>(csrfSecretApp("qa", CsrfSecretStartCheck.PLACEHOLDER)) {
+    AppSpec<FunktorAllTestConfig>(csrfSecretApp("qa", "CHANGE_ME")) {
     init {
         "an app in qa with the placeholder csrf secret does not start" {
             failedStartMessage().shouldBeTheOneCsrfError("qa")
@@ -94,7 +94,7 @@ class CsrfSecretQaDefaultE2eSpec :
  * ULTRA-00124 wants a `MailingDevConfig`), so this reads the start's error instead of a started app.
  */
 class CsrfSecretDevDefaultE2eSpec :
-    AppSpec<FunktorAllTestConfig>(csrfSecretApp("dev", CsrfSecretStartCheck.PLACEHOLDER)) {
+    AppSpec<FunktorAllTestConfig>(csrfSecretApp("dev", "CHANGE_ME")) {
     init {
         "an app in dev with the placeholder csrf secret reports no csrf error" {
             failedStartMessage().let {
@@ -107,7 +107,7 @@ class CsrfSecretDevDefaultE2eSpec :
 
 /** test with the default secret: the app starts. */
 class CsrfSecretTestDefaultE2eSpec :
-    AppSpec<FunktorAllTestConfig>(csrfSecretApp("test", CsrfSecretStartCheck.PLACEHOLDER)) {
+    AppSpec<FunktorAllTestConfig>(csrfSecretApp("test", "CHANGE_ME")) {
     init {
         "an app in test with the placeholder csrf secret starts" {
             shouldStart()

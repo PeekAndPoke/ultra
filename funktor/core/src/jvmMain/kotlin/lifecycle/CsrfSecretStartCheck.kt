@@ -3,10 +3,12 @@ package io.peekandpoke.funktor.core.lifecycle
 import io.ktor.server.application.Application
 import io.peekandpoke.funktor.core.config.AppConfig
 import io.peekandpoke.funktor.core.config.funktor.FunktorConfig
+import io.peekandpoke.ultra.security.UltraSecurityConfig
 
 /**
- * Reports an error when the csrf secret is the placeholder "CHANGE_ME" or blank outside the dev and test environments
- * (ULTRA-00387): tokens signed with a key anyone can read can be forged. qa is not dev here.
+ * Reports an error when the csrf secret, trimmed, is the placeholder "CHANGE_ME", blank, or the test-only secret of
+ * [UltraSecurityConfig], outside the dev and test environments (ULTRA-00387): tokens signed with a key anyone can read
+ * can be forged. qa is not dev here.
  */
 class CsrfSecretStartCheck(
     private val appConfig: AppConfig,
@@ -20,11 +22,9 @@ class CsrfSecretStartCheck(
         /** The config key of the secret. */
         const val CONFIG_KEY = "funktor.security.csrfSecret"
 
-        /** The default secret of [FunktorConfig]. */
-        const val PLACEHOLDER = "CHANGE_ME"
-
         /** How to set the secret: both keys, or the block falls back to the default (`csrfTtlMillis` has none). */
-        const val HOW_TO_SET = "security { csrfSecret = \${?CSRF_SECRET}, csrfTtlMillis = 300000 } under `funktor`"
+        private const val HOW_TO_SET =
+            "security { csrfSecret = \${?CSRF_SECRET}, csrfTtlMillis = 300000 } under `funktor`"
     }
 
     override val executionOrder = AppLifeCycleHooks.ExecutionOrder.StartChecks
@@ -35,13 +35,16 @@ class CsrfSecretStartCheck(
         val ktor = appConfig.ktor
         if (ktor.isLocalDev || ktor.isTest) return
 
-        val secret = appConfig.funktor.security.csrfSecret.value
-        if (secret.isNotBlank() && secret != PLACEHOLDER) return
+        val secret = appConfig.funktor.security.csrfSecret.value.trim()
+        val testOnly = UltraSecurityConfig.testOnly.csrfSecret.value
 
-        val what = when {
-            secret.isBlank() -> "is blank"
-            else -> "is the placeholder '$PLACEHOLDER' (the default: `funktor.security` is missing, incomplete, it " +
-                    "needs csrfSecret and csrfTtlMillis, or its env var is unset)"
+        val what = when (secret) {
+            "" -> "is blank"
+            testOnly -> "is the test-only secret of UltraSecurityConfig.testOnly"
+            FunktorConfig.CSRF_SECRET_PLACEHOLDER -> "is the placeholder '${FunktorConfig.CSRF_SECRET_PLACEHOLDER}' " +
+                    "(the default: `funktor.security` is missing, incomplete, it needs csrfSecret and csrfTtlMillis, " +
+                    "or its env var is unset)"
+            else -> return
         }
 
         findings.error(

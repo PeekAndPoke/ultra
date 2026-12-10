@@ -33,14 +33,17 @@ the ULTRA-00165 review gate.
 - `funktor/core/src/jvmMain/kotlin/lifecycle/CsrfSecretStartCheck.kt`: an `OnAppStarting` hook at
   `ExecutionOrder.StartChecks`, registered as a singleton in `Funktor_Core` (`core_module.kt`), so every funktor app
   has it. Outside `isLocalDev` and `isTest` it reports one error (source `CsrfSecret`) when
-  `funktor.security.csrfSecret` is "CHANGE_ME" or blank. The message names the key, says placeholder or blank, names
+  `funktor.security.csrfSecret`, trimmed, is "CHANGE_ME", blank or the `UltraSecurityConfig.testOnly` value. The message names the key, says placeholder or blank, names
   the environment and how to set it; it never prints the value (it is one of two known non-secrets anyway).
-- The placeholder is `CsrfSecretStartCheck.PLACEHOLDER`, and `FunktorConfig`'s default uses it (review round 1).
+- The placeholder is `FunktorConfig.CSRF_SECRET_PLACEHOLDER` (review round 1 put it on the check; round 2 moved it to
+  the config side, so `config.funktor` no longer imports `lifecycle`). `HOW_TO_SET` is private.
 - Review round 1 (MAJOR): `UltraSecurityConfig` has no default for `csrfTtlMillis`, so a `funktor.security` block
   with only `csrfSecret` awakes to nothing and `FunktorConfig` falls back to its default, the placeholder. The
   message for the placeholder now says so (missing, incomplete: it needs csrfSecret and csrfTtlMillis, or its env
   var is unset), and its example shows both keys (`CsrfSecretStartCheck.HOW_TO_SET`). `csrfTtlMillis` gets no default
-  (maintainer's call; the coordinator collects it as a QUESTION).
+  (maintainer's call; the coordinator collects it as a QUESTION). Add to that QUESTION: with `FunktorConfig`'s default
+  of 0 every token is already expired when validated (`StatelessCsrfProtection.kt:28,50`: the token carries
+  `now + csrfTtlMillis`, validation refuses it below `now`), so `{csrf}` routes never validate with the default.
 - Known gap (review round 1): the check reads `AppConfig.funktor.security`, not the bound `CsrfProtection`. An app that
   binds `ultraSecurity(UltraSecurityConfig.testOnly)` in prod passes; an app with its own `CsrfProtection` and no
   `funktor.security` block is refused.
@@ -48,9 +51,15 @@ the ULTRA-00165 review gate.
 - qa: refused like prod. The decision says "outside dev/test" and the ticket "outside `isLocalDev` and `isTest`"; qa
   servers are deployed and reachable, so a forgeable token matters there. QUESTION: should qa (and qa-<name>,
   qa<digits>, which `isDevelopment` counts as development) keep starting with the placeholder, as dev does?
-- Only the exact placeholder and blank are refused: case and whitespace variants ("change_me", " CHANGE_ME"), the
-  `UltraSecurityConfig.testOnly` value ("test-only-csrf-secret"), any other well-known value and short secrets pass.
+- Coordinator decision (2026-12-10, reversible, independent of the minimum-length QUESTION): the secret is compared
+  TRIMMED ("CHANGE_ME " is the placeholder, whitespace alone is blank), and the `UltraSecurityConfig.testOnly` value
+  ("test-only-csrf-secret") is refused outside dev and test ("is the test-only secret").
+- Still passing: case variants ("change_me", stay with the QUESTION), any other well-known value and short secrets.
   QUESTION: should the check require a minimum length, like the 64-byte floor of the JWT keys?
+- Known gap (review round 2): a `--cli` start runs no start check (`app.kt:108-113`: the CLI path never starts the
+  server, so no `OnAppStarting` hook runs); true for every ULTRA-00379 check, not only this one.
+- Known gap (review round 2, pre-existing, follow-up candidate): `app.kt:93` and `app.kt:117` print the full command
+  line, so `-P:funktor.security.csrfSecret=...` lands on stdout.
 - `funktor/all/src/jvmTest/resources/config/application.test.conf` now sets a test-only `funktor.security` (secret and
   a ttl of 5 minutes): its `prod` start-check specs (insights, messaging) would otherwise gain a second error. The
   rest of the suite runs as `test` and is unaffected by the check. funktor-demo runs only as dev and test (its
@@ -60,7 +69,7 @@ the ULTRA-00165 review gate.
 
 - **Breaking (behaviour):** funktor apps refuse to start outside the environments `dev` and `test` (exactly these,
   any case; `development`, `local`, `ci` and every qa environment refuse) while `funktor.security.csrfSecret` is the
-  default "CHANGE_ME" or blank: a start-check error (`AppStartFindings`, source `CsrfSecret`) names the key. Tokens
+  default "CHANGE_ME" (compared trimmed), blank or the `UltraSecurityConfig.testOnly` secret: a start-check error (`AppStartFindings`, source `CsrfSecret`) names the key. Tokens
   signed with the default could be forged. Set both keys in the deployed config, e.g.
   `funktor { security { csrfSecret = ${?CSRF_SECRET}, csrfTtlMillis = 300000 } }`: without `csrfTtlMillis` the block
   falls back to the default and the app still refuses (ULTRA-00387).
@@ -71,9 +80,12 @@ the ULTRA-00165 review gate.
 
 ## Test evidence
 
-- [x] Unit: `funktor/core/src/jvmTest/kotlin/lifecycle/CsrfSecretStartCheckSpec.kt`, 5 tests: the `FunktorConfig`
-      default equals the placeholder; prod, live, staging, qa, qa-eu and a blank environment each give one error
-      naming the key and the environment; a blank secret (empty, space, tab) is an error; dev and test (any case)
+- [x] Unit: `funktor/core/src/jvmTest/kotlin/lifecycle/CsrfSecretStartCheckSpec.kt`, 10 tests (after round 2): a
+      `funktor.security` block with only csrfSecret falls back to "CHANGE_ME" and the error names the ttl; the same
+      block with csrfTtlMillis starts in prod; prod, live, staging, qa, qa-eu, development, local, ci and a blank
+      environment each give one error naming the key and the environment; a blank secret (empty, space, tab) is an
+      error; `executionOrder` is `StartChecks`; the literal "CHANGE_ME" is the placeholder error; the secret is
+      trimmed; the test-only secret is an error in prod and qa and starts in dev and test; dev and test (any case)
       start with the default; a set secret starts anywhere.
 - [x] e2e (`AppSpec`, the funktor/all app): `funktor/all/src/jvmTest/kotlin/CsrfSecretStartCheckE2eSpec.kt`, 6 specs:
       prod with the placeholder, prod blank and qa with the placeholder do not start, with exactly one error from
@@ -106,6 +118,19 @@ the ULTRA-00165 review gate.
 - [x] Suites after round 1, counts from the XML: `:funktor:core:jvmTest` 795 tests, 0 failures, 2 skipped;
       `:funktor:all:jvmTest` 713 tests, 0 failures (under the heavy-build lock).
 
+- [x] Round 2 MINOR batch: e2e uses the literals "CHANGE_ME" and `'funktor.security.csrfSecret'`. Mutants on
+      `CsrfSecretStartCheck.kt`, backup and `cmp` restore under `.build-claude/`, `:funktor:core:jvmTest` 799 tests
+      each, all killed (failing cases from the console):
+  | Mutant | Failures | Killed by |
+  |---|---|---|
+  | M5 the `executionOrder` line removed | 1 | the check runs with the start checks |
+  | M6 `.trim()` removed | 2 | the secret is trimmed; a blank secret is an error too |
+  | M7 the test-only arm removed | 1 | the test-only secret of UltraSecurityConfig is an error |
+- [x] Suites after the round 2 batch, counts from the XML: `:funktor:core:jvmTest` 799 tests, 0 failures, 2 skipped;
+      `:funktor:all:jvmTest` 713 tests, 0 failures, the six `CsrfSecret*E2eSpec` 6/0 (under the heavy-build lock; a
+      `kotest_filter_specs` env filter was ignored, so the whole module ran, with implementer 2's uncommitted
+      ULTRA-00224 changes in the tree).
+
 ## Review record: the LEDGER
 
 Round 1: rung 1 (reviewer-opus-high), three charters.
@@ -121,6 +146,22 @@ Round 1: rung 1 (reviewer-opus-high), three charters.
 | 1 | NIT | `CsrfSecretStartCheckE2eSpec.kt` | Helpers copied from `StartChecksE2eSpec` | fix | one internal test helper for both |
 | 1 | NIT | ticket | Merge order: this commit needs ULTRA-00124 (`MessagingStartCheck` import) | record | |
 
+Round 2: rung 2 (Fable), three charters: CLEAN. Its MINORs and NITs, fixed without a new gate (the coordinator checks
+the diff):
+
+| Round | Sev | `path:line` | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 2 | MINOR (impl) | `CsrfSecretStartCheck.kt:30` | Nothing pins `executionOrder = StartChecks` | fix | unit test as `MessagingStartCheckSpec:44`; mutant M5 RED |
+| 2 | MINOR (security) | specs | No test uses the literal "CHANGE_ME" | fix | unit case with the literal; the e2e uses it too |
+| 2 | MINOR (domain) | `CsrfSecretStartCheckE2eSpec.kt:52-53` | The e2e takes the key from `CONFIG_KEY` | fix | the literal `'funktor.security.csrfSecret'` |
+| 2 | MINOR | `CsrfSecretStartCheck.kt` | "CHANGE_ME " and the testOnly value pass | fix (coordinator decision) | trimmed compare and the testOnly value refused; mutants M6, M7 RED. Case variants stay with the QUESTION |
+| 2 | MINOR | `app.kt:108-113` | A `--cli` start runs no start check | record (known gap) | every ULTRA-00379 check |
+| 2 | MINOR | `app.kt:93,117` | The full command line is printed, a `-P:` secret included | record (known gap, follow-up candidate) | pre-existing |
+| 2 | MINOR | `StatelessCsrfProtection.kt:28,50` | With the default ttl 0 every token is expired at validation | record (added to the csrfTtlMillis QUESTION) | |
+| 2 | NIT | `CsrfSecretStartCheck.kt` | `HOW_TO_SET` public | fix | private |
+| 2 | NIT | `FunktorConfig.kt` | `PLACEHOLDER` on the check makes a package cycle | fix | `FunktorConfig.CSRF_SECRET_PLACEHOLDER` |
+| 2 | NIT | ticket | Stale test list | fix | |
+
 ## Acceptance
 
 - [x] Outside dev and test, the placeholder (or a blank secret) is a start error naming the key.
@@ -132,3 +173,6 @@ Round 1: rung 1 (reviewer-opus-high), three charters.
 - 2026-12-10: created.
 - 2026-12-10: implemented on wt/kraft-msg (track kraft-msg); IN REVIEW. `:funktor:core:jvmTest` 794/0, `:funktor:all:jvmTest` 713/0, mutant M1 killed.
 - 2026-12-10: review round 1 (rung 1) not clean, 1 MAJOR: the advice and message now show both keys and say why the placeholder can come back; gap and QUESTION recorded; mutants M2 to M4; helpers shared. `:funktor:core:jvmTest` 795/0, `:funktor:all:jvmTest` 713/0.
+- 2026-12-10: review round 2 (rung 2, Fable) CLEAN in all three charters. MINOR batch: `executionOrder` pinned, the
+  "CHANGE_ME" literal, trimmed compare and the testOnly value refused (coordinator decision), gaps and the ttl-0 point
+  recorded, NITs. Mutants M5 to M7 killed. `:funktor:core:jvmTest` 799/0, `:funktor:all:jvmTest` 713/0.

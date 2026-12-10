@@ -47,7 +47,7 @@ class CsrfSecretStartCheckSpec : StringSpec({
 
         val config = AppConfig.of<CsrfSecretTestConfig>(hocon)
 
-        config.funktor.security.csrfSecret.value shouldBe CsrfSecretStartCheck.PLACEHOLDER
+        config.funktor.security.csrfSecret.value shouldBe "CHANGE_ME"
 
         AppStartFindings().also { CsrfSecretStartCheck(config, it).check() }.errors.single().message.let {
             it shouldContain "is the placeholder"
@@ -86,6 +86,32 @@ class CsrfSecretStartCheckSpec : StringSpec({
                 errorsOf("prod", secret).single().message shouldContain "is blank"
             }
         }
+    }
+
+    "the check runs with the start checks" {
+        CsrfSecretStartCheck(AppConfig.of(ktor = KtorConfig()), AppStartFindings()).executionOrder shouldBe
+                AppLifeCycleHooks.ExecutionOrder.StartChecks
+    }
+
+    "outside dev and test, the literal CHANGE_ME is the placeholder error" {
+        errorsOf("prod", "CHANGE_ME").single().message shouldContain "is the placeholder 'CHANGE_ME'"
+    }
+
+    "the secret is trimmed: the placeholder with whitespace is the placeholder, whitespace alone is blank" {
+        listOf("CHANGE_ME ", " CHANGE_ME", "\tCHANGE_ME\n").forEach { secret ->
+            withClue("'$secret'") { errorsOf("prod", secret).single().message shouldContain "is the placeholder" }
+        }
+        errorsOf("prod", " \n ").single().message shouldContain "is blank"
+    }
+
+    "outside dev and test, the test-only secret of UltraSecurityConfig is an error" {
+        listOf("prod", "qa").forEach { environment ->
+            withClue(environment) {
+                errorsOf(environment, "test-only-csrf-secret").single().message shouldContain "is the test-only secret"
+            }
+        }
+        errorsOf("test", "test-only-csrf-secret").shouldBeEmpty()
+        errorsOf("dev", "test-only-csrf-secret").shouldBeEmpty()
     }
 
     "dev and test start with the default secret" {
