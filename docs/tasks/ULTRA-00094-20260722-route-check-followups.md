@@ -1,6 +1,6 @@
 # ULTRA-00094: Route-check extension-point follow-ups (param-names, entity linter, branch isolation)
 
-> **Status (2026-12-10): IN REVIEW.** Item 2 implemented on wt/routes (round 3 MAJOR fixed, round 4 next);
+> **Status (2026-12-10): IN REVIEW.** Item 2 implemented on wt/routes (round 4 clean, its MINORs in; merge next);
 > items 1 and 6 (first note) are open decisions; items 3 to 5 parked. (created 2026-07-22) Spun out of ULTRA-00090 (two phase auth consistent params)
 >
 > **Part of:** ULTRA-00250 (Route auth and error disclosure epic)
@@ -240,6 +240,31 @@ and only an `OutOfMemoryError` is rethrown.
   `--tests` filter had looked green while the round-2 e2e still asserted the old message; the full run caught it
   and the assertion was fixed before the run above.
 
+### Item 2, round 4 fixes (2026-12-10)
+
+- Default types are closed to a fixpoint: each default adds itself, its `getChildren` and their own defaults, each
+  class once (a default that names itself ends). In both arms.
+- The hierarchy arm takes the union over ALL polymorphic ancestors of X, not only the topmost: a non-sealed top
+  whose companion does not list a lower Parent's subtree no longer hides it. The KDoc says the arm exists for
+  custom converters (the vault converter cannot load X without a repository). With a `Database` but no repository
+  for X the error says "no repository stores 'X'; the hierarchy of '...' holds OrgAware ...".
+- KDocs: an `OutOfMemoryError` is rethrown to the runner (`ValidateRoutesOnAppStarting` for the boot check, the
+  StartChecks band of the app start for the lint), which reports it as a start error. Checked in the code.
+- The lint's null `simpleName` falls back to the Java class name, as in the boot check. `OrgIsolationSpec`
+  formatting.
+- For the DOCS follow-up: under `OrgAwareParam` the guard refuses a FOREIGN org's row in any slot, but an own-org
+  row of another type (an Invoice id in a `Stored<Memo>` slot of the same repository) passes it and reaches the
+  handler as the wrong type (a 500 on use, or an id-only use); not cross-org, and following the maintainer's
+  answer it is the route's `ConsistentParam` that checks the params fit together.
+- Tests (`OrgIsolationSpec`): a sealed default over an `OrgAware` subtype outside `childTypes` is refused; a
+  default naming itself passes and ends; a sibling under a lower Parent not listed by the top is refused without a
+  `Database`, and with one but no repository the error says so.
+- Mutants (all RED, restored, cmp-identical): U1 a default's children dropped: saas 1 of 84; U2 only the topmost
+  ancestor: saas 1; U3 the "no repository" wording never chosen: saas 1. Not mutated: the visited set (a mutant
+  would hang, not fail; the self-default test bounds it by finishing).
+- Green (XML counts, under the heavy-build lock, after the last change): `:funktor:saas:jvmTest` 84 / 0 / 0,
+  `:funktor:all:jvmTest` 788 / 0 / 0.
+
 ### Items 3, 4, 5: parked
 
 Branch isolation (3), user-level isolation (4) and cross-org moves (5) are parked by the maintainer decision of
@@ -401,6 +426,19 @@ Each finding checked against the code at be8fbe709 before acting.
 | 3 | NIT | `OrgAwareEntityLintSpec` | "exactly these" is not asserted; unused fixtures remain. | CONFIRMED, fix | |
 | 3 | NIT | `OrgIsolationBootCheck.kt` | A null `simpleName` prints "null". | CONFIRMED, fix | Falls back to the class name. |
 
+### Item 2, round 4 ledger (2026-12-10; rung 2; CLEAN in all three charters)
+
+0 CRITICAL, 0 MAJOR. Each MINOR checked against the code at 71fd48e69 before acting.
+
+| Round | Sev | path:line | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 4 | MINOR (two reviewers) | `OrgIsolationBootCheck.kt` (`returnable`) | A `defaultType` is added, but not its own children nor its own `defaultType`: a sealed default over an `OrgAware` subtype is missed. | CONFIRMED, fix | Closed to a fixpoint with a visited set. |
+| 4 | MINOR | `OrgIsolationBootCheck.kt` (`rootsOf`) | Only the topmost ancestor's children count: a non-sealed top whose companion does not list a lower Parent's subtree misses it. The arm's purpose (custom converters) and the "no repository" case are not said. | CONFIRMED, fix | Union over all polymorphic ancestors. |
+| 4 | MINOR | `OrgIsolationBootCheck.kt:32`, `OrgAwareEntityLintOnAppStarting.kt` KDoc | "Only an `OutOfMemoryError` is rethrown" does not say where it goes. | CONFIRMED, fix | `ValidateRoutesOnAppStarting.report` and the StartChecks band of `AppLifeCycleBuilder` turn it into a start error. |
+| 4 | MINOR | `OrgAwareEntityLintOnAppStarting.nameOf` | A null `simpleName` prints the KClass, unlike the boot check. | CONFIRMED, fix | |
+| 4 | NIT | `OrgIsolationSpec.kt:207-208` | Formatting of the A/B test's pairs. | CONFIRMED, fix | |
+| 4 | MINOR | ticket | Under `OrgAwareParam` an own-org row of another type passes the guard and reaches the handler as the wrong type; not cross-org; unsaid. | CONFIRMED, one sentence for the DOCS follow-up | Follows from the maintainer's ConsistentParam answer. |
+
 ## Maintainer decisions (2026-12-10)
 
 - Round 3, asked whether to add an instance check to the converter: "The mechanism to check this is the
@@ -430,3 +468,5 @@ Each finding checked against the code at be8fbe709 before acting.
 - 2026-12-10: round 3 NOT clean (security MAJOR: the converter loads any row of the repository, the check looked
   only at subtypes); maintainer: no converter change, the ConsistentParam / OrgAwareParam mechanism; fixed on
   wt/routes by deciding per resolving repository. Round 4 (rung 2) next. IN REVIEW.
+- 2026-12-10: round 4 (rung 2) CLEAN in all three charters; its MINORs fixed on wt/routes (default closure, all
+  ancestors, KDocs, DOCS note). The coordinator checks the diff and merges.

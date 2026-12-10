@@ -23,7 +23,8 @@ import kotlin.reflect.full.primaryConstructor
  * ([ORG_FIELD_NAMES]). A base type over [OrgAware] subtypes is [OrgIsolationBootCheck]'s, an error there.
  *
  * Nothing it meets stops the start: a failure, a `StackOverflowError` from a cycle in polymorphic child types
- * included, is a warning naming what could not be checked. Only an `OutOfMemoryError` is rethrown.
+ * included, is a warning naming what could not be checked. Only an `OutOfMemoryError` is rethrown; the start
+ * reports that as an error, as for any start check that throws.
  */
 class OrgAwareEntityLintOnAppStarting(
     /** Optional: saas runs on its Null storages without a vault; then there is nothing to check. */
@@ -79,7 +80,7 @@ class OrgAwareEntityLintOnAppStarting(
 
         private fun isOrgAware(cls: KClass<*>) = OrgAware::class.java.isAssignableFrom(cls.java)
 
-        private fun nameOf(cls: KClass<*>) = cls.simpleName ?: cls.toString()
+        private fun nameOf(cls: KClass<*>) = cls.simpleName ?: cls.java.name
     }
 
     override val executionOrder = AppLifeCycleHooks.ExecutionOrder.StartChecks

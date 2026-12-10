@@ -7,7 +7,6 @@ import io.peekandpoke.ultra.slumber.builtin.polymorphism.PolymorphicParentUtil
 import io.peekandpoke.ultra.vault.Database
 import kotlin.reflect.KClass
 import kotlin.reflect.full.allSuperclasses
-import kotlin.reflect.full.isSubclassOf
 
 /**
  * Boot check (a [RouteBootCheck]): a route whose params resolve an [OrgAware] entity from the URL
@@ -23,13 +22,15 @@ import kotlin.reflect.full.isSubclassOf
  * and nothing checks the row is an X. So all of that repository's `getAllStoredClasses()` count, not
  * only X's subtypes: an open intermediate type, or a sibling of an `OrgAware` type, is forced too. The
  * `OrgAwareParam` guard then checks the RUNTIME value, so a foreign `OrgAware` row in such a slot is
- * refused. Without a `Database` (or a repository for X) the check takes the root of X's polymorphic
- * ancestors (sealed, or with a `Polymorphic.Parent` companion) and all its children. A parent's
- * `defaultType` counts too. (ULTRA-00094, maintainer decisions 2026-12-10.)
+ * refused. Without a `Database` (or a repository for X) the check takes every polymorphic ancestor of
+ * X (sealed, or with a `Polymorphic.Parent` companion) with all its children: the vault converter
+ * cannot load X without a repository, so that arm is for custom converters. Default types count,
+ * closed over their own children and defaults. (ULTRA-00094, maintainer decisions 2026-12-10.)
  *
  * A failure listing those types (a `StackOverflowError` from a `childTypes` cycle: `getChildren` has
  * no cycle guard; reflection failing on an inaccessible companion) refuses the start too, with an
- * error naming the failure (fail closed, explained). Only an `OutOfMemoryError` is rethrown.
+ * error naming the failure (fail closed, explained). Only an `OutOfMemoryError` is rethrown; the
+ * route-check runner (`ValidateRoutesOnAppStarting`) reports that as a start error too.
  */
 class OrgIsolationBootCheck(
     /** Optional: without it the check falls back to the polymorphic hierarchy of the param's type. */
@@ -59,7 +60,7 @@ class OrgIsolationBootCheck(
 
                     returned.filter { isOrgAware(it) }.distinct()
                         .takeIf { it.isNotEmpty() }
-                        ?.let { owned += "$field ($source also returns OrgAware ${names(it)})" }
+                        ?.let { owned += "$field ($source ${names(it)})" }
                 } catch (e: Throwable) {
                     if (e is OutOfMemoryError) throw e
 
@@ -84,33 +85,49 @@ class OrgIsolationBootCheck(
     }
 
     /**
-     * What a `Stored<X>` param can be loaded as, and where that comes from: the classes of the repository
-     * resolving [x], else the hierarchy of [x]'s polymorphic root; each with the default types of its parents.
+     * What a `Stored<X>` param can be loaded as, with a phrase naming where that comes from: the classes of the
+     * repository resolving [x]; else every polymorphic ancestor of [x] with all its children. The vault converter
+     * cannot load X without a repository, so that arm is for custom converters. Both are closed over default types.
      */
     private fun returnable(x: KClass<*>): Pair<String, List<KClass<*>>> {
         val repository = database?.getRepositoryStoringOrNull(x)
 
         val (source, classes) = when (repository) {
             null -> {
-                val roots = rootsOf(x)
-                val hierarchy = roots.flatMap { listOf(it) + PolymorphicParentUtil.getChildren(it) }
+                val parents = (listOf(x) + x.allSuperclasses).filter { PolymorphicParentUtil.isPolymorphicParent(it) }
+                    .ifEmpty { listOf(x) }
+                val hierarchy = parents.flatMap { listOf(it) + PolymorphicParentUtil.getChildren(it) }
+                val where = "the hierarchy of '${names(parents)}'"
 
-                "the hierarchy of '${names(roots)}'" to hierarchy
+                when (database) {
+                    null -> "$where also returns OrgAware"
+                    else -> "no repository stores '${nameOf(x)}'; $where holds OrgAware"
+                } to hierarchy
             }
 
-            else -> "repository '${repository.name}'" to repository.getAllStoredClasses().toList()
+            else -> "repository '${repository.name}' also returns OrgAware" to repository.getAllStoredClasses().toList()
         }
 
-        val defaults = classes.mapNotNull { PolymorphicParentUtil.getDefaultType(it) }
-
-        return source to (classes + defaults)
+        return source to withDefaults(classes)
     }
 
-    /** The topmost polymorphic parents among [x] and its supertypes; [x] itself when it has none. */
-    private fun rootsOf(x: KClass<*>): List<KClass<*>> {
-        val parents = (listOf(x) + x.allSuperclasses).filter { PolymorphicParentUtil.isPolymorphicParent(it) }
+    /**
+     * [classes] plus each default type, its children and their default types, to a fixpoint: a default is
+     * awoken as any row's type. Each class once, so a cycle of defaults ends.
+     */
+    private fun withDefaults(classes: List<KClass<*>>): List<KClass<*>> {
+        val seen = LinkedHashSet(classes)
+        val queue = ArrayDeque(classes)
 
-        return parents.filter { p -> parents.none { it != p && p.isSubclassOf(it) } }.ifEmpty { listOf(x) }
+        while (queue.isNotEmpty()) {
+            val default = PolymorphicParentUtil.getDefaultType(queue.removeFirst()) ?: continue
+
+            (listOf(default) + PolymorphicParentUtil.getChildren(default)).forEach {
+                if (seen.add(it)) queue.add(it)
+            }
+        }
+
+        return seen.toList()
     }
 
     private fun explain(e: Throwable, x: KClass<*>): String = when (e) {

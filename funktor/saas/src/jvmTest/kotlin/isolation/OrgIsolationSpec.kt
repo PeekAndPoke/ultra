@@ -100,6 +100,53 @@ private abstract class OicHidden {
     }
 }
 
+// Round 4: a sealed default over an OrgAware subtype, outside the childTypes
+internal abstract class OicDefDoc {
+    companion object : Polymorphic.Parent {
+        override val childTypes: Set<KClass<*>> get() = setOf(OicDefMemo::class)
+        override val defaultType: KClass<*> get() = OicLegacy::class
+    }
+}
+
+internal data class OicDefMemo(val text: String) : OicDefDoc()
+
+internal sealed class OicLegacy : OicDefDoc() {
+    data class Invoice(override val org: Ref<Organisation>) : OicLegacy(), OrgAware
+}
+
+// A default that names itself: the closure must end
+internal abstract class OicSelfDefault {
+    companion object : Polymorphic.Parent {
+        override val childTypes: Set<KClass<*>> get() = setOf(OicSelfDefaultPlain::class)
+        override val defaultType: KClass<*> get() = OicSelfDefault::class
+    }
+}
+
+internal data class OicSelfDefaultPlain(val text: String) : OicSelfDefault()
+
+// Round 4: a non-sealed top whose companion does not list a lower Parent's subtree
+internal abstract class OicTop {
+    companion object : Polymorphic.Parent {
+        override val childTypes: Set<KClass<*>> get() = setOf(OicTopPlain::class)
+    }
+}
+
+internal data class OicTopPlain(val text: String) : OicTop()
+
+internal abstract class OicMid : OicTop() {
+    companion object : Polymorphic.Parent {
+        override val childTypes: Set<KClass<*>> get() = setOf(OicMidOwned::class, OicMidPlain::class)
+    }
+}
+
+internal data class OicMidOwned(override val org: Ref<Organisation>) : OicMid(), OrgAware
+
+internal data class OicMidPlain(val text: String) : OicMid()
+
+private data class DefDocParams(val d: Stored<OicDefDoc>)
+private data class SelfDefaultParams(val d: Stored<OicSelfDefault>)
+private data class MidPlainParams(val p: Stored<OicMidPlain>)
+
 private data class BillingParams(val doc: Stored<OicRootBilling>)
 private data class MemoParams(val memo: Stored<OicRootMemo>)
 private data class PlainPartParams(val note: Stored<OicPlainPart>)
@@ -204,8 +251,10 @@ class OrgIsolationSpec : StringSpec({
     "boot: an open intermediate (A) and a sibling (B) of an OrgAware type are refused, by repository and without one" {
         val database = Database.of { listOf(OicRootRepo()) }
 
-        listOf(OrgIsolationBootCheck(database) to "repository 'oic_root'", OrgIsolationBootCheck() to
-                "the hierarchy of 'OicRoot'").forEach { (check, source) ->
+        listOf(
+            OrgIsolationBootCheck(database) to "repository 'oic_root'",
+            OrgIsolationBootCheck() to "the hierarchy of 'OicRoot'",
+        ).forEach { (check, source) ->
             listOf(kType<BillingParams>() to "doc", kType<MemoParams>() to "memo").forEach { (type, field) ->
                 check.validate(paramRoute(type, "/x/{$field}")).let { errors ->
                     withClue("$source, $type: $errors") {
@@ -225,6 +274,28 @@ class OrgIsolationSpec : StringSpec({
 
         withClue("without one the whole hierarchy counts") {
             OrgIsolationBootCheck().validate(paramRoute(kType<PlainPartParams>(), "/n/{note}")) shouldHaveSize 1
+        }
+    }
+
+    "boot: a default type is closed over its children: a sealed default over an OrgAware subtype counts" {
+        OrgIsolationBootCheck().validate(paramRoute(kType<DefDocParams>(), "/d/{d}")).single() shouldContain
+                "(d (the hierarchy of 'OicDefDoc' also returns OrgAware Invoice))"
+    }
+
+    "boot: a default that names itself ends the closure" {
+        OrgIsolationBootCheck().validate(paramRoute(kType<SelfDefaultParams>(), "/d/{d}")) shouldBe emptyList()
+    }
+
+    "boot: without a repository every polymorphic ancestor counts, not only the topmost" {
+        OrgIsolationBootCheck().validate(paramRoute(kType<MidPlainParams>(), "/m/{p}")).single() shouldContain
+                "also returns OrgAware OicMidOwned"
+
+        withClue("with a Database but no repository for the type, the error says so") {
+            OrgIsolationBootCheck(Database.of { listOf(OicRootRepo()) })
+                .validate(paramRoute(kType<MidPlainParams>(), "/m/{p}")).single().let {
+                    it shouldContain "(p (no repository stores 'OicMidPlain'; the hierarchy of "
+                    it shouldContain "holds OrgAware OicMidOwned)"
+                }
         }
     }
 
