@@ -8,6 +8,7 @@ import io.peekandpoke.funktor.auth.AuthError
 import io.peekandpoke.funktor.auth.AuthRandom
 import io.peekandpoke.funktor.auth.AuthSystem
 import io.peekandpoke.funktor.auth.MinimalTestRealm
+import io.peekandpoke.funktor.auth.emails.AuthMailQueue
 import io.peekandpoke.funktor.auth.model.AuthProviderModel
 import io.peekandpoke.funktor.auth.model.AuthSignInRequest
 import io.peekandpoke.funktor.core.config.AppConfig
@@ -23,7 +24,7 @@ import io.peekandpoke.ultra.security.password.PBKDF2WithHmacSHA256PasswordHasher
 import io.peekandpoke.ultra.security.password.PasswordHasher
 
 /**
- * ULTRA-00051: the dummy hash of an unknown address, through the REAL `EmailAndPasswordAuth.Services(deps)`: made by
+ * ULTRA-00051: the dummy hash of an unknown address, through the REAL `EmailAndPasswordAuth.Services(deps, AuthMailQueue.Unconfigured)`: made by
  * the configured hasher's primary leaf (so `CompoundPasswordHasher` runs the real KDF on it) and made once.
  */
 class DummyPasswordHashSpec : FreeSpec() {
@@ -72,7 +73,7 @@ class DummyPasswordHashSpec : FreeSpec() {
 
             // One hasher for the app; `Services` (and the provider) are built per request, as in production
             val deps = HasherOnlyDeps(CompoundPasswordHasher(leaves))
-            val services = EmailAndPasswordAuth.Services(deps)
+            val services = EmailAndPasswordAuth.Services(deps, AuthMailQueue.Unconfigured)
 
             fun subjectWith(services: EmailAndPasswordAuth.Services) = EmailAndPasswordAuth(
                 capabilities = setOf(AuthProviderModel.Capability.SignIn),
@@ -86,7 +87,7 @@ class DummyPasswordHashSpec : FreeSpec() {
             )
 
             // Two requests: the second through a SECOND `Services` on the same hasher
-            listOf(services, EmailAndPasswordAuth.Services(deps)).forEach {
+            listOf(services, EmailAndPasswordAuth.Services(deps, AuthMailQueue.Unconfigured)).forEach {
                 shouldThrow<AuthError> { subjectWith(it).signIn(realm, request) }.code shouldBe
                         AuthError.Code.INVALID_CREDENTIALS
             }

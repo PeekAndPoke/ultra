@@ -164,7 +164,7 @@ class MinimalTestDeps : AuthSystem.Deps {
 
     override val passwordHasher: PasswordHasher get() = error("Not needed for test")
 
-    override val log: Log = error("Not needed for test")
+    override val log: Log get() = error("Not needed for test")
 
     override val random: AuthRandom get() = error("Not needed for test")
 }

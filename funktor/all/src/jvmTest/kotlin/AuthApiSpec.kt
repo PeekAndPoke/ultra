@@ -23,6 +23,7 @@ import io.peekandpoke.funktor.auth.model.bearerToken
 import io.peekandpoke.funktor.auth.provider.EmailAndPasswordAuth
 import io.peekandpoke.funktor.messaging.senders.hrefs
 import io.peekandpoke.funktor.rest.acl.UserApiAccessMatrix
+import io.peekandpoke.funktor.testing.runQueuedJobs
 import io.peekandpoke.ultra.common.decodeUriComponent
 import io.peekandpoke.ultra.remote.ApiAccessLevel
 import io.peekandpoke.ultra.security.user.UserId
@@ -172,7 +173,9 @@ class AuthApiSpec : FunktorApiSpec() {
                     anonymous {
                         // The activation token is only ever delivered by mail — there is no other way
                         // to get one, which is the point of the whole flow. The mail's links are
-                        // "activate" and "cancel"; this takes the activation one by its route.
+                        // "activate" and "cancel"; this takes the activation one by its route. The sign-up only
+                        // queued it: the worker sends it (ULTRA-00391).
+                        kontainer.runQueuedJobs()
                         val token = capturedEmails.lastTo(signupEmail).shouldNotBeNull()
                             .hrefs().single { "/activate/" in it }
                             .substringAfterLast("/activate/")

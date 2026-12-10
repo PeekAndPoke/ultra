@@ -27,6 +27,7 @@ Throttle tweaks only narrow the channel; taking the send off the request path cl
 - "3 tries, 30 s apart (Rec.)"
 - "Accept the breaks (Rec.)"
 - "Merge into 00391 (Rec.)"
+- On the step-1 QUESTION (no worker launched): "Accept, document".
 
 ## Decide before implementing
 
@@ -163,9 +164,8 @@ Nothing in `EmailAndPasswordAuth.kt` or `AuthRealm.kt` changed; no mail is queue
 - funktor/messaging: `CapturedEmails.parkSends()` / `releaseSends()` / `parkedSends` (the parked test sender for
   decision 5); `SentMessagesStorage.storeFailedBeforeSend(...)` (the failed `SentMessage` for a mail that failed
   before any provider, decision 4).
-- QUESTION: the start check catches a missing stored queue, not a missing `launchWorkers { }`; jobs then wait
-  without being sent. Funktor has no hook to see whether workers were launched. Accept, or add a startup warning
-  when no worker has polled within N seconds?
+- The start check catches a missing stored queue, not a missing `launchWorkers { }`; jobs then wait without being
+  sent. Maintainer, 2026-12-10: "Accept, document". No check; see Docs below.
 
 Evidence (XML counts, worktree kraft-msg): `:funktor:messaging:jvmTest` 113/0; `:funktor:auth:jvmTest` 448/0;
 `:funktor:all:jvmTest` 744/0 (AuthMailJobsE2eSpec 6 per backend, AuthMailJobHandlerSpec 2,
@@ -184,6 +184,82 @@ retry pending; a check that it leaves the retry to its delay was added, then kil
   `backgroundJobsContaining()`; funktor-messaging `CapturedEmails.parkSends()` / `releaseSends()`,
   `storeFailedBeforeSend()`; funktor-auth `AuthMailQueue` with its start check (funktor-all wires it). The
   Breaking entries wait for step 2, when mail actually leaves the request path. Docs: no statement is false yet.
+
+### Step 2 (2026-12-10, kraft-msg): the send paths on the queue
+
+Merged master first (6f443b968, ULTRA-00051 on master; the one conflict, the archived ULTRA-00389, taken from master,
+whose file already holds the "merged into ULTRA-00391" line).
+
+- Every auth mail is queued; the request does the bookkeeping, the worker re-reads and sends:
+  - recovery: the request parses the address and queues `PasswordRecovery` for every parseable address, known or
+    not; the worker does the lookup, the retired, claimed and expired checks (an expired pending account is retired
+    there), the token and the send.
+  - activation: `signUp` and `reSendIfPending` keep the marker and the slot reservation, and queue
+    `Activation(marker, resends)`; the worker sends only while the marker is the queued one, on the queued slot,
+    unclaimed and not expired, and the account deliverable. Activated, retired or re-sent meanwhile: nothing.
+  - notice and password changed: queued after their reservation or the password write; the worker skips a gone or
+    retired account.
+  - ULTRA-00051's throttle and re-send schedule still decide WHETHER a mail is queued; the job only sends.
+- `AuthMailSender` (funktor/auth) is the `AuthMailPerformer`: it finds the realm's email-and-password provider and
+  calls its `performMail`. `perform` answers `EmailResult?`; null (nothing to send any more) archives the job as done.
+  The handler rethrows cancellation, JVM errors and assertions, logs a `NotImplementedError` at ERROR, any other
+  throw at WARNING, and retries.
+- Queueing is best effort like the send was: a failing queue is logged (`levelOf`), the answer does not change.
+- `DefaultMessaging` stores a failed `SentMessage` for a mail that never reached a provider (retired account,
+  render failure), under the user's refs and the mail's tag, with a fixed reason and no error detail (decision 4).
+- **The cancel window of ULTRA-00051 is closed.** An owner's cancel frees the address, so the next sign-up mails at
+  once where an active address inside its delay stays silent. The schedules still differ (accepted), but the mail
+  is off the request path, so the answers are alike: proven with every send parked.
+- Decision 5 measured without timing: the test sender parks every send (`parkSends()`); a request that answers
+  while parked, with `parkedSends == 0`, provably does not send on its path. No timing assertion, so no flake.
+- Tests that read captured mail drain the queue first (`kontainer.runQueuedJobs()`).
+
+Evidence (XML counts, worktree kraft-msg): `:funktor:auth:jvmTest` 475/0 (new DefaultMessagingFailedRecordSpec 3);
+`:funktor:all:jvmTest` 837/0; new e2e in AuthEnumerationE2eSpec, both backends: "Off the request path"
+(every public mail route answers while sends are parked, for fresh, pending, active, unknown and retired addresses,
+and the reset completion; after the drain exactly the expected mails; no mailed token in any queued or archived job),
+"the cancel window is closed", "a re-send queued, then the account activated before the worker runs: no mail, no new
+link", "a sign-up and its re-send both queued: the worker mails only the newest slot", "a queued activation whose
+account expired before the worker runs: no mail". `:funktor:messaging:jvmTest` 113/0; `:funktor-demo:server:test`
+67/0 (MessagingDemoTest drains the queue).
+
+Mutants (backup, mutate, run, restore, cmp; all restored), all killed:
+- S1 recovery mail sent on the request path: the parked-sender e2e, both backends.
+- S2 activation mails (sign-up, re-send) sent on the request path: the parked-sender e2e, the cancel-window e2e, the
+  activated-before-run, newest-slot and expired e2e, both backends.
+- S3 the worker ignores the queued marker and slot: survived the auth unit tests (every e2e drained right after its
+  request, so no two activation jobs ever waited at once); the newest-slot e2e was added, killed on both backends.
+- S4 the worker sends for a claimed or expired marker: survived the auth unit tests likewise; the expired e2e was
+  added, killed on both backends.
+- S5 the reset token lands in a job: the token scan in the parked-sender e2e, both backends.
+- S6 only known addresses queued: EmailAndPasswordAuthSpec, EmailCanonicalizationSpec.
+- S7 queueing swallows an assertion: EmailAndPasswordAuthSpec.
+- S8 no failed record before the provider: DefaultMessagingFailedRecordSpec (2 of 3).
+- The retry throw (J1), the token scan (J6) and the queue wiring (J5) were killed in step 1 and are unchanged.
+
+Flake seen once: the parked-sender e2e failed on Karango in one baseline run ("the worker mails what the request
+path used to"), and passed in the three runs since where it was not a mutant's target (S3, S4, the final 837/0).
+Cause not found; the clue now names every mail sent per address, so a repeat says which mail was missing.
+
+- CHANGELOG (for the coordinator, at merge):
+  - Breaking: auth mails are sent by the background-job worker, after the call returns. App tests that read
+    `CapturedEmails` after a sign-up, re-send, reset or password change call `kontainer.runQueuedJobs()` first.
+  - Breaking: `EmailAndPasswordAuth.Services(deps, mailQueue)` and `EmailAndPasswordAuth.Factory(deps, log,
+    mailQueue)` take the `AuthMailQueue`; the services gain `queueAuthMail(job)`. `AuthMailPerformer.perform`
+    answers `EmailResult?` (null: nothing to send).
+  - Fixed: the time an auth route takes no longer tells whether a mail went out (ULTRA-00051's cancel window
+    included).
+  - New: a failed `SentMessage` for an auth mail that never reached a provider.
+- Docs statements made false (for the DOCS follow-up, listed under Docs below).
+
+### Docs
+
+- For the DOCS follow-up: funktor auth needs the background-job workers launched (`launchWorkers { }`), or auth mails
+  are queued and never sent (maintainer, 2026-12-10, "Accept, document").
+- Made false by step 2: `docs-site/src/pages/ultra/funktor/messaging.astro` "Tests capture instead of sending"
+  reads the mail right after triggering the flow; for auth mails a test calls `kontainer.runQueuedJobs()` first.
+  `auth.astro` "Sign-up and activation" says sign-up "mails a link": still true, but after the call. Nothing else
+  found (grep for `Services(`, `Factory`, `CapturedEmails`, `launchWorkers`).
 
 ### Test plan
 
@@ -211,3 +287,4 @@ retry pending; a check that it leaves the retry to its delay was added, then kil
 - 2026-12-10: design written (kraft-msg track): decisions 1 to 6 with options and recommendations, the work, the test plan; waiting for the maintainer.
 - 2026-12-10: IN PROGRESS. step 1 (mail jobs, worker, start check, test helpers); step 2 waits for ULTRA-00051 on master
 - 2026-12-10: step 1 committed (kraft-msg): job types and seam in auth, handler and start check in funktor-all, test helpers; design corrected (no auth to cluster dependency, module cycle).
+- 2026-12-10: step 2 committed (kraft-msg): master merged; every auth mail queued, sent by the worker; failed record before the provider; cancel window closed and proven; maintainer "Accept, document" on the worker QUESTION recorded.

@@ -1,9 +1,12 @@
 package io.peekandpoke.funktor.auth.emails
 
 import io.ktor.server.application.Application
+import io.peekandpoke.funktor.auth.AuthSystem
+import io.peekandpoke.funktor.auth.provider.EmailAndPasswordAuth
 import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks
 import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.funktor.messaging.api.EmailResult
+import io.peekandpoke.ultra.log.Log
 import kotlinx.serialization.SerialName
 
 /**
@@ -48,15 +51,29 @@ sealed class AuthMailJob {
 /** Sends one [AuthMailJob]: resolves the account, issues any token, renders and sends. */
 fun interface AuthMailPerformer {
 
-    companion object {
-        /** Until a provider sends its mails through jobs: every job fails, and is reported. */
-        val Unwired = AuthMailPerformer {
-            EmailResult.ofError(IllegalStateException("No AuthMailPerformer is wired"))
-        }
-    }
+    /** Sends [job]: null when there is nothing to send (the account is gone or moved on); may also throw. */
+    suspend fun perform(job: AuthMailJob): EmailResult?
+}
 
-    /** Sends [job]; a failure is a failed result, and may also throw. */
-    suspend fun perform(job: AuthMailJob): EmailResult
+/** The [AuthMailPerformer] of funktor-auth: hands each job to the email-and-password provider of its realm. */
+class AuthMailSender(
+    authSystem: Lazy<AuthSystem>,
+    private val log: Log,
+) : AuthMailPerformer {
+
+    private val authSystem by authSystem
+
+    override suspend fun perform(job: AuthMailJob): EmailResult? {
+        val realm = authSystem.realms.firstOrNull { it.id.value == job.realm }
+        val provider = realm?.providers?.filterIsInstance<EmailAndPasswordAuth>()?.firstOrNull()
+
+        if (realm == null || provider == null) {
+            log.warning("Dropped the ${job.describe()}: no email-and-password provider in realm ${job.realm}")
+            return null
+        }
+
+        return provider.performMail(realm = realm, job = job)
+    }
 }
 
 /**

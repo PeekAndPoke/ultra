@@ -8,6 +8,7 @@ import io.peekandpoke.funktor.auth.FunktorAuthBuilder
 import io.peekandpoke.funktor.auth.OrgPolicy
 import io.peekandpoke.funktor.auth.RealmTokenConfig
 import io.peekandpoke.funktor.auth.domain.AuthRecord
+import io.peekandpoke.funktor.auth.emails.AuthMailQueue
 import io.peekandpoke.funktor.auth.model.AuthOrgRef
 import io.peekandpoke.funktor.auth.model.AuthProviderModel.Capability
 import io.peekandpoke.funktor.auth.model.RealmId
@@ -39,12 +40,12 @@ import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.security.user.UserPermissions
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.value
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.hours
 
 //  Test hooks  /////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -148,6 +149,7 @@ open class SessionE2eRealm(
     emailAndPassword: Lazy<EmailAndPasswordAuth.Factory>,
     private val orgs: Lazy<OrgsStorage>,
     private val members: Lazy<OrgMembersStorage>,
+    private val mailQueue: Lazy<AuthMailQueue>,
 ) : AuthRealm<TestUser> {
     companion object {
         val PLAIN = RealmId("sessions-e2e")
@@ -209,7 +211,7 @@ open class SessionE2eRealm(
             emailAndPassword(
                 frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://example.com/auth"),
                 capabilities = setOf(Capability.SignIn, Capability.SignUp),
-                services = lazy { PasswordGate.Services(EmailAndPasswordAuth.Services(this.deps)) },
+                services = lazy { PasswordGate.Services(EmailAndPasswordAuth.Services(this.deps, mailQueue.value)) },
             ),
         )
     }
@@ -258,7 +260,8 @@ class SessionE2ePlainRealm(
     emailAndPassword: Lazy<EmailAndPasswordAuth.Factory>,
     orgs: Lazy<OrgsStorage>,
     members: Lazy<OrgMembersStorage>,
-) : SessionE2eRealm(SessionE2eRealm.PLAIN, deps, users, emailAndPassword, orgs, members)
+    mailQueue: Lazy<AuthMailQueue>,
+) : SessionE2eRealm(SessionE2eRealm.PLAIN, deps, users, emailAndPassword, orgs, members, mailQueue)
 
 class SessionE2eOrgsRealm(
     deps: Lazy<AuthSystem.Deps>,
@@ -266,7 +269,8 @@ class SessionE2eOrgsRealm(
     emailAndPassword: Lazy<EmailAndPasswordAuth.Factory>,
     orgs: Lazy<OrgsStorage>,
     members: Lazy<OrgMembersStorage>,
-) : SessionE2eRealm(SessionE2eRealm.ORGS, deps, users, emailAndPassword, orgs, members)
+    mailQueue: Lazy<AuthMailQueue>,
+) : SessionE2eRealm(SessionE2eRealm.ORGS, deps, users, emailAndPassword, orgs, members, mailQueue)
 
 //  A public route that says who the caller is  ////////////////////////////////////////////////////////////////
 

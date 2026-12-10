@@ -10,6 +10,8 @@ import io.peekandpoke.funktor.auth.AuthRecordStorage
 import io.peekandpoke.funktor.auth.AuthSystem
 import io.peekandpoke.funktor.auth.AuthUserAdapter
 import io.peekandpoke.funktor.auth.domain.AuthRecord
+import io.peekandpoke.funktor.auth.emails.AuthMailJob
+import io.peekandpoke.funktor.auth.emails.AuthMailQueue
 import io.peekandpoke.funktor.auth.domain.TokenHash
 import io.peekandpoke.funktor.auth.endSessionsAfterFailedSwitch
 import io.peekandpoke.funktor.auth.model.AuthActivateAccountRequest
@@ -84,11 +86,12 @@ class EmailAndPasswordAuth(
     class Factory(
         private val deps: Lazy<AuthSystem.Deps>,
         private val log: Log,
+        private val mailQueue: Lazy<AuthMailQueue>,
     ) {
         operator fun invoke(
             frontendUrls: FrontendUrls,
             capabilities: Set<AuthProviderModel.Capability> = setOf(AuthProviderModel.Capability.SignIn),
-            services: Lazy<Services> = lazy { Services(deps.value) },
+            services: Lazy<Services> = lazy { Services(deps.value, mailQueue.value) },
         ) = EmailAndPasswordAuth(
             services = services,
             log = log,
@@ -100,11 +103,13 @@ class EmailAndPasswordAuth(
     /** Interface for providing dependencies to the [EmailAndPasswordAuth] provider. */
     interface Services {
         companion object {
-            operator fun invoke(deps: AuthSystem.Deps): Services = DefaultServices(
+            /** The default services; auth mails go into [mailQueue] (ULTRA-00391). */
+            operator fun invoke(deps: AuthSystem.Deps, mailQueue: AuthMailQueue): Services = DefaultServices(
                 kronos = lazy { deps.kronos },
                 authRandom = lazy { deps.random },
                 authRecordStorage = lazy { deps.storage.authRecords },
                 passwordHasher = lazy { deps.passwordHasher },
+                mailQueue = lazy { mailQueue },
             )
         }
 
@@ -212,6 +217,9 @@ class EmailAndPasswordAuth(
 
         /** Remove an auth record by its [id]; true when THIS call removed it */
         suspend fun removeAuthRecord(id: String): Boolean
+
+        /** Queue an auth mail: it is sent off the request path (ULTRA-00391) */
+        suspend fun queueAuthMail(job: AuthMailJob)
     }
 
     /** Default implementation of the [Services] interface. */
@@ -220,11 +228,13 @@ class EmailAndPasswordAuth(
         authRandom: Lazy<AuthRandom>,
         authRecordStorage: Lazy<AuthRecordStorage>,
         passwordHasher: Lazy<PasswordHasher>,
+        mailQueue: Lazy<AuthMailQueue>,
     ) : Services {
         private val kronos by kronos
         private val authRandom by authRandom
         private val authRecordStorage by authRecordStorage
         private val passwordHasher by passwordHasher
+        private val mailQueue by mailQueue
 
         /** @{inheritDoc} */
         override fun instantNow(): MpInstant {
@@ -401,6 +411,11 @@ class EmailAndPasswordAuth(
         override suspend fun removeAuthRecord(id: String): Boolean {
             // At least one: on Monko a remove also takes the record's legacy copies (ULTRA-00376)
             return authRecordStorage.removeById(id).count >= 1L
+        }
+
+        /** @{inheritDoc} */
+        override suspend fun queueAuthMail(job: AuthMailJob) {
+            mailQueue.enqueue(job)
         }
     }
 
@@ -590,7 +605,11 @@ class EmailAndPasswordAuth(
             AuthRecord.PendingActivation(realm = realm.id, ownerId = UserId(user._id), createdAt = services.instantNow())
         }
 
-        issueAndSendActivationToken(realm = realm, user = user, marker = marker.value)
+        queueLogged(
+            AuthMailJob.Activation(
+                realm = realm.id.value, user = user._id, marker = marker._id, resends = marker.value.resends,
+            )
+        )
 
         return AuthProvider.SignUpResult(
             user = user,
@@ -599,7 +618,7 @@ class EmailAndPasswordAuth(
     }
 
     /**
-     * Signing up again with a pending address: re-sends the activation mail once the account's growing delay
+     * Signing up again with a pending address: queues the activation mail again once the account's growing delay
      * allows. True when [user] is pending, whether or not a mail went out, so the caller answers exactly like a
      * fresh sign-up; false when it is not (active).
      */
@@ -618,7 +637,7 @@ class EmailAndPasswordAuth(
         // anonymous caller that the address is pending.
         if (marker.value.nextResendAt(realm) > now) return true
 
-        // Reserve the slot BEFORE sending, so a failing or slow mail cannot be retried at full speed. A
+        // Reserve the slot BEFORE queueing, so a failing mail cannot be retried at full speed. A
         // REPLACE, never a save: if an activation removed the marker meanwhile, a save would re-insert it
         // and turn the now-active account pending again — and the sweep would retire it on day 7. And only
         // while the marker still holds the `resends` read above: of concurrent sign-ups that all passed the
@@ -628,7 +647,11 @@ class EmailAndPasswordAuth(
             next = marker.modify { it.copy(resends = it.resends + 1, lastSentAt = now) },
         ) ?: return true
 
-        issueAndSendActivationToken(realm = realm, user = user, marker = advanced.value)
+        queueLogged(
+            AuthMailJob.Activation(
+                realm = realm.id.value, user = user._id, marker = advanced._id, resends = advanced.value.resends,
+            )
+        )
 
         return true
     }
@@ -641,7 +664,7 @@ class EmailAndPasswordAuth(
     private suspend fun <USER : AuthUser> noticeSignUpAttempt(realm: AuthRealm<USER>, user: Stored<USER>) {
         try {
             if (reserveSignUpAttemptNotice(realm = realm, owner = UserId(user._id))) {
-                sendLogged(what = "Sign-up attempt", user = user) { realm.messaging.sendSignUpAttemptEmail(user) }
+                queueLogged(AuthMailJob.SignUpAttemptNotice(realm = realm.id.value, user = user._id))
             }
         } catch (e: Throwable) {
             if (escapes(e)) throw e
@@ -685,25 +708,96 @@ class EmailAndPasswordAuth(
     }
 
     /**
-     * Sends one auth mail for [user]; a failed or throwing [send] is logged and answered as a failure. Only what
+     * Queues one auth mail; a failure is logged and fails nothing, so the answer never depends on the mail. Only what
      * [escapes] is thrown on.
      */
-    private suspend fun sendLogged(what: String, user: Stored<*>, send: suspend () -> EmailResult): EmailResult {
-        val result = try {
-            send()
+    private suspend fun queueLogged(job: AuthMailJob) {
+        try {
+            services.queueAuthMail(job)
         } catch (e: Throwable) {
             if (escapes(e)) throw e
 
-            log.log(levelOf(e), "Sending the '$what' email threw for user ${user._id}", e)
+            log.log(levelOf(e), "Queueing the ${job.describe()} failed", e)
+        }
+    }
 
-            return EmailResult.ofError(e)
+    /**
+     * Sends a queued auth mail, on the worker (ULTRA-00391): re-reads the account, issues any token, sends. Null when
+     * there is nothing to send any more; a failed send is a failed result or a throw, and is retried by the queue.
+     */
+    internal suspend fun <USER : AuthUser> performMail(realm: AuthRealm<USER>, job: AuthMailJob): EmailResult? =
+        when (job) {
+            is AuthMailJob.Activation -> performActivation(realm, job)
+            is AuthMailJob.SignUpAttemptNotice ->
+                deliverableUser(realm, job.user)?.let { realm.messaging.sendSignUpAttemptEmail(it) }
+
+            is AuthMailJob.PasswordRecovery -> performRecovery(realm, job)
+            is AuthMailJob.PasswordChanged ->
+                deliverableUser(realm, job.user)?.let { realm.messaging.sendPasswordChangedEmail(it) }
         }
 
-        if (result.success.not()) {
-            log.warning("Sending the '$what' email failed for user ${user._id}")
+    /** The user [id], unless gone or retired. */
+    private suspend fun <USER : AuthUser> deliverableUser(realm: AuthRealm<USER>, id: String): Stored<USER>? =
+        realm.users.loadById(UserId(id))?.takeUnless { AccountRetirement.isRetired(it.value.email) }
+
+    /**
+     * Sends the activation mail of the slot the request reserved: only while the account is still pending on that
+     * marker and slot. Activated, retired, claimed, expired, or re-sent again meanwhile: nothing to send.
+     */
+    private suspend fun <USER : AuthUser> performActivation(
+        realm: AuthRealm<USER>, job: AuthMailJob.Activation,
+    ): EmailResult? {
+        val marker = services.findPendingActivation(realm = realm.id, owner = UserId(job.user))
+            ?.takeIf { it._id == job.marker && it.value.resends == job.resends }
+            ?.takeIf { it.value.claimedBy == null && !realm.isExpired(it.value) }
+            ?: return null
+
+        val user = deliverableUser(realm, job.user) ?: return null
+
+        return issueAndSendActivationToken(realm = realm, user = user, marker = marker.value)
+    }
+
+    /**
+     * Sends the recovery mail asked for an address: unknown, retired, claimed and expired accounts get none (an
+     * expired one is retired here), as the request once decided inline.
+     */
+    private suspend fun <USER : AuthUser> performRecovery(
+        realm: AuthRealm<USER>, job: AuthMailJob.PasswordRecovery,
+    ): EmailResult? {
+        // A retired account's address cannot receive mail, and a reset would quietly bring it back to life
+        val user = EmailAddress.parseOrNull(job.address)
+            ?.takeUnless { AccountRetirement.isRetired(it) }
+            ?.let { realm.users.loadByEmail(it) }
+            ?: return null
+
+        // Claimed accounts belong to their claimant; an EXPIRED pending one is retired: a reset would otherwise
+        // activate an account that has outlived its sign-up
+        services.findPendingActivation(realm = realm.id, owner = UserId(user._id))
+            ?.takeIf { it.value.claimedBy != null || realm.isExpired(it.value) }
+            ?.let {
+                if (it.value.claimedBy == null) realm.retirePendingAccount(UserId(user._id), expiredOnly = true)
+                return null
+            }
+
+        val token = services.generateRandomBase64Token(length = realm.tokenConfig.randomTokenByteLength)
+
+        services.createAuthRecord {
+            AuthRecord.PasswordRecoveryToken(
+                realm = realm.id,
+                ownerId = UserId(user._id),
+                tokenHash = TokenHash.of(token),
+                expiresAt = services.instantNow()
+                    .plus(realm.tokenConfig.passwordRecoveryTokenLifetime).toEpochSeconds(),
+            )
         }
 
-        return result
+        return realm.messaging.sendPasswordRecoveryEmil(
+            user = user,
+            resetUrl = buildUri(frontendUrls.routes.resetPassword.pattern) {
+                set(AuthFrontendRoutes.PROVIDER_PARAM, id)
+                set(AuthFrontendRoutes.TOKEN_PARAM, token)
+            },
+        )
     }
 
     /**
@@ -736,11 +830,8 @@ class EmailAndPasswordAuth(
         (lastSentAt ?: createdAt).plus(realm.tokenConfig.activationResendDelay(resends))
 
     /**
-     * Issues a fresh [AuthRecord.EmailVerificationToken] for [user] and mails the deep-links.
-     *
-     * Shared by [signUp] and [reSendIfPending] so the token lifetime, the link shape and the failure
-     * logging cannot drift apart between the two — a re-send that built a different URL would be a
-     * dead link that every server-side test still passes.
+     * Issues a fresh [AuthRecord.EmailVerificationToken] for [user] and mails the deep-links: the worker's half of
+     * an [AuthMailJob.Activation], for a sign-up and a re-send alike, so the link shape cannot drift between them.
      *
      * Lives on the PROVIDER, not on `AuthRealm`, because the deep-link needs [frontendUrls], which is
      * provider configuration. Mirrors [recoverAccountInitPasswordReset].
@@ -805,22 +896,20 @@ class EmailAndPasswordAuth(
             keep = realm.tokenConfig.maxSignUpCancelTokens,
         )
 
-        // A failed or throwing send is logged, never thrown: the account stays pending, and the ways back are signing
-        // up again and a password reset, which proves the same mailbox and clears the marker - see
-        // [recoverAccountSetPasswordWithToken]. A throw would also answer this sign-up unlike the others.
-        return sendLogged(what = "Account Activation", user = user) {
-            realm.messaging.sendAccountActivationEmail(
-                user = user,
-                activationUrl = buildUri(frontendUrls.routes.activateAccount.pattern) {
-                    set(AuthFrontendRoutes.PROVIDER_PARAM, id)
-                    set(AuthFrontendRoutes.TOKEN_PARAM, token)
-                },
-                cancelUrl = buildUri(frontendUrls.routes.cancelSignUp.pattern) {
-                    set(AuthFrontendRoutes.PROVIDER_PARAM, id)
-                    set(AuthFrontendRoutes.TOKEN_PARAM, cancelToken)
-                },
-            )
-        }
+        // A failed send is retried by the queue; after the last try the account stays pending, and the ways back are
+        // signing up again and a password reset, which proves the same mailbox and clears the marker - see
+        // [recoverAccountSetPasswordWithToken].
+        return realm.messaging.sendAccountActivationEmail(
+            user = user,
+            activationUrl = buildUri(frontendUrls.routes.activateAccount.pattern) {
+                set(AuthFrontendRoutes.PROVIDER_PARAM, id)
+                set(AuthFrontendRoutes.TOKEN_PARAM, token)
+            },
+            cancelUrl = buildUri(frontendUrls.routes.cancelSignUp.pattern) {
+                set(AuthFrontendRoutes.PROVIDER_PARAM, id)
+                set(AuthFrontendRoutes.TOKEN_PARAM, cancelToken)
+            },
+        )
     }
 
     /**
@@ -971,8 +1060,8 @@ class EmailAndPasswordAuth(
             generation.takeIf { realm.advanceAuthGeneration(owner, expected = it, password = key, keep = keep) }?.plus(1)
         } ?: throw AuthError.passwordChangedMeanwhile()
 
-        // The password is changed: a failing or throwing mail must not answer otherwise
-        sendLogged(what = "Password Changed", user = user) { realm.messaging.sendPasswordChangedEmail(user) }
+        // The password is changed: a mail that fails to queue must not answer otherwise
+        queueLogged(AuthMailJob.PasswordChanged(realm = realm.id.value, user = user._id))
 
         return AuthSetPasswordResponse(success = true)
     }
@@ -984,49 +1073,14 @@ class EmailAndPasswordAuth(
         realm: AuthRealm<USER>, request: AuthRecoverAccountRequest.InitPasswordReset,
     ): AuthRecoverAccountResponse.InitPasswordReset {
 
-        // GAP CLOSED: this used the RAW request email, so a mixed-case reset request silently found
-        // no user and sent no email. An unparseable address returns the SAME neutral response as an
-        // unknown one — no account enumeration.
-        // A retired account is answered like an unknown one: its address cannot receive mail, and a
-        // reset would quietly bring it back to life.
-        val user = EmailAddress.parseOrNull(request.email)
-            ?.takeUnless { AccountRetirement.isRetired(it) }
-            ?.let { realm.users.loadByEmail(it) }
+        // GAP CLOSED: this used the RAW request email, so a mixed-case reset request silently found no user and sent
+        // no email. Every parseable address is queued, known or not: the request does the same work for every kind of
+        // address, and the worker decides whether a mail goes out (ULTRA-00391). An unparseable one gets the SAME
+        // neutral answer.
+        val address = EmailAddress.parseOrNull(request.email)
             ?: return AuthRecoverAccountResponse.InitPasswordReset
 
-        // An EXPIRED pending account is retired here, and answered like an unknown address: a reset would
-        // otherwise activate an account that has outlived its sign-up.
-        services.findPendingActivation(realm = realm.id, owner = UserId(user._id))
-            ?.takeIf { it.value.claimedBy != null || realm.isExpired(it.value) }
-            ?.let {
-                // Claimed accounts belong to their claimant; an expired one is retired here.
-                if (it.value.claimedBy == null) realm.retirePendingAccount(UserId(user._id), expiredOnly = true)
-                return AuthRecoverAccountResponse.InitPasswordReset
-            }
-
-        val token = services.generateRandomBase64Token(length = realm.tokenConfig.randomTokenByteLength)
-
-        // Store the token in the database
-        services.createAuthRecord {
-            AuthRecord.PasswordRecoveryToken(
-                realm = realm.id,
-                ownerId = UserId(user._id),
-                tokenHash = TokenHash.of(token),
-                expiresAt = services.instantNow()
-                    .plus(realm.tokenConfig.passwordRecoveryTokenLifetime).toEpochSeconds(),
-            )
-        }
-
-        // A throw would answer a known address unlike an unknown one (a 500 next to a 200)
-        sendLogged(what = "Password Recovery", user = user) {
-            realm.messaging.sendPasswordRecoveryEmil(
-                user = user,
-                resetUrl = buildUri(frontendUrls.routes.resetPassword.pattern) {
-                    set(AuthFrontendRoutes.PROVIDER_PARAM, id)
-                    set(AuthFrontendRoutes.TOKEN_PARAM, token)
-                }
-            )
-        }
+        queueLogged(AuthMailJob.PasswordRecovery(realm = realm.id.value, address = address.value))
 
         return AuthRecoverAccountResponse.InitPasswordReset
     }
@@ -1118,10 +1172,8 @@ class EmailAndPasswordAuth(
             seedSignUpAttemptNotice(marker.value)
         }
 
-        // Send email to the user to notify them that their password has been changed
-        realm.users.loadById(tokenRecord.resolve().ownerId)?.let { user ->
-            sendLogged(what = "Password Changed", user = user) { realm.messaging.sendPasswordChangedEmail(user) }
-        }
+        // Tell the user that their password has been changed
+        queueLogged(AuthMailJob.PasswordChanged(realm = realm.id.value, user = owner.value))
 
         return AuthRecoverAccountResponse.SetPasswordWithToken(
             success = true,

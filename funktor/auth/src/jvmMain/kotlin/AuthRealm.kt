@@ -35,9 +35,11 @@ import io.peekandpoke.funktor.auth.provider.EmailAndPasswordAuth
 import io.peekandpoke.funktor.auth.provider.hasCapability
 import io.peekandpoke.funktor.auth.provider.supportsSignIn
 import io.peekandpoke.funktor.messaging.Email
+import io.peekandpoke.funktor.messaging.api.EmailDestination
 import io.peekandpoke.funktor.messaging.api.EmailResult
 import io.peekandpoke.funktor.messaging.storage.EmailStoring
 import io.peekandpoke.funktor.messaging.storage.EmailStoring.Companion.store
+import io.peekandpoke.funktor.messaging.storage.storeFailedBeforeSend
 import io.peekandpoke.funktor.rest.auth.JwtSessionCheck
 import io.peekandpoke.ultra.datetime.MpInstant
 import io.peekandpoke.ultra.i18n.Locale
@@ -132,10 +134,13 @@ interface AuthRealm<USER : AuthUser> {
             build: suspend (recipient: EmailAddress) -> Email,
         ): EmailResult {
             val userEmail = user.value().email
+            val refs = setOf(user._id, userEmail.value)
 
             // A retired account's address is undeliverable by construction; refusing here keeps every
             // auth mail from even trying, whichever flow reached this account.
             if (AccountRetirement.isRetired(userEmail)) {
+                recordFailedBeforeSend(user, userEmail, refs, tag, reason = "The account is retired")
+
                 return EmailResult.ofError(IllegalStateException("Account ${user._id} is retired"))
             }
 
@@ -150,6 +155,7 @@ interface AuthRealm<USER : AuthUser> {
                 built
             } catch (e: Throwable) {
                 realm.deps.log.error("Rendering the '$tag' email failed for user ${user._id}", e)
+                recordFailedBeforeSend(user, userEmail, refs, tag, reason = "Rendering the email failed")
 
                 return EmailResult.ofError(e)
             }
@@ -157,11 +163,33 @@ interface AuthRealm<USER : AuthUser> {
             return realm.deps.messaging.mailing.send(
                 email.store(
                     EmailStoring.withAnonymizedContent(
-                        refs = setOf(user._id, userEmail.value),
+                        refs = refs,
                         tags = setOf(tag),
                     )
                 )
             )
+        }
+
+        /**
+         * A mail that never reached a provider still leaves a failed sent-message record, as a failed send does
+         * (ULTRA-00391). Best effort: a failing store is logged.
+         */
+        private suspend fun recordFailedBeforeSend(
+            user: Stored<USER>, address: EmailAddress, refs: Set<String>, tag: String, reason: String,
+        ) {
+            try {
+                realm.deps.messaging.sentMessages.storeFailedBeforeSend(
+                    destination = EmailDestination.to(address.value),
+                    source = senderEmail,
+                    refs = refs,
+                    tags = setOf(tag),
+                    reason = reason,
+                )
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+
+                realm.deps.log.warning("Storing the failed '$tag' email of user ${user._id} failed: ${e::class.simpleName}")
+            }
         }
 
         override suspend fun sendPasswordChangedEmail(user: Stored<USER>): EmailResult =

@@ -21,7 +21,7 @@ class AuthMailFailedException(message: String) : RuntimeException(message)
 /**
  * The background job behind [AuthMailJobQueue] (ULTRA-00391): one job per mail, run through the
  * [AuthMailPerformer]. A failed try logs one warning and is retried by [retryPolicy]; after the last the job is
- * archived as failed, every try with it.
+ * archived as failed, every try with it. Nothing to send (null) archives it as done, with no output.
  */
 class AuthMailJobHandler(
     backgroundJobs: Lazy<BackgroundJobs>,
@@ -46,11 +46,14 @@ class AuthMailJobHandler(
     }
 
     override suspend fun execute(job: BackgroundJobQueued, data: AuthMailJob): String? {
+        var notImplemented = false
+
         val result = try {
-            performer.perform(data)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
+            performer.perform(data) ?: return null
+        } catch (e: Throwable) {
+            if (e is CancellationException || e is VirtualMachineError || e is AssertionError) throw e
+
+            notImplemented = e is NotImplementedError
             EmailResult.ofError(e)
         }
 
@@ -59,7 +62,8 @@ class AuthMailJobHandler(
             // No error detail: a provider's message may hold the address, a template's the link
             val message = "Sending the ${data.describe()} failed (try $tried of ${retryPolicy.maxTries})"
 
-            log.warning(message)
+            // A stub that is not implemented is an operator's job: ERROR; a failing mail: WARNING
+            if (notImplemented) log.error(message) else log.warning(message)
 
             throw AuthMailFailedException(message)
         }
