@@ -141,6 +141,30 @@ val MyModule = module {
         no-op and the <code>fixtures:*</code> commands do not exist. Repairs run on every startup.
     </Aside>
 
+    <h2 id="inspect">Admin UI (inspect)</h2>
+
+    <p><code>funktor:inspect</code> (part of <code>funktor:all</code>) holds Kraft pages for superusers: the app's
+        API access matrix, system info, configuration, lifecycle hooks, CLI commands, auth realms, fixtures and
+        repairs; the cluster's locks, workers, background jobs, depot, storage and request history; the log entries;
+        and, when given an insights client, the <a href="/ultra/funktor/insights">recorded requests</a>. Every API
+        behind them answers superusers only. Mount them in the Kraft admin app:</p>
+
+    <Code code={`val funktorInspect = FunktorInspectUi(
+    loggingApi = LoggingApiClient(Apis.config),
+    clusterApi = FunktorClusterApiClient(Apis.config),
+    introspectionApi = IntrospectionApiClient(Apis.config),
+    insightsApi = InsightsApiClient(Apis.config), // optional
+)
+
+// in the router
+funktorInspect { mountFunktorInspect(this) }
+
+// a link to the overview
+router.navToUri(evt, funktorInspect.routes.overview())`} lang="kotlin" theme="vitesse-dark"/>
+
+    <p>The pages live under <code>/_/funktor/inspect</code>; pass <code>FunktorInspectRoutes(mount = "...")</code>
+        as <code>routes</code> for another prefix. They use Kraft's SemanticUI.</p>
+
     <div class="mt-12">
         <a href="/ultra/funktor/rest"
            class="inline-flex items-center gap-2 px-6 py-3 rounded-lg bg-brand-400/10 text-brand-400 border border-brand-400/30 hover:bg-brand-400/20 transition-all font-medium">

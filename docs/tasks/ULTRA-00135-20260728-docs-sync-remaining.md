@@ -81,7 +81,7 @@ Status per item: DONE (already fixed), FIXED (fixed now), STALE (moot), OPEN (wi
 | 2 Kontainer `KontainerTracker` | STALE | tracking cannot be switched on from outside `ultra:kontainer` (`KontainerBuilder.build(config)` is internal; see `KontainerCollector` KDoc); nothing a user can use |
 | 2 Kontainer `KontainerAware` | FIXED | one paragraph in `kontainer/advanced.astro` and `llms/kontainer.md` (Injecting the container) |
 | 2 Vault `BatchInsertRepository`, `QueryProfiler`, `vault*` CLI | FIXED | new "Batch insert, profiling and CLI" in `vault/repository.astro` and `llms/vault.md`: the three batch methods, `VaultConfig(profile, explain)`, `driver.withholdingQueryValues()`, the four `vault:*` commands |
-| 2 funktor/inspect | OPEN | needs a page of its own (`FunktorInspectUi` with logging, cluster, introspection, insights); its cluster and insights screens sit on cluster-lock and insights-auth work on unmerged branches, so it waits for those |
+| 2 funktor/inspect | FIXED | new "Admin UI (inspect)" in `funktor/core.astro` and `llms/funktor.md`: what the pages show, `FunktorInspectUi` + `mountFunktorInspect`, the `/_/funktor/inspect` prefix, superuser-only APIs. Existing statements checked: `insights.astro` (path, overview card, constructor) holds; `logging.astro` "Web UI" said the pages were Kraft components of the logging module, they live in inspect: fixed |
 | 3 Mutator mirror collapsed | FIXED | `llms/mutator.md` gained Setup (Gradle/KSP, multiplatform `kspJvm`) and a pointer to the Examples page patterns; `mutator/index.astro` and the mirror now say "Status: experimental" (not proven in production) |
 | 3 Kontainer mirror lacks introspection | FIXED | the mirror's Debug tools already had types/kinds, debug info and override chains; the `tools.factory` example added |
 | 3 Streams mirror lacks `permanent()` | DONE | `llms/streams.md:692` |
@@ -109,3 +109,5 @@ Status per item: DONE (already fixed), FIXED (fixed now), STALE (moot), OPEN (wi
 - 2026-12-10: second batch: Kraft i18n and `urlParam`, Kraft drift, Vault batch insert / profiling / CLI, Mutator
   mirror (marked experimental) FIXED; funktor/inspect OPEN. Left OPEN: REST, auth, Slumber, inspect (unmerged work).
   docs-site build green.
+- 2026-12-10: inspect re-audit: funktor/inspect FIXED (see the table). Left OPEN: REST, auth, Slumber (in review on
+  worktrees, ULTRA-00051/53, ULTRA-00340). docs-site build green.

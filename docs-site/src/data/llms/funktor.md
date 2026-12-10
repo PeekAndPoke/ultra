@@ -52,6 +52,29 @@ Fixtures install only on development environments: elsewhere the `NullFixtureIns
 commands do not exist, `SimpleFixtureInstaller` refuses to clear or install, and in `funktor/testing`
 `installFixturesBeforeSpec` / `installAllFixturesBeforeSpec` fail the spec.
 
+### Admin UI (inspect)
+
+`funktor:inspect` (in `funktor:all`): Kraft pages for superusers, under `/_/funktor/inspect`
+(`FunktorInspectRoutes(mount = ...)` for another prefix). App introspection (API access matrix, system info, config,
+lifecycle hooks, CLI commands, auth realms, fixtures, repairs), cluster (locks, workers, background jobs, depot,
+storage, request history), log entries, and recorded requests when an insights client is given. Every API behind
+them is superuser only.
+
+```kotlin
+val funktorInspect = FunktorInspectUi(
+    loggingApi = LoggingApiClient(Apis.config),
+    clusterApi = FunktorClusterApiClient(Apis.config),
+    introspectionApi = IntrospectionApiClient(Apis.config),
+    insightsApi = InsightsApiClient(Apis.config), // optional
+)
+
+// in the router
+funktorInspect { mountFunktorInspect(this) }
+
+// a link to the overview
+router.navToUri(evt, funktorInspect.routes.overview())
+```
+
 ## REST Module
 
 Type-safe API routes with compile-time parameter, body, and response types.
