@@ -1,6 +1,6 @@
 # ULTRA-00177: DOCS — JWT key configuration and rotation
 
-> **Status (2026-08-01): NOT STARTED.** created 2026-08-01 on archiving ULTRA-00176 (jwt kid key rotation)
+> **Status (2026-12-10): DONE.** docs on master 2026-12-10, spot-checked by the coordinator
 >
 > **Part of:** ULTRA-00260 (Docs backlog epic)
 
@@ -86,3 +86,4 @@ already carry the breaking-change marker.
 
 - 2026-10-21: numbered ULTRA-00177 (was `docs/tasks/20260801-docs-jwt-key-rotation.md`).
 - 2026-12-10: written against master; one QUESTION recorded; DONE-ready.
+- 2026-12-10: DONE. docs on master 2026-12-10, spot-checked by the coordinator

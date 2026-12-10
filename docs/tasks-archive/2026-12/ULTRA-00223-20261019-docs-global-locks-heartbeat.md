@@ -1,7 +1,6 @@
 # ULTRA-00223: Docs: global locks expire by heartbeat
 
-> **Status (2026-10-19): NOT STARTED.** write after ULTRA-00224 (global locks max hold) lands (it adds the `maxHold` parameter).
-> Settled 2026-10-19: lock timing relies on NTP (state it as a requirement)
+> **Status (2026-12-10): DONE.** docs on master 2026-12-10, spot-checked by the coordinator
 >
 > **Part of:** ULTRA-00260 (Docs backlog epic)
 
@@ -39,3 +38,4 @@
 
 - 2026-10-21: numbered ULTRA-00223 (was `docs/tasks/20261019-docs-global-locks-heartbeat.md`).
 - 2026-12-10: written against master; DONE-ready.
+- 2026-12-10: DONE. docs on master 2026-12-10, spot-checked by the coordinator

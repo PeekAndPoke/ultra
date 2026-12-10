@@ -1,9 +1,6 @@
 # ULTRA-00091: Docs follow-up: authorize DSL + ApiRoutes floor + part-3 checks (auth-hardening quartet)
 
-> **Status (2026-10-19): PAUSED.** PARTIAL — rechecked against `docs-site/` on 2026-10-19. The floor and the `authorize {}` DSL ARE documented
-> (commit `e2d6553b`, 2026-07-28). The part-3 mechanism and part 4 are NOT. COLLECTOR for the remaining documentation pass
-> (do not write the prose here, capture what is left + anchors). Created 2026-07-22 per the "framework change → doc task"
-> standing rule.
+> **Status (2026-12-10): DONE.** docs on master 2026-12-10, spot-checked by the coordinator
 >
 > **Part of:** ULTRA-00260 (Docs backlog epic)
 
@@ -75,3 +72,4 @@ docs-site build green; no em or en dashes added. DONE-ready.
 - 2026-11-25: the ULTRA-00356 truth audit (merged 9636ac3a) fixed the false spots this ticket lists where the code is
   settled; the new documentation it asks for is still open.
 - 2026-12-10: remaining items 1 to 5 written against master; DONE-ready.
+- 2026-12-10: DONE. docs on master 2026-12-10, spot-checked by the coordinator

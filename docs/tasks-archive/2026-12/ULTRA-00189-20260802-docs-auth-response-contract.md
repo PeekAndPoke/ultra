@@ -1,9 +1,6 @@
 # ULTRA-00189: DOCS — the sign-in response contract, and the REST Content-Type requirement
 
-> **Status (2026-08-02): NOT STARTED.** created 2026-08-02 on archiving
-> ULTRA-00050 (token storage hardening) and
-> ULTRA-00185 (rest content type enforcement), per the CLAUDE.md rule that a
-> public-API change gets a docs follow-up once the code is settled.
+> **Status (2026-12-10): DONE.** docs on master 2026-12-10, spot-checked by the coordinator
 >
 > **Part of:** ULTRA-00260 (Docs backlog epic)
 
@@ -61,3 +58,4 @@ implementing it.
 
 - 2026-10-21: numbered ULTRA-00189 (was `docs/tasks/20260802-docs-auth-response-contract.md`).
 - 2026-12-10: written against master; DONE-ready.
+- 2026-12-10: DONE. docs on master 2026-12-10, spot-checked by the coordinator

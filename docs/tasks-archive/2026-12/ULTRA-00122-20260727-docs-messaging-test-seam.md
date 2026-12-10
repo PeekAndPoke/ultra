@@ -1,6 +1,6 @@
 # ULTRA-00122: Docs collector — messaging: framework-composed sender, test capture, id-character predicate
 
-> **Status (2026-07-27): NOT STARTED.**
+> **Status (2026-12-10): DONE.** docs on master 2026-12-10, spot-checked by the coordinator
 >
 > **Part of:** ULTRA-00260 (Docs backlog epic)
 
@@ -105,3 +105,4 @@ docs-site build green; no em or en dashes added. DONE-ready.
 
 - 2026-10-21: numbered ULTRA-00122 (was `docs/tasks/20260727-docs-messaging-test-seam.md`).
 - 2026-12-10: checked against master; items 2, 5, 7 written, 6 and 8 skipped with reasons; DONE-ready.
+- 2026-12-10: DONE. docs on master 2026-12-10, spot-checked by the coordinator
