@@ -93,6 +93,46 @@ org-owned entity `OrgAware` gets no signal. Add a lint/boot rule that flags enti
 org-owned (e.g. have an `org`/`orgId` field, or a `Ref<Organisation>`) but do not implement
 `OrgAware`. Likely a detekt rule and/or a startup scan over the vault repositories.
 
+### Item 2: implemented (2026-12-10, wt/routes)
+
+Per the maintainer decision (2026-12-09): a boot WARNING, never a failure.
+
+- `funktor/saas/src/jvmMain/kotlin/isolation/OrgAwareEntityLintOnAppStarting.kt` (new): an
+  `AppLifeCycleHooks.OnAppStarting` at `StartChecks`, registered by `Funktor_Saas` (one line in `index_jvm.kt`). It walks
+  `Database.getRepositories()` and every stored class of each (`getAllStoredClasses`, polymorphic children included),
+  and warns about a concrete class that does not implement `OrgAware` but has a primary-constructor field typed
+  `Organisation` or with `Organisation` as a type argument (`Ref<Organisation>`, `Stored<Organisation>`), or a field
+  named `org`, `orgId`, `organisation`, `organisationId`, `organization` or `organizationId`. One warning per class,
+  naming the class, its repositories, the field and the fix. A detekt rule was not built: the boot scan sees what
+  the app really stores, polymorphic children included.
+- The warning goes to `AppStartFindings` (logged once at start, never stops it). `findings` is an optional
+  dependency: `funktorSaas` also runs in kontainers without funktor core (the saas module's own test kontainer),
+  where a hard dependency made the kontainer inconsistent; there the warning goes to the log. A lint that throws is
+  one warning ("could not run"), never an error.
+- QUESTION: no opt-out. An entity that is not org-owned but has an `orgId` field (e.g. a reference to some other
+  system's org) warns at every start. An opt-out (an annotation, or a config list) is new public API, so not added;
+  cheap to add later if the warning proves noisy.
+- QUESTION: only primary-constructor fields are read, the shape of every vault entity in this repo.
+- The polymorphic note of item 6 is helped only partly: the lint flags a concrete child that looks org-owned and
+  is not `OrgAware`; a `Stored<Base>` route param over `OrgAware` children that skips `OrgAwareParam` is still
+  unguarded (the lint sees entities, not routes).
+- Tests: `OrgAwareEntityLintSpec` (funktor/saas, 6): each detection path (`Ref`, `Stored`, the type itself, two
+  names), no flag for an `OrgAware`, a plain or an abstract class, one warning per flagged class with its repository
+  and no error, a failing lint is a warning, runs at `StartChecks`. `OrgAwareEntityLintE2eSpec` (funktor/all): a real
+  start with a Karango and a Monko repository of entities that look org-owned (by type, by name) and one `OrgAware`
+  entity: the app starts, no error, exactly the two warnings, none for the marked entity.
+- Test evidence: `:funktor:saas:jvmTest` 66/0/0; `OrgAwareEntityLintE2eSpec` 1/0/0 (XML counts).
+- Mutants (all RED, restored, cmp-identical): O1 OrgAware exemption removed (saas 2 of 66 fail); O2 type branch
+  dropped (2 of 66); O3 name branch dropped (1 of 66); O4 warning raised as `findings.error` (e2e 1 of 1); O5
+  registration removed from `Funktor_Saas` (e2e 1 of 1).
+- Docs: nothing became false (`saas.astro:64-79`, `funktor.md:715-720` describe the marked case). For the DOCS
+  follow-up: the warning and its heuristic.
+
+### Items 3, 4, 5: parked
+
+Branch isolation (3), user-level isolation (4) and cross-org moves (5) are parked by the maintainer decision of
+2026-12-09 ("parked until an app needs them"). Not started.
+
 ## 3. Branch-level (sub-org) isolation (user request, 2026-07-22)
 
 Extend the saas isolation from organisations to **branches** (the sub-tenants embedded in an
@@ -155,6 +195,40 @@ Documented inline in the code KDoc; tracked here for hardening + red-team follow
   params (converter `findById`); a `Stored<OrgAware>` deserialized from a request BODY is not
   guarded (and not converter-loaded, so no pre-auth oracle). Red-team: body-trust IDOR.
 
+### Item 6, first note: OPEN DECISION (2026-12-10, routes track; not implemented)
+
+The fail-open without the saas module: an app that marks entities `OrgAware` but does not install `funktorSaas`
+gets neither `OrgIsolationBootCheck` nor `OrgIsolationGuard`, and no signal. (Apps built through funktor/all's
+`funktor(...)` always install it; the risk is an app composing modules by hand.) The new lint of item 2 does not
+help: it is registered by the same module.
+
+Closing it means a check OUTSIDE the saas module that knows which param markers need a guard, which is new public
+API in funktor/rest or funktor/core. Example of the gap:
+
+```kotlin
+// funktor-saas on the classpath, but kontainer { funktorCore(); funktorRest(); /* no funktorSaas() */ }
+data class InvoiceParams(override val org: Stored<Organisation>, val invoice: Stored<Invoice>) : OrgAwareParam
+// Today: the app starts, the route serves any org's invoice to anyone its auth floor admits.
+```
+
+Options:
+
+- A. A guard registry in funktor/rest: a marker interface that needs a guard is annotated
+  (`@RequiresRouteGuard` on `OrgAwareParam`), each `RouteParamsGuard` declares the markers it covers, and
+  `ValidateRoutesOnAppStarting` fails the start (an ERROR) when a route's params implement an annotated marker that
+  no registered guard covers. Fail closed; touches funktor/rest (annotation, a `covers` member on
+  `RouteParamsGuard`) and funktor/saas.
+- B. The same detection, but a WARNING.
+- C. Document only (the `OrgAware` KDoc already says it): no code.
+
+Recommendation: A. The situation it refuses is a cross-org IDOR by construction, which only a misconfigured app
+can reach, so failing its start breaks nothing that works safely today. B leaves the hole open on a line in the
+log; C relies on reading the KDoc. Cost of A: new public API on `RouteParamsGuard`, a breaking change for any
+custom guard if the member has no default (give it a default of "covers nothing" to keep it source compatible).
+
+The other two notes of item 6 (base-typed params, body-embedded refs) stay red-team scenarios; the lint of item 2
+covers a concrete child that looks org-owned, nothing more.
+
 ## Acceptance
 
 - Each item is its own reviewed change (they are independent). Reference this doc from the part-3
@@ -169,3 +243,4 @@ Documented inline in the code KDoc; tracked here for hardening + red-team follow
 
 - 2026-10-21: numbered ULTRA-00094 (was `docs/tasks/20260722-route-check-followups.md`).
 - 2026-12-10: item 1 checked on wt/routes; open decision written (move vs keep at construction), recommendation C; not implemented.
+- 2026-12-10: item 2 implemented on wt/routes (start warning); items 3 to 5 parked by decision; item 6 first note: open decision, recommendation A.
