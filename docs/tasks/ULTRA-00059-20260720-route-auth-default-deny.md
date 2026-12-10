@@ -1,28 +1,23 @@
 # ULTRA-00059: Routes without auth rules must not silently be public
 
-> **Status (2026-10-19): PAUSED.** MECHANISM DONE, TASK STILL OPEN — rechecked 2026-10-19. The finding ("a route with no rules is silently public")
+> **Status (2026-12-10): IN REVIEW.** Empty-chain test and the rewrite of the stale text on wt/routes, gate next; the
+> `estimateAccess` question is pooled for the maintainer. MECHANISM DONE, rechecked 2026-10-19. The finding ("a route with no rules is silently public")
 > is closed structurally, but NOT by the startup hook this doc designs. The auth-hardening quartet (archived:
 > ULTRA-00087 (apiroutes auth floor) and its index) made `authFloor` a mandatory, default-less
 > `ApiRoutes` constructor parameter (`ApiRoutes.kt:50`), so a group cannot be written without a floor; `addRoute`, the single
-> registration choke point, prepends it and refuses an empty combined chain (`ApiRoutes.kt:217-238`); and `AuthChainBootCheck`
+> registration choke point, prepends it and refuses an empty combined chain (`ApiRoutes.kt:214-230`); and `AuthChainBootCheck`
 > (`AuthChainBootCheck.kt:19-25`, run by `ValidateRoutesOnAppStarting`) re-checks every route at boot. Intentionally public
 > groups declare `authFloor = { public() }`. The `ValidateRouteAuthOnAppStarting` class sketched in §4 was never built, and §4's
 > rejection of option (b) ("compile-time enforcement would need a different shape") is exactly what the floor turned out to be.
 >
 > **Part of:** ULTRA-00250 (Route auth and error disclosure epic)
 
-**Still open — why this is not archived:**
-- The acceptance boxes and the Test-evidence list below describe the sketched hook; they were never ticked or rewritten for
-  the built mechanism. Equivalent coverage exists — `FloorAuthRuleBuilderSpec` (empty or constant-mixing floor aborts group
-  construction), `ValidateRoutesOnAppStartingSpec`, 401-at-the-floor e2e in `OrgsApiSpec` / `ClusterApiSpec` — except that the
-  empty-route-chain branch itself (`AuthChainBootCheck.kt:19`, `ApiRoutes.kt:229`) has no direct test: the DSL cannot reach
-  it, so only a hand-built route could.
-- The last acceptance item was never decided: should `ApiRoute.estimateAccess` stop folding an empty rule list to `Granted`?
-  `ApiRouteEstimateAccessSpec.kt:96` still pins "route with no auth rules defaults to Granted". With the floor it only matters
-  for hand-built routes, but it is the maintainer's call.
-- The review record is empty — the finding was closed under the quartet's own gate (part 2 closed at round 3), not under this doc.
-- Unchanged from the audit: the raw Ktor handlers outside `ApiRoutes` (`/_/ping`, `/_/appinfo`, `funktor-demo/server/.../api/ApiApp.kt:41,59`)
-  are invisible to the route registry, so none of this covers them.
+**Still open (rewritten 2026-12-10):**
+- The `estimateAccess` question (Acceptance, last item) is pooled for the maintainer; recommendation: keep `Granted`.
+- The review record below is empty: the finding was closed under the quartet's own gate (part 2 closed at round 3);
+  the 2026-12-10 test is a small change gated on its own.
+- Raw Ktor handlers outside `ApiRoutes` (demo `ApiApp.kt:52` `/_/ping`, `:70` `/_/appinfo`) are invisible to the
+  route registry; tracked as red-team scenario "Routes outside ApiFeatures" in ULTRA-00095 (S-M4), not here.
 
 **Plan:** none — from ULTRA-00054 (error response disclosure audit) (finding 6)
 **Security-critical:** yes
@@ -277,17 +272,26 @@ locator obtainable and is enough to grep for. For SSE routes `method` is hardcod
 
 ### Acceptance criteria
 
-- [ ] Startup validation fails the app if any mounted route has `authRules.isEmpty()`, covering all
-      **five** `ApiRoute` subclasses (incl. `WithBody` / `WithBodyAndParams`, missing from the
-      original finding)
-- [ ] Intentionally public routes keep working by declaring `public()` explicitly
-- [ ] The failure message names every offending route as `feature / group: METHOD uri`, and states
-      the two ways to fix it
-- [x] Audit existing mounted routes across `funktor/*` and `funktor-demo` — **DONE, see §2. 83/83
-      routes declare rules; 0 offenders; no remediation commits needed and the demo app will start
-      green under the new check**
-- [ ] Decide whether `estimateAccess` (`ApiRoute.kt:71-75`) should also stop folding an empty rule
-      list to `Granted` — currently the access matrix would not flag such a route either
+Rewritten 2026-12-10 for the mechanism that was built (the auth floor of ULTRA-00087), not the startup hook sketched
+in section 4, which was never built.
+
+- [x] A group cannot be written without auth: `authFloor` is a mandatory constructor parameter without default
+      (`ApiRoutes.kt:50`); an empty floor aborts group construction (`FloorAuthRuleBuilderSpec`, "an empty floor
+      aborts group construction", "an empty floor forAny{} aborts group construction").
+- [x] Every registered route gets the floor and a non-empty chain: `addRoute` (`ApiRoutes.kt:214`), the single
+      registration point for all five `ApiRoute` subclasses (generic over `ApiRoute`), prepends the floor and refuses
+      an empty combined chain (`ApiRoutes.kt:224-230`); routes from the low-level `route {}` path are floored too
+      (`FloorAuthRuleBuilderSpec`, "a route created via the low-level route{} path is also floored").
+- [x] The start re-checks every route: `AuthChainBootCheck.kt:19` reports a rule-less route, run by
+      `ValidateRoutesOnAppStarting`; the message names the route as `Route 'METHOD uri'`. Direct test since
+      2026-12-10 (`ValidateRoutesOnAppStartingSpec`, "AuthChainBootCheck flags a route with no auth rules at all").
+- [x] Intentionally public routes declare it on the group: `authFloor = { public() }` (e.g. `AuthLoginApi.kt:25`;
+      `FloorAuthRuleBuilderSpec`, "a public floor makes routes public without any per-route authorize").
+- [x] Audit existing mounted routes across `funktor/*` and `funktor-demo`: DONE, see section 2 (83 of 83 declared
+      rules; the floor now makes the question moot).
+- [ ] Decide whether `estimateAccess` (`ApiRoute.kt:94-97`) should stop folding an empty rule list to `Granted`
+      (pinned by `ApiRouteEstimateAccessSpec.kt:96`). Pooled for the maintainer 2026-12-10; recommendation: keep
+      `Granted` (it matches the runtime decision, `AuthResult.kt:7`, and such a route cannot start).
 
 ## Implementation notes
 
@@ -305,17 +309,19 @@ locator obtainable and is enough to grep for. For SSE routes `method` is hardcod
 
 ## Test evidence
 
-- [ ] Unit: a fake `ApiFeature` with a rule-less route ⇒ `AppStartException`, message contains the
-      route's `METHOD uri`
-- [ ] Unit: same route with `authorize { public() }` ⇒ no throw
-- [ ] Unit: same route with `authorize { isSuperUser() }` ⇒ no throw
-- [ ] Unit: two offenders ⇒ both named, count in the header is `2`
-- [ ] Unit: one rule-less route per `ApiRoute` subclass (`Plain`, `Sse`, `WithParams`, `WithBody`,
-      `WithBodyAndParams`) is detected — guards the two subclasses the original finding missed
-- [ ] End-to-end via `AppSpec`/`AppUnderTest` (`funktor/testing/src/jvmMain/kotlin/AppSpec.kt`,
-      `AppUnderTest.kt`): the real demo app still starts, proving the audit result
-- [ ] No `MatrixTest2d` run needed — no storage involvement
-- [ ] Full test command(s) run + green: `./gradlew :funktor:rest:jvmTest :funktor-demo:server:test`
+Rewritten 2026-12-10 for the built mechanism.
+
+- [x] Unit, floor: `funktor/rest/src/jvmTest/kotlin/auth/FloorAuthRuleBuilderSpec.kt` (empty floor, constant-mixing
+      floor, public floor, floor prepended, low-level `route {}` path floored, healthy group passes the boot validator).
+- [x] Unit, `addRoute`: `ValidateRoutesOnAppStartingSpec` ("a route whose own rules bury a constant is rejected at
+      construction (addRoute)", "a route added with no rules of its own still gets the floor (non-empty) and passes").
+- [x] Unit, start check on an empty chain (2026-12-10): `ValidateRoutesOnAppStartingSpec`, "AuthChainBootCheck flags
+      a route with no auth rules at all, which would serve PUBLIC (ULTRA-00059)", a hand-built `ApiRoute.Plain` with
+      `authRules = emptyList()` outside any group, exact message. Mutant Z1 (the `isEmpty` branch disabled): rest 1 of
+      157 fails, only this test (so the branch was untested before); restored, cmp-identical.
+- [x] E2e, 401 at the floor: `funktor/all/src/jvmTest/kotlin/OrgsApiSpec.kt`, `ClusterApiSpec.kt`.
+- [x] No storage involvement; no `MatrixTest2d` run needed.
+- [x] Suite: `:funktor:rest:jvmTest` under the flock, XML counts in History.
 
 ## Open questions
 
@@ -381,3 +387,6 @@ and is not a reason to keep this ticket open.
 - 2026-10-21: numbered ULTRA-00059 (was `docs/tasks/20260720-route-auth-default-deny.md`).
 - 2026-12-10: triage against master: mechanism done; leftovers: one empty-chain unit test, the `estimateAccess`
   decision (recommendation: keep `Granted`), stale acceptance text; then it can close.
+- 2026-12-10: direct unit test of the empty-chain branch of `AuthChainBootCheck` (mutant Z1 RED); acceptance and test
+  evidence rewritten for the built mechanism; raw Ktor handlers pointed to ULTRA-00095 (S-M4); `estimateAccess` left
+  open (pooled). rest 157/0/0 (19 result files). IN REVIEW (small change, gate next).
