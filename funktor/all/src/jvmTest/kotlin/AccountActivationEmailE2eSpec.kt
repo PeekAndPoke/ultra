@@ -34,17 +34,17 @@ import io.peekandpoke.funktor.messaging.Email
 import io.peekandpoke.funktor.messaging.api.SentMessageModel
 import io.peekandpoke.funktor.messaging.senders.hrefs
 import io.peekandpoke.funktor.testing.AppUnderTest
-import io.peekandpoke.funktor.testing.runQueuedJobs
+import io.peekandpoke.funktor.testing.runQueuedJobsStrictly
 import io.peekandpoke.ultra.common.decodeUriComponent
 import io.peekandpoke.ultra.common.encodeUriComponent
 import io.peekandpoke.ultra.remote.api
 import io.peekandpoke.ultra.security.user.EmailAddress
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Walks account activation the way a user does: sign up with the address only, READ THE EMAIL, follow the link
@@ -117,7 +117,7 @@ class AccountActivationEmailE2eSpec : FunktorApiSpec() {
         }
 
         // The request only queues its mail; the worker sends it (ULTRA-00391)
-        kontainer.runQueuedJobs()
+        kontainer.runQueuedJobsStrictly()
 
         response.shouldNotBeNull()
     }
@@ -374,7 +374,7 @@ class AccountActivationEmailE2eSpec : FunktorApiSpec() {
                         // The address is taken, and the answer does not tell (ULTRA-00051)
                         status shouldBe HttpStatusCode.OK
                     }
-                    kontainer.runQueuedJobs()
+                    kontainer.runQueuedJobsStrictly()
 
                     val sent = emails.capturedTo(activated)
                     withClue("one notice, no activation link") {
@@ -437,7 +437,7 @@ class AccountActivationEmailE2eSpec : FunktorApiSpec() {
                     ) {
                         status shouldBe HttpStatusCode.OK
                     }
-                    kontainer.runQueuedJobs()
+                    kontainer.runQueuedJobsStrictly()
 
                     withClue("sign-up takes no name: the account holds the default from the address") {
                         realm.users.loadByEmail(EmailAddress.of(email)).shouldNotBeNull().value().name shouldBe

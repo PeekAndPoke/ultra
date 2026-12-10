@@ -117,16 +117,10 @@ interface AuthRealm<USER : AuthUser> {
          * Renders through [build], pins the envelope, applies the storing policy, and sends.
          *
          * **The `try` is the point.** Everything below `mailing.send` reports failure by RETURNING a
-         * failed `EmailResult` — the senders catch `Throwable` themselves — and callers are written
-         * against that: `EmailAndPasswordAuth` logs a warning and leaves the account recoverable via
-         * signing up again or password reset. Rendering is now app-overridable code running OUTSIDE that
-         * protocol, and `AuthLoginApi` catches only `AuthError`, so an app template that throws would
-         * instead 500 the request. On sign-up that happens after the account and the `PendingActivation`
-         * marker are already written; on a re-send it happens after the previous activation link has been
-         * revoked — a deterministic throw there is an unrecoverable lockout.
-         * It would also hand `recoverAccountInitPasswordReset` an account-enumeration oracle, since
-         * that endpoint answers a neutral 200 for unknown addresses but only reaches this code for
-         * ones that exist.
+         * failed `EmailResult` (the senders catch `Throwable` themselves), and the mail job is written
+         * against that: a failed result is retried, then archived as failed (ULTRA-00391). Rendering is
+         * app-overridable code running OUTSIDE that protocol, so a throwing template degrades to a failed
+         * result here too, with a stored failed record, instead of escaping the worker.
          */
         private suspend fun sendAuthEmail(
             user: Stored<USER>,
@@ -154,7 +148,8 @@ interface AuthRealm<USER : AuthUser> {
 
                 built
             } catch (e: Throwable) {
-                realm.deps.log.error("Rendering the '$tag' email failed for user ${user._id}", e)
+                // The class only: a template's message may hold the link
+                realm.deps.log.error("Rendering the '$tag' email failed for user ${user._id}: ${e::class.simpleName}")
                 recordFailedBeforeSend(user, userEmail, refs, tag, reason = "Rendering the email failed")
 
                 return EmailResult.ofError(e)

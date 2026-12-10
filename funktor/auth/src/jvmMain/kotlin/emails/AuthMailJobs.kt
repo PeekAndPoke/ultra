@@ -8,6 +8,7 @@ import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.funktor.messaging.api.EmailResult
 import io.peekandpoke.ultra.log.Log
 import kotlinx.serialization.SerialName
+import java.security.MessageDigest
 
 /**
  * One auth mail, sent by the background jobs worker instead of inside the request (ULTRA-00391).
@@ -22,29 +23,55 @@ sealed class AuthMailJob {
     /** What the logs call this mail, and whom it is for; never an address. */
     abstract fun describe(): String
 
+    /**
+     * At most one job per key waits in the queue, so repeating a request does not grow it (ULTRA-00391); null queues
+     * every job. A digest of the exact data: a short hash would let two addresses share a key, and one drop the
+     * other's mail.
+     */
+    abstract fun waitingKey(): String?
+
+    companion object {
+        /** SHA-256 over the length-prefixed [parts]: no two different part lists give the same input. */
+        internal fun digestOf(vararg parts: String): String {
+            val input = parts.joinToString(separator = "") { "${it.length}:$it" }
+
+            return MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+        }
+    }
+
     /** The activation mail of a pending account; [marker] and [resends] are the slot the request reserved. */
     @SerialName("activation")
     data class Activation(override val realm: String, val user: String, val marker: String, val resends: Int) :
         AuthMailJob() {
         override fun describe() = "'Account Activation' email for user $user"
+
+        /** None: the request reserved a slot for exactly this job, and the worker sends only the newest. */
+        override fun waitingKey(): String? = null
     }
 
     /** The notice to the owner of an active account that someone signed up with its address. */
     @SerialName("sign-up-attempt")
     data class SignUpAttemptNotice(override val realm: String, val user: String) : AuthMailJob() {
         override fun describe() = "'Sign-up attempt' email for user $user"
+
+        override fun waitingKey() = digestOf("sign-up-attempt", realm, user)
     }
 
     /** A password recovery asked for [address], known or not: the worker resolves the account. */
     @SerialName("password-recovery")
     data class PasswordRecovery(override val realm: String, val address: String) : AuthMailJob() {
         override fun describe() = "'Password Recovery' email in realm $realm"
+
+        override fun waitingKey() = digestOf("password-recovery", realm, address)
     }
 
     /** The notice that the password of [user] changed. */
     @SerialName("password-changed")
     data class PasswordChanged(override val realm: String, val user: String) : AuthMailJob() {
         override fun describe() = "'Password Changed' email for user $user"
+
+        override fun waitingKey() = digestOf("password-changed", realm, user)
     }
 }
 
@@ -91,11 +118,18 @@ fun interface AuthMailQueue {
     suspend fun enqueue(job: AuthMailJob)
 }
 
-/** Refuses to start without an [AuthMailQueue] (ULTRA-00391). */
+/** True when a realm has an [EmailAndPasswordAuth] provider: only those send auth mails. */
+fun AuthSystem.sendsAuthMails(): Boolean =
+    realms.any { realm -> realm.providers.any { it is EmailAndPasswordAuth } }
+
+/** Refuses to start without an [AuthMailQueue] when a realm sends auth mails (ULTRA-00391). */
 class AuthMailQueueStartCheck(
     private val queue: AuthMailQueue,
+    authSystem: Lazy<AuthSystem>,
     private val findings: AppStartFindings,
 ) : AppLifeCycleHooks.OnAppStarting {
+
+    private val authSystem by authSystem
 
     companion object {
         /** The source of the findings. */
@@ -113,6 +147,6 @@ class AuthMailQueueStartCheck(
     override suspend fun onAppStarting(application: Application) = check()
 
     internal fun check() {
-        if (queue === AuthMailQueue.Unconfigured) findings.error(SOURCE, NO_QUEUE)
+        if (queue === AuthMailQueue.Unconfigured && authSystem.sendsAuthMails()) findings.error(SOURCE, NO_QUEUE)
     }
 }

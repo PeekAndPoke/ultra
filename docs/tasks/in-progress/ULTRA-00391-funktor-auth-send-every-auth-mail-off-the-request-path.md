@@ -1,6 +1,6 @@
 # ULTRA-00391: funktor-auth: send every auth mail off the request path
 
-> **Status (2026-12-10): IN PROGRESS.** step 1 (mail jobs, worker, start check, test helpers); step 2 waits for ULTRA-00051 on master
+> **Status (2026-12-10): IN PROGRESS.** steps 1 and 2 landed; gate round 1 NOT clean (2 MAJOR), fixed; round 2 next
 >
 > **Part of:** ULTRA-00250 (Epic: Route auth and error disclosure)
 
@@ -129,7 +129,7 @@ rest on:
 1. funktor/auth gains `implementation(project(":funktor:cluster"))`; an `AuthMailJob` handler (one job type, a
    sealed data type per mail: `Activation(realm, user, marker, resends)`, `SignUpAttemptNotice(realm, user)`,
    `PasswordRecovery(realm, address)`, `PasswordChanged(realm, user)`), registered by the auth module.
-2. Recovery first (the ULTRA-00389 slice): `recoverAccountInitPasswordReset` validates the address format and
+2. Recovery first (the ULTRA-00389 slice): `recoverAccountInitPasswordReset` parses the address and
    queues; the handler does the lookup, retired, claimed and expired checks, token, URL and send.
 3. Activation: `signUp` and `reSendIfPending` keep the account bookkeeping and the slot reservation in the request,
    and queue `Activation`; the handler re-reads the marker, skips when it is gone, claimed, or moved past the queued
@@ -250,7 +250,89 @@ Cause not found; the clue now names every mail sent per address, so a repeat say
   - Fixed: the time an auth route takes no longer tells whether a mail went out (ULTRA-00051's cancel window
     included).
   - New: a failed `SentMessage` for an auth mail that never reached a provider.
+  - Breaking (gate round 1): the background-job workers must run (`launchWorkers { }`); without them auth mails wait
+    in the queue and nothing says so. `AuthMailJobsStartCheck` (funktor-all) refuses a jobs queue that is not stored,
+    and `AuthMailQueueStartCheck` (funktor-auth) an app wired by hand without an `AuthMailQueue`, both only when a
+    realm has an email-and-password provider.
+  - Breaking (gate round 1): `EmailAndPasswordAuth.Services.queueAuthMail(job)` is new on the interface: an app's own
+    `Services` implementation no longer compiles until it adds it.
+  - Breaking (gate round 1): a reset job holds the address it was asked for, and its archived copy keeps it for 7
+    days (the job archive's expiry).
+  - Breaking (gate round 1): the queue is shared state. During a rolling deploy, or with several apps on one jobs
+    queue, an auth mail job may be claimed by a node whose code does not know it: that try fails ("No handler
+    found"), and when all 3 tries land on such nodes the job is archived and the mail is lost. Keep auth apps on
+    their own jobs queue.
+  - New (gate round 1): funktor-cluster `Handler.queueIfNotWaiting(data, key)`: one waiting job per caller key,
+    for data whose 32-bit hash is not a safe identity. funktor-testing `runQueuedJobs()` answers what ran
+    (`QueuedJobsRun`), `runQueuedJobsStrictly()` fails on a failed try or a job not run. funktor-messaging
+    `CapturedEmails.failSendsTo()` / `stopFailingSends()`.
 - Docs statements made false (for the DOCS follow-up, listed under Docs below).
+
+### Gate round 1 fixes (2026-12-10, kraft-msg)
+
+Every row of the round-1 ledger whose Action is not "pooled":
+
+- **D-M1:** recovery, password-changed and the sign-up-attempt notice queue through funktor-cluster's new
+  `Handler.queueIfNotWaiting(data, key)`: one WAITING job per key, enforced by the queue's unique `dedupeKey`
+  index. The existing `queueIfNotPresent` keys on a 32-bit hash of the data: "an" and "c0" share `String.hashCode`,
+  so two addresses built from them would share a slot and one request would drop the other's mail. The auth key
+  (`AuthMailJob.waitingKey()`) is SHA-256 over the length-prefixed kind, realm and address or user id, so only the
+  same data shares it. Activation jobs keep one job per reserved slot (no key). A claimed job frees its key, so a
+  request during a running or retrying job queues a new one.
+- **I-M1:** e2e on both backends with the real performer: a failing sender (`CapturedEmails.failSendsTo`) and a
+  throwing recovery template each give 3 tries, an archived failed job, 3 failed `SentMessage`s under the user's
+  id (tag `password-reset`), no address or link in the job results, and no reset token left.
+- **I-m3:** a failed or throwing send removes the token records that try issued (activation and cancel token, or
+  the reset token), so retries do not multiply live tokens.
+- **I-m4:** `runQueuedJobs()` answers what ran (`QueuedJobsRun`: each due job as it ended, archived or still
+  queued, with its tries); `runQueuedJobsStrictly()` fails on a failed try or a job not run, naming them. Every auth
+  e2e drains strictly, which also turns the round-0 flake clue into a list of the jobs left over.
+- **I-m2:** both start checks only fire when a realm has an email-and-password provider (`AuthSystem.sendsAuthMails()`).
+- **S-m3:** the token scan checks the decoded token and the token as it stands in the link.
+- **S-m4:** a template throw is logged with its class only. **D-m3:** the worker's try message ends with the class
+  of a throw (no message).
+- **S-m1:** recorded in ULTRA-00127 (FIFO timing, dedupe collisions, queue flood).
+- **NITs:** KDocs of `issueAndSendActivationToken` and `sendAuthEmail` updated; imports in IntelliJ order (other,
+  java, javax, kotlin); ticket header; "parses the address"; a job with nothing to send ends with the output
+  "nothing to send".
+- **I-m5, the timing of decision 5** (50 calls per kind after 20 warm-up pairs, one app, both backends, medians and
+  p90 in ms):
+
+  | Kind | Karango median | p90 | Monko median | p90 |
+  |---|---|---|---|---|
+  | sign-up, fresh address | 394.5 | 482.6 | 402.3 | 484.8 |
+  | sign-up, active (notice queued) | 407.6 | 495.4 | 381.1 | 487.5 |
+  | sign-up, active (silent) | 393.0 | 489.3 | 386.3 | 475.1 |
+  | reset, known address | 370.0 | 482.3 | 403.1 | 470.4 |
+  | reset, unknown address | 371.4 | 490.3 | 396.8 | 465.1 |
+
+  Every public auth route waits a random 250 to 500 ms (`letTheBotsWait`), which dominates: the medians agree within
+  that noise (about 40 ms), and no kind is consistently slower on both backends. The timing cannot show a difference
+  of a few ms; the parked-sender e2e is the proof that no send is on the request path.
+
+Pooled for the maintainer (open QUESTIONs):
+- QUESTION (D-m4): a maximum age for queued auth mail jobs? Recommendation: drop recovery, notice and
+  password-changed jobs older than a bound (say 1 hour) instead of sending a stale mail.
+- QUESTION (S-m2): a rate bound for the public auth routes (with ULTRA-00128)? A flood of distinct parseable
+  addresses stores one job each, kept 7 days in the archive.
+
+Evidence (XML counts, worktree kraft-msg): `:funktor:auth:jvmTest` 477/0; `:funktor:all:jvmTest` 846/0 (new: the
+dedupe and collision e2e, the failing-sender and throwing-template e2e, each per backend; the strict-drain e2e per
+backend; the handler's "nothing to send"); `:funktor:messaging:jvmTest` 114/0; `:funktor:cluster:jvmTest` 188/0;
+`:funktor-demo:server:test` 67/0.
+
+Mutants (backup, mutate, run, restore, cmp; all restored), all killed:
+- R1 no dedupe (every mail queued anew): the dedupe e2e, both backends.
+- R2 the waiting key a 32-bit hash: the collision e2e, both backends.
+- R3 the queue ignores the caller's key (dedupe on the data hash, as before): the collision e2e, both backends;
+  this proves the 32-bit collision is real for "an"/"c0" addresses.
+- R4 a failed recovery send reads as nothing to send: the failing-sender and throwing-template e2e, both backends.
+- R5 a failed try keeps its tokens: the same two e2e, both backends (a reset token left).
+- R6 the auth start check ignores whether a realm sends mails: AuthMailJobsSpec.
+- R7 the strict drain lets a failed try pass: the strict-drain e2e, both backends.
+- Not mutated: the two log changes (S-m4, D-m3); the handler unit spec asserts the exact try message.
+
+The parked-sender e2e passed in all 12 runs since its single Karango failure where no mutant targeted it.
 
 ### Docs
 
@@ -276,6 +358,29 @@ Cause not found; the clue now names every mail sent per address, so a repeat say
   (token-scan test RED); unknown addresses not queued (recovery request path differs, its unit test RED).
 - Measured evidence per decision 5, both backends, recorded here.
 
+## Review record (the ledger)
+
+### Round 1 (strict, rung 2), commits 9fa68750a + e398e7e52
+
+Verdict: NOT CLEAN (implementation 1 MAJOR, domain 1 MAJOR; security clean).
+
+| Id | Sev | Finding | Verified | Action |
+|---|---|---|---|---|
+| D-M1 | MAJOR | recovery queues one job per request via plain queue(), no dedupe: one client builds an unbounded backlog on the shared queue, stalling every auth mail and other jobs (EmailAndPasswordAuth.kt:1083) | CONFIRMED (read :1083; queueIfNotPresent exists) | recovery, PasswordChanged and SignUpAttemptNotice via queueIfNotPresent (one WAITING job per type+data); check the dataHash collision behaviour (32-bit) and that a collision cannot drop a different address's mail; e2e: N recovery requests for one address leave one job |
+| I-M1 | MAJOR | no e2e of a failed send on the REAL performer path; retry e2e uses ScriptedAuthMailPerformer | CONFIRMED (AuthMailJobsE2eSpec.kt:64-87) | e2e per backend with the real performer: failing sender and throwing template: 3 tries, archived failed job, failed SentMessage under the user's refs, no token or address in job results; mutant "failed result becomes null in performMail" |
+| S-m1 | MINOR | FIFO timing channel via the shared queue (K requests for V then one for A) | plausible, by reading | D-M1's dedupe collapses K requests for V to one job; record the residual in ULTRA-00127 red team |
+| S-m2 = I-m7 | MINOR | a stored job per parseable string (flood of distinct addresses) | CONFIRMED | pooled for the maintainer (rate bound for public auth routes, with ULTRA-00128); CHANGELOG line (7-day archive) |
+| S-m3 | MINOR | token scan misses a URL-encoded token | CONFIRMED by reading tokenTo | scan raw AND the href form |
+| S-m4 | MINOR | AuthRealm.kt:157 logs a rendering exception in full (may carry the link) | CONFIRMED by reading | log e::class.simpleName only |
+| D-m3 | MINOR | worker failure cause in no log | CONFIRMED | add e::class.simpleName to the try message |
+| S-m5 = D-m1 = I-m1 | MINOR | CHANGELOG Breaking incomplete | CONFIRMED | add: workers must be launched (silent otherwise), AuthMailJobsStartCheck, AuthMailQueue start check (hand-wired), queueAuthMail is a compile break, 7-day archive of recovery addresses, rolling deploys/shared queues lose mail (D-m2) |
+| I-m2 | MINOR | start checks unconditional | CONFIRMED | conditional on a realm with an EmailAndPasswordAuth provider (decision 6 says "an auth realm without a jobs queue") |
+| I-m3 | MINOR | retries multiply tokens (cancel-token trim) | CONFIRMED by reading | on a retry, remove the tokens the earlier try issued |
+| I-m4 = D-m5 = S-NIT | MINOR | runQueuedJobs hides failed tries / claim failures / foreign jobs | CONFIRMED | helper returns what it ran; strict variant fails on a failed try or a claim failure; e2e specs assert no failed try; the flake clue lists still-queued jobs |
+| I-m5 | MINOR | timing measurement promised (decision 5) not recorded | CONFIRMED | run it (50 calls per kind, both backends, medians) and record |
+| D-m4 = I-m6 | MINOR | queued jobs have no maximum age | CONFIRMED | pooled for the maintainer (rec: drop recovery, notice, password-changed jobs older than a bound) |
+| NITs | NIT | stale KDocs (EmailAndPasswordAuth.kt:837, AuthRealm.kt:119-129), import order, ticket header, "validates the format"; skipped mail archived as Success with null output | CONFIRMED | fix; fixed output "nothing to send" |
+
 ## Acceptance
 
 - Every public auth route answers in the same time whether or not it sends a mail (measured, both backends).
@@ -288,3 +393,4 @@ Cause not found; the clue now names every mail sent per address, so a repeat say
 - 2026-12-10: IN PROGRESS. step 1 (mail jobs, worker, start check, test helpers); step 2 waits for ULTRA-00051 on master
 - 2026-12-10: step 1 committed (kraft-msg): job types and seam in auth, handler and start check in funktor-all, test helpers; design corrected (no auth to cluster dependency, module cycle).
 - 2026-12-10: step 2 committed (kraft-msg): master merged; every auth mail queued, sent by the worker; failed record before the provider; cancel window closed and proven; maintainer "Accept, document" on the worker QUESTION recorded.
+- 2026-12-10: gate round 1 NOT clean (2 MAJOR); ledger copied; every non-pooled row fixed, 2 rows pooled as QUESTIONs (kraft-msg).

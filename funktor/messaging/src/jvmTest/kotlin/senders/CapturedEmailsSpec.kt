@@ -59,6 +59,22 @@ class CapturedEmailsSpec : StringSpec({
         store.captured.last().subject shouldBe "after"
     }
 
+    "a send to a failing address fails unrecorded, naming no address; others and later sends pass (ULTRA-00391)" {
+        val store = CapturedEmails()
+        val sender = CapturingEmailSender(store)
+
+        store.failSendsTo("broken@example.com")
+
+        val failed = sender.send(mail(to = "broken@example.com"))
+        failed.success shouldBe false
+        failed.error.toString().contains("broken@example.com") shouldBe false
+        sender.send(mail(to = "user@example.com")).success shouldBe true
+        store.captured.map { it.destination.toAddresses } shouldBe listOf(listOf("user@example.com"))
+
+        store.stopFailingSends()
+        sender.send(mail(to = "broken@example.com")).success shouldBe true
+    }
+
     "the sender records into the store, in order, and reports success" {
         val store = CapturedEmails()
         val subject = CapturingEmailSender(store)

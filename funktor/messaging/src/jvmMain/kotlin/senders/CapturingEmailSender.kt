@@ -20,6 +20,9 @@ class CapturingEmailSender(private val captured: CapturedEmails) : EmailSender {
         // Held here while a test parks sends, before anything is recorded
         captured.awaitRelease()
 
+        // A provider failure a test asked for: the error names no address
+        if (captured.failsFor(email)) return EmailResult.error("Sending failed (CapturedEmails.failSendsTo)")
+
         // The id comes from the STORE, not from a field on this object: the composed chain is
         // rebuilt per kontainer, so a per-instance counter would restart at 1 for every request and
         // hand two unrelated mails the same id — which is what `StoringEmailHook` persists.

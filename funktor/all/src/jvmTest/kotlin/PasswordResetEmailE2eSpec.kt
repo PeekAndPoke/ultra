@@ -20,7 +20,7 @@ import io.peekandpoke.funktor.auth.model.AuthSignUpResponse
 import io.peekandpoke.funktor.auth.provider.EmailAndPasswordAuth
 import io.peekandpoke.funktor.messaging.api.SentMessageModel
 import io.peekandpoke.funktor.messaging.senders.hrefs
-import io.peekandpoke.funktor.testing.runQueuedJobs
+import io.peekandpoke.funktor.testing.runQueuedJobsStrictly
 import io.peekandpoke.ultra.common.decodeUriComponent
 import io.peekandpoke.ultra.common.encodeUriComponent
 
@@ -48,7 +48,7 @@ class PasswordResetEmailE2eSpec : FunktorApiSpec() {
     private val emails get() = capturedEmails
 
     /** A request only queues its mail; the worker sends it (ULTRA-00391). */
-    private suspend fun sendQueuedMails() = kontainer.runQueuedJobs()
+    private suspend fun sendQueuedMails() = kontainer.runQueuedJobsStrictly()
 
     private val realmParam = RealmParam(realm = TestUserRealm.REALM)
     private val provider = EmailAndPasswordAuth.ID

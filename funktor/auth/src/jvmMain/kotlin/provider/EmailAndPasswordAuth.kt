@@ -10,9 +10,9 @@ import io.peekandpoke.funktor.auth.AuthRecordStorage
 import io.peekandpoke.funktor.auth.AuthSystem
 import io.peekandpoke.funktor.auth.AuthUserAdapter
 import io.peekandpoke.funktor.auth.domain.AuthRecord
+import io.peekandpoke.funktor.auth.domain.TokenHash
 import io.peekandpoke.funktor.auth.emails.AuthMailJob
 import io.peekandpoke.funktor.auth.emails.AuthMailQueue
-import io.peekandpoke.funktor.auth.domain.TokenHash
 import io.peekandpoke.funktor.auth.endSessionsAfterFailedSwitch
 import io.peekandpoke.funktor.auth.model.AuthActivateAccountRequest
 import io.peekandpoke.funktor.auth.model.AuthCancelSignUpRequest
@@ -781,7 +781,7 @@ class EmailAndPasswordAuth(
 
         val token = services.generateRandomBase64Token(length = realm.tokenConfig.randomTokenByteLength)
 
-        services.createAuthRecord {
+        val issued = services.createAuthRecord {
             AuthRecord.PasswordRecoveryToken(
                 realm = realm.id,
                 ownerId = UserId(user._id),
@@ -791,13 +791,15 @@ class EmailAndPasswordAuth(
             )
         }
 
-        return realm.messaging.sendPasswordRecoveryEmil(
-            user = user,
-            resetUrl = buildUri(frontendUrls.routes.resetPassword.pattern) {
-                set(AuthFrontendRoutes.PROVIDER_PARAM, id)
-                set(AuthFrontendRoutes.TOKEN_PARAM, token)
-            },
-        )
+        return revokingOnFailure(issued._id) {
+            realm.messaging.sendPasswordRecoveryEmil(
+                user = user,
+                resetUrl = buildUri(frontendUrls.routes.resetPassword.pattern) {
+                    set(AuthFrontendRoutes.PROVIDER_PARAM, id)
+                    set(AuthFrontendRoutes.TOKEN_PARAM, token)
+                },
+            )
+        }
     }
 
     /**
@@ -834,7 +836,7 @@ class EmailAndPasswordAuth(
      * an [AuthMailJob.Activation], for a sign-up and a re-send alike, so the link shape cannot drift between them.
      *
      * Lives on the PROVIDER, not on `AuthRealm`, because the deep-link needs [frontendUrls], which is
-     * provider configuration. Mirrors [recoverAccountInitPasswordReset].
+     * provider configuration. Mirrors [performRecovery].
      */
     private suspend fun <USER : AuthUser> issueAndSendActivationToken(
         realm: AuthRealm<USER>,
@@ -899,17 +901,48 @@ class EmailAndPasswordAuth(
         // A failed send is retried by the queue; after the last try the account stays pending, and the ways back are
         // signing up again and a password reset, which proves the same mailbox and clears the marker - see
         // [recoverAccountSetPasswordWithToken].
-        return realm.messaging.sendAccountActivationEmail(
-            user = user,
-            activationUrl = buildUri(frontendUrls.routes.activateAccount.pattern) {
-                set(AuthFrontendRoutes.PROVIDER_PARAM, id)
-                set(AuthFrontendRoutes.TOKEN_PARAM, token)
-            },
-            cancelUrl = buildUri(frontendUrls.routes.cancelSignUp.pattern) {
-                set(AuthFrontendRoutes.PROVIDER_PARAM, id)
-                set(AuthFrontendRoutes.TOKEN_PARAM, cancelToken)
-            },
-        )
+        return revokingOnFailure(issued._id, cancelRecord._id) {
+            realm.messaging.sendAccountActivationEmail(
+                user = user,
+                activationUrl = buildUri(frontendUrls.routes.activateAccount.pattern) {
+                    set(AuthFrontendRoutes.PROVIDER_PARAM, id)
+                    set(AuthFrontendRoutes.TOKEN_PARAM, token)
+                },
+                cancelUrl = buildUri(frontendUrls.routes.cancelSignUp.pattern) {
+                    set(AuthFrontendRoutes.PROVIDER_PARAM, id)
+                    set(AuthFrontendRoutes.TOKEN_PARAM, cancelToken)
+                },
+            )
+        }
+    }
+
+    /**
+     * Sends through [send]; when it fails or throws, removes the token records [issued] for it, so a retried mail
+     * does not leave the earlier try's tokens alive. Best effort: a failing removal is logged.
+     */
+    private suspend fun revokingOnFailure(vararg issued: String, send: suspend () -> EmailResult): EmailResult {
+        val result = try {
+            send()
+        } catch (e: Throwable) {
+            revoke(issued)
+            throw e
+        }
+
+        if (!result.success) revoke(issued)
+
+        return result
+    }
+
+    private suspend fun revoke(ids: Array<out String>) {
+        ids.forEach { id ->
+            try {
+                services.removeAuthRecord(id)
+            } catch (e: Throwable) {
+                if (escapes(e)) throw e
+
+                log.warning("Removing the token record $id of a failed mail failed: ${e::class.simpleName}")
+            }
+        }
     }
 
     /**

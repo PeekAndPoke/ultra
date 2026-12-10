@@ -21,11 +21,11 @@ import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.security.user.OrgId
 import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.vault.Stored
-import java.util.Date
-import kotlin.time.Duration.Companion.hours
 import kotlinx.coroutines.flow.toList
 import org.bson.Document
 import org.bson.types.ObjectId
+import java.util.Date
+import kotlin.time.Duration.Companion.hours
 
 class AuthRecordStorageMonkoSpec : AuthRecordStorageBaseSpec() {
 

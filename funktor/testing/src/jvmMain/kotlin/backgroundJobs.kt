@@ -1,19 +1,76 @@
 package io.peekandpoke.funktor.testing
 
 import io.peekandpoke.funktor.cluster.backgroundjobs.BackgroundJobs
+import io.peekandpoke.funktor.cluster.backgroundjobs.domain.BackgroundJobExecutionResult
 import io.peekandpoke.funktor.cluster.backgroundjobs.domain.BackgroundJobQueued
 import io.peekandpoke.funktor.cluster.workers.WorkersRunner
 import io.peekandpoke.ultra.datetime.Kronos
 import io.peekandpoke.ultra.kontainer.Kontainer
 
+/** What one [runQueuedJobs] did: the jobs that were due, as they ended up. */
+data class QueuedJobsRun(val jobs: List<Job>) {
+
+    /** A job that was due: [archived] when done for good, else still queued (a retry, or never claimed). */
+    data class Job(
+        val type: String,
+        val data: Any?,
+        val results: List<BackgroundJobExecutionResult>,
+        val archived: Boolean,
+    ) {
+        /** Its last try failed, or it was not tried at all. */
+        val failed: Boolean get() = results.lastOrNull() !is BackgroundJobExecutionResult.Success
+
+        override fun toString() =
+            "$type ${if (archived) "archived" else "still queued"} after ${results.size} tries: $data"
+    }
+
+    /** The jobs whose last try failed, or that were never claimed. */
+    val failed: List<Job> get() = jobs.filter { it.failed }
+}
+
 /**
- * Runs the queued background jobs now, as the worker would, until none is due (ULTRA-00391). A job never tried is
- * made due first (a queued job waits a moment before it is due); a retry waits for its delay: [makeQueuedJobsDue]
- * runs it at once.
+ * Runs the queued background jobs now, as the worker would, until none is due (ULTRA-00391), and answers what ran. A
+ * job never tried is made due first (a queued job waits a moment before it is due); a retry waits for its delay:
+ * [makeQueuedJobsDue] runs it at once. A failed try or a job never claimed is in the answer only: see
+ * [runQueuedJobsStrictly].
  */
-suspend fun Kontainer.runQueuedJobs() {
+suspend fun Kontainer.runQueuedJobs(): QueuedJobsRun {
     makeWaitingJobsDue { it.results.isEmpty() }
-    get(BackgroundJobs::class).runQueuedJobs { WorkersRunner.State.Running }
+
+    val jobs = get(BackgroundJobs::class)
+    val now = Kronos.systemUtc.instantNow()
+    val due = get(BackgroundJobs.Queue::class).listAll().toList()
+        .filter { it.resolve().state == BackgroundJobQueued.State.WAITING && it.resolve().dueAt <= now }
+
+    jobs.runQueuedJobs { WorkersRunner.State.Running }
+
+    val stillQueued = due.associate { it._id to jobs.getQueuedJob(it._id)?.resolve() }
+
+    // The archive keeps no queue id: a job is found again by its type, creation time and data hash
+    val archived = when {
+        stillQueued.values.any { it == null } -> jobs.listArchivedJobs().toList().map { it.resolve() }
+        else -> emptyList()
+    }
+
+    return QueuedJobsRun(
+        due.map { queued ->
+            val before = queued.resolve()
+
+            stillQueued[queued._id]
+                ?.let { QueuedJobsRun.Job(it.type, it.data, it.results, archived = false) }
+                ?: archived
+                    .lastOrNull { it.type == before.type && it.createdAt == before.createdAt && it.data == before.data }
+                    ?.let { QueuedJobsRun.Job(it.type, it.data, it.results, archived = true) }
+                ?: QueuedJobsRun.Job(before.type, before.data, before.results, archived = false)
+        }
+    )
+}
+
+/** As [runQueuedJobs], but fails when a due job's last try failed or it was never claimed, naming every such job. */
+suspend fun Kontainer.runQueuedJobsStrictly(): QueuedJobsRun = runQueuedJobs().also { run ->
+    if (run.failed.isNotEmpty()) {
+        throw AssertionError("Background jobs failed or were not run: ${run.failed.joinToString("; ")}")
+    }
 }
 
 /** Makes every waiting background job due now, retries included. */

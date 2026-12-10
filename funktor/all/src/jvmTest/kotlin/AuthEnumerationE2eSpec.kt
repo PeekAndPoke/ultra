@@ -28,22 +28,25 @@ import io.peekandpoke.funktor.auth.provider.EmailAndPasswordAuth
 import io.peekandpoke.funktor.core.App
 import io.peekandpoke.funktor.messaging.senders.CapturedEmails
 import io.peekandpoke.funktor.messaging.senders.hrefs
+import io.peekandpoke.funktor.messaging.storage.SentMessagesStorage
 import io.peekandpoke.funktor.testing.AppSpec
 import io.peekandpoke.funktor.testing.backgroundJobsContaining
+import io.peekandpoke.funktor.testing.makeQueuedJobsDue
 import io.peekandpoke.funktor.testing.runQueuedJobs
+import io.peekandpoke.funktor.testing.runQueuedJobsStrictly
 import io.peekandpoke.ultra.common.decodeUriComponent
 import io.peekandpoke.ultra.datetime.Kronos
 import io.peekandpoke.ultra.model.Message
 import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.vault.value
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.minutes
-import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 class AuthEnumerationKarangoE2eSpec : AuthEnumerationE2eSpec(activationHardeningKarangoApp) {
     override val users: HardeningUsers by service(HardeningKaUsersRepo::class)
@@ -66,6 +69,7 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
     private val api by service(AuthApiFeature::class)
     private val authSystem by service(AuthSystem::class)
     private val emails by service(CapturedEmails::class)
+    private val sentMessages by service(SentMessagesStorage::class)
     private val records get() = authSystem.deps.storage.authRecords
     private val kronos get() = kontainer.get(Kronos::class) as Kronos.Mutable
     private val tokenConfig get() = authSystem.getRealm(ActivationHardeningRealm.REALM).tokenConfig
@@ -103,7 +107,7 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
         }
 
         // The request only queues its mail; the worker sends it (ULTRA-00391)
-        if (send) kontainer.runQueuedJobs()
+        if (send) kontainer.runQueuedJobsStrictly()
 
         return answer.shouldNotBeNull()
     }
@@ -441,7 +445,7 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
             answers.map { it.status }.toSet() shouldBe setOf(HttpStatusCode.OK)
             answers.toSet() shouldHaveSize 1
 
-            kontainer.runQueuedJobs()
+            kontainer.runQueuedJobsStrictly()
 
             withClue("one account, one mail: the activation link, no stray notice") {
                 users.byEmail(EmailAddress.of(email)).shouldNotBeNull()
@@ -481,7 +485,7 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
                     listOf(fresh, pending, active, unknown, retired).forEach { emails.capturedTo(it).shouldBeEmpty() }
                 }
 
-                kontainer.runQueuedJobs()
+                kontainer.runQueuedJobsStrictly()
 
                 // In any order: the jobs of one drain are due at the same moment
                 fun linksTo(email: String) = emails.capturedTo(email).map { mail ->
@@ -509,11 +513,17 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
                     emails.capturedTo(unknown).shouldBeEmpty()
                 }
 
-                withClue("no mailed token is ever stored in a job, queued or archived") {
+                withClue("no mailed token is ever stored in a job, queued or archived, decoded or as in the link") {
                     listOf(
-                        tokenTo(fresh, activationLinkPrefix), tokenTo(fresh, cancelLinkPrefix),
-                        tokenTo(pending, activationLinkPrefix), tokenTo(active, resetLinkPrefix),
-                    ).forEach { kontainer.backgroundJobsContaining(it).shouldBeEmpty() }
+                        fresh to activationLinkPrefix, fresh to cancelLinkPrefix,
+                        pending to activationLinkPrefix, active to resetLinkPrefix,
+                    ).forEach { (address, prefix) ->
+                        val inLink = emails.capturedTo(address).flatMap { it.hrefs() }.last { it.startsWith(prefix) }
+                            .removePrefix(prefix)
+
+                        kontainer.backgroundJobsContaining(tokenTo(address, prefix)).shouldBeEmpty()
+                        kontainer.backgroundJobsContaining(inLink).shouldBeEmpty()
+                    }
                 }
 
                 withClue("completing the reset answers while parked too; the password-changed mail comes after") {
@@ -534,7 +544,7 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
                     }
                     emails.capturedTo(active).shouldBeEmpty()
 
-                    kontainer.runQueuedJobs()
+                    kontainer.runQueuedJobsStrictly()
                     emails.capturedTo(active).single().subject shouldContain "Your password was changed"
                 }
             }
@@ -565,7 +575,7 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
 
                     afterCancel shouldBe silent
 
-                    kontainer.runQueuedJobs()
+                    kontainer.runQueuedJobsStrictly()
                 } finally {
                     kronos.set(Kronos.systemUtc)
                 }
@@ -603,12 +613,89 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
                 }
                 val id = users.byEmail(EmailAddress.of(email)).shouldNotBeNull()._id
 
-                kontainer.runQueuedJobs()
+                kontainer.runQueuedJobsStrictly()
 
                 emails.capturedTo(email).shouldBeEmpty()
                 records.findLatestRecordBy(AuthRecord.EmailVerificationToken, ActivationHardeningRealm.REALM, UserId(id))
                     .shouldBe(null)
                 isPending(id) shouldBe false
+            }
+
+            listOf("a failing sender", "a throwing template").forEach { cause ->
+                "$cause on the real worker: 3 tries, an archived failed job, a failed record per try, no token left" {
+                    val email = when (cause) {
+                        "a failing sender" -> freshEmail("failing")
+                        else -> ThrowingRecoveryTemplate.PREFIX + freshEmail("x")
+                    }
+                    val id = activeAccount(email)
+                    emails.clear()
+                    if (cause == "a failing sender") emails.failSendsTo(email)
+
+                    try {
+                        recover(email)
+
+                        val first = kontainer.runQueuedJobs()
+                        kontainer.makeQueuedJobsDue()
+                        kontainer.runQueuedJobs()
+                        kontainer.makeQueuedJobsDue()
+                        val last = kontainer.runQueuedJobs()
+
+                        withClue("the first try failed and waits for its retry") {
+                            first.jobs.single().let { it.archived shouldBe false; it.results shouldHaveSize 1 }
+                        }
+
+                        last.jobs.single().let { job ->
+                            job.archived shouldBe true
+                            job.results shouldHaveSize 3
+                            job.failed shouldBe true
+                            // No address and no link in what the job stores of its tries
+                            job.results.toString() shouldNotContain email
+                            job.results.toString() shouldNotContain resetLinkPrefix
+                        }
+                    } finally {
+                        emails.stopFailingSends()
+                    }
+
+                    emails.capturedTo(email).shouldBeEmpty()
+
+                    // The account's activation mail is stored under its refs too
+                    val stored = sentMessages.findByRefs(setOf(id)).toList().map { it.value() }
+                        .filter { "password-reset" in it.tags }
+                    stored shouldHaveSize 3
+                    stored.forEach { it.result.shouldNotBeNull().success shouldBe false }
+
+                    withClue("each failed try removed the reset token it issued") {
+                        records.findLatestRecordBy(
+                            AuthRecord.PasswordRecoveryToken, ActivationHardeningRealm.REALM, UserId(id),
+                        ) shouldBe null
+                    }
+                }
+            }
+
+            "repeated resets of one address wait as ONE job; addresses with equal 32-bit hashes each get theirs" {
+                // "an" and "c0" share String.hashCode, and so do the job data built from them: a dedupe on that hash
+                // would let one address's request drop the other's mail
+                val suffix = "${System.currentTimeMillis()}-${++counter}@enum.test"
+                val one = "an-$suffix"
+                val other = "c0-$suffix"
+                one.hashCode() shouldBe other.hashCode()
+                activeAccount(one)
+                activeAccount(other)
+                emails.clear()
+
+                repeat(5) { recover(one) }
+                recover(other)
+
+                suspend fun queuedFor(address: String) =
+                    kontainer.backgroundJobsContaining(address).filter { it.startsWith("queued:") }
+
+                queuedFor(one) shouldHaveSize 1
+                queuedFor(other) shouldHaveSize 1
+
+                kontainer.runQueuedJobsStrictly()
+
+                emails.capturedTo(one).single().hrefs().single() shouldStartWith resetLinkPrefix
+                emails.capturedTo(other).single().hrefs().single() shouldStartWith resetLinkPrefix
             }
 
             "a sign-up and its re-send both queued: the worker mails only the newest slot" {
@@ -623,7 +710,7 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
                 // Past the first delay: the re-send takes the next slot while the first job still waits
                 signUp(email, send = false)
 
-                kontainer.runQueuedJobs()
+                kontainer.runQueuedJobsStrictly()
 
                 emails.capturedTo(email).single().hrefs().first() shouldStartWith activationLinkPrefix
             }
@@ -635,7 +722,7 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
                 try {
                     kronos.mutate { advanceBy(tokenConfig.pendingAccountLifetime + 1.minutes) }
 
-                    kontainer.runQueuedJobs()
+                    kontainer.runQueuedJobsStrictly()
                 } finally {
                     kronos.set(Kronos.systemUtc)
                 }

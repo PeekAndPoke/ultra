@@ -7,6 +7,7 @@ import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.comparables.shouldBeGreaterThan
 import io.kotest.matchers.comparables.shouldBeLessThan
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
@@ -32,6 +33,7 @@ import io.peekandpoke.funktor.testing.AppSpec
 import io.peekandpoke.funktor.testing.backgroundJobsContaining
 import io.peekandpoke.funktor.testing.makeQueuedJobsDue
 import io.peekandpoke.funktor.testing.runQueuedJobs
+import io.peekandpoke.funktor.testing.runQueuedJobsStrictly
 import io.peekandpoke.karango.config.ArangoDbConfig
 import io.peekandpoke.karango.karango
 import io.peekandpoke.monko.MongoDbConfig
@@ -216,6 +218,29 @@ abstract class AuthMailJobsE2eSpec(app: App.Definition<FunktorAllTestConfig>) : 
             mailsFor(job).shouldBeEmpty()
         }
 
+        "runQueuedJobsStrictly fails on a failed try, naming the job; runQueuedJobs answers it" {
+            apiApp { }
+            val job = AuthMailJob.PasswordChanged(realm = "e2e", user = unique("strict"))
+            ScriptedAuthMail.failuresLeft.set(1)
+
+            queue.enqueue(job)
+
+            shouldThrow<AssertionError> { kontainer.runQueuedJobsStrictly() }.message.shouldNotBeNull().let {
+                it shouldContain job.user
+                it shouldContain "still queued after 1 tries"
+            }
+
+            kontainer.makeQueuedJobsDue()
+            val run = kontainer.runQueuedJobs()
+
+            run.jobs.single { it.data.toString().contains(job.user) }.let {
+                it.archived shouldBe true
+                it.failed shouldBe false
+                it.results shouldHaveSize 2
+            }
+            mailsFor(job) shouldHaveSize 1
+        }
+
         "A parked send holds the job's mail until released" {
             apiApp { }
             ScriptedAuthMail.failuresLeft.set(0)
@@ -290,17 +315,26 @@ class AuthMailJobHandlerSpec : StringSpec({
         log.warnings.shouldBeEmpty()
     }
 
+    "nothing to send archives the job as done, saying so" {
+        val handler = AuthMailJobHandler(lazy { error("not used") }, { null }, CapturingLog())
+
+        handler.execute(queued(job), job) shouldBe AuthMailJobHandler.NOTHING_TO_SEND
+    }
+
     "a failed or throwing send logs one warning per try and throws, never naming the address or the error" {
         listOf(
-            AuthMailPerformer { EmailResult.ofError(IllegalStateException("bounced: secret-address@test.local")) },
-            AuthMailPerformer { throw IllegalStateException("template threw for secret-address@test.local") },
-        ).forEach { performer ->
+            // A failed result: its error stays out of the log
+            "" to AuthMailPerformer { EmailResult.ofError(IllegalStateException("bounced: secret-address@test.local")) },
+            // A throw: its class names the cause, its message stays out
+            ": IllegalStateException" to
+                    AuthMailPerformer { throw IllegalStateException("template threw for secret-address@test.local") },
+        ).forEach { (cause, performer) ->
             val log = CapturingLog()
             val handler = AuthMailJobHandler(lazy { error("not used") }, performer, log)
 
             val thrown = shouldThrow<AuthMailFailedException> { handler.execute(queued(job, tries = 1), job) }
 
-            thrown.message shouldBe "Sending the 'Password Recovery' email in realm r failed (try 2 of 3)"
+            thrown.message shouldBe "Sending the 'Password Recovery' email in realm r failed (try 2 of 3)$cause"
             log.warnings.toList() shouldBe listOf(thrown.message)
             log.warnings.single() shouldNotContain "secret-address"
         }
