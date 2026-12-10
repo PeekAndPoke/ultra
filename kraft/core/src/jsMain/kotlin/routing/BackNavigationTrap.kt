@@ -17,8 +17,8 @@ import kotlin.random.Random
  * decides whether to [TrapResult.Stop] the navigation or [TrapResult.Continue].
  *
  * A popstate that lands on the trap's own entry, or on the entry of a later trap of the same page load and bundle that
- * is still active, is ignored: it comes from a trap, route or anchor stacked above going back. So is an in-page fragment navigation (an `href="#section"`
- * link): the route stays, nothing navigates away.
+ * is still active, is ignored: it comes from a trap, route or anchor stacked above going back. So is an in-page
+ * fragment navigation (an `href="#section"` link): the route stays, nothing navigates away.
  */
 class BackNavigationTrap(
     private val component: Component<*>,
