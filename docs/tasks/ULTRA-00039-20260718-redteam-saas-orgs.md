@@ -129,6 +129,17 @@
 - The OrgMember membership items are pre-registered for after Increment 2 (member-management API)
   lands; collected here, NOT executed during feature work.
 
+## Added 2026-12-10 (ULTRA-00044, configurable operator access)
+
+The "super-user of another realm" line above is closed by ULTRA-00044 (operator = super-user AND the configured user
+type; unconfigured apps serve no `OrgsApi` and nobody crosses orgs). Attack the new rule:
+- an API-key caller whose resolver hands out the operator user type;
+- a mistyped or doubled `operatorAccess` (fails closed, silently);
+- operator writes on tenant data: unaudited by design (decision D3 B); check what an operator can change;
+- a non-operator super-user inside its OWN selected org passes every role rule (`hasRole` passes for super-users);
+- other `isSuperUser()`-only floors (insights, logging, depot, background jobs, introspection) and stack traces in
+  error answers stay realm-agnostic: read another org's data through them.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00039 (was `docs/tasks/20260718-redteam-saas-orgs.md`).
