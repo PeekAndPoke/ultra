@@ -1,6 +1,6 @@
 # ULTRA-00388: DOCS: environment classes, fixtures gate, forCall estimate, Content-Type rule (routes items 1 to 3)
 
-> **Status (2026-12-10): DESIGNED.** 
+> **Status (2026-12-10): DONE.**
 
 ## Why this exists
 
@@ -54,3 +54,4 @@ Written against master (code of ULTRA-00052, 00056, 00229, 00299 merged in 6f293
 
 - 2026-12-10: created.
 - 2026-12-10: written on master (track kraft-msg implementer); DONE-ready, for the coordinator to move.
+- 2026-12-10: DONE.
