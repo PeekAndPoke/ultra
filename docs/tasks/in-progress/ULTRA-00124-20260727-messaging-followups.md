@@ -131,6 +131,12 @@ covers the demo's use of it.
 - (4) The demo sender address stays as it is and moves into demo config.
 - Item 5 struck (superseded by ULTRA-00128).
 
+## Maintainer decisions (2026-12-10)
+
+- Round 2, `DEV_CONFIG_OUTSIDE_DEV` (second unclean round): "Skip QA, reword". No finding on qa environments; elsewhere
+  outside dev and test the warning says what the dev config does (prefixed, redirected or discarded), that a redirect
+  is intended on staging, and that production passes no devConfig.
+
 ## Implementation (2026-12-09, wt/kraft-msg)
 
 The epic ULTRA-00251 has no "Maintainer decisions" section; the ones above are applied as written.
@@ -258,6 +264,36 @@ Mutants (cp backup, mutate, run, restore, cmp):
 | 1 | MINOR | `funktor/messaging/src/jvmMain/kotlin/storage/EmailStoring.kt` | `withContent()` / `withAnonymizedContent()` return `EmailStoring`, so `.redacting` needs a cast | FIX (m-d) | Coordinator-approved |
 | 1 | MINOR | `funktor-demo/server/src/test/kotlin/MessagingDemoTest.kt` | The realm cases cannot tell the config address from the old literal (same value) | FIX (m-e) | Coordinator-approved |
 | 1 | MINOR | funktor/all, funktor/auth | The BLOCKED one-liners (test blueprint sender, `sourceName = senderName`) and a `NO_SENDER` e2e | FIX (m-f) | Allowed for this fix batch |
+| 2 | MAJOR (domain; MINOR for security and impl) | `funktor/messaging/src/jvmMain/kotlin/MessagingStartCheck.kt` | `DEV_CONFIG_OUTSIDE_DEV` tells QA and staging to remove the dev config that keeps mail away from real customers | FIX (D) | Maintainer 2026-12-10: "Skip QA, reword". No finding on qa; reworded elsewhere; a dev config that neither disables nor redirects reports `DEV_CONFIG_DELIVERS` there, so the text is never false |
+| 2 | MINOR | `funktor/messaging/src/jvmMain/kotlin/senders/OverridingEmailSender.kt` | `subject` and `subjectOverride` copied into the `EmailResult` attributes, which `StoringEmailHook` stores raw (`SentMessage.result`, `content.result`), past `redacting` | FIX (s1) | Coordinator-approved |
+| 2 | MINOR | `funktor/messaging/src/jvmMain/kotlin/senders/aws/AwsSesSender.kt` | `source = "Acme <noreply@acme.com>"` plus a `sourceName` yields a nested address | FIX (s2) | Coordinator-approved: parse the source, then set the personal name, for the simple Source and the raw From |
+| 2 | MINOR | `funktor/messaging/src/jvmMain/kotlin/MessagingStartCheck.kt` | `DEV_CONFIG_DELIVERS` in dev without a sender claims delivery | FIX (s3) | Coordinator-approved |
+| 2 | MINOR | ticket, Proposed CHANGELOG | The `sourceName` control-character check is listed as Breaking; the auth realm effect is missing | FIX (s4) | Coordinator-approved |
+| 2 | MINOR (record only) | `funktor/auth` `sendAuthEmail` | The reset, activation and cancel URL or token should go to `.redacting(...)` | RECORDED (s5) | Outside this track, see "Outside this track" |
+
+### Round-2 fix batch (2026-12-10)
+
+- D: `MessagingStartCheck` outside dev and test: no dev config, nothing; one that neither disables nor redirects,
+  `DEV_CONFIG_DELIVERS` (only with a provider); on qa (`KtorConfig.isQa`) nothing; elsewhere `DEV_CONFIG_OUTSIDE_DEV`,
+  reworded: "mail is prefixed, and redirected or discarded as configured. On staging a redirect is intended; in
+  production pass no devConfig to useSender." `DEV_CONFIG_DELIVERS` no longer says "in dev".
+- s1: `OverridingEmailSender` no longer adds `subject` and `subjectOverride` to the result attributes (nothing read
+  them); sender, destination and destinationOverride stay.
+- s2: SES parses `source` first (`InternetAddress(source)`), then `setPersonal(sourceName, "UTF-8")`, for the simple
+  Source and the raw From.
+- s3: `DEV_CONFIG_DELIVERS` in dev only with a provider.
+- s4: CHANGELOG below. s5: recorded under "Outside this track".
+- Tests: `MessagingStartCheckSpec` (qa, `QA-2`, `qa7` with a redirect or disable: no finding; staging with a
+  redirect and prod with disable: the reworded warning; prod, staging and qa with a delivering dev config:
+  `DEV_CONFIG_DELIVERS`; prod with a dev config and no provider: only `NO_SENDER`; dev with a dev config and no
+  provider: nothing; the text names staging and no longer says "dev"); `FunktorMessagingBuilderSpec` (dev config
+  active, OTP subject redacted: neither the stored result nor `content.result` holds it); `AwsSesMimeSpec` (source
+  `Acme <noreply@acme.test>` with a sourceName: simple Source and raw From both carry the sourceName once).
+- Mutants (backup, mutate, run, restore, cmp; all restored): MD1 qa branch removed: KILLED (1); MD2 delivering
+  branch outside dev removed: KILLED (2); MS1 subject copied into the result again: KILLED (1); MS2 the old nested
+  `InternetAddress(source, sourceName)`: KILLED (1); MS3 dev DELIVERS without the provider check: KILLED (1).
+- Suites of record (XML counts, at HEAD b91a62991): `:funktor:messaging:jvmTest` 109/0, `:funktor:auth:jvmTest`
+  444/0, `:funktor-demo:server:test` 66/0, `:funktor:all:jvmTest` 713/0 (heavy runs under the heavy-build lock).
 
 ### QUESTIONs
 
@@ -271,6 +307,10 @@ Mutants (cp backup, mutate, run, restore, cmp):
 - QUESTION (2): `#redacted` as the marker ("blanks"), like `#anonymized`; and `WithoutContent` still stores the
   subject as given, the debug log hook logs the subject, `CapturedEmails` keeps everything (test mode only).
 - QUESTION (8): `MailingOverride.None` removed outright (public, no callers), not deprecated.
+- QUESTION (round 2, D): on qa a dev config that neither disables nor redirects still reports
+  `DEV_CONFIG_DELIVERS` ("Skip QA" read as: no `DEV_CONFIG_OUTSIDE_DEV` there); a disabling or redirecting one gives no
+  finding. Without a provider `DEV_CONFIG_DELIVERS` is never reported (s3); outside dev `NO_SENDER` already says it.
+  A dev config without a provider cannot be configured through `useSender` today; the check does not rely on that.
 - QUESTION (R1-1, coordinator decision, maintainer may tighten): a dev config in dev that neither disables nor
   redirects is a WARN, not an error (decision 1 says "without devConfig"); a dev config outside dev and test is a
   WARN.
@@ -283,6 +323,8 @@ Mutants (cp backup, mutate, run, restore, cmp):
   never constructs it). Not run here.
 - AuthRealm `sourceName = senderName` (3): done in m-f. RealmId KDoc in ultra:common (8): left for later.
 - A home for an AppSpec E2E of `NO_SENDER` is funktor/all (its own blueprint); covered here at kontainer level.
+- (Round 2, s5, record only:) funktor/auth `sendAuthEmail` should pass the reset, activation or cancel URL or token to
+  `.redacting(...)` of its storing policy, so a non-URL secret never reaches the stored mail.
 
 ### Proposed CHANGELOG
 
@@ -292,13 +334,15 @@ Mutants (cp backup, mutate, run, restore, cmp):
 - Breaking: `MailingOverride.None` removed.
 - Breaking (binary): `EmailStoring.withContent()` and `withAnonymizedContent()` return `EmailStoring.WithContent`
   instead of `EmailStoring` (source compatible; recompile).
-- Breaking: `Email` refuses a `sourceName` with control characters. Warnings at start for a dev config that delivers
-  in dev, and for a dev config outside dev and test. The debug log line no longer shows a subject the policy does not
-  store.
+- Warnings at start for a dev config that neither disables nor redirects (with a provider), and for a dev config
+  outside dev, test and qa. The debug log line no longer shows a subject the policy does not store.
 - Features: auth mails carry the realm's `senderName` as the From display name.
 - Features: `Email.sourceName`, the display name of the `From` header, for SES and SendGrid; stored with the sent
-  message. `EmailStoring.WithContent.redacting(secrets)` blanks given secrets in the stored subject and body.
-- Fixes: SendGrid attachments kept their file name and MIME type swapped (named like the type, no type).
+  message. `Email` refuses a `sourceName` with control characters: an auth realm whose `senderName` holds one now
+  fails its auth mails. On SES a `source` that carries its own name (`Acme <noreply@acme.com>`) takes the
+  `sourceName` instead. `EmailStoring.WithContent.redacting(secrets)` blanks given secrets in the stored subject and body.
+- Fixes: the dev config's overriding sender no longer copies the subject into the send result's attributes, which
+  were stored as they are, past `redacting`. SendGrid attachments kept their file name and MIME type swapped (named like the type, no type).
   funktor-demo: the dev overrides template used keys that config loading ignored.
 
 ### Docs made false (docs-site not edited)
@@ -315,3 +359,4 @@ Mutants (cp backup, mutate, run, restore, cmp):
 
 - 2026-10-21: numbered ULTRA-00124 (was `docs/tasks/20260727-messaging-followups.md`).
 - 2026-12-09: IN PROGRESS. IN REVIEW: implemented on wt/kraft-msg, waiting for the review gate.
+- 2026-12-10: round 2 not clean (domain MAJOR on DEV_CONFIG_OUTSIDE_DEV); maintainer "Skip QA, reword"; fix batch D, s1 to s4 done, s5 recorded; waiting for round 3.

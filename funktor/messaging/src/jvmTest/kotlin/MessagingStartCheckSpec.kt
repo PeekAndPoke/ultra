@@ -4,6 +4,7 @@ import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.peekandpoke.funktor.core.config.AppConfig
 import io.peekandpoke.funktor.core.config.ktor.KtorConfig
 import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks
@@ -98,15 +99,49 @@ class MessagingStartCheckSpec : StringSpec({
             }
     }
 
-    "a devConfig outside dev and test is a warning" {
-        listOf("prod", "qa").forEach { environment ->
-            val findings = findingsOf(environment) {
-                useSender(devConfig = MailingDevConfig(disableEmails = true)) { NullEmailSender() }
+    "dev with a devConfig that neither disables nor redirects, without a sender, claims no delivery" {
+        // Not reachable through useSender, which always configures a provider: the check must not rely on that
+        val findings = findingsOf("dev") { devConfig = MailingDevConfig() }
+
+        findings.errors.shouldBeEmpty()
+        findings.warnings.shouldBeEmpty()
+    }
+
+    "qa with a devConfig that redirects or disables gives no finding (maintainer 2026-12-10)" {
+        listOf("qa", "QA-2", "qa7").forEach { environment ->
+            listOf(MailingDevConfig(destination = "qa@corp.test"), MailingDevConfig(disableEmails = true)).forEach { devConfig ->
+                val findings = findingsOf(environment) { useSender(devConfig = devConfig) { NullEmailSender() } }
+
+                findings.errors.shouldBeEmpty()
+                findings.warnings.shouldBeEmpty()
             }
+        }
+    }
+
+    "a devConfig that redirects or disables, outside dev, test and qa, is a warning that names staging" {
+        listOf("staging" to MailingDevConfig(destination = "qa@corp.test"), "prod" to MailingDevConfig(disableEmails = true))
+            .forEach { (environment, devConfig) ->
+                val findings = findingsOf(environment) { useSender(devConfig = devConfig) { NullEmailSender() } }
+
+                findings.errors.shouldBeEmpty()
+                findings.warnings shouldBe listOf(Finding(MessagingStartCheck.SOURCE, MessagingStartCheck.DEV_CONFIG_OUTSIDE_DEV))
+            }
+    }
+
+    "a devConfig that neither disables nor redirects, outside dev, says that mail is delivered" {
+        listOf("prod", "staging", "qa").forEach { environment ->
+            val findings = findingsOf(environment) { useSender(devConfig = MailingDevConfig()) { NullEmailSender() } }
 
             findings.errors.shouldBeEmpty()
-            findings.warnings shouldBe listOf(Finding(MessagingStartCheck.SOURCE, MessagingStartCheck.DEV_CONFIG_OUTSIDE_DEV))
+            findings.warnings shouldBe listOf(Finding(MessagingStartCheck.SOURCE, MessagingStartCheck.DEV_CONFIG_DELIVERS))
         }
+    }
+
+    "a devConfig that neither disables nor redirects, outside dev, without a sender, is only NO_SENDER" {
+        val findings = findingsOf("prod") { devConfig = MailingDevConfig() }
+
+        findings.errors shouldBe listOf(error(MessagingStartCheck.NO_SENDER))
+        findings.warnings.shouldBeEmpty()
     }
 
     "dev without a devConfig starts when the app allows it" {
@@ -132,6 +167,8 @@ class MessagingStartCheckSpec : StringSpec({
         MessagingStartCheck.DEV_WITHOUT_DEV_CONFIG_NO_SENDER shouldContain "allowDevWithoutDevConfig()"
         MessagingStartCheck.DEV_CONFIG_DELIVERS shouldContain "disableEmails = true"
         MessagingStartCheck.DEV_CONFIG_OUTSIDE_DEV shouldContain "no devConfig"
+        MessagingStartCheck.DEV_CONFIG_OUTSIDE_DEV shouldContain "On staging a redirect is intended"
+        MessagingStartCheck.DEV_CONFIG_DELIVERS shouldNotContain "dev"
         MessagingStartCheck.TEST_MODE shouldContain "ktor.deployment.environment"
     }
 })

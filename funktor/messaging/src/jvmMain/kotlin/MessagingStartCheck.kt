@@ -12,8 +12,8 @@ import io.peekandpoke.ultra.common.isEmail
  * - Errors: no provider outside test and dev ([NO_SENDER]); dev without a [MailingDevConfig]
  *   ([DEV_WITHOUT_DEV_CONFIG], [DEV_WITHOUT_DEV_CONFIG_NO_SENDER]).
  * - Warnings: test mode, which captures mail in memory ([TEST_MODE]), so a test config deployed by mistake shows; a
- *   dev config in dev that neither disables nor redirects ([DEV_CONFIG_DELIVERS]); a dev config outside dev and test
- *   ([DEV_CONFIG_OUTSIDE_DEV]).
+ *   dev config that neither disables nor redirects, with a provider ([DEV_CONFIG_DELIVERS]); a dev config outside dev,
+ *   test and qa ([DEV_CONFIG_OUTSIDE_DEV]).
  */
 class MessagingStartCheck internal constructor(
     private val ktor: KtorConfig,
@@ -44,16 +44,17 @@ class MessagingStartCheck internal constructor(
                     "is discarded while reporting success. Configure both with funktorMessaging { useSender(devConfig " +
                     "= ...) { ... } }, or allow it deliberately with funktorMessaging { allowDevWithoutDevConfig() }."
 
-        /** Dev with a [MailingDevConfig] that neither disables mail nor redirects it to a valid address. */
+        /** A [MailingDevConfig] that neither disables mail nor redirects it to a valid address, with a provider. */
         const val DEV_CONFIG_DELIVERS: String =
-            "funktor messaging runs in dev with a MailingDevConfig that neither disables mail nor redirects it to a " +
-                    "valid address, so mail from this box goes to the real recipients. Set disableEmails = true, or " +
-                    "destination to your own inbox."
+            "funktor messaging has a MailingDevConfig that neither disables mail nor redirects it to a valid " +
+                    "address, so mail goes to the real recipients, prefixed. Set disableEmails = true, or destination " +
+                    "to your own inbox."
 
-        /** A [MailingDevConfig] outside dev and test. */
+        /** A [MailingDevConfig] that disables or redirects mail, outside dev, test and qa. */
         const val DEV_CONFIG_OUTSIDE_DEV: String =
-            "funktor messaging has a MailingDevConfig outside dev and test, so mail here is prefixed, and discarded " +
-                    "or redirected as it says. Pass no devConfig to useSender in this environment."
+            "funktor messaging has a MailingDevConfig outside dev and test: mail is prefixed, and redirected or " +
+                    "discarded as configured. On staging a redirect is intended; in production pass no devConfig " +
+                    "to useSender."
 
         /** Test mode. */
         const val TEST_MODE: String =
@@ -74,8 +75,22 @@ class MessagingStartCheck internal constructor(
 
             else -> {
                 if (!builder.senderConfigured) findings.error(SOURCE, NO_SENDER)
-                if (builder.devConfig != null) findings.warning(SOURCE, DEV_CONFIG_OUTSIDE_DEV)
+                checkOutsideDev(builder.devConfig)
             }
+        }
+    }
+
+    private fun checkOutsideDev(devConfig: MailingDevConfig?) {
+        when {
+            devConfig == null -> Unit
+
+            // Without a provider NO_SENDER already says that nothing is delivered
+            devConfig.delivers() -> if (builder.senderConfigured) findings.warning(SOURCE, DEV_CONFIG_DELIVERS)
+
+            // maintainer, 2026-12-10: "Skip QA"
+            ktor.isQa -> Unit
+
+            else -> findings.warning(SOURCE, DEV_CONFIG_OUTSIDE_DEV)
         }
     }
 
@@ -87,9 +102,11 @@ class MessagingStartCheck internal constructor(
                 else -> findings.error(SOURCE, DEV_WITHOUT_DEV_CONFIG_NO_SENDER)
             }
 
-            // the same rule as the redirect itself (MailingOverrides.developmentMode)
-            !devConfig.disableEmails && devConfig.destination?.isEmail() != true ->
-                findings.warning(SOURCE, DEV_CONFIG_DELIVERS)
+            // Without a provider nothing is delivered
+            devConfig.delivers() && builder.senderConfigured -> findings.warning(SOURCE, DEV_CONFIG_DELIVERS)
         }
     }
+
+    /** Neither disables nor redirects: the same rule as the redirect itself (MailingOverrides.developmentMode). */
+    private fun MailingDevConfig.delivers(): Boolean = !disableEmails && destination?.isEmail() != true
 }

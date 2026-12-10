@@ -204,8 +204,8 @@ class AwsSesSender(private val client: SesAsyncClient) : EmailSender {
         return message
     }
 
-    private fun Email.fromAddress(): InternetAddress = when (sourceName.isNullOrBlank()) {
-        true -> InternetAddress(source)
-        false -> InternetAddress(source, sourceName, Charsets.UTF_8.name())
+    /** The source parsed first, so a source that carries its own name ("Acme <a@b.c>") is not nested in another. */
+    private fun Email.fromAddress(): InternetAddress = InternetAddress(source).apply {
+        if (!sourceName.isNullOrBlank()) setPersonal(sourceName, Charsets.UTF_8.name())
     }
 }

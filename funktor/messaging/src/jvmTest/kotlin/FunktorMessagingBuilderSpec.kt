@@ -49,6 +49,7 @@ class FunktorMessagingBuilderSpec : StringSpec({
     /** Records what the storing hook was asked to persist. */
     class RecordingStorage : SentMessagesStorage {
         val stored = mutableListOf<SentMessageModel.Content.EmailContent>()
+        val results = mutableListOf<EmailResult>()
 
         override suspend fun clear() = Unit
 
@@ -65,6 +66,7 @@ class FunktorMessagingBuilderSpec : StringSpec({
             attachments: List<EmailAttachment>,
         ) {
             stored.add(content)
+            results.add(result)
         }
     }
 
@@ -300,6 +302,28 @@ class FunktorMessagingBuilderSpec : StringSpec({
         }
 
         provider.delivered.single().subject shouldBe "Your code 481516"
+    }
+
+    "with a dev config, a redacted secret in the subject reaches no stored result attribute (ULTRA-00124 review s1)" {
+        val storage = RecordingStorage()
+        val provider = DeliveringSpy()
+
+        val subject = blueprint("dev", storage = storage) {
+            useSender(devConfig = MailingDevConfig(destination = "dev-inbox@corp.test")) { provider }
+        }.create()
+
+        subject.get(Mailing::class).send(
+            mail(subject = "Your code 481516").store(EmailStoring.withContent().redacting("481516"))
+        )
+
+        // the dev config was active: it redirected and prefixed what was sent
+        provider.delivered.single().destination.toAddresses shouldBe listOf("dev-inbox@corp.test")
+        provider.delivered.single().subject shouldBe "[Application | dev]Your code 481516"
+
+        storage.stored.single().subject shouldBe "Your code #redacted"
+        listOf(storage.results.single(), storage.stored.single().result).forEach { result ->
+            result.attributes.toString() shouldNotContain "481516"
+        }
     }
 
     "the debug log shows the subject through the mail's own policy, never raw (ULTRA-00124 review m-b)" {

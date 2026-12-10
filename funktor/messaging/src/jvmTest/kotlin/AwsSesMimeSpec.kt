@@ -122,6 +122,16 @@ class AwsSesMimeSpec : StringSpec({
         sourceOfSimpleRequest(emailWith(sourceName = "Acme Support")) shouldBe "Acme Support <sender@corp.test>"
     }
 
+    "a source that carries its own name gets the sourceName instead, not nested (ULTRA-00124 review s2)" {
+        val named = emailWith(attachment, sourceName = "Acme Support").copy(source = "Acme <noreply@acme.test>")
+
+        sourceOfSimpleRequest(named.copy(attachments = emptyList())) shouldBe "Acme Support <noreply@acme.test>"
+
+        val from = sender().prepareWithAttachments(named).from.single()
+        (from as InternetAddress).personal shouldBe "Acme Support"
+        from.address shouldBe "noreply@acme.test"
+    }
+
     "a sourceName that is not ASCII is MIME-encoded, a name with a comma is quoted" {
         val encoded = sourceOfSimpleRequest(emailWith(sourceName = "Zoë Müller"))
 
