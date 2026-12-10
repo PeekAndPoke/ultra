@@ -7,6 +7,8 @@ import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.funktor.saas.domain.Organisation
 import io.peekandpoke.ultra.security.user.OrgId
 import io.peekandpoke.ultra.vault.Database
+import io.peekandpoke.ultra.vault.Ref
+import io.peekandpoke.ultra.vault.Storable
 import org.slf4j.Logger
 import kotlin.reflect.KClass
 import kotlin.reflect.full.primaryConstructor
@@ -16,17 +18,22 @@ import kotlin.reflect.full.primaryConstructor
  *
  * [OrgIsolationBootCheck] forces a route to declare its org only for [OrgAware] entities, so an org-owned entity
  * without the marker gets no signal at all. The detection is heuristic, so this is a WARNING, never an error
- * (maintainer, 2026-12-09): a field typed [Organisation] or [OrgId], or with one as a type argument, or a field
- * named like one ([ORG_FIELD_NAMES]).
+ * (maintainer, 2026-12-09): a field typed [Organisation] or [OrgId], or a single reference to one (`Ref`, `Stored`,
+ * any `Storable`; not a collection or map of them, maintainer 2026-12-10), or a field named like one
+ * ([ORG_FIELD_NAMES]). A base type over [OrgAware] subtypes is [OrgIsolationBootCheck]'s, an error there.
  *
- * It also warns about a repository's base type that is not [OrgAware] while some of its subtypes are: a route param
- * `Stored<Base>` is not forced to declare its org (the backstop named by [OrgIsolationBootCheck]).
+ * Nothing it meets stops the start: a failure, a `StackOverflowError` from a cycle in polymorphic child types
+ * included, is a warning naming what could not be checked. Only an `OutOfMemoryError` is rethrown.
  */
 class OrgAwareEntityLintOnAppStarting(
-    private val database: Database,
+    /** Optional: saas runs on its Null storages without a vault; then there is nothing to check. */
+    private val database: Database?,
     /** Optional: the saas module also runs in kontainers without funktor core; then the warnings go to the log. */
     private val findings: AppStartFindings?,
 ) : AppLifeCycleHooks.OnAppStarting {
+
+    /** Why a class looks org-owned; a seam for tests (the kontainer builds this class by its primary constructor). */
+    internal var hintOf: (KClass<*>) -> String? = ::orgOwnershipHint
 
     companion object {
         /** The source of the findings. */
@@ -50,10 +57,18 @@ class OrgAwareEntityLintOnAppStarting(
 
             params.firstNotNullOfOrNull { param ->
                 val type = param.type
-                val org = (listOf(type.classifier) + type.arguments.map { it.type?.classifier })
-                    .firstOrNull { it in ORG_TYPES } as? KClass<*>
+                val wrapper = type.classifier as? KClass<*>
+                // The type itself, or the argument of a single reference; never a collection's or a map's
+                val referenced = when {
+                    wrapper == null -> null
+                    wrapper == Ref::class || Storable::class.java.isAssignableFrom(wrapper.java) ->
+                        type.arguments.firstOrNull()?.type?.classifier
 
-                org?.let { "field '${param.name}' references ${it.simpleName}" }
+                    else -> wrapper
+                }
+
+                (referenced as? KClass<*>)?.takeIf { it in ORG_TYPES }
+                    ?.let { "field '${param.name}' references ${it.simpleName}" }
             }?.let { return it }
 
             params.firstOrNull { it.name in ORG_FIELD_NAMES }
@@ -61,10 +76,6 @@ class OrgAwareEntityLintOnAppStarting(
 
             return null
         }
-
-        /** The [OrgAware] subtypes of the base [root] among [stored], when [root] itself is not [OrgAware]. */
-        internal fun orgAwareSubtypes(root: KClass<*>, stored: Collection<KClass<*>>): List<KClass<*>> =
-            if (isOrgAware(root)) emptyList() else stored.filter { it != root && isOrgAware(it) }
 
         private fun isOrgAware(cls: KClass<*>) = OrgAware::class.java.isAssignableFrom(cls.java)
 
@@ -78,28 +89,26 @@ class OrgAwareEntityLintOnAppStarting(
     }
 
     /**
-     * Reports one warning per entity type that looks org-owned and one per base over [OrgAware] subtypes. A
-     * repository or class that cannot be checked is a warning naming it; the others are still checked.
+     * Reports one warning per entity type that looks org-owned. A repository or class that cannot be checked is a
+     * warning naming it; the others are still checked. Whatever escapes that is one warning too.
      */
     internal fun report(log: Logger) {
+        attempt(log, "the entities") { reportEach(log) }
+    }
+
+    private fun reportEach(log: Logger) {
+        val database = database ?: return
         val repositories = attempt(log, "the repositories") { database.getRepositories() } ?: return
 
         val stored = repositories.flatMap { repo ->
             attempt(log, "repository '${repo.name}'") {
-                val classes = repo.getAllStoredClasses()
-                val root = repo.storedType.type.classifier as KClass<*>
-
-                orgAwareSubtypes(root, classes).takeIf { it.isNotEmpty() }?.let { subtypes ->
-                    warnBase(log, root = nameOf(root), repo = repo.name, subtypes = subtypes.map { nameOf(it) })
-                }
-
-                classes.map { cls -> cls to repo.name }
+                repo.getAllStoredClasses().map { cls -> cls to repo.name }
             }.orEmpty()
         }
 
         stored.groupBy({ it.first }, { it.second }).forEach { (cls, repos) ->
             val name = nameOf(cls)
-            val hint = attempt(log, "entity '$name'") { orgOwnershipHint(cls) } ?: return@forEach
+            val hint = attempt(log, "entity '$name'") { hintOf(cls) } ?: return@forEach
 
             warn(
                 log,
@@ -110,20 +119,14 @@ class OrgAwareEntityLintOnAppStarting(
         }
     }
 
-    private fun warnBase(log: Logger, root: String, repo: String, subtypes: List<String>) = warn(
-        log,
-        "Entity base '$root' (repository '$repo') is not OrgAware but its subtypes ${subtypes.joinToString()} are: " +
-                "a route param Stored<$root> is not forced to declare its org. Declare OrgAware on '$root', or make " +
-                "such routes OrgAwareParam.",
-    )
-
     /** Runs [block]; a failure is one warning naming [what] (its stack trace in the log), answered with null. */
     @Suppress("TooGenericExceptionCaught")
     private fun <T> attempt(log: Logger, what: String, block: () -> T): T? = try {
         block()
     } catch (e: Throwable) {
-        // Throwable: reflection fails with Errors too (KotlinReflectionInternalError); never a JVM in trouble
-        if (e is VirtualMachineError) throw e
+        // Throwable: reflection fails with Errors too (KotlinReflectionInternalError), getChildren with a
+        // StackOverflowError on a childTypes cycle; only an OutOfMemoryError is rethrown
+        if (e is OutOfMemoryError) throw e
 
         val message = "could not check $what (${e::class.simpleName}), see the log"
 

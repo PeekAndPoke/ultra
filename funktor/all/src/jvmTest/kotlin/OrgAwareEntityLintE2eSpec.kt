@@ -32,7 +32,7 @@ data class Oa1Note(val orgId: String, val text: String)
 /** Org-owned and marked: no warning. */
 data class Oa1Order(override val org: Ref<Organisation>) : OrgAware
 
-/** A base that is not OrgAware over an OrgAware subtype: a route param Stored<Oa1Doc> would not declare its org. */
+/** A base that is not OrgAware over an OrgAware subtype: the boot check's, no lint warning. */
 sealed interface Oa1Doc {
     data class Oa1DocInvoice(override val org: Ref<Organisation>, val total: Int) : Oa1Doc, OrgAware
 
@@ -81,7 +81,7 @@ private val oa1App = funktorApp<FunktorAllTestConfig>(
 /** The lint over the repositories of both backends, in a real start. */
 class OrgAwareEntityLintE2eSpec : AppSpec<FunktorAllTestConfig>(oa1App) {
     init {
-        "the app starts, with exactly the lint warnings of its org-owned unmarked entities and bases, both backends" {
+        "the app starts, with exactly the lint warnings of its org-owned unmarked entities, on both backends" {
             testApp(host = "api.funktor.local").anonymous {
                 request(HttpMethod.Get, "/") {}
             }
@@ -93,7 +93,7 @@ class OrgAwareEntityLintE2eSpec : AppSpec<FunktorAllTestConfig>(oa1App) {
 
             withClue("lint warnings: $lint") {
                 // The whole start: the framework's own entities add nothing
-                lint shouldHaveSize 3
+                lint shouldHaveSize 2
                 lint.any {
                     "Entity 'Oa1Invoice' (repository 'org_aware_lint_ka_invoices')" in it.message &&
                             "field 'org' references Organisation" in it.message
@@ -102,12 +102,7 @@ class OrgAwareEntityLintE2eSpec : AppSpec<FunktorAllTestConfig>(oa1App) {
                     "Entity 'Oa1Note' (repository 'org_aware_lint_mo_notes')" in it.message &&
                             "field 'orgId' is named like an organisation reference" in it.message
                 } shouldBe true
-                lint.any {
-                    it.message.startsWith(
-                        "Entity base 'Oa1Doc' (repository 'org_aware_lint_ka_docs') is not OrgAware but its " +
-                                "subtypes Oa1DocInvoice are"
-                    )
-                } shouldBe true
+                lint.none { "Oa1Doc" in it.message } shouldBe true
                 lint.none { "Oa1Order" in it.message } shouldBe true
             }
         }

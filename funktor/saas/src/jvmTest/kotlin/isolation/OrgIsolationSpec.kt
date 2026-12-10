@@ -1,5 +1,6 @@
 package io.peekandpoke.funktor.saas.isolation
 
+import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -18,8 +19,11 @@ import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.remote.ApiResponse
 import io.peekandpoke.ultra.security.user.OrgId
 import io.peekandpoke.ultra.security.user.UserPermissions
+import io.peekandpoke.ultra.slumber.Polymorphic
 import io.peekandpoke.ultra.vault.Ref
+import io.peekandpoke.ultra.vault.Storable
 import io.peekandpoke.ultra.vault.Stored
+import kotlin.reflect.KClass
 
 // An org-owned entity + params over it.
 private data class OwnedThing(override val org: Ref<Organisation>) : OrgAware
@@ -30,6 +34,33 @@ private data class UnboundParams(val orgRef: Stored<Organisation>, val thing: St
 
 // No org-owned entity at all.
 private data class PlainParams(val id: String)
+
+// ULTRA-00094 decision 1: a base that is not OrgAware, over a subtype that is (two levels down)
+private sealed interface OicDoc {
+    sealed interface Billing : OicDoc
+
+    data class Invoice(override val org: Ref<Organisation>) : Billing, OrgAware
+
+    data class Memo(val text: String) : OicDoc
+}
+
+// A base whose subtypes are none of them OrgAware
+private sealed interface OicNote {
+    data class Text(val text: String) : OicNote
+}
+
+// getChildren recurses into a childTypes cycle until the stack overflows (internal: reflection reads its companion)
+internal abstract class OicCycle {
+    companion object : Polymorphic.Parent {
+        override val childTypes: Set<KClass<*>> get() = setOf(OicCycle::class)
+    }
+}
+
+private data class DocParams(val doc: Stored<OicDoc>)
+private data class DocStorableParams(val doc: Storable<OicDoc>)
+private data class OrgDocParams(override val org: Stored<Organisation>, val doc: Stored<OicDoc>) : OrgAwareParam
+private data class NoteParams(val note: Stored<OicNote>)
+private data class CycleParams(val c: Stored<OicCycle>)
 
 // A hand-written (non-data) params where the loaded entity `w` is a NON-`val` ctor param aliased to
 // a differently-named readable property. The guard must still check it — regression guard for the
@@ -67,6 +98,32 @@ class OrgIsolationSpec : StringSpec({
 
     "boot: params with no org-owned entity are not forced" {
         OrgIsolationBootCheck().validate(paramRoute(kType<PlainParams>(), "/p/{id}")) shouldBe emptyList()
+    }
+
+    "boot: a base-typed param over an OrgAware subtype, without OrgAwareParam, fails naming route, param, subtype" {
+        listOf(kType<DocParams>(), kType<DocStorableParams>()).forEach { type ->
+            OrgIsolationBootCheck().validate(paramRoute(type, "/d/{doc}")).let { errors ->
+                withClue("$type: $errors") {
+                    errors.size shouldBe 1
+                    errors.single() shouldContain "Route 'GET /d/{doc}'"
+                    errors.single() shouldContain "(doc (OrgAware subtypes of 'OicDoc': Invoice))"
+                    errors.single() shouldContain "does not implement OrgAwareParam"
+                }
+            }
+        }
+    }
+
+    "boot: a base-typed param over an OrgAware subtype WITH OrgAwareParam passes; one with no OrgAware subtype too" {
+        OrgIsolationBootCheck().validate(paramRoute(kType<OrgDocParams>(), "/o/{org}/{doc}")) shouldBe emptyList()
+        OrgIsolationBootCheck().validate(paramRoute(kType<NoteParams>(), "/n/{note}")) shouldBe emptyList()
+    }
+
+    "boot: a param whose subtypes cannot be listed (childTypes cycle) refuses the start, explained" {
+        OrgIsolationBootCheck().validate(paramRoute(kType<CycleParams>(), "/c/{c}")).let { errors ->
+            errors.size shouldBe 1
+            errors.single() shouldContain
+                    "Route 'GET /c/{c}': the subtypes of params 'CycleParams' (c (StackOverflowError)) cannot be listed"
+        }
     }
 
     "boot: the runner + OrgIsolationBootCheck reports an unbound OrgAware route" {
