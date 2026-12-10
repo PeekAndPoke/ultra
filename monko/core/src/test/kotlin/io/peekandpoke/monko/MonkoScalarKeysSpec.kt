@@ -3,6 +3,7 @@ package io.peekandpoke.monko
 import com.mongodb.kotlin.client.coroutine.MongoClient
 import com.mongodb.kotlin.client.coroutine.MongoCollection
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -33,6 +34,16 @@ class MonkoScalarKeysSpec : StringSpec() {
         val enums: Map<Color, String>,
     )
 
+    /** Float, Char and the special Double keys (strict gate round 2, m-4). */
+    data class MoreKeysDoc(
+        val floats: Map<Float, String>,
+        val chars: Map<Char, String>,
+        val specials: Map<Double, String>,
+    )
+
+    /** A Double beyond the Long range (strict gate round 2, decision 55). */
+    data class BigDoubleDoc(val d: Double, val any: Any?, val json: JsonObject)
+
     /** An integer beyond Long in a JsonObject field and in an Any field (m7). */
     data class BigDoc(val json: JsonObject, val any: Any?)
 
@@ -47,6 +58,15 @@ class MonkoScalarKeysSpec : StringSpec() {
     private val config = MongoDbConfig.forUnitTests
 
     private val client: MongoClient by lazy { config.toMongoClient() }
+
+    class MoreKeysRepo(driver: MonkoDriver) :
+        MonkoRepository<MoreKeysDoc>(name = "monko_scalar_keys_more_spec", storedType = kType(), driver = driver)
+
+    class BigDoubleRepo(driver: MonkoDriver) :
+        MonkoRepository<BigDoubleDoc>(name = "monko_big_double_spec", storedType = kType(), driver = driver)
+
+    private lateinit var more: MoreKeysRepo
+    private lateinit var doubles: BigDoubleRepo
 
     private val repos: Pair<KeysRepo, BigRepo> by lazy {
         lateinit var all: List<Repository<*>>
@@ -66,7 +86,9 @@ class MonkoScalarKeysSpec : StringSpec() {
 
         val keys = KeysRepo(driver)
         val bigs = BigRepo(driver)
-        all = listOf(keys, bigs)
+        more = MoreKeysRepo(driver)
+        doubles = BigDoubleRepo(driver)
+        all = listOf(keys, bigs, more, doubles)
 
         keys to bigs
     }
@@ -95,6 +117,55 @@ class MonkoScalarKeysSpec : StringSpec() {
             (rawDoc["doubles"] as Document).keys shouldBe setOf("1.5", "-0.25", "3.0")
             (rawDoc["bools"] as Document).keys shouldBe setOf("true", "false")
             (rawDoc["enums"] as Document).keys shouldBe setOf("Red", "Green")
+
+            // Saved over the existing document (m-4).
+            val changed = doc.copy(ints = mapOf(3 to "three"), doubles = mapOf(-1.5 to "minus one and a half"))
+            keys.save(stored.modify { changed })
+
+            keys.findById(stored._id).shouldNotBeNull().value shouldBe changed
+            val rawChanged = keys.raw.find().firstOrNull().shouldNotBeNull()
+            (rawChanged["doubles"] as Document).keys shouldBe setOf("-1.5")
+        }
+
+        "Float, Char, NaN and Infinity keys round-trip, inserted and saved over (m-4)" {
+            check(repos.first.name.isNotEmpty())
+            more.removeAll()
+            val first = MoreKeysDoc(
+                floats = mapOf(1.5f to "f", -0.25f to "g"),
+                chars = mapOf('a' to "a", '.' to "dot", '$' to "dollar"),
+                specials = mapOf(
+                    Double.NaN to "nan",
+                    Double.POSITIVE_INFINITY to "inf",
+                    Double.NEGATIVE_INFINITY to "-inf",
+                ),
+            )
+            val stored = more.insert(first)
+
+            more.findById(stored._id).shouldNotBeNull().value shouldBe first
+
+            val second = first.copy(floats = mapOf(3.0f to "three"), chars = mapOf('z' to "z"))
+            more.save(stored.modify { second })
+
+            more.findById(stored._id).shouldNotBeNull().value shouldBe second
+        }
+
+        "a Double beyond the Long range is stored and read back as itself (decision 55)" {
+            check(repos.first.name.isNotEmpty())
+            doubles.removeAll()
+
+            listOf(1.8446744073709552E19, 1.0E19, 9.223372036854775807E18, 1e20).forEach { d ->
+                withClue("$d") {
+                    val expected = BigDoubleDoc(d, d, JsonObject(mapOf("n" to JsonPrimitive(d))))
+                    val stored = doubles.insert(expected)
+                    stored.value shouldBe expected
+
+                    val found = doubles.findById(stored._id).shouldNotBeNull()
+                    found.value shouldBe expected
+
+                    doubles.save(found.modify { it.copy(d = d) }).value shouldBe expected
+                    doubles.findById(stored._id).shouldNotBeNull().value shouldBe expected
+                }
+            }
         }
 
         "an integer beyond Long is not stored: the driver refuses it in a JsonObject, Slumber in an Any (m7)" {
@@ -102,10 +173,14 @@ class MonkoScalarKeysSpec : StringSpec() {
             val big = BigInteger("123456789012345678901234567890")
             bigs.removeAll()
 
-            // Recorded, no semantics changed: decision 54 refuses it on read; the write side is a QUESTION.
+            // The write side is QUESTION 5, still open after decision 55. Nothing is stored.
             shouldThrow<CodecConfigurationException> {
                 bigs.insert(BigDoc(JsonObject(mapOf("n" to JsonPrimitive(big))), null))
             }
+            shouldThrow<CodecConfigurationException> {
+                bigs.insert(BigDoc(JsonObject(mapOf("n" to JsonPrimitive(BigInteger("12345678901234567890")))), null))
+            }
+            bigs.findAll().asFlow().firstOrNull() shouldBe null
             shouldThrow<IllegalStateException> { bigs.insert(BigDoc(JsonObject(emptyMap()), big)) }
         }
     }

@@ -34,8 +34,10 @@ open class SlumberException(message: String, cause: Throwable? = null) : Runtime
  * them quotes the input, which may be a stored secret (ULTRA-00300); it is on [input].
  *
  * [logs] holds the diagnostics collected while awaking (capped); they are not part of the message.
- * [recoverable] is `false` for the redaction placeholder, a constructor that refused its arguments and the depth limit.
- * Slumber no longer reads it: since ULTRA-00340 decision 1 no default or nullable type absorbs any failure.
+ * [recoverable] is `false` for the redaction placeholder, a constructor that refused its arguments (or that reflection
+ * could not call with them), the depth limit, an integer beyond the Long range (decision 54) and a value that is no
+ * instance of an abstract scalar supertype such as `Comparable`. Slumber no longer reads it: since ULTRA-00340
+ * decision 1 no default or nullable type absorbs any failure.
  */
 class AwakerException(
     message: String,

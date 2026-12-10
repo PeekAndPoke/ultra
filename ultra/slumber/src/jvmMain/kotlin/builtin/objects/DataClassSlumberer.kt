@@ -97,8 +97,10 @@ interface DataClassSlumberer : Slumberer {
             val result = mutableMapOf<String, Any?>()
 
             allSlumberFields.forEach { (prop, _) ->
+                // A null takes no step: the depth limit counts containers, and awake reads a null at any depth
+                // (ULTRA-00340 strict gate round 2, m-1/S2).
                 // The declared type is dropped here: context.slumber dispatches on the RUNTIME class.
-                result[prop.name] = context.stepInto(prop.name).slumber(prop.get(data))
+                result[prop.name] = prop.get(data)?.let { context.stepInto(prop.name).slumber(it) }
             }
 
             return result

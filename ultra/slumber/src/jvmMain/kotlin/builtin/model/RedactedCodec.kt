@@ -20,8 +20,9 @@ import kotlin.reflect.KType
  * [innerType] comes from the DECLARED type — `getAwaker` receives it, so `T` is known here even though
  * it is erased at runtime.
  *
- * A failure inside the secret is reported at the Redacted's own path, without the input, the inner path, the inner
- * reason, a cause or log lines: any of them may quote the secret (P2C-4).
+ * Any failure inside the secret, the refusal of an integer beyond the Long range included (decision 54), is reported
+ * at the Redacted's own path, without the input, the inner path, the inner reason, a cause or log lines: any of them
+ * may quote the secret (P2C-4). Nothing refuses the secret before this awaker sees it.
  */
 class RedactedAwaker(private val innerType: KType) : Awaker {
 

@@ -131,16 +131,7 @@ open class Codec(
 
     /** As [awake], with the [awaker] of [type] resolved by the caller once for many values (P4A-9). */
     internal fun awake(awaker: Awaker, type: KType, data: Any?, context: Awaker.Context): Any? {
-        refuseBigInteger(type, data, context)
-
         return awaker.awake(data, context).also { checkPresent(type, data, it, context) }
-    }
-
-    /** An integer beyond the Long range is not read, whatever the target (decision 54). */
-    private fun refuseBigInteger(type: KType, data: Any?, context: Awaker.Context) {
-        if (isBeyondLong(data)) {
-            context.reject(input = data, expectedType = type, reason = BIG_INTEGER_REASON, recoverable = false)
-        }
     }
 
     /** Throws when [data] was present but awoke to null; see [awake]. */
@@ -156,7 +147,6 @@ open class Codec(
 
         return try {
             val context = createAwakerContext(type)
-            refuseBigInteger(type, data, context)
             awaker.awake(data, context).also { checkPresent(type, data, it, context) }
         } catch (e: SlumberException) {
             e.recordStackTraceOnce()

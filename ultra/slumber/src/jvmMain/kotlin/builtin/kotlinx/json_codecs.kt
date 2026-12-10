@@ -21,7 +21,7 @@ import kotlin.reflect.KType
  * JSON cannot (a map key that is not a String, a type `toJsonElement` refuses). Deeper input is refused for good.
  */
 internal fun Awaker.Context.jsonElementOrNull(data: Any): JsonElement? {
-    // Steps left below this position; JsonUtil counts enclosing containers the same way (MAJOR A).
+    // The containers that may still enclose one in [data]: fitsDepth and JsonUtil count the same way (decision 56).
     val steps = maxDepth - depth
 
     if (!fitsDepth(data, steps)) {

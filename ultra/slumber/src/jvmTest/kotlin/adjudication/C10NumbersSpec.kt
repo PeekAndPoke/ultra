@@ -177,12 +177,12 @@ class C10NumbersSpec : StringSpec({
         codec.awake(typeOf<Float>(), 0.123456789) shouldEqualStrictly 0.12345679f
         shouldThrow<AwakerException> { codec.awake(typeOf<Float>(), 1e-50) }
         // A Number keeps the exact value: digits are a Long, never a Double (decision 5). Beyond the Long range they
-        // are refused (decision 54; were a BigInteger).
+        // are the nearest Double (decision 55; were a BigInteger, then refused by decision 54).
         codec.awake(typeOf<Number>(), "42") shouldEqualStrictly 42L
         codec.awake(typeOf<Number>(), "9007199254740993") shouldEqualStrictly 9007199254740993L
-        shouldThrow<AwakerException> { codec.awake(typeOf<Number>(), "18446744073709551617") }
+        codec.awake(typeOf<Number>(), "18446744073709551617") shouldEqualStrictly 1.8446744073709552E19
         codec.awake(typeOf<Number>(), "4.5") shouldEqualStrictly 4.5
-        shouldThrow<AwakerException> { codec.awake(typeOf<Number>(), BigInteger.TWO.pow(64)) }
+        codec.awake(typeOf<Number>(), BigInteger.TWO.pow(64)) shouldEqualStrictly 1.8446744073709552E19
         // A String from a Number is Kotlin's formatting of the value, not the source text: lossless, kept.
         codec.awake(typeOf<String>(), 1e21) shouldEqualStrictly "1.0E21"
         codec.awake(typeOf<String>(), 1.2345678901234567E19) shouldEqualStrictly "1.2345678901234567E19"
@@ -199,8 +199,9 @@ class C10NumbersSpec : StringSpec({
         shouldThrow<AwakerException> { codec.awake(typeOf<Number>(), longInteger) }
         // Within the cap the same shapes are exact.
         codec.awake(typeOf<Double>(), "0.5" + "0".repeat(1_000)) shouldEqualStrictly 0.5
-        // Integer text beyond the Long range is refused anyway (decision 54).
+        // Integer text beyond the Long range is the nearest Double (decision 55): 10^1000 overflows it, refused.
         shouldThrow<AwakerException> { codec.awake(typeOf<Number>(), "1" + "0".repeat(1_000)) }
+        codec.awake(typeOf<Number>(), "1" + "0".repeat(300)) shouldEqualStrictly 1.0E300
     }
 
     "F6 R1-1: integer text is ASCII digits only, never other Unicode digits" {
@@ -234,8 +235,8 @@ class C10NumbersSpec : StringSpec({
         codec.awake(typeOf<Double>(), "0.30000000000000001") shouldEqualStrictly 0.3
         codec.awake(typeOf<Double>(), "1234567890123456790") shouldEqualStrictly 1.2345678901234568E18
         codec.awake(typeOf<Double>(), 1152921504606847000L) shouldEqualStrictly twoPow60
-        // An integer beyond the Long range is not read, whatever the target (decision 54).
-        shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), BigInteger.TEN.pow(23)) }
+        // An integer beyond the Long range: the nearest Double (decision 55).
+        codec.awake(typeOf<Double>(), BigInteger.TEN.pow(23)) shouldEqualStrictly 1.0E23
         codec.awake(typeOf<Double>(), BigDecimal("0.10000000000000000001")) shouldEqualStrictly 0.1
         codec.awake(typeOf<Double>(), "1e-320") shouldEqualStrictly 1.0E-320
         // Refused: overflow, underflow of a non-zero value to 0, and non-finite text.
@@ -317,9 +318,7 @@ class C10NumbersSpec : StringSpec({
             shouldThrow<AwakerException> {
                 codec.awake(typeOf<Double>(), BigDecimal(BigInteger.TWO.pow(20_000_000), 6_020_600))
             }
-            // Within the Double range too, since decision 54.
-            shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), BigInteger.TWO.pow(1023)) }
-            codec.awake(typeOf<Double>(), BigInteger.TWO.pow(62)) shouldEqualStrictly Math.pow(2.0, 62.0)
+            codec.awake(typeOf<Double>(), BigInteger.TWO.pow(1023)) shouldEqualStrictly Math.pow(2.0, 1023.0)
         }
 
     "F6 R3-1: a BigDecimal of millions of digits into an integer target is refused before longValueExact"

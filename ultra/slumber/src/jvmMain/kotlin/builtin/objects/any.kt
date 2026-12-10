@@ -79,6 +79,9 @@ internal class InstanceOfAwaker(private val cls: KClass<*>) : Awaker {
     }
 
     override fun awake(data: Any?, context: Awaker.Context): Any? {
+        // A free-form target: an integer beyond the Long range is not read (decision 54).
+        context.refuseBigIntegers(data)
+
         if (data == null || cls.isInstance(data)) return data
 
         context.reject(

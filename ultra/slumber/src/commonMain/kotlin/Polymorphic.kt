@@ -63,7 +63,8 @@ interface Polymorphic {
          *
          * When set, an object of this type is created whenever the discriminator field is missing
          * from the data OR holds an identifier that maps to no known child. It must be a concrete subclass of the
-         * parent that is not a polymorphic parent itself, checked when the codec is built. Classes below the parent
+         * parent that is not a polymorphic parent itself and is among its children (sealed, or listed in
+         * [childTypes]), so that it can be written too; checked when the codec is built. Classes below the parent
          * use it when it is a subclass of theirs.
          */
         val defaultType get(): KClass<*>? = null

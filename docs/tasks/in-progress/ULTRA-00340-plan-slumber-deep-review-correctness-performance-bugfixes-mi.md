@@ -2515,6 +2515,20 @@ running with `--no-build-cache` fixed it.
     exact value" no longer holds, every target refuses it. A `BigInteger`/`BigDecimal` value codec stays for later
     (decisions 30 and 47).
 
+55. Strict gate round 2, maintainer (2026-12-10), big numbers: **"Both"**. (1) The Karango driver path reads an
+    integer beyond `Long` as the `Double` it is (ArangoDB stores such numbers as doubles): at the driver/untyped-read
+    boundary, not in Slumber's generic engine. (2) Amends decision 54: a `Double`/`Float`/`Number` target reads an
+    integer literal beyond `Long` as the nearest double, from any input (e.g. JavaScript prints 2^63 in plain
+    digits). Integer targets and free-form targets (`Any`, `JsonElement`) still refuse it, except as (1) makes
+    Karango never deliver one. The write side (refuse a `BigInteger` beyond `Long` on write) is NOT answered:
+    QUESTION 5 of round 1 stays open.
+
+56. Strict gate round 2, maintainer (2026-12-10), depth: **"Count containers only (Rec.)"**. `fitsDepth` gets
+    `JsonUtil`'s rule: it refuses only a container enclosed by more than `steps` containers; a scalar is never
+    counted.
+
+57. Strict gate round 2, maintainer (2026-12-10): **"Fix all, round 3 (Rec.)"**.
+
 ## Fix batch F5 (2026-12-10)
 
 Collections and dispatch (row F5 of the Step D ledger), gate STANDARD, on `wt/slumber-fixes`. Not yet through the
@@ -2766,8 +2780,12 @@ No new failure outside the ULTRA-00381 and ULTRA-00382 lists.
 
 **Proposed CHANGELOG entries:**
 
-- Breaking: an integer beyond the `Long` range is refused when read, at its path (`AwakerException`, a 400 on REST),
-  for every target, `Any`, `Number`, `Map` values and `JsonElement`s included; it was a `BigInteger` (decision 54).
+- Breaking: an integer beyond the `Long` range is read as the nearest `Double` by a `Double`, `Float` or `Number`
+  target, and refused at its path (`AwakerException`, a 400 on REST) by any other, `Any`, `Map` values,
+  `JsonElement`s and `String` included; it was a `BigInteger` (decisions 54, 55). Karango reads a double that
+  ArangoDB prints as such an integer (2^64 and up) as the `Double` it is.
+- Breaking: depth counts containers only: a null field takes no step on write, and a free-form field (`Any`, `Map`,
+  `JsonElement`) reads whatever the engine wrote at the limit (decision 56).
 - Breaking: `JsonUtil.unwrap` and `toJsonElement` count depth as the codec does: a container enclosed by more than
   `maxDepth` containers is refused, one level more than before. Whatever the codec writes now renders.
 - Breaking: a `JsonNull` field reads only a null; anything else is an `AwakerException`.
@@ -2793,11 +2811,56 @@ QUESTIONs for the maintainer from this round (recorded, no code):
    field Slumber refuses it (`IllegalStateException`, no slumberer for `BigInteger`, A-6); in a `JsonObject` field it
    is written as a `BigInteger`, and then ArangoDB stores it ROUNDED to a double without a word
    (`1.2345678901234566E29`), while the MongoDB driver throws `CodecConfigurationException`. Refuse it on write too
-   (a `SlumbererException` at its path), so neither store gets it?
+   (a `SlumbererException` at its path), so neither store gets it? Round 2 experiment: ArangoDB stores
+   `12345678901234567890` (in a `JsonObject`) as `12345678901234567168.0`, read back as `1.2345678901234567E19`; the
+   MongoDB driver throws `CodecConfigurationException`. Still open after round 2 (decision 55).
 6. A typed value handed to an awaker is reported as "expected RcsItem, got RcsItem" (MAJOR B's RED): `kindOf` names
    the class, so the message reads like a contradiction. Say "got an already typed RcsItem"?
 
 F4 Q3 (discriminator order) is answered by decision 53, m7 by decision 54.
+
+## Strict gate F1 to F5, round 2 (rung 3, 2026-12-10)
+
+Not clean: 2 MAJORs. Decisions 55 to 57 answer it; round 3 at rung 3 follows. Verdicts after the fixer's check.
+
+Experiment before grading (domain M1, the claim that Karango awakes an INSERT result holding an integer beyond
+`Long`). Insert, then `findById`, raw text from the driver:
+
+| Value | Karango | MongoDB |
+|---|---|---|
+| `JsonObject` `12345678901234567890` | insert ok, read ok but ROUNDED: raw `12345678901234567168.0`, read `1.2345678901234567E19` | insert throws `CodecConfigurationException` (no BSON codec for `BigInteger`), nothing stored |
+| `Double` `9.223372036854775807E18` | ok / ok, raw `9223372036854775808.0` | ok / ok, raw `9.223372036854776E+18` |
+| `Double` `1.0E19` | ok / ok, raw `10000000000000000000.0` | ok / ok |
+| `Double` `1.8446744073709552E19` (2^64) | insert throws `AwakerException` AFTER the write, `findById` throws: raw `18446744073709552000`, no `.0`, the driver's untyped read gives a `BigInteger` | ok / ok |
+
+| # | Charter | Finding | Verdict | Change |
+|---|---|---|---|---|
+| D-M1 | domain | Decision 54 breaks Karango documents holding a double ArangoDB prints as an integer beyond `Long` (2^64 and up), master-written ones included; insert throws after the write | CONFIRMED (experiment) | Decision 55: `KarangoCursor` turns such a `BigInteger` from the untyped read into the `Double` (`doublesBeyondLong`, a copy only where one is found); `Double`/`Float`/`Number` read an integer beyond `Long` (value or text) as the nearest double; `Any`, `JsonElement`/`JsonPrimitive`, `String`, `Comparable` and integer targets still refuse it. The central check in `Codec` is gone; the free-form awakers refuse. Both-backend specs: the four doubles insert, `findById`, save, `findById`; the `JsonObject` `12345678901234567890` reads and saves as `1.2345678901234567E19` on Karango, `CodecConfigurationException` and nothing stored on MongoDB |
+| I-M1 / S1 | impl, security | Depth: engine-written boundary output (date maps, `MpLocalTimeSlot`, a field-less sealed leaf) read through `Any`, `Map<String, Any?>`, `JsonElement` is refused, `fitsDepth` counts scalars | CONFIRMED | Decision 56: `fitsDepth` counts containers only. Test reads an engine-written chain (date, slot, leaf, empty list in the innermost) through the typed class, `Any`, `Map<String, Any?>` and `JsonElement` at maxDepth 5 and 256; one more object is refused on write. The `JsonElement` symmetry test moves one list deeper |
+| m-1 / S2 | impl, security | `DataClassSlumberer` steps into a null field, so the engine refuses on write what it reads | CONFIRMED | A null field takes no step. The pin moves: `chain(5)` (six objects) now writes, `HiNode(chain(5))` is refused; the 256 test writes `chain(256)`. The non-null innermost case: QUESTION 7 |
+| m-2 / S3 | impl, security | `refuseBigIntegers` rescans each subtree on the way down (quadratic in depth) | CONFIRMED | One depth-first search carrying the path; contexts are built only for the hit. Count test: every map of a 7-deep nest has its entries read the same number of times |
+| S4 | security | the decision-54 refusal carries a `Redacted` secret as `input`; `RedactedCodec` KDoc | CONFIRMED | The refusal sets no `input`; nothing refuses ahead of `RedactedAwaker` now (the `Codec` check is gone), so the secret's failure is reported at the Redacted's path with no input, logs or digits. Test; `RedactedCodec` KDoc says so |
+| m-3 | impl | C10 reaches the `ExactNumbers` beyond-`Long` branches no more (unreachable after decision 54) | RESOLVED by decision 55 | The branches are live again: C10 and `NumberCodecSpec` read 2^64, 10^23, 2^1023 and 10^300 text through them (mutants R4, R5 RED). No dead path left to remove |
+| m-4 | domain | scalar-key specs: also save over an existing document; `Float`, `Char`, NaN/Infinity keys | CONFIRMED | Both specs save over the existing document and re-read; a second document type holds `Float`, `Char` and NaN/Infinity keys, inserted and saved over |
+| impl m-3 | impl | m4: the `defaultType` condition belongs in `Polymorphic.Parent.defaultType`'s public KDoc | CONFIRMED | KDoc: it must be among the parent's children (sealed, or listed in `childTypes`) |
+| NIT | impl | integer text into `Number` refused, but recoverable | SUPERSEDED | Decision 55: `Number` reads it as the nearest double; text that overflows a double stays refused |
+| N2 | security | log provider text is not filtered | CONFIRMED | Log lines go through `safeText` |
+| N3 | impl | pin `9223372036854775808` and `-9223372036854775809` | CONFIRMED | Test: `JsonUtil` gives the `BigInteger`; `Long` and `Any` refuse; `Double` and `Number` give the nearest double |
+| N4 | impl | `exceptions.kt` KDoc list | CONFIRMED | The `recoverable` list names every non-recoverable refusal |
+| NIT | security | `isUnsafeChar` misses bidi marks (U+200E/F, U+061C), zero-width characters and the BOM: use a category rule | CONFIRMED | `Character.getType`: CONTROL, FORMAT, LINE_SEPARATOR, PARAGRAPH_SEPARATOR. Test over reason, log line and key path |
+
+Mutants (backup, mutate, full suite, restore, `cmp`): Slumber R1 `fitsDepth` counts scalars again (RED 2), R2 a null
+field takes a step (2), R3 the search rescans each map (1), R4 a `BigInteger` stays exact in `Number`/`Double` (5),
+R5 integer text beyond `Long` gives null (5), R6 `String` takes it (1), R7 `JsonPrimitive` takes it (1), R8 `Any`
+takes it (1), R9 FORMAT dropped from `isUnsafeChar` (2), R10 log line unfiltered (1), R11 the central `Codec` check
+back (2). All restored identical. Karango K1 (the cursor hands the driver's `BigInteger` on unchanged): first
+SURVIVED, as a `Double` field reads it itself since decision 55 (2); the spec now also holds the double in an `Any`
+and a `JsonObject` field, and K1 is RED 1 ("Cannot read root.any: an integer beyond the Long range is not read").
+Restored identical. Karango 1,723 tests and Monko 447, 0 failures; NaN, Infinity, `Float` and `Char` keys
+round-trip on both.
+
+QUESTION 7 (S2, recorded, no code): with a null field taking no step, the remaining case is a non-null value in the
+innermost position that awake accepts and slumber refuses; the `chain(5)` pin is otherwise unchanged.
 
 ## History
 
@@ -2901,3 +2964,6 @@ F4 Q3 (discriminator order) is answered by decision 53, m7 by decision 54.
   MongoDB takes dotted keys), MINORs 1 to 8 and n4; decisions 53 (discriminator order, accept risk) and 54 (an
   integer beyond `Long` refused on read) recorded and 54 implemented; 19 mutants RED, M2e redundant (removed), MC1
   equivalent on Karango; six QUESTIONs for the maintainer. Round 2 at rung 3 next.
+- 2026-12-10: strict gate F1 to F5 round 2 (rung 3) NOT clean (2 MAJORs); decisions 55 (big numbers: "Both"), 56
+  (depth counts containers only) and 57 (fix all) recorded; all findings fixed, 12 mutants RED (K1 after one spec fix); QUESTION 7 added,
+  QUESTION 5 still open with the experiment facts. Round 3 at rung 3 next.

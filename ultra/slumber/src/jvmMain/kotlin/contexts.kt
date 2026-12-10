@@ -149,14 +149,13 @@ internal fun oneLine(text: String?): String? = text
     ?.let { if (it.length > 200) cutAt(it, 200) + "..." else it }
 
 /**
- * True for a character a message must not carry raw: C0 and C1 controls, DEL, the line and paragraph separators
- * and the bidi controls (embeddings, overrides, isolates).
+ * True for a character a message must not carry raw: a control (C0, DEL, C1), a format character (bidi marks,
+ * embeddings, overrides and isolates, zero-width characters, the BOM) and the line and paragraph separators.
  */
-internal fun isUnsafeChar(c: Char): Boolean = c.code < 0x20 ||
-        c.code in 0x7F..0x9F ||
-        c == Char(0x2028) || c == Char(0x2029) ||
-        c in Char(0x202A)..Char(0x202E) ||
-        c in Char(0x2066)..Char(0x2069)
+internal fun isUnsafeChar(c: Char): Boolean = when (Character.getType(c).toByte()) {
+    Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> true
+    else -> false
+}
 
 /** [text] with every [isUnsafeChar] replaced by `?`. */
 internal fun safeText(text: String): String = when (text.any(::isUnsafeChar)) {
@@ -212,7 +211,7 @@ internal class AwakerContext private constructor(
     override fun stepIntoMapValue(key: Any?): Awaker.Context = child(StepKind.MAP_VALUE, key)
 
     override fun log(provider: () -> String) {
-        if (!quiet) diagnostics.add { "  - '$path': ${provider()}" }
+        if (!quiet) diagnostics.add { "  - '$path': ${safeText(provider())}" }
     }
 
     /** This position, with no log lines written below it. */
@@ -308,14 +307,14 @@ internal class SlumbererContext private constructor(
 }
 
 /**
- * True when [data] and everything in it lie at most [steps] levels below the current position, as the engine's own
- * steps would count them. Maps, collections and arrays are walked; other iterables are not read.
+ * True when no container in [data] is enclosed by more than [steps] containers, counted from the current position:
+ * `JsonUtil`'s rule (decision 56). Scalars are not counted. Maps, collections and arrays are walked; other
+ * iterables are not read.
  */
-internal fun fitsDepth(data: Any?, steps: Int): Boolean = when {
-    steps < 0 -> false
-    data is Map<*, *> -> data.values.all { fitsDepth(it, steps - 1) }
-    data is Collection<*> -> data.all { fitsDepth(it, steps - 1) }
-    data is Array<*> -> data.all { fitsDepth(it, steps - 1) }
+internal fun fitsDepth(data: Any?, steps: Int): Boolean = when (data) {
+    is Map<*, *> -> steps >= 0 && data.values.all { fitsDepth(it, steps - 1) }
+    is Collection<*> -> steps >= 0 && data.all { fitsDepth(it, steps - 1) }
+    is Array<*> -> steps >= 0 && data.all { fitsDepth(it, steps - 1) }
     else -> true
 }
 
@@ -325,50 +324,43 @@ internal const val BIG_INTEGER_REASON = "an integer beyond the Long range is not
 /** True for a [BigInteger] beyond the Long range (decision 54). */
 internal fun isBeyondLong(data: Any?): Boolean = data is BigInteger && data.bitLength() > 63
 
-/** True when [data] is or holds an integer beyond the Long range in its maps, collections and arrays. */
-internal fun holdsBigInteger(data: Any?): Boolean = when (data) {
-    is BigInteger -> isBeyondLong(data)
-    is Map<*, *> -> data.values.any(::holdsBigInteger)
-    is Collection<*> -> data.any(::holdsBigInteger)
-    is Array<*> -> data.any(::holdsBigInteger)
-    else -> false
-}
+/** A map step on the way to a refused value; an index is an [Int]. */
+private class MapValueStep(val key: Any?)
 
 /**
  * Refuses an integer beyond the Long range in [data] with a non-recoverable [AwakerException] at its own path
  * (decision 54). For free-form values (`Any`, `JsonElement`), which are not stepped into; call it after the depth
- * check.
+ * check. One depth-first search carries the path; contexts are built only for a hit.
  */
 internal fun Awaker.Context.refuseBigIntegers(data: Any?) {
-    if (!holdsBigInteger(data)) return
+    val path = ArrayList<Any>()
+
+    if (!findBeyondLong(data, path)) return
 
     var at: Awaker.Context = this
-    var cur: Any? = data
-
-    while (!isBeyondLong(cur)) {
-        when (cur) {
-            is Map<*, *> -> {
-                val (key, value) = cur.entries.first { holdsBigInteger(it.value) }
-                at = at.stepIntoMapValue(key)
-                cur = value
-            }
-
-            is Collection<*> -> {
-                val index = cur.indexOfFirst(::holdsBigInteger)
-                at = at.stepIntoIndex(index)
-                cur = cur.elementAt(index)
-            }
-
-            else -> {
-                val array = cur as Array<*>
-                val index = array.indexOfFirst(::holdsBigInteger)
-                at = at.stepIntoIndex(index)
-                cur = array[index]
-            }
-        }
+    path.forEach { step ->
+        at = if (step is MapValueStep) at.stepIntoMapValue(step.key) else at.stepIntoIndex(step as Int)
     }
 
-    at.reject(input = cur, expectedType = null, reason = BIG_INTEGER_REASON, recoverable = false)
+    at.reject(input = null, expectedType = null, reason = BIG_INTEGER_REASON, recoverable = false)
+}
+
+/** True when [data] is or holds an integer beyond the Long range; [path] then leads to the first one. */
+private fun findBeyondLong(data: Any?, path: MutableList<Any>): Boolean {
+    fun visit(step: Any, value: Any?): Boolean {
+        path.add(step)
+        if (findBeyondLong(value, path)) return true
+        path.removeAt(path.size - 1)
+        return false
+    }
+
+    return when (data) {
+        is BigInteger -> isBeyondLong(data)
+        is Map<*, *> -> data.entries.any { (key, value) -> visit(MapValueStep(key), value) }
+        is Collection<*> -> data.withIndex().any { (index, value) -> visit(index, value) }
+        is Array<*> -> data.withIndex().any { (index, value) -> visit(index, value) }
+        else -> false
+    }
 }
 
 /** The reason of the depth limit, in both directions. */

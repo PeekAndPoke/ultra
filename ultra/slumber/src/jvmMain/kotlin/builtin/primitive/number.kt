@@ -4,9 +4,10 @@ import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.Slumberer
 
 /**
- * Awaker for [Number] values: a [Number] as itself (its subtype, `BigDecimal` included; a `BigInteger` beyond the
- * Long range is refused before, decision 54); a String of ASCII digits as a [Long], `null` beyond the Long range; plain decimal text as the
- * nearest [Double] by the rule of [DoubleAwaker]. Anything else, `"NaN"` included, gives `null`.
+ * Awaker for [Number] values: a [Number] as itself (its subtype, `BigDecimal` included), an integer beyond the Long
+ * range as the nearest Double (decision 55); a String of ASCII digits as a [Long], beyond the Long range as the
+ * nearest Double; plain decimal text as the nearest [Double] by the rule of [DoubleAwaker]. Anything else, `"NaN"`
+ * included, gives `null`.
  */
 object NumberAwaker : Awaker {
     override fun awake(data: Any?, context: Awaker.Context): Number? = ExactNumbers.toNumber(data)

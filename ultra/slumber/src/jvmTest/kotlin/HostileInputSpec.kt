@@ -7,7 +7,9 @@ import io.kotest.matchers.ints.shouldBeLessThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import io.peekandpoke.ultra.common.model.Redacted
 import io.peekandpoke.ultra.datetime.MpInstant
+import io.peekandpoke.ultra.datetime.MpLocalTimeSlot
 import io.peekandpoke.ultra.slumber.JsonUtil.toJsonElement
 import io.peekandpoke.ultra.slumber.JsonUtil.unwrap
 import kotlinx.serialization.KSerializer
@@ -64,7 +66,34 @@ data class HiFree(
     val map: Map<String, Any?>? = null,
     val json: JsonObject? = null,
     val double: Double? = null,
+    val float: Float? = null,
+    val string: String? = null,
 )
+
+data class HiSecret(val key: Redacted<Any>)
+
+sealed class HiLeaf {
+    /** A field-less sealed leaf: written as its discriminator alone. */
+    @SerialName("hi-empty")
+    object Empty : HiLeaf()
+}
+
+/** Engine-written boundary output: maps the engine writes without a step for their scalars. */
+data class HiEdge(
+    val next: HiEdge? = null,
+    val at: MpInstant? = null,
+    val slot: MpLocalTimeSlot? = null,
+    val leaf: HiLeaf? = null,
+    val tags: List<String>? = null,
+)
+
+/** A map that counts how often its entries are read. */
+class CountingMap(private val inner: Map<String, Any?>) : AbstractMap<String, Any?>() {
+    var entryReads = 0
+
+    override val entries: Set<Map.Entry<String, Any?>>
+        get() = inner.entries.also { entryReads++ }
+}
 
 class HiFatal : Error("fatal")
 
@@ -162,14 +191,15 @@ class HostileInputSpec : StringSpec({
     }
 
     "slumber: a value enclosed by maxDepth objects is written, one more level is refused" {
-        // Five objects; the null `next` of the innermost is enclosed by five. One more object puts it at six.
-        val four = shallow.awake(typeOf<HiNode>(), chain(4)) as HiNode
+        // Six objects, as chain(5) awakes: the innermost is enclosed by five; its null `next` takes no step (m-1/S2,
+        // was refused). One more object puts the innermost at six.
+        val five = shallow.awake(typeOf<HiNode>(), chain(5)) as HiNode
 
-        shallow.slumber(typeOf<HiNode>(), four) shouldBe mapOf(
-            "next" to mapOf("next" to mapOf("next" to mapOf("next" to mapOf("next" to null))))
+        shallow.slumber(typeOf<HiNode>(), five) shouldBe mapOf(
+            "next" to mapOf("next" to mapOf("next" to mapOf("next" to mapOf("next" to mapOf("next" to null)))))
         )
 
-        shouldThrow<SlumbererException> { shallow.slumber(typeOf<HiNode>(), HiNode(four)) }.message shouldBe
+        shouldThrow<SlumbererException> { shallow.slumber(typeOf<HiNode>(), HiNode(five)) }.message shouldBe
                 "Cannot write root.next.next.next.next.next.next: nested deeper than 5 levels (SlumberConfig.maxDepth)"
     }
 
@@ -188,8 +218,8 @@ class HostileInputSpec : StringSpec({
         shouldThrow<SerializationException> { Json.parseToJsonElement(tooDeep).unwrap() }
         shouldThrow<IllegalArgumentException> { lists(258).toJsonElement() }
 
-        // The deepest chain the engine writes (its null `next` at step 256) renders as JSON.
-        codec.slumber(typeOf<HiNode>(), codec.awake(typeOf<HiNode>(), chain(255))).toJsonElement()
+        // The deepest chain the engine reads it writes, and that renders as JSON.
+        codec.slumber(typeOf<HiNode>(), codec.awake(typeOf<HiNode>(), chain(256))).toJsonElement()
     }
 
     "whatever the engine writes, toJsonElement renders: an empty list or a date map at the deepest step (MAJOR A)" {
@@ -226,9 +256,9 @@ class HostileInputSpec : StringSpec({
     }
 
     "a JsonElement awakes and slumbers to the same depth" {
-        // At the root, lists(k)'s innermost is at step k - 1; a scalar in it at step k.
-        val fits = Json.parseToJsonElement("[[[[[1]]]]]")
-        val deeper = Json.parseToJsonElement("[[[[[[1]]]]]]")
+        // At the root, the innermost of k lists is enclosed by k - 1; only containers count (decision 56).
+        val fits = Json.parseToJsonElement("[[[[[[1]]]]]]")
+        val deeper = Json.parseToJsonElement("[[[[[[[1]]]]]]]")
 
         shallow.awake(typeOf<JsonElement>(), fits.unwrap()) shouldBe fits
         shallow.slumber(typeOf<JsonElement>(), fits) shouldBe fits.unwrap()
@@ -236,6 +266,48 @@ class HostileInputSpec : StringSpec({
         shouldThrow<AwakerException> { shallow.awake(typeOf<JsonElement>(), deeper.unwrap()) }
         shouldThrow<SlumbererException> { shallow.slumber(typeOf<JsonElement>(), deeper) }.reason shouldBe
                 "nested deeper than 5 levels (SlumberConfig.maxDepth)"
+    }
+
+    "I-M1/S1: engine-written boundary output reads back through Any, Map<String, Any?> and JsonElement" {
+        listOf(5, 256).forEach { maxDepth ->
+            val bounded = SlumberConfig.default.copy(maxDepth = maxDepth).codec()
+
+            // The innermost object at step maxDepth - 1: its date, slot, leaf and list maps at step maxDepth.
+            var edge = HiEdge(
+                at = MpInstant.Epoch,
+                slot = MpLocalTimeSlot.ofSecondsOfDay(0, 60),
+                leaf = HiLeaf.Empty,
+                tags = emptyList(),
+            )
+            repeat(maxDepth - 1) { edge = HiEdge(next = edge) }
+
+            val written = bounded.slumber(typeOf<HiEdge>(), edge)
+
+            withClue("maxDepth $maxDepth") {
+                (bounded.awake(typeOf<HiEdge>(), written) == edge) shouldBe true
+                (bounded.awake(typeOf<Any>(), written) == written) shouldBe true
+                (bounded.awake(typeOf<Map<String, Any?>>(), written) == written) shouldBe true
+                (bounded.awake(typeOf<JsonElement>(), written) == written.toJsonElement(maxDepth)) shouldBe true
+                shouldThrow<SlumbererException> { bounded.slumber(typeOf<HiEdge>(), HiEdge(next = edge)) }
+            }
+        }
+    }
+
+    "a reason and a log line carry no format character: bidi marks, zero-width characters, the BOM" {
+        val marks = listOf(0x200E, 0x200F, 0x061C, 0x200B, 0x200D, 0xFEFF, 0x2060).map { Char(it) }
+        val text = marks.joinToString("") { "x$it" }
+
+        shouldThrow<SlumbererException> {
+            codec.createSlumbererContext().reject(input = null, reason = text)
+        }.reason shouldBe "x?".repeat(marks.size)
+
+        val context = codec.createAwakerContext(null)
+        context.log { text }
+        context.logs.single() shouldContain "x?".repeat(marks.size)
+
+        shouldThrow<AwakerException> {
+            codec.awake(typeOf<HiTags>(), mapOf("tags" to mapOf(text to null)))
+        }.path shouldBe "root.tags[\"${"x?".repeat(marks.size)}\"]"
     }
 
     "maxDepth takes part in equality, survives module changes and must be positive" {
@@ -344,7 +416,7 @@ class HostileInputSpec : StringSpec({
 
     // Integers beyond Long (decision 54, strict gate round 1 m7) ///////////////////////////////////////////////
 
-    "an integer literal beyond Long is refused when read, at its own path, in every free-form field" {
+    "an integer literal beyond Long is refused when read, at its own path, in every free-form field (decision 54)" {
         val big = "123456789012345678901234567890"
 
         fun read(json: String): AwakerException = shouldThrow<AwakerException> {
@@ -354,10 +426,9 @@ class HostileInputSpec : StringSpec({
         mapOf(
             """{"any": [1, $big]}""" to "root.any[1]",
             """{"any": {"a": {"b": -$big}}}""" to "root.any[\"a\"][\"b\"]",
-            """{"number": $big}""" to "root.number",
             """{"map": {"k": $big}}""" to "root.map[\"k\"]",
             """{"json": {"k": [0, $big]}}""" to "root.json[\"k\"][1]",
-            """{"double": $big}""" to "root.double",
+            """{"string": $big}""" to "root.string",
         ).forEach { (json, path) ->
             val error = withClue(json) { read(json) }
 
@@ -366,10 +437,67 @@ class HostileInputSpec : StringSpec({
             error.recoverable shouldBe false
         }
 
-        // At the root too, and as text into a Number.
+        // At the root too, into an integer target, and none of them carries the value.
         shouldThrow<AwakerException> { codec.awake(typeOf<Any>(), BigInteger(big)) }.path shouldBe "root"
-        shouldThrow<AwakerException> { codec.awake(typeOf<HiFree>(), mapOf("number" to big)) }.path shouldBe
-                "root.number"
+        shouldThrow<AwakerException> { codec.awake(typeOf<JsonPrimitive>(), BigInteger(big)) }.input shouldBe null
+        shouldThrow<AwakerException> { codec.awake(typeOf<Long>(), BigInteger(big)) }.path shouldBe "root"
+        shouldThrow<AwakerException> { codec.awake(typeOf<Comparable<*>>(), BigInteger(big)) }.reason shouldBe
+                "an integer beyond the Long range is not read"
+    }
+
+    "a Double, Float or Number target reads an integer beyond Long as the nearest double (decision 55)" {
+        val parsed = Json.parseToJsonElement(
+            """{"number": 18446744073709551616, "double": 9223372036854775808, "float": -9223372036854775809}"""
+        ).unwrap()
+
+        codec.awake(typeOf<HiFree>(), parsed) shouldBe
+                HiFree(number = 1.8446744073709552E19, double = 9.223372036854775807E18, float = -9.223372E18f)
+        codec.awake(typeOf<HiFree>(), mapOf("number" to "18446744073709551616")) shouldBe
+                HiFree(number = 1.8446744073709552E19)
+        codec.awake(typeOf<Number>(), BigInteger.TWO.pow(64)) shouldBe 1.8446744073709552E19
+    }
+
+    "N3: the first integers beyond Long, 9223372036854775808 and -9223372036854775809" {
+        listOf("9223372036854775808" to 9.223372036854775807E18, "-9223372036854775809" to -9.223372036854775807E18)
+            .forEach { (literal, nearest) ->
+                val raw = Json.parseToJsonElement(literal).unwrap()
+
+                raw shouldBe BigInteger(literal)
+                shouldThrow<AwakerException> { codec.awake(typeOf<Long>(), raw) }
+                shouldThrow<AwakerException> { codec.awake(typeOf<Any>(), raw) }.reason shouldBe
+                        "an integer beyond the Long range is not read"
+                codec.awake(typeOf<Double>(), raw) shouldBe nearest
+                codec.awake(typeOf<Number>(), raw) shouldBe nearest
+            }
+    }
+
+    "S4: an integer beyond Long inside a Redacted is reported without the secret" {
+        val error = shouldThrow<AwakerException> {
+            codec.awake(typeOf<HiSecret>(), mapOf("key" to BigInteger("123456789012345678901234567890")))
+        }
+
+        error.input shouldBe null
+        error.path shouldBe "root.key"
+        error.message!! shouldNotContain "1234567890"
+        error.logs shouldBe emptyList()
+    }
+
+    "m-2/S3: the search for an integer beyond Long walks each map once" {
+        val counted = mutableListOf<CountingMap>()
+
+        fun nest(levels: Int): Map<String, Any?> {
+            var cur: Map<String, Any?> = CountingMap(mapOf("v" to BigInteger.TWO.pow(70))).also { counted.add(it) }
+            repeat(levels) {
+                cur = CountingMap(mapOf("w" to 1, "n" to cur)).also { counted.add(it) }
+            }
+            return cur
+        }
+
+        shouldThrow<AwakerException> { codec.awake(typeOf<Any>(), nest(6)) }.path shouldBe
+                "root[\"n\"][\"n\"][\"n\"][\"n\"][\"n\"][\"n\"][\"v\"]"
+
+        // The depth check and the search: the same count at every level, not more for the deeper maps.
+        counted.map { it.entryReads }.distinct().size shouldBe 1
     }
 
     "an integer within Long reads as before, a BigInteger holding one included" {

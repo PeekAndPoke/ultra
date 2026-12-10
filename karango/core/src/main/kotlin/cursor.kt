@@ -16,6 +16,7 @@ import kotlinx.coroutines.future.await
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.Closeable
+import java.math.BigInteger
 
 /**
  * Streams query results from ArangoDB via [Flow] with non-blocking batch pagination.
@@ -62,7 +63,7 @@ class KarangoCursor<T>(
                     for (raw in cursor.result) {
                         val deserialized = profiler.measureDeserializer {
                             @Suppress("UNCHECKED_CAST")
-                            codec.awake(type, raw) as T
+                            codec.awake(type, doublesBeyondLong(raw)) as T
                         }
 
                         if (deserialized is Stored<*>) {
@@ -122,4 +123,37 @@ class KarangoCursor<T>(
     override fun close() {
         // No-op: the flow handles cursor lifecycle during collection
     }
+}
+
+/** Nesting walked by [doublesBeyondLong]; a deeper document is left as it is, the codec's depth limit refuses it. */
+private const val UNTYPED_MAX_DEPTH = 1_000
+
+/**
+ * [raw], as the driver's untyped read gives it, with every integer beyond the Long range as the [Double] ArangoDB
+ * stores: it prints a double of 2^64 and up in plain digits, which the read turns into a [BigInteger] (ULTRA-00340
+ * decision 55). [raw] itself, not a copy, when it holds none.
+ */
+internal fun doublesBeyondLong(raw: Any?, depth: Int = 0): Any? = when {
+    raw is BigInteger -> if (raw.bitLength() > 63) raw.toDouble() else raw
+    depth >= UNTYPED_MAX_DEPTH -> raw
+
+    raw is Map<*, *> -> {
+        var copy: LinkedHashMap<Any?, Any?>? = null
+        raw.forEach { (key, value) ->
+            val converted = doublesBeyondLong(value, depth + 1)
+            if (converted !== value) (copy ?: LinkedHashMap<Any?, Any?>(raw).also { copy = it })[key] = converted
+        }
+        copy ?: raw
+    }
+
+    raw is List<*> -> {
+        var copy: ArrayList<Any?>? = null
+        raw.forEachIndexed { index, value ->
+            val converted = doublesBeyondLong(value, depth + 1)
+            if (converted !== value) (copy ?: ArrayList<Any?>(raw).also { copy = it })[index] = converted
+        }
+        copy ?: raw
+    }
+
+    else -> raw
 }

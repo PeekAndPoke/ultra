@@ -130,7 +130,7 @@ interface DataClassAwaker : Awaker {
         private fun awakeParam(awakers: Array<Awaker?>, idx: Int, raw: Any?, context: Awaker.Context): Any? {
             val type = params[idx].type
             val awaker = awakers[idx] ?: context.codec.getAwaker(type).also { awakers[idx] = it }
-            // Through the codec: its checks apply to every position (an integer beyond Long, decision 54).
+            // Through the codec, as every other nested awake: its checks apply at every position.
             val value = context.codec.awake(awaker, type, raw, context)
 
             // A present value never awakes to null (checked above); nor does a null under a non-null type whose
