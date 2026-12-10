@@ -23,19 +23,15 @@ class ApiMapper(
     /** Who may cross orgs; null (no `operatorAccess` configured) means nobody. */
     private val operatorAccess: SaasOperatorAccess?,
 ) {
-    private val caller: User = userProvider()
+    private val caller: User by lazy { userProvider() }
 
     /** The caller's selected org; null loads nothing. */
-    val org: OrgId? = caller.permissions.org
-
-    /** The row of [id] when it belongs to [org]; else null (also for a null [org]). */
-    suspend fun <X : OrgAware> load(repo: Repository<X>, id: String?): Stored<X>? = loadInOrg(org, repo, id)
+    val org: OrgId? by lazy { caller.permissions.org }
 
     /**
-     * For a repository of a base type that is not itself [OrgAware]: the row of [id] when its runtime value is
-     * [OrgAware] and belongs to [org]; else null, also for a row that is not [OrgAware].
+     * The row of [id] when its runtime value is [OrgAware] and belongs to [org]; else null: a missing row, a row of
+     * another org, a row that is not [OrgAware] (a base-type repository), a null id or a null [org].
      */
-    @JvmName("loadOfAnyType")
     suspend fun <X : Any> load(repo: Repository<X>, id: String?): Stored<X>? = loadInOrg(org, repo, id)
 
     /** A loader bound to [org] when the caller is an operator (ULTRA-00044); null for everyone else. */
@@ -46,11 +42,7 @@ class ApiMapper(
 
     /** Loads org-owned entities of [org] for an operator; see [operatorIn]. */
     class OperatorMapper internal constructor(val org: OrgId) {
-        /** The row of [id] when it belongs to [org]; else null. */
-        suspend fun <X : OrgAware> load(repo: Repository<X>, id: String?): Stored<X>? = loadInOrg(org, repo, id)
-
-        /** As [ApiMapper.load] for a repository of a base type that is not itself [OrgAware]. */
-        @JvmName("loadOfAnyType")
+        /** As [ApiMapper.load], in [org]. */
         suspend fun <X : Any> load(repo: Repository<X>, id: String?): Stored<X>? = loadInOrg(org, repo, id)
     }
 }

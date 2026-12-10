@@ -85,7 +85,8 @@ class ApiMapperSpec : StringSpec({
         mapper(UserPermissions(isSuperUser = true, org = OrgId(acme)), operators = "Operator").operatorIn(globexOrg)
             .shouldBeNull()
 
-        val operator = mapper(UserPermissions(isSuperUser = true, org = OrgId(acme)), "Operator", operators = "Operator")
+        val superInAcme = UserPermissions(isSuperUser = true, org = OrgId(acme))
+        val operator = mapper(superInAcme, type = "Operator", operators = "Operator")
             .operatorIn(globexOrg).shouldNotBeNull()
 
         operator.org shouldBe OrgId(globex)

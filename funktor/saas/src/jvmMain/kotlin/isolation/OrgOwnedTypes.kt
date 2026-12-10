@@ -38,6 +38,9 @@ internal class OrgOwnedTypes(private val database: Database?) {
         return source to withDefaults(classes)
     }
 
+    /** [x], its polymorphic children and its default types: what the codec can build for an X from JSON. */
+    fun ownHierarchy(x: KClass<*>): List<KClass<*>> = withDefaults(listOf(x) + PolymorphicParentUtil.getChildren(x))
+
     /**
      * The repositories that can return an [OrgAware] row (their stored classes, closed over default types); null
      * without a [Database]. A `Ref` id names its own collection, so any of these can answer a `Ref` of any type.

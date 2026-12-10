@@ -19,8 +19,11 @@ import io.peekandpoke.funktor.saas.isolation.OrgAwareParam
 import io.peekandpoke.funktor.saas.storage.OrgsStorage
 import io.peekandpoke.funktor.testing.AppSpec
 import io.peekandpoke.funktor.testing.matrixTest2d
+import io.peekandpoke.karango.vault.EntityRepository
 import io.peekandpoke.karango.vault.KarangoDriver
 import io.peekandpoke.monko.MonkoDriver
+import io.peekandpoke.monko.MonkoRepository
+import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.remote.ApiResponse
 import io.peekandpoke.ultra.security.user.OrgId
 import io.peekandpoke.ultra.security.user.UserPermissions
@@ -35,6 +38,31 @@ import kotlinx.coroutines.runBlocking
 data class ApmIdBody(val id: String)
 
 data class ApmOrgParams(override val org: Stored<Organisation>) : OrgAwareParam
+
+/** A base type with an OrgAware child (a persisted org ref) and a plain child, loaded through the base repository. */
+sealed interface ApmDoc {
+    data class Owned(override val org: Ref<Organisation>, val name: String) : ApmDoc, OrgAware
+
+    data class Plain(val name: String) : ApmDoc
+}
+
+class ApmKaDocsRepo(driver: KarangoDriver) : EntityRepository<ApmDoc>(
+    name = "apm_e2e_ka_docs",
+    storedType = kType(),
+    driver = driver,
+)
+
+class ApmMoDocsRepo(driver: MonkoDriver) : MonkoRepository<ApmDoc>(
+    name = "apm_e2e_mo_docs",
+    storedType = kType(),
+    driver = driver,
+)
+
+/** The name of a loaded doc. */
+private fun ApmDoc.docName() = when (this) {
+    is ApmDoc.Owned -> name
+    is ApmDoc.Plain -> name
+}
 
 /** A type no repository stores: a Ref of it still loads the row its id names (ULTRA-00386 M2). */
 data class ApmPlain(val text: String)
@@ -81,6 +109,20 @@ class ApiMapperE2eApi : ApiRoutes("api-mapper-e2e", authFloor = { authenticated(
         }
     }
 
+    val kaDocLoad = route {
+        post<ApmIdBody, ApiResponse<String>>("/e2e/apm/ka/docs/load").handle { body ->
+            apiMapper.load(kontainer.get(ApmKaDocsRepo::class), body.id)
+                ?.let { ApiResponse.ok(it.value.docName()) } ?: ApiResponse.notFound()
+        }
+    }
+
+    val moDocLoad = route {
+        post<ApmIdBody, ApiResponse<String>>("/e2e/apm/mo/docs/load").handle { body ->
+            apiMapper.load(kontainer.get(ApmMoDocsRepo::class), body.id)
+                ?.let { ApiResponse.ok(it.value.docName()) } ?: ApiResponse.notFound()
+        }
+    }
+
     val moOperatorLoad = route {
         post<ApmOrgParams, ApmIdBody, ApiResponse<String>>("/e2e/apm/mo/orgs/{org}/load").handle { params, body ->
             apiMapper.operatorIn(params.org)?.load(kontainer.get(MoWidgetsRepo::class), body.id)
@@ -114,6 +156,8 @@ private val apiMapperTestApp = funktorApp<FunktorAllTestConfig>(
         AppKontainers(
             createOrgIsolationBlueprint(config, operatorType = OPERATOR_TYPE).extend {
                 singleton(ApiMapperE2eFeature::class)
+                dynamic(ApmKaDocsRepo::class)
+                dynamic(ApmMoDocsRepo::class)
             }
         )
     },
@@ -150,6 +194,8 @@ class ApiMapperE2eSpec : AppSpec<FunktorAllTestConfig>(apiMapperTestApp) {
     private val orgs by service(OrgsStorage::class)
     private val kaRepo by service(KaWidgetsRepo::class)
     private val moRepo by service(MoWidgetsRepo::class)
+    private val kaDocs by service(ApmKaDocsRepo::class)
+    private val moDocs by service(ApmMoDocsRepo::class)
     private val kaDriver by service(KarangoDriver::class)
     private val moDriver by service(MonkoDriver::class)
 
@@ -212,6 +258,32 @@ class ApiMapperE2eSpec : AppSpec<FunktorAllTestConfig>(apiMapperTestApp) {
         }
 
         ApmBackend.entries.forEach { backend ->
+            "$backend: through a base-type repository only an OrgAware row of the org loads (ULTRA-00386 D-m4)" {
+                val (acme, globex) = orgPair
+                val repo = when (backend) {
+                    ApmBackend.KARANGO -> kaDocs
+                    ApmBackend.MONKO -> moDocs
+                }
+                val own = repo.insert(ApmDoc.Owned(org = acme.asRef, name = "own"))._key
+                val foreign = repo.insert(ApmDoc.Owned(org = globex.asRef, name = "foreign"))._key
+                val plain = repo.insert(ApmDoc.Plain(name = "plain"))._key
+                val url = "${backend.prefix}/docs/load"
+
+                apiApp {
+                    authenticate(isoToken(UserPermissions(org = OrgId(acme._id)), TestUser.USER_TYPE)) {
+                        request(HttpMethod.Post, url, { setBody(body(own)) }) {
+                            status shouldBe HttpStatusCode.OK
+                        }
+                        request(HttpMethod.Post, url, { setBody(body(plain)) }) {
+                            status shouldBe HttpStatusCode.NotFound
+                        }
+                        request(HttpMethod.Post, url, { setBody(body(foreign)) }) {
+                            status shouldBe HttpStatusCode.NotFound
+                        }
+                    }
+                }
+            }
+
             "$backend: a Ref of a type no repository stores loads the row its id names: an org-owned one (M2)" {
                 val (acme, _) = orgPair
                 val widget = seed(backend, acme, "via-plain-ref")

@@ -64,6 +64,31 @@ private abstract class BbRepo<T : Any>(override val name: String, override val s
 }
 
 private class BbThingRepo : BbRepo<BbThing>("bb_things", kType())
+
+// A subtype the base's repository does not list: its own children are reached only through its own hierarchy
+internal abstract class BbRoBase {
+    companion object : Polymorphic.Parent {
+        override val childTypes: Set<KClass<*>> get() = setOf(BbRoPlain::class)
+    }
+}
+
+internal data class BbRoPlain(val text: String) : BbRoBase()
+
+internal abstract class BbRoSub : BbRoBase() {
+    companion object : Polymorphic.Parent {
+        override val childTypes: Set<KClass<*>> get() = setOf(BbRoSubOwned::class)
+    }
+}
+
+internal data class BbRoSubOwned(val orgId: String) : BbRoSub(), OrgAware {
+    override val org: Ref<Organisation> get() = Ref(orgId) { error("not resolved in test") }
+}
+
+private data class BbRoBody(val s: Stored<BbRoSub>)
+
+private data class BbCycleHolder(val c: Stored<OicCycle>)
+
+private class BbRoBaseRepo : BbRepo<BbRoBase>("bb_ro_base", kType())
 private class BbPlainRepo : BbRepo<BbPlain>("bb_plains", kType())
 
 private sealed interface BbCmd {
@@ -101,8 +126,11 @@ class OrgAwareBodyBootCheckSpec : StringSpec({
         errorsFor(kType<BbOuter>()).single() shouldContain "(inner.s: Stored<BbThing>)"
         errorsFor(kType<BbLines>()).single() shouldContain "(lines[]: Ref<BbThing>)"
         errorsFor(kType<BbMap>()).single() shouldContain "(things[]: Storable<BbThing>)"
-        errorsFor(kType<List<New<BbThing>>>()).single() shouldContain
-                "body 'List<New<BbThing>>' carries org-owned (OrgAware) entities (body[]: New<BbThing>)"
+        errorsFor(kType<List<New<BbThing>>>()).single().let {
+            it shouldContain "body 'List<New<BbThing>>' carries org-owned (OrgAware) entities (body[]: New<BbThing>)"
+            it shouldContain "ApiMapper.load(repo, id); for a New, carry the fields and build the entity in the " +
+                    "handler, with the org from apiMapper.org."
+        }
     }
 
     "the children of a polymorphic body are walked" {
@@ -112,6 +140,16 @@ class OrgAwareBodyBootCheckSpec : StringSpec({
     "a base type that can be an OrgAware row counts (the params rule)" {
         errorsFor(kType<BbBase>()).single() shouldContain
                 "(root: Stored<OicRoot> (the hierarchy of 'OicRoot' also returns OrgAware OicRootInvoice))"
+    }
+
+    "X's own hierarchy counts besides its repository's classes (ULTRA-00386 round 2)" {
+        OrgAwareBodyBootCheck(Database.of { listOf(BbRoBaseRepo()) })
+            .validate(bodyRoute(kType<BbRoBody>())).single() shouldContain
+                "(s: Stored<BbRoSub> (the hierarchy of 'BbRoSub' holds OrgAware BbRoSubOwned))"
+    }
+
+    "a failing entity type is reported once, its value is not walked again" {
+        errorsFor(kType<BbCycleHolder>()).single().split("StackOverflowError") shouldHaveSize 2
     }
 
     "a self-referencing body starts" {

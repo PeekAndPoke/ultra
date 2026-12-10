@@ -4,6 +4,7 @@ import io.peekandpoke.funktor.rest.ApiRoute
 import io.peekandpoke.funktor.rest.RouteBootCheck
 import io.peekandpoke.ultra.slumber.builtin.polymorphism.PolymorphicParentUtil
 import io.peekandpoke.ultra.vault.Database
+import io.peekandpoke.ultra.vault.New
 import io.peekandpoke.ultra.vault.Ref
 import io.peekandpoke.ultra.vault.Storable
 import kotlin.reflect.KClass
@@ -19,13 +20,14 @@ import kotlin.reflect.full.primaryConstructor
  *
  * Walks the declared body type: its type arguments, the upper bounds of type parameters, the primary-constructor
  * parameters of each class (what the body codec fills), the value type of a `Stored`, `New` or `Storable` that is
- * not refused itself (built from the client's JSON too), and the children and default types of polymorphic classes. Each class is entered once;
- * classes of `kotlin.*` and `java.*` are not entered, their type arguments are.
+ * not refused itself (built from the client's JSON too), and the children and default types of polymorphic classes.
+ * Each class is entered once; classes of `kotlin.*` and `java.*` are not entered, their type arguments are.
  *
- * Org-owned: a `Stored<X>` or `New<X>` when X is by the rule of [OrgIsolationBootCheck]; a `Ref<X>` or `Storable<X>`
- * (which can decode to a `Ref`) when X is, or when any repository of the [Database] can return an [OrgAware] row: a
- * `Ref` id names its own collection, whatever X says. Without a [Database] every `Ref` counts (fail closed). What
- * cannot be listed (a star projection, a failing hierarchy) refuses the start too.
+ * Org-owned: a `Stored<X>` or `New<X>` when X is by the rule of [OrgIsolationBootCheck], or when X's own hierarchy
+ * (X, its children, its default types) holds an [OrgAware] class; a `Ref<X>` when X is, or when any repository of the
+ * [Database] can return an [OrgAware] row: a `Ref` id names its own collection, whatever X says. A `Storable<X>` is
+ * treated like a `Ref` (fail closed). Without a [Database] every `Ref` counts (fail closed). What cannot be listed (a
+ * star projection, a failing hierarchy) refuses the start too.
  */
 class OrgAwareBodyBootCheck(
     /** Optional: without it every `Ref` in a body counts as org-owned. */
@@ -39,14 +41,20 @@ class OrgAwareBodyBootCheck(
         val at = "Route '${route.method.value} ${route.pattern.pattern}'"
         val name = body.shortName()
 
-        val walk = Walk().apply { type("body", body) }
+        val walk = Walk().apply { walk("body", body) }
 
         return listOfNotNull(
             walk.owned.takeIf { it.isNotEmpty() }?.let { found ->
                 "$at: body '$name' carries org-owned (OrgAware) entities (${found.joinToString(", ")}), but an " +
                         "entity in a request body is never org-checked: a Ref loads the row its id names, in any " +
                         "collection and any org; a Stored or New is built from the client's JSON. Fix: carry the id " +
-                        "(a String) and load it in the handler with ApiMapper.load(repo, id)."
+                        "(a String) and load it in the handler with ApiMapper.load(repo, id)" +
+                        if (walk.hasNew) {
+                            "; for a New, carry the fields and build the entity in the handler, with the org from " +
+                                    "apiMapper.org."
+                        } else {
+                            "."
+                        }
             },
             walk.unknown.takeIf { it.isNotEmpty() }?.let { found ->
                 "$at: what body '$name' can carry cannot be listed (${found.joinToString("; ")}), so whether it " +
@@ -61,6 +69,10 @@ class OrgAwareBodyBootCheck(
         private val seen = HashSet<KClass<*>>()
         private val seenParams = HashSet<KTypeParameter>()
 
+        /** True when a refused entity is a `New`. */
+        var hasNew = false
+            private set
+
         /** Why any `Ref` counts as org-owned, or null when no repository returns an OrgAware row. */
         private val refReason: String? by lazy {
             when (val names = types.orgAwareRepositoryNames()) {
@@ -72,10 +84,10 @@ class OrgAwareBodyBootCheck(
             }
         }
 
-        fun type(path: String, type: KType) {
+        fun walk(path: String, type: KType) {
             when (val classifier = type.classifier) {
                 is KTypeParameter -> {
-                    if (seenParams.add(classifier)) classifier.upperBounds.forEach { type(path, it) }
+                    if (seenParams.add(classifier)) classifier.upperBounds.forEach { walk(path, it) }
                 }
 
                 is KClass<*> -> klassType(path, type, classifier)
@@ -93,7 +105,7 @@ class OrgAwareBodyBootCheck(
             type.arguments.forEach { arg ->
                 when (val argType = arg.type) {
                     null -> unknown += "$path: '${type.shortName()}' has a star projection"
-                    else -> type("$path[]", argType)
+                    else -> walk("$path[]", argType)
                 }
             }
 
@@ -106,17 +118,19 @@ class OrgAwareBodyBootCheck(
             if (cls.java.name.startsWith("kotlin.") || cls.java.name.startsWith("java.")) return
             if (!seen.add(cls)) return
 
-            cls.primaryConstructor?.parameters?.forEach { param ->
-                type(if (path == "body") param.name ?: "?" else "$path.${param.name}", param.type)
-            }
-
-            val variants = try {
-                polymorphicVariants(cls)
+            val (params, variants) = try {
+                cls.primaryConstructor?.parameters.orEmpty() to polymorphicVariants(cls)
             } catch (e: Throwable) {
                 if (e is OutOfMemoryError) throw e
 
                 unknown += "$path: ${types.explain(e, cls)}"
-                emptyList()
+                return
+            }
+
+            params.forEach { param ->
+                val label = param.name ?: "?"
+
+                walk(if (path == "body") label else "$path.$label", param.type)
             }
 
             variants.forEach { klass("$path(${types.nameOf(it)})", it) }
@@ -132,33 +146,45 @@ class OrgAwareBodyBootCheck(
                 return
             }
 
-            // A Ref, or a Storable that can decode to one, loads whatever row its id names
-            val canBeRef = cls == Ref::class || cls == Storable::class
+            // A Ref loads whatever row its id names; a Storable is treated like a Ref (fail closed)
+            val refLike = cls == Ref::class || cls == Storable::class
             val ownedBefore = owned.size
 
             try {
                 when {
                     types.isOrgAware(inner) -> owned += "$path: ${type.shortName()}"
 
-                    canBeRef && refReason != null -> owned += "$path: ${type.shortName()} ($refReason)"
+                    refLike && refReason != null -> owned += "$path: ${type.shortName()} ($refReason)"
 
-                    else -> {
-                        val (source, returned) = types.returnable(inner)
-
-                        returned.filter { types.isOrgAware(it) }.distinct()
-                            .takeIf { it.isNotEmpty() }
-                            ?.let { owned += "$path: ${type.shortName()} ($source ${types.names(it)})" }
-                    }
+                    else -> ownedByType(path, type, inner)
                 }
             } catch (e: Throwable) {
                 if (e is OutOfMemoryError) throw e
 
                 unknown += "$path: ${types.explain(e, inner)}"
+                return
             }
+
+            if (owned.size > ownedBefore && cls == New::class) hasNew = true
 
             // The value of a Stored, New or Storable is built from the client's JSON: its own refs are client-chosen.
             // Not walked when the entity itself is refused already: it has to go anyway.
-            if (cls != Ref::class && owned.size == ownedBefore) type(path, innerType)
+            if (cls != Ref::class && owned.size == ownedBefore) walk(path, innerType)
+        }
+
+        /** Refuses [type] when [inner] can be loaded as, or built as, an OrgAware class. */
+        private fun ownedByType(path: String, type: KType, inner: KClass<*>) {
+            val (source, returned) = types.returnable(inner)
+            val fromSource = returned.filter { types.isOrgAware(it) }.distinct()
+            val fromOwn = types.ownHierarchy(inner).filter { types.isOrgAware(it) }.distinct()
+
+            when {
+                fromSource.isNotEmpty() -> owned += "$path: ${type.shortName()} ($source ${types.names(fromSource)})"
+
+                fromOwn.isNotEmpty() ->
+                    owned += "$path: ${type.shortName()} (the hierarchy of '${types.nameOf(inner)}' holds OrgAware " +
+                            "${types.names(fromOwn)})"
+            }
         }
     }
 
