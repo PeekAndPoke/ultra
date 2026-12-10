@@ -40,6 +40,9 @@ import kotlin.reflect.jvm.javaField
  */
 class OrgIsolationGuard : RouteParamsGuard {
 
+    /** Enforces [OrgAwareParam]: without this guard a route over it does not start. */
+    override val covers: Set<KClass<*>> = setOf(OrgAwareParam::class)
+
     /** Per params-class cache of the entity-ref (`Stored`/`Storable`-typed) properties. */
     private val entityRefFields = ConcurrentHashMap<KClass<*>, List<KProperty1<Any, *>>>()
 

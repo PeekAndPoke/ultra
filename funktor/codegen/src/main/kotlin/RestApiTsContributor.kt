@@ -276,6 +276,17 @@ class RestApiTsContributor(
         val typed = route.typedRoute
         val placeholders = typed.parsedUriParams.toSet()
 
+        // The rule the app start checks (`UriParamsBootCheck`), no longer the `TypedRoute` constructor: a
+        // non-optional parameter outside the pattern would be emitted as a query parameter without a default
+        val missing = typed.missingUriParams()
+
+        check(missing.isEmpty()) {
+            "Route '${route.method.value} ${route.pattern.pattern}' (${feature.codeGenName} / " +
+                    "${group.name} / $member) has parameters ${missing.joinToString { "'$it'" }} neither in the " +
+                    "pattern nor optional; the app would not start with it. Fix: " +
+                    "${missing.joinToString(", ") { "add {$it} to the pattern or give it a default" }}."
+        }
+
         val params = typed.reifiedParamsType.ctorParams2Types.map { (parameter, type) ->
             val name = parameter.name ?: error(
                 "Route '${route.method.value} ${route.pattern.pattern}' (${feature.codeGenName} / " +

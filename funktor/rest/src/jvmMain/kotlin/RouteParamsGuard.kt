@@ -1,6 +1,7 @@
 package io.peekandpoke.funktor.rest
 
 import io.peekandpoke.ultra.security.user.UserPermissions
+import kotlin.reflect.KClass
 
 /**
  * A pluggable phase-2 (post-conversion) request guard. The REST dispatch runs every registered guard
@@ -12,6 +13,12 @@ import io.peekandpoke.ultra.security.user.UserPermissions
  * concrete domain types, instead of the REST core carrying star-projected `Storable<*>` generics.
  */
 interface RouteParamsGuard {
+    /**
+     * Every [RequiresRouteGuard] marker this guard enforces, by exact class: covering a supertype does not cover a
+     * marker. Nothing by default.
+     */
+    val covers: Set<KClass<*>> get() = emptySet()
+
     /** Verdict for the resolved [params] and caller [permissions]. Return [GuardVerdict.Pass] to abstain. */
     fun guard(params: Any, permissions: UserPermissions): GuardVerdict
 }

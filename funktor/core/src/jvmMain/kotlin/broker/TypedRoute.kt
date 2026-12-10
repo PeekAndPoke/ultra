@@ -7,7 +7,10 @@ import io.peekandpoke.ultra.reflection.kType
 import kotlin.reflect.KParameter
 
 /**
- * Base class for all typed route representation
+ * Base class for all typed route representation.
+ *
+ * A non-optional parameter must appear in the [pattern] ([missingUriParams]). That rule is checked at app start by
+ * the rest module's `UriParamsBootCheck` and by codegen, not at construction: a route built directly is not checked.
  */
 sealed class TypedRoute<PARAMS> {
 
@@ -81,10 +84,6 @@ sealed class TypedRoute<PARAMS> {
         override val paramsType: TypeRef<PARAMS>,
         override val pattern: UriPattern,
     ) : TypedRoute<PARAMS>() {
-        init {
-            validateUriPattern()
-        }
-
         /**
          * Creates a [Bound] route
          */
@@ -103,10 +102,6 @@ sealed class TypedRoute<PARAMS> {
         override val paramsType: TypeRef<PARAMS>,
         override val pattern: UriPattern,
     ) : TypedRoute<PARAMS>() {
-        init {
-            validateUriPattern()
-        }
-
         /**
          * Creates a [Bound] route
          */
@@ -126,10 +121,6 @@ sealed class TypedRoute<PARAMS> {
         val bodyType: TypeRef<BODY>,
         override val pattern: UriPattern,
     ) : TypedRoute<PARAMS>() {
-        init {
-            validateUriPattern()
-        }
-
         /**
          * Creates a [Bound] route
          */
@@ -164,19 +155,13 @@ sealed class TypedRoute<PARAMS> {
         }
     }
 
-    /**
-     * Validates that all non-optional parameters are present in the URI [pattern].
-     */
-    protected fun validateUriPattern() {
+    /** The non-optional parameters that are not in the [pattern]; each must be added to it or get a default. */
+    fun missingUriParams(): List<String> {
         val params: List<KParameter> = reifiedParamsType.ctor?.parameters ?: emptyList()
 
-        val missingInUri = params
+        return params
             .filter { !it.isOptional }
-            .map { it.name }
+            .map { it.name ?: "?" }
             .filter { !parsedUriParams.contains(it) }
-
-        if (missingInUri.isNotEmpty()) {
-            error("Route '${pattern.pattern}': misses route parameters $missingInUri for route object '${reifiedParamsType.cls}'")
-        }
     }
 }
