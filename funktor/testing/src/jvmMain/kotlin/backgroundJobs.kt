@@ -6,9 +6,16 @@ import io.peekandpoke.funktor.cluster.backgroundjobs.domain.BackgroundJobQueued
 import io.peekandpoke.funktor.cluster.workers.WorkersRunner
 import io.peekandpoke.ultra.datetime.Kronos
 import io.peekandpoke.ultra.kontainer.Kontainer
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /** What one [runQueuedJobs] did: the jobs that were due, as they ended up. */
 data class QueuedJobsRun(val jobs: List<Job>) {
+
+    companion object {
+        /** How far ahead [runQueuedJobs] pulls a job never tried. */
+        val pullForward: Duration = 5.seconds
+    }
 
     /** A job that was due: [archived] when done for good, else still queued (a retry, or never claimed). */
     data class Job(
@@ -30,12 +37,13 @@ data class QueuedJobsRun(val jobs: List<Job>) {
 
 /**
  * Runs the queued background jobs now, as the worker would, until none is due (ULTRA-00391), and answers what ran. A
- * job never tried is made due first (a queued job waits a moment before it is due); a retry waits for its delay:
- * [makeQueuedJobsDue] runs it at once. A failed try or a job never claimed is in the answer only: see
- * [runQueuedJobsStrictly].
+ * job never tried and due within [QueuedJobsRun.pullForward] is made due first (a queued job waits a moment before it is due); a job
+ * queued for later, and a retry, wait for their time: [makeQueuedJobsDue] runs them at once. A failed try or a job
+ * never claimed is in the answer only: see [runQueuedJobsStrictly].
  */
 suspend fun Kontainer.runQueuedJobs(): QueuedJobsRun {
-    makeWaitingJobsDue { it.results.isEmpty() }
+    val soon = Kronos.systemUtc.instantNow().plus(QueuedJobsRun.pullForward)
+    makeWaitingJobsDue { it.results.isEmpty() && it.dueAt <= soon }
 
     val jobs = get(BackgroundJobs::class)
     val now = Kronos.systemUtc.instantNow()
@@ -66,10 +74,18 @@ suspend fun Kontainer.runQueuedJobs(): QueuedJobsRun {
     )
 }
 
-/** As [runQueuedJobs], but fails when a due job's last try failed or it was never claimed, naming every such job. */
+/**
+ * As [runQueuedJobs], but fails when a due job's last try failed or it was never claimed, naming every such job and
+ * listing the queue as it was left.
+ */
 suspend fun Kontainer.runQueuedJobsStrictly(): QueuedJobsRun = runQueuedJobs().also { run ->
     if (run.failed.isNotEmpty()) {
-        throw AssertionError("Background jobs failed or were not run: ${run.failed.joinToString("; ")}")
+        val left = get(BackgroundJobs::class).listQueuedJobs().toList().map { it.resolve() }
+            .joinToString("; ") { "${it.type} ${it.state} after ${it.results.size} tries, due ${it.dueAt}: ${it.data}" }
+
+        throw AssertionError(
+            "Background jobs failed or were not run: ${run.failed.joinToString("; ")}. Still queued: [$left]"
+        )
     }
 }
 

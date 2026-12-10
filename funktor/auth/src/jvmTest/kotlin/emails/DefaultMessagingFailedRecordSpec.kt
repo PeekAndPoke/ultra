@@ -10,6 +10,7 @@ import io.peekandpoke.funktor.auth.MinimalTestRealm
 import io.peekandpoke.funktor.auth.MinimalTestUser
 import io.peekandpoke.funktor.auth.NullStorageTestDeps
 import io.peekandpoke.funktor.messaging.Email
+import io.peekandpoke.funktor.messaging.Mailing
 import io.peekandpoke.funktor.messaging.MessagingServices
 import io.peekandpoke.funktor.messaging.api.EmailAttachment
 import io.peekandpoke.funktor.messaging.api.EmailDestination
@@ -25,6 +26,11 @@ import io.peekandpoke.ultra.vault.Stored
  * A mail that never reached a provider still leaves a failed sent-message record (ULTRA-00391, decision 4), so "no
  * auth mail is lost without a log entry and a stored failed record" holds before the provider too.
  */
+/** A [Mailing] whose every send throws [error]. */
+private fun throwingMailing(error: Throwable) = object : Mailing {
+    override suspend fun send(email: Email): EmailResult = throw error
+}
+
 class DefaultMessagingFailedRecordSpec : StringSpec({
 
     data class Recorded(
@@ -37,7 +43,8 @@ class DefaultMessagingFailedRecordSpec : StringSpec({
     /** A realm's messaging whose sent messages land in the answered list; reaching a provider fails the test. */
     fun messagingWith(
         templates: AuthEmailTemplates = AuthEmailTemplates(),
-        failingStore: Boolean = false,
+        failingStore: Throwable? = null,
+        mailing: Mailing = throwingMailing(AssertionError("nothing may reach the provider")),
     ): Pair<AuthRealm.DefaultMessaging<MinimalTestUser>, List<Recorded>> {
         val stored = mutableListOf<Recorded>()
 
@@ -49,7 +56,7 @@ class DefaultMessagingFailedRecordSpec : StringSpec({
                 content: SentMessageModel.Content.EmailContent,
                 attachments: List<EmailAttachment>,
             ) {
-                if (failingStore) error("store down")
+                failingStore?.let { throw it }
 
                 stored += Recorded(result, refs, tags, content)
             }
@@ -57,7 +64,7 @@ class DefaultMessagingFailedRecordSpec : StringSpec({
 
         val deps = object : AuthSystem.Deps by NullStorageTestDeps() {
             override val messaging = MessagingServices(
-                mailing = lazy { throw AssertionError("nothing may reach the provider") },
+                mailing = lazy { mailing },
                 sentMessages = lazy { storage },
             )
         }
@@ -109,12 +116,26 @@ class DefaultMessagingFailedRecordSpec : StringSpec({
     }
 
     "a failing store is logged, and the mail still answers failed" {
-        val (messaging, stored) = messagingWith(
-            templates = AuthEmailTemplates(passwordChanged = throwing),
-            failingStore = true,
-        )
+        // KarangoException, for one, is a Throwable but no Exception
+        listOf(IllegalStateException("store down"), object : Throwable("store down") {}).forEach { failure ->
+            val (messaging, stored) = messagingWith(
+                templates = AuthEmailTemplates(passwordChanged = throwing),
+                failingStore = failure,
+            )
+
+            messaging.sendPasswordChangedEmail(user).success shouldBe false
+            stored.shouldBeEmpty()
+        }
+    }
+
+    "a sender that throws stores a failed record too: it never reaches the storing hook" {
+        val (messaging, stored) = messagingWith(mailing = throwingMailing(IllegalStateException("smtp down")))
 
         messaging.sendPasswordChangedEmail(user).success shouldBe false
-        stored.shouldBeEmpty()
+
+        stored.single().let {
+            it.tags shouldBe setOf("password-changed")
+            it.result.error shouldBe mapOf("message" to "Sending the email failed")
+        }
     }
 })

@@ -12,6 +12,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
+import io.peekandpoke.funktor.auth.AuthSystem
 import io.peekandpoke.funktor.auth.emails.AuthMailJob
 import io.peekandpoke.funktor.auth.emails.AuthMailPerformer
 import io.peekandpoke.funktor.auth.emails.AuthMailQueue
@@ -21,6 +22,7 @@ import io.peekandpoke.funktor.cluster.backgroundjobs.domain.BackgroundJobQueued
 import io.peekandpoke.funktor.core.App
 import io.peekandpoke.funktor.core.AppKontainers
 import io.peekandpoke.funktor.core.funktorApp
+import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.funktor.insights.InsightsFileRepository
 import io.peekandpoke.funktor.insights.InsightsRepository
 import io.peekandpoke.funktor.messaging.Email
@@ -39,6 +41,7 @@ import io.peekandpoke.karango.karango
 import io.peekandpoke.monko.MongoDbConfig
 import io.peekandpoke.monko.monko
 import io.peekandpoke.ultra.datetime.Kronos
+import io.peekandpoke.ultra.datetime.MpInstant
 import io.peekandpoke.ultra.kontainer.kontainer
 import io.peekandpoke.ultra.log.Log
 import io.peekandpoke.ultra.log.LogLevel
@@ -50,6 +53,7 @@ import kotlinx.coroutines.withTimeout
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -131,6 +135,7 @@ abstract class AuthMailJobsE2eSpec(app: App.Definition<FunktorAllTestConfig>) : 
     private val queue by service(AuthMailQueue::class)
     private val captured by service(CapturedEmails::class)
     private val jobs by service(BackgroundJobs::class)
+    private val handler by service(AuthMailJobHandler::class)
 
     private fun unique(prefix: String) = "$prefix-${Random.nextLong(Long.MAX_VALUE)}"
 
@@ -241,6 +246,21 @@ abstract class AuthMailJobsE2eSpec(app: App.Definition<FunktorAllTestConfig>) : 
             mailsFor(job) shouldHaveSize 1
         }
 
+        "runQueuedJobs leaves a job queued for later waiting; makeQueuedJobsDue runs it" {
+            apiApp { }
+            ScriptedAuthMail.failuresLeft.set(0)
+            val job = AuthMailJob.PasswordChanged(realm = "e2e", user = unique("later"))
+
+            handler.queue(data = job, dueAt = MpInstant.now().plus(1.hours))
+
+            kontainer.runQueuedJobsStrictly().jobs.none { it.data.toString().contains(job.user) } shouldBe true
+            mailsFor(job).shouldBeEmpty()
+
+            kontainer.makeQueuedJobsDue()
+            kontainer.runQueuedJobsStrictly()
+            mailsFor(job) shouldHaveSize 1
+        }
+
         "A parked send holds the job's mail until released" {
             apiApp { }
             ScriptedAuthMail.failuresLeft.set(0)
@@ -285,6 +305,15 @@ abstract class AuthMailJobsE2eSpec(app: App.Definition<FunktorAllTestConfig>) : 
 
 /** The handler alone: one warning per failed try, without the error's detail (ULTRA-00391). */
 class AuthMailJobHandlerSpec : StringSpec({
+
+    "the jobs start check stays quiet without an email-and-password realm" {
+        val findings = AppStartFindings()
+        val noRealms = lazy { AuthSystem(realms = lazy { emptyList() }, deps = lazy { error("not used") }) }
+
+        AuthMailJobsStartCheck(BackgroundJobs.Queue.Null(), noRealms, findings).check()
+
+        findings.errors.shouldBeEmpty()
+    }
 
     class CapturingLog : Log {
         val warnings = ConcurrentLinkedQueue<String>()

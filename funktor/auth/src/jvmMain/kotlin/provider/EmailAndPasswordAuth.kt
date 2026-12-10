@@ -738,7 +738,9 @@ class EmailAndPasswordAuth(
 
     /** The user [id], unless gone or retired. */
     private suspend fun <USER : AuthUser> deliverableUser(realm: AuthRealm<USER>, id: String): Stored<USER>? =
-        realm.users.loadById(UserId(id))?.takeUnless { AccountRetirement.isRetired(it.value.email) }
+        realm.users.loadById(UserId(id))
+            ?.takeIf { it._id == id }
+            ?.takeUnless { AccountRetirement.isRetired(it.value.email) }
 
     /**
      * Sends the activation mail of the slot the request reserved: only while the account is still pending on that
@@ -863,22 +865,6 @@ class EmailAndPasswordAuth(
             )
         }
 
-        // Retire the older links AFTER creating, excluding what was just created. Ordered this way because the
-        // reverse lets two interleaved re-sends kill the token the other has already mailed, so a user would receive
-        // a link that was dead before it arrived. Not at once: anyone can sign the address up again, and the user may
-        // be typing a password into the older link right now. Rows stay bounded by the growing delays, and an
-        // activation removes them all.
-        val overlap = realm.tokenConfig.activationLinkOverlap
-
-        if (overlap.isPositive()) {
-            services.capEmailVerificationTokens(
-                realm = realm.id, owner = UserId(user._id), exceptId = issued._id,
-                notAfter = services.instantNow().plus(overlap),
-            )
-        } else {
-            services.removeEmailVerificationTokens(realm = realm.id, owner = UserId(user._id), exceptId = issued._id)
-        }
-
         // The cancel link lives as long as the ACCOUNT, not the activation link, so a victim can still decline on
         // day 6. Stored hashed, it cannot be read back to mail again: every mail gets its own, the oldest go past
         // `maxSignUpCancelTokens`.
@@ -893,15 +879,10 @@ class EmailAndPasswordAuth(
             )
         }
 
-        services.trimSignUpCancelTokens(
-            realm = realm.id, owner = UserId(user._id), exceptId = cancelRecord._id,
-            keep = realm.tokenConfig.maxSignUpCancelTokens,
-        )
-
         // A failed send is retried by the queue; after the last try the account stays pending, and the ways back are
         // signing up again and a password reset, which proves the same mailbox and clears the marker - see
         // [recoverAccountSetPasswordWithToken].
-        return revokingOnFailure(issued._id, cancelRecord._id) {
+        val result = revokingOnFailure(issued._id, cancelRecord._id) {
             realm.messaging.sendAccountActivationEmail(
                 user = user,
                 activationUrl = buildUri(frontendUrls.routes.activateAccount.pattern) {
@@ -914,17 +895,46 @@ class EmailAndPasswordAuth(
                 },
             )
         }
+
+        // The older links go only once the new ones are out: a failed send must not cut off what was delivered.
+        if (result.success) {
+            // Retire the older links AFTER creating, excluding what was just created. Ordered this way because the
+            // reverse lets two interleaved re-sends kill the token the other has already mailed, so a user would
+            // receive a link that was dead before it arrived. Not at once: anyone can sign the address up again, and
+            // the user may be typing a password into the older link right now. Rows stay bounded by the growing
+            // delays, and an activation removes them all.
+            val overlap = realm.tokenConfig.activationLinkOverlap
+
+            if (overlap.isPositive()) {
+                services.capEmailVerificationTokens(
+                    realm = realm.id, owner = UserId(user._id), exceptId = issued._id,
+                    notAfter = services.instantNow().plus(overlap),
+                )
+            } else {
+                services.removeEmailVerificationTokens(
+                    realm = realm.id, owner = UserId(user._id), exceptId = issued._id,
+                )
+            }
+
+            services.trimSignUpCancelTokens(
+                realm = realm.id, owner = UserId(user._id), exceptId = cancelRecord._id,
+                keep = realm.tokenConfig.maxSignUpCancelTokens,
+            )
+        }
+
+        return result
     }
 
     /**
      * Sends through [send]; when it fails or throws, removes the token records [issued] for it, so a retried mail
-     * does not leave the earlier try's tokens alive. Best effort: a failing removal is logged.
+     * does not leave the earlier try's tokens alive. Best effort: a failing removal is logged. Not on what [escapes]
+     * (a cancellation): the mail may already be out.
      */
     private suspend fun revokingOnFailure(vararg issued: String, send: suspend () -> EmailResult): EmailResult {
         val result = try {
             send()
         } catch (e: Throwable) {
-            revoke(issued)
+            if (!escapes(e)) revoke(issued)
             throw e
         }
 

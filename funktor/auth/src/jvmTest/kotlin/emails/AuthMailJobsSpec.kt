@@ -55,6 +55,17 @@ class AuthMailJobsSpec : StringSpec({
         findings.warnings.shouldBeEmpty()
     }
 
+    "a job for a realm without an email-and-password provider fails its try, naming no address" {
+        listOf(
+            AuthMailJob.PasswordRecovery(realm = "test-realm", address = "someone@test.local"),
+            AuthMailJob.PasswordRecovery(realm = "no-such-realm", address = "someone@test.local"),
+        ).forEach { job ->
+            val sender = AuthMailSender(if (job.realm == "test-realm") authSystem(mails = false) else authSystem(mails = true))
+
+            shouldThrow<IllegalStateException> { sender.perform(job) }.message shouldNotContain "someone"
+        }
+    }
+
     "the unconfigured queue refuses to queue, rather than dropping the mail" {
         shouldThrow<IllegalStateException> {
             AuthMailQueue.Unconfigured.enqueue(AuthMailJob.PasswordChanged(realm = "r", user = "u"))

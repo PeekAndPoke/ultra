@@ -18,7 +18,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.seconds
 
 /** Thrown for a failed try, so the retry policy schedules the next. Carries no detail that could hold a secret. */
-class AuthMailFailedException(message: String) : RuntimeException(message)
+internal class AuthMailFailedException(message: String) : RuntimeException(message)
 
 /**
  * The background job behind [AuthMailJobQueue] (ULTRA-00391): one job per mail, run through the

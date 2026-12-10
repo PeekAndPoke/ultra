@@ -397,13 +397,20 @@ class ActivationHardeningRealm(
 private fun createHardeningBlueprint(
     config: FunktorAllTestConfig,
     authBackend: FunktorAuthBuilder.() -> Unit,
+    queue: String,
     users: KontainerBuilder.() -> Unit,
 ) = kontainer {
     funktor(
         config = config,
         rest = { jwt() },
         logging = { useKarango() },
-        cluster = { useKarango() },
+        // Each app its own queue and archive: the specs drain and count jobs, and another app's must not be in them
+        cluster = {
+            useKarango(
+                backgroundJobsQueueRepoName = "${queue}_jobs_queue",
+                backgroundJobsArchiveRepoName = "${queue}_jobs_archive",
+            )
+        },
         messaging = { useKarango() },
         saas = { useKarango() },
         auth = authBackend,
@@ -426,7 +433,7 @@ private fun createHardeningBlueprint(
 val activationHardeningKarangoApp = funktorApp<FunktorAllTestConfig>(
     kontainers = { config ->
         AppKontainers(
-            createHardeningBlueprint(config, authBackend = { useKarango() }) {
+            createHardeningBlueprint(config, authBackend = { useKarango() }, queue = "hardening_ka") {
                 dynamic(HardeningKaUsersRepo::class)
             }
         )
@@ -436,7 +443,7 @@ val activationHardeningKarangoApp = funktorApp<FunktorAllTestConfig>(
 val activationHardeningMonkoApp = funktorApp<FunktorAllTestConfig>(
     kontainers = { config ->
         AppKontainers(
-            createHardeningBlueprint(config, authBackend = { useMonko() }) {
+            createHardeningBlueprint(config, authBackend = { useMonko() }, queue = "hardening_mo") {
                 dynamic(HardeningMoUsersRepo::class)
             }
         )

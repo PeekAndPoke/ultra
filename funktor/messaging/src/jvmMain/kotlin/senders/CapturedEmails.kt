@@ -44,8 +44,8 @@ class CapturedEmails {
     private var gate: CompletableDeferred<Unit>? = null
     private val waiting = AtomicInteger(0)
 
-    /** Recipients whose sends fail, see [failSendsTo]. */
-    private val failing = mutableSetOf<String>()
+    /** Recipients whose sends fail, and whether by a throw; see [failSendsTo]. */
+    private val failing = mutableMapOf<String, Boolean>()
 
     /** How many sends are waiting for [releaseSends] right now. */
     val parkedSends: Int get() = waiting.get()
@@ -69,11 +69,11 @@ class CapturedEmails {
     }
 
     /**
-     * Makes every send to one of [addresses] fail, as a provider would: nothing is recorded, the result is failed.
-     * Until [stopFailingSends] or [clear].
+     * Makes every send to one of [addresses] fail, as a provider would: nothing is recorded, the result is failed, or
+     * with [throwing] the send throws. Until [stopFailingSends] or [clear].
      */
-    fun failSendsTo(vararg addresses: String) {
-        synchronized(lock) { failing.addAll(addresses) }
+    fun failSendsTo(vararg addresses: String, throwing: Boolean = false) {
+        synchronized(lock) { addresses.forEach { failing[it] = throwing } }
     }
 
     /** Lets every send through again. */
@@ -81,10 +81,10 @@ class CapturedEmails {
         synchronized(lock) { failing.clear() }
     }
 
-    /** True when a send of [email] is to fail, see [failSendsTo]. */
-    internal fun failsFor(email: Email): Boolean = synchronized(lock) {
+    /** How a send of [email] is to fail: null when it is not, else whether by a throw; see [failSendsTo]. */
+    internal fun failureFor(email: Email): Boolean? = synchronized(lock) {
         (email.destination.toAddresses + email.destination.ccAddresses + email.destination.bccAddresses)
-            .any { it in failing }
+            .firstNotNullOfOrNull { failing[it] }
     }
 
     /** Returns at once unless sends are parked; then waits for [releaseSends]. */

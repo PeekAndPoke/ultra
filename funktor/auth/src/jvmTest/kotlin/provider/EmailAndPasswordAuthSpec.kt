@@ -53,6 +53,7 @@ import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.value
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
@@ -1286,6 +1287,96 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 queuedAuthMails shouldBe listOf(job, job)
                 shouldThrow<IllegalStateException> { subject.performMail(known, job) }
                 subject.performMail(unknown, job) shouldBe null
+            }
+
+            // ULTRA-00391 gate round 2: a users repo that answers another account is no one to mail
+            "a mail job sends nothing when the realm loads a different user than the job names" {
+                val other = Stored(_id = "other-id", value = MinimalTestUser())
+                var sent = 0
+                val subject = EmailAndPasswordAuth(
+                    capabilities = setOf(AuthProviderModel.Capability.SignIn),
+                    frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c/auth"),
+                    log = NullLog,
+                    services = lazy { TestServices() },
+                )
+                val realm = MinimalTestRealm(
+                    onLoadUserById = { other },
+                    getMessaging = {
+                        TestMessaging(onSendPasswordChangedEmail = { sent++; EmailResult.ofMessageId("m") })
+                    },
+                )
+
+                subject.performMail(realm, AuthMailJob.PasswordChanged(realm = realm.id.value, user = "user-id")) shouldBe null
+                sent shouldBe 0
+            }
+
+            // ULTRA-00391 gate round 2: what a failed, a throwing and a cancelled activation send leave behind
+            listOf("fails", "throws", "is cancelled", "succeeds").forEach { outcome ->
+                "an activation send that $outcome: tokens kept only when out or maybe out, older links cut only after success" {
+                    val now = MpInstant.parse("2026-12-10T10:00:00Z")
+                    val user = Stored(_id = "user-id", value = MinimalTestUser())
+                    val created = mutableListOf<String>()
+                    val removed = mutableListOf<String>()
+                    val cutOlder = mutableListOf<String>()
+                    val marker = Stored(
+                        _id = "marker-1",
+                        value = AuthRecord.PendingActivation(realm = RealmId("test-realm"), ownerId = UserId(user._id), createdAt = now),
+                    )
+
+                    val subject = EmailAndPasswordAuth(
+                        capabilities = setOf(AuthProviderModel.Capability.SignUp),
+                        frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c/auth"),
+                        log = NullLog,
+                        services = lazy {
+                            TestServices(
+                                onFindPendingActivation = { _, _ -> marker },
+                                onGenerateToken = { "token-$it" },
+                                onInstantNow = { now },
+                                onCreateAuthRecord = { create ->
+                                    Stored(_id = "record-${created.size + 1}", value = create()).also { created += it._id }
+                                },
+                                onRemoveAuthRecord = { id -> removed += id; true },
+                                onCapEmailVerificationTokens = { _, _, _, _ -> cutOlder += "cap" },
+                                onTrimSignUpCancelTokens = { _, _, _, _ -> cutOlder += "trim" },
+                            )
+                        },
+                    )
+
+                    val realm = MinimalTestRealm(
+                        onLoadUserById = { user },
+                        getDeps = { NullStorageTestDeps(kronos = Kronos.fixed(now)) },
+                        getMessaging = {
+                            TestMessaging(
+                                onSendAccountActivationEmail = { _, _, _ ->
+                                    when (outcome) {
+                                        "fails" -> EmailResult.error("bounced")
+                                        "throws" -> throw IllegalStateException("smtp down")
+                                        "is cancelled" -> throw CancellationException("worker stopped")
+                                        else -> EmailResult.ofMessageId("m-1")
+                                    }
+                                }
+                            )
+                        },
+                    )
+                    val job = AuthMailJob.Activation(realm = realm.id.value, user = user._id, marker = marker._id, resends = 0)
+
+                    when (outcome) {
+                        "fails" -> subject.performMail(realm, job).shouldNotBeNull().success shouldBe false
+                        "throws" -> shouldThrow<IllegalStateException> { subject.performMail(realm, job) }
+                        "is cancelled" -> shouldThrow<CancellationException> { subject.performMail(realm, job) }
+                        else -> subject.performMail(realm, job).shouldNotBeNull().success shouldBe true
+                    }
+
+                    withClue("the activation and cancel token of this try") { created shouldBe listOf("record-1", "record-2") }
+
+                    when (outcome) {
+                        "fails", "throws" -> removed shouldBe created
+                        // The mail may be out: its links stay
+                        else -> removed.shouldBeEmpty()
+                    }
+
+                    cutOlder shouldBe if (outcome == "succeeds") listOf("cap", "trim") else emptyList()
+                }
             }
 
             // ULTRA-00051 round 1: a throwing activation mail failed only the fresh sign-up (a 500 next to the others' 200)

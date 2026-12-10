@@ -201,11 +201,18 @@ class BackgroundJobs(
             }
 
             override suspend fun queueIfNotPresent(job: BackgroundJobQueued) {
-                // A key set by the caller (see Handler.queueIfNotWaiting) wins over the 32-bit data hash
-                val withDedupe = job.copy(
-                    dedupeKey = job.dedupeKey ?: BackgroundJobQueued.makeDedupeKey(job.type, job.dataHash)
-                )
-                withRetry { repo.tryInsertWithDedupe(withDedupe) }
+                // A key set by the caller (see Handler.queueIfNotWaiting) wins over the 32-bit data hash. Such a
+                // caller may be on a request path: like create(), one try, and a failure throws instead of retrying
+                // for up to a second and then vanishing.
+                when (job.dedupeKey) {
+                    null -> withRetry {
+                        repo.tryInsertWithDedupe(
+                            job.copy(dedupeKey = BackgroundJobQueued.makeDedupeKey(job.type, job.dataHash))
+                        )
+                    }
+
+                    else -> repo.tryInsertWithDedupe(job)
+                }
             }
 
             override suspend fun remove(job: Stored<BackgroundJobQueued>) {

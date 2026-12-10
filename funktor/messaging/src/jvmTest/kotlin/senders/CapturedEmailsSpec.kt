@@ -1,5 +1,6 @@
 package io.peekandpoke.funktor.messaging.senders
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.nulls.shouldBeNull
@@ -71,8 +72,12 @@ class CapturedEmailsSpec : StringSpec({
         sender.send(mail(to = "user@example.com")).success shouldBe true
         store.captured.map { it.destination.toAddresses } shouldBe listOf(listOf("user@example.com"))
 
+        store.failSendsTo("throws@example.com", throwing = true)
+        shouldThrow<IllegalStateException> { sender.send(mail(to = "throws@example.com")) }
+
         store.stopFailingSends()
         sender.send(mail(to = "broken@example.com")).success shouldBe true
+        sender.send(mail(to = "throws@example.com")).success shouldBe true
     }
 
     "the sender records into the store, in order, and reports success" {

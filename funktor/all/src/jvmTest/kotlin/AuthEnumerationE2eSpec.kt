@@ -25,6 +25,7 @@ import io.peekandpoke.funktor.auth.model.AuthSignUpRequest
 import io.peekandpoke.funktor.auth.model.RealmId
 import io.peekandpoke.funktor.auth.model.bearerToken
 import io.peekandpoke.funktor.auth.provider.EmailAndPasswordAuth
+import io.peekandpoke.funktor.cluster.backgroundjobs.BackgroundJobs
 import io.peekandpoke.funktor.core.App
 import io.peekandpoke.funktor.messaging.senders.CapturedEmails
 import io.peekandpoke.funktor.messaging.senders.hrefs
@@ -463,7 +464,7 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
                 val unknown = freshEmail("unknown")
                 val retired = freshEmail("retired")
                 // Activated before the lifetime: its first notice is due at once, like a fresh address's mail
-                activeAccount(active)
+                val activeId = activeAccount(active)
 
                 // Pending past its first delay, so signing up again re-sends; `retired` declined its sign-up
                 try {
@@ -476,6 +477,7 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
                 cancel(tokenTo(retired, cancelLinkPrefix)) shouldBe true
                 emails.clear()
 
+                val queuedFrom = kronos.instantNow()
                 val signUps = listOf(fresh, pending, active, retired).map { whileParked { signUp(it, send = false) } }
                 val resets = listOf(fresh, active, unknown).map { whileParked { recover(it) } }
 
@@ -483,6 +485,11 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
                 resets.toSet() shouldHaveSize 1
                 withClue("nothing is mailed before the worker runs") {
                     listOf(fresh, pending, active, unknown, retired).forEach { emails.capturedTo(it).shouldBeEmpty() }
+                }
+                val jobs = kontainer.get(BackgroundJobs::class)
+
+                withClue("one job per request, none left from before") {
+                    jobs.listQueuedJobs().toList() shouldHaveSize 7
                 }
 
                 kontainer.runQueuedJobsStrictly()
@@ -499,7 +506,18 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
                     }
                 }
 
-                withClue("the worker mails what the request path used to; sent: $sent") {
+                // And what the worker left: the queue, and what this test's requests archived
+                val queue = jobs.listQueuedJobs().toList().map { "${it.value.type} ${it.value.state}" }
+                val archive = jobs.listArchivedJobs().toList().filter { (it.value.createdAt ?: queuedFrom) >= queuedFrom }
+                    .map { "${it.value.type} after ${it.value.results.size} tries" }
+
+                // A fresh-account mail to `active` means its account was replaced: say whether it still holds the address
+                val activeNow = users.byEmail(EmailAddress.of(active))?._id.let { if (it == activeId) "same" else "replaced by $it" }
+
+                withClue(
+                    "the worker mails what the request path used to; sent: $sent; queue: $queue; archive: $archive; " +
+                            "active account: $activeNow"
+                ) {
                     linksTo(fresh) shouldBe setOf(activationLinkPrefix, resetLinkPrefix)
                     emails.capturedTo(fresh) shouldHaveSize 2
                     emails.capturedTo(pending).single().hrefs().first() shouldStartWith activationLinkPrefix
@@ -621,15 +639,19 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
                 isPending(id) shouldBe false
             }
 
-            listOf("a failing sender", "a throwing template").forEach { cause ->
+            listOf("a failing sender", "a throwing sender", "a throwing template").forEach { cause ->
                 "$cause on the real worker: 3 tries, an archived failed job, a failed record per try, no token left" {
                     val email = when (cause) {
                         "a failing sender" -> freshEmail("failing")
+                        "a throwing sender" -> freshEmail("throwing")
                         else -> ThrowingRecoveryTemplate.PREFIX + freshEmail("x")
                     }
                     val id = activeAccount(email)
                     emails.clear()
-                    if (cause == "a failing sender") emails.failSendsTo(email)
+                    when (cause) {
+                        "a failing sender" -> emails.failSendsTo(email)
+                        "a throwing sender" -> emails.failSendsTo(email, throwing = true)
+                    }
 
                     try {
                         recover(email)

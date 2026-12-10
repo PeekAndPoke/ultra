@@ -68,8 +68,10 @@ rest on:
   2 s, the recovery mail is lost, the user asks again.
 - **At least once on a reported failure**: `LinearDelay(delayInMs = 30_000, maxTries = 3)`; the handler throws when
   `EmailResult.success` is false. Example: SES throttles, the second try 30 s later delivers. A duplicate needs a
-  send that succeeded but reported failure; each try issues its own token, and the older link stays valid within
-  `activationLinkOverlap` (activation) or until it expires (recovery), so a duplicate is harmless.
+  send that succeeded but reported failure. Corrected in gate round 2: each try issues its own tokens, and a failed
+  or throwing try REVOKES them before the retry, so in that case the user may hold a mail whose link is already dead;
+  the retry's mail carries a live one. Older delivered links are capped or trimmed only after a successful send. A
+  cancelled try (worker stopping) revokes nothing: the mail may be out, and its links stay.
 - A crash between claim and archive leaves the job PROCESSING forever (no reclaim in funktor-cluster): at most once
   for crashes either way; recorded, not fixed here.
 - **Recommendation: at least once on reported failure, 3 tries, 30 s apart.** Reason: a lost activation or recovery
@@ -266,6 +268,22 @@ Cause not found; the clue now names every mail sent per address, so a repeat say
     for data whose 32-bit hash is not a safe identity. funktor-testing `runQueuedJobs()` answers what ran
     (`QueuedJobsRun`), `runQueuedJobsStrictly()` fails on a failed try or a job not run. funktor-messaging
     `CapturedEmails.failSendsTo()` / `stopFailingSends()`.
+  - Breaking (gate round 2): a failed auth mail is retried (3 tries, 30 s apart), so a user may get it twice. Each
+    failed or throwing try revokes the tokens it issued; a mail that reported failure but arrived holds a dead link,
+    and the retry's mail a live one.
+  - Breaking (gate round 2): `Messaging` and the email templates now run on the worker, not in the request: a
+    template that reads request state (the call, the session) no longer finds it.
+  - Breaking (gate round 2): repeated requests collapse. While a reset, notice or password-changed mail for the same
+    data waits, another request queues nothing; a running or retrying job no longer holds the slot.
+  - Breaking (gate round 2): funktor-testing depends on funktor-cluster.
+  - Breaking (gate round 2): a custom `BackgroundJobs.Queue` must honour `BackgroundJobQueued.dedupeKey` in
+    `queueIfNotPresent`: auth mails rely on it to collapse repeated requests.
+  - Changed (gate round 2): `Handler.queueIfNotWaiting` inserts once and throws on a storage failure, as `queue()`
+    does; `queueIfNotPresent` without a key keeps its retries. A job for a realm that has no email-and-password
+    provider (yet) fails its try instead of archiving as done.
+  - New (gate round 2): `runQueuedJobs()` pulls forward only never-tried jobs due within
+    `QueuedJobsRun.pullForward` (5 s); later jobs and retries wait, `makeQueuedJobsDue()` runs them.
+    `CapturedEmails.failSendsTo(..., throwing = true)` makes the send throw.
 - Docs statements made false (for the DOCS follow-up, listed under Docs below).
 
 ### Gate round 1 fixes (2026-12-10, kraft-msg)
@@ -322,10 +340,11 @@ backend; the handler's "nothing to send"); `:funktor:messaging:jvmTest` 114/0; `
 `:funktor-demo:server:test` 67/0.
 
 Mutants (backup, mutate, run, restore, cmp; all restored), all killed:
-- R1 no dedupe (every mail queued anew): the dedupe e2e, both backends.
-- R2 the waiting key a 32-bit hash: the collision e2e, both backends.
-- R3 the queue ignores the caller's key (dedupe on the data hash, as before): the collision e2e, both backends;
-  this proves the 32-bit collision is real for "an"/"c0" addresses.
+- R1 no dedupe (every mail queued anew): the dedupe e2e, both auth stores (corrected in gate round 2: both apps ran
+  a Karango jobs queue; only the auth record store varied. The queue backends are covered in round 2).
+- R2 the waiting key a 32-bit hash: the collision e2e, both auth stores.
+- R3 the queue ignores the caller's key (dedupe on the data hash, as before): the collision e2e, both auth stores,
+  on a Karango queue; this proves the 32-bit collision is real for "an"/"c0" addresses.
 - R4 a failed recovery send reads as nothing to send: the failing-sender and throwing-template e2e, both backends.
 - R5 a failed try keeps its tokens: the same two e2e, both backends (a reset token left).
 - R6 the auth start check ignores whether a realm sends mails: AuthMailJobsSpec.
@@ -333,6 +352,70 @@ Mutants (backup, mutate, run, restore, cmp; all restored), all killed:
 - Not mutated: the two log changes (S-m4, D-m3); the handler unit spec asserts the exact try message.
 
 The parked-sender e2e passed in all 12 runs since its single Karango failure where no mutant targeted it.
+
+### Gate round 2 fixes (2026-12-10, kraft-msg)
+
+- **I2-M1:** four `queueIfNotWaiting` cases in `BackgroundJobsSpecBase`, so on the Karango and the Monko queue: the
+  same key twice leaves one waiting job (different data); two keys with equal data leave two; the key queues again
+  while its job is PROCESSING and while it waits for a retry. Evidence line of round 1 corrected (both auth stores,
+  one Karango queue).
+- **I2-m1:** `recordFailedBeforeSend` catches Throwable and rethrows what must escape (cancellation, VM error,
+  assertion); the spec stores through a non-Exception Throwable.
+- **I2-m2:** `sendAuthEmail` wraps the provider send; a throw stores a failed record ("Sending the email failed")
+  and answers a failed result. Unit spec, and a third cause "a throwing sender" in the real-worker e2e
+  (`CapturedEmails.failSendsTo(..., throwing = true)`).
+- **I2-m3:** a cancelled try revokes nothing (the mail may be out). Trade-off recorded in decision 2, which is
+  corrected: a failed try revokes its tokens, so a mail that reported failure but arrived holds a dead link.
+- **D2-m3:** the older activation links are capped or removed, and the cancel tokens trimmed, only after a
+  successful send.
+- **I2-m4:** unit test per outcome of the activation send (fails, throws, is cancelled, succeeds): which tokens are
+  revoked and whether the older links are cut.
+- **I2-m5:** `AuthMailSender` throws for a realm without an email-and-password provider; the try fails, is retried
+  and ends archived as failed.
+- **D2-m4:** a keyed `queueIfNotPresent` inserts once and throws on failure, as `create()` (plain `queue()`) does.
+  Not mutation-checked: a failing insert needs a broken store, and the change is the absence of a retry loop.
+- **D2-m6:** `runQueuedJobs` pulls forward only never-tried jobs due within `QueuedJobsRun.pullForward` (5 s); KDoc
+  and CHANGELOG say so; e2e per backend.
+- **I2-m6:** the hardening apps have their own queue and archive collections (`hardening_ka_*`, `hardening_mo_*`);
+  the parked-sender test asserts 7 queued jobs before the drain, and its clue names the queue and what this test
+  archived; the strict drain's error lists the queue as it was left.
+- **I2-m7:** CHANGELOG proposal extended (above).
+- **NITs:** `deliverableUser` checks the loaded id; `waitingKey` KDoc; `AuthMailFailedException` internal; a unit
+  test and mutant for the funktor/all start check without an email-and-password realm.
+- S2-m2, S2-m3: pooled for the maintainer, untouched.
+
+Evidence (XML counts, worktree kraft-msg, one locked run): `:funktor:auth:jvmTest` 484/0; `:funktor:cluster:jvmTest`
+196/0 (8 new: the 4 cases per queue); `:funktor:messaging:jvmTest` 114/0; `:funktor:testing:jvmTest` 4/0;
+`:funktor-demo:server:test` 67/0; `:funktor:all:jvmTest` 851/1, then 851/0 in a rerun. The one failure is the
+parked-sender flake, now on Monko (round 0: Karango).
+
+The flake, with the round 2 clue: the queue was empty and the 7 jobs of the test each ran once, so it is NOT jobs of
+another test or app (the I2-m6 guess). What differed: `active` (activated 7 days and 1 minute back) got a fresh
+sign-up mail (activate and cancel links) instead of the sign-up-attempt notice; every other address got what it
+should. The request path queues an activation job for an existing address only while it has a PendingActivation
+marker: a re-send (unexpired marker), or, with an expired unclaimed marker, `retirePendingAccount(expiredOnly = true)`
+retires the account and a new one is created. Either needs a marker left on an account whose activation answered
+200, which the activation path removes atomically. Cause not found; if it is the second path, an ACTIVE account was
+retired, which would be a defect, not a test problem. The clue now also says whether `active` still maps to the
+activated account (added after the last run; compiled only). The failing XML is kept in the worktree under
+`.build-claude/kmsg-mut/flake-r2-monko.xml`.
+
+Mutants (backup, mutate, run, restore, cmp; all restored), all killed:
+- R1c the caller's key dropped (dedupe on the data hash): 2 cases of BackgroundJobsSpecBase per queue, Karango and
+  Monko (R1 at cluster level).
+- R3c the queue ignores the caller's key: 2 cases per queue, Karango and Monko.
+- K1 / K2 a claim keeps the key (Monko / Karango): 4 cases on that queue.
+- T1 the failed-record store catches Exception only: DefaultMessagingFailedRecordSpec (the non-Exception store).
+- T2 a throwing sender leaves no failed record: DefaultMessagingFailedRecordSpec.
+- T3 the activation send revokes only its cancel token: the activation-outcome unit tests (fails, throws).
+- T4 a cancellation revokes too: the "is cancelled" outcome.
+- T5 older links cut even when the send failed: the "fails" outcome.
+- T6 an unknown realm reads as nothing to send: AuthMailJobsSpec.
+- T7 the funktor/all start check ignores whether a realm sends mails: AuthMailJobHandlerSpec (R6 for funktor/all).
+- T8 runQueuedJobs pulls forward every never-tried job: the "queued for later" e2e, both backends.
+- T9 the deliverable user not checked against the job's id: survived first (no test); a unit test was added, then
+  killed.
+- Not mutated: D2-m4 (the absence of a retry loop); the clue and the strict drain's queue listing (messages only).
 
 ### Docs
 
@@ -381,6 +464,26 @@ Verdict: NOT CLEAN (implementation 1 MAJOR, domain 1 MAJOR; security clean).
 | D-m4 = I-m6 | MINOR | queued jobs have no maximum age | CONFIRMED | pooled for the maintainer (rec: drop recovery, notice, password-changed jobs older than a bound) |
 | NITs | NIT | stale KDocs (EmailAndPasswordAuth.kt:837, AuthRealm.kt:119-129), import order, ticket header, "validates the format"; skipped mail archived as Success with null output | CONFIRMED | fix; fixed output "nothing to send" |
 
+### Round 2 (strict, rung 3), commit 3d99a43d5
+
+Verdict: NOT CLEAN (1 MAJOR, a test gap, no code defect). Second unclean round: round 3 waits for the maintainer.
+
+| ID | Sev | Verdict | Reason / evidence |
+|---|---|---|---|
+| I2-M1 | MAJOR | CONFIRMED | ActivationHardeningE2eApps.kt:406 `cluster = { useKarango() }` in both apps; no `queueIfNotWaiting` test in funktor/cluster (grep: definition and one caller only). Dedupe proven on the Karango queue only. Same finding as D2-m5. Fix: cases in BackgroundJobsSpecBase (both backends): same key twice -> one; equal dataHash, two keys -> two; key free while PROCESSING and while retry-waiting; re-run R1/R3 there; correct the evidence line. |
+| I2-m1 = S2-m5 | MINOR | CONFIRMED | `KarangoException : Throwable` (karango/core exceptions.kt); AuthRealm.kt:183 catches Exception. Fix: catch Throwable, rethrow `escapes`; spec with a non-Exception store failure. |
+| I2-m2 | MINOR | to fix | a throwing sender stores no failed SentMessage; wrap `mailing.send` in sendAuthEmail; third cause in the e2e. |
+| I2-m3 = D2-m2 | MINOR | to fix | do not revoke on `escapes(e)` (CancellationException); record the ambiguous-failure trade-off, correct decision 2's text. |
+| D2-m3 | MINOR | to fix | cap/remove/trim of delivered links only after a successful send. |
+| I2-m4 = S2-m4 | MINOR | to fix | activation arm of revokingOnFailure untested; unit test + mutant. |
+| I2-m5 = D2-m1 | MINOR | CONFIRMED | AuthMailJobs.kt:96-99 returns null -> NOTHING_TO_SEND success; throw instead so the try retries and archives as failed. |
+| D2-m4 = S2-m1 | MINOR | to fix | one queue policy on the request path (no retry for keyed, as for plain). |
+| D2-m6 | MINOR | to fix | runQueuedJobs pulls forward only jobs due soon, or say it in KDoc and CHANGELOG. |
+| I2-m6 | MINOR | to fix | own queue/archive collection names for funktor/all test apps; failure clue prints queue and archive; assert 7 queued in the parked-sender test. |
+| I2-m7 | MINOR | to fix | CHANGELOG: retries (duplicates possible, tokens revoked per failed try), Messaging/templates run on the worker, repeated requests collapse, funktor-testing depends on funktor-cluster, custom Queue must honour dedupeKey. |
+| S2-m2, S2-m3 | MINOR | POOLED | reset-form strings stored in clear 7 days; recovery mail faucet. |
+| NITs | NIT | batch | deliverableUser `takeIf { it._id == id }`; KDoc "one job per key waits"; AuthMailFailedException internal; R6 for the funktor/all start check. |
+
 ## Acceptance
 
 - Every public auth route answers in the same time whether or not it sends a mail (measured, both backends).
@@ -394,3 +497,4 @@ Verdict: NOT CLEAN (implementation 1 MAJOR, domain 1 MAJOR; security clean).
 - 2026-12-10: step 1 committed (kraft-msg): job types and seam in auth, handler and start check in funktor-all, test helpers; design corrected (no auth to cluster dependency, module cycle).
 - 2026-12-10: step 2 committed (kraft-msg): master merged; every auth mail queued, sent by the worker; failed record before the provider; cancel window closed and proven; maintainer "Accept, document" on the worker QUESTION recorded.
 - 2026-12-10: gate round 1 NOT clean (2 MAJOR); ledger copied; every non-pooled row fixed, 2 rows pooled as QUESTIONs (kraft-msg).
+- 2026-12-10: gate round 2 NOT clean (1 MAJOR, test gap); ledger copied; every row fixed except S2-m2 and S2-m3 (pooled); decision 2 corrected; round 3 waits for the maintainer (kraft-msg).

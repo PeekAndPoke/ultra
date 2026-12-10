@@ -6,7 +6,6 @@ import io.peekandpoke.funktor.auth.provider.EmailAndPasswordAuth
 import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks
 import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.funktor.messaging.api.EmailResult
-import io.peekandpoke.ultra.log.Log
 import kotlinx.serialization.SerialName
 import java.security.MessageDigest
 
@@ -24,9 +23,9 @@ sealed class AuthMailJob {
     abstract fun describe(): String
 
     /**
-     * At most one job per key waits in the queue, so repeating a request does not grow it (ULTRA-00391); null queues
-     * every job. A digest of the exact data: a short hash would let two addresses share a key, and one drop the
-     * other's mail.
+     * The key under which one job of this mail waits in the queue, so repeating a request does not grow it
+     * (ULTRA-00391); a running or retrying job no longer holds it. Null queues every job. A digest of the exact data:
+     * a short hash would let two addresses share a key, and one drop the other's mail.
      */
     abstract fun waitingKey(): String?
 
@@ -85,7 +84,6 @@ fun interface AuthMailPerformer {
 /** The [AuthMailPerformer] of funktor-auth: hands each job to the email-and-password provider of its realm. */
 class AuthMailSender(
     authSystem: Lazy<AuthSystem>,
-    private val log: Log,
 ) : AuthMailPerformer {
 
     private val authSystem by authSystem
@@ -94,9 +92,10 @@ class AuthMailSender(
         val realm = authSystem.realms.firstOrNull { it.id.value == job.realm }
         val provider = realm?.providers?.filterIsInstance<EmailAndPasswordAuth>()?.firstOrNull()
 
+        // A misconfiguration, or a node that does not know the realm yet: fail the try, so the job is retried and
+        // ends archived as failed, not as done
         if (realm == null || provider == null) {
-            log.warning("Dropped the ${job.describe()}: no email-and-password provider in realm ${job.realm}")
-            return null
+            error("Cannot send the ${job.describe()}: no email-and-password provider in realm ${job.realm}")
         }
 
         return provider.performMail(realm = realm, job = job)

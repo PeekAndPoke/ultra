@@ -148,6 +148,8 @@ interface AuthRealm<USER : AuthUser> {
 
                 built
             } catch (e: Throwable) {
+                if (e.escapesAuthMail()) throw e
+
                 // The class only: a template's message may hold the link
                 realm.deps.log.error("Rendering the '$tag' email failed for user ${user._id}: ${e::class.simpleName}")
                 recordFailedBeforeSend(user, userEmail, refs, tag, reason = "Rendering the email failed")
@@ -155,14 +157,24 @@ interface AuthRealm<USER : AuthUser> {
                 return EmailResult.ofError(e)
             }
 
-            return realm.deps.messaging.mailing.send(
-                email.store(
-                    EmailStoring.withAnonymizedContent(
-                        refs = refs,
-                        tags = setOf(tag),
+            return try {
+                realm.deps.messaging.mailing.send(
+                    email.store(
+                        EmailStoring.withAnonymizedContent(
+                            refs = refs,
+                            tags = setOf(tag),
+                        )
                     )
                 )
-            )
+            } catch (e: Throwable) {
+                if (e.escapesAuthMail()) throw e
+
+                // A sender that throws skips the storing hook: record it like a failed result
+                realm.deps.log.warning("Sending the '$tag' email failed for user ${user._id}: ${e::class.simpleName}")
+                recordFailedBeforeSend(user, userEmail, refs, tag, reason = "Sending the email failed")
+
+                EmailResult.ofError(e)
+            }
         }
 
         /**
@@ -180,8 +192,9 @@ interface AuthRealm<USER : AuthUser> {
                     tags = setOf(tag),
                     reason = reason,
                 )
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
+            } catch (e: Throwable) {
+                // A store failure need not be an Exception (KarangoException is a Throwable)
+                if (e.escapesAuthMail()) throw e
 
                 realm.deps.log.warning("Storing the failed '$tag' email of user ${user._id} failed: ${e::class.simpleName}")
             }
@@ -1468,3 +1481,7 @@ internal class Done<T>(val value: T)
 /** Runs [write] within [timeout]: its answer in a [Done], or null past the timeout. */
 internal suspend fun <T> withinTimeout(timeout: Duration, write: suspend () -> T): Done<T>? =
     withTimeoutOrNull(timeout) { Done(write()) }
+
+/** What an auth mail must not swallow: a cancellation, a JVM in trouble, a test's assertion. */
+internal fun Throwable.escapesAuthMail(): Boolean =
+    this is CancellationException || this is VirtualMachineError || this is AssertionError

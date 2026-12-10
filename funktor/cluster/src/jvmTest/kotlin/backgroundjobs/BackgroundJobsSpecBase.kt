@@ -14,6 +14,7 @@ import io.peekandpoke.funktor.cluster.backgroundjobs.domain.BackgroundJobRetryPo
 import io.peekandpoke.funktor.cluster.backgroundjobs.example.ExampleBackgroundJobHandler01
 import io.peekandpoke.funktor.cluster.backgroundjobs.example.ExampleBackgroundJobHandler02
 import io.peekandpoke.funktor.cluster.workers.WorkersRunner
+import io.peekandpoke.ultra.datetime.MpInstant
 import io.peekandpoke.ultra.kontainer.Kontainer
 import io.peekandpoke.ultra.vault.filter
 import io.peekandpoke.ultra.vault.map
@@ -210,6 +211,78 @@ abstract class BackgroundJobsSpecBase : FreeSpec() {
             withClue("After the queued Jobs are processed there must be two jobs in the archive") {
                 val queuedJobs = backgroundJobs.listArchivedJobs().map { it.resolve() }
                 queuedJobs.shouldHaveSize(2)
+            }
+        }
+
+        "queueIfNotWaiting() (ULTRA-00391)" - {
+
+            suspend fun waiting() = backgroundJobs.listQueuedJobs().toList().map { it.resolve() }
+                .filter { it.state == BackgroundJobQueued.State.WAITING }
+
+            "the same key twice leaves one waiting job, even for different data" {
+                prepareTest()
+
+                exampleJob01.queueIfNotWaiting(ExampleBackgroundJobHandler01.Input(text = "first"), key = "k-1")
+                exampleJob01.queueIfNotWaiting(ExampleBackgroundJobHandler01.Input(text = "second"), key = "k-1")
+
+                waiting().map { (it.data as Map<*, *>)["text"] } shouldBe listOf("first")
+            }
+
+            "two keys with equal data leave two waiting jobs" {
+                prepareTest()
+
+                val data = ExampleBackgroundJobHandler01.Input(text = "same")
+
+                exampleJob01.queueIfNotWaiting(data, key = "k-a")
+                exampleJob01.queueIfNotWaiting(data, key = "k-b")
+
+                waiting().shouldHaveSize(2)
+            }
+
+            "the key queues again while its job is PROCESSING" {
+                prepareTest()
+
+                val data = ExampleBackgroundJobHandler01.Input(execDelayMs = 1000, text = "running")
+
+                exampleJob01.queueIfNotWaiting(data, key = "k-run", dueAt = MpInstant.now())
+
+                val background = runJobsInBackground()
+
+                eventually(2000.milliseconds) {
+                    backgroundJobs.listQueuedJobs().map { it.resolve() }
+                        .filter { it.state == BackgroundJobQueued.State.PROCESSING }.shouldNotBeEmpty()
+                }
+
+                exampleJob01.queueIfNotWaiting(data, key = "k-run")
+
+                withClue("one running, one waiting") {
+                    backgroundJobs.listQueuedJobs().toList().map { it.resolve().state }.sorted() shouldBe
+                            listOf(BackgroundJobQueued.State.WAITING, BackgroundJobQueued.State.PROCESSING).sorted()
+                }
+
+                background.join()
+            }
+
+            "the key queues again while its job waits for a retry" {
+                prepareTest()
+
+                val data = ExampleBackgroundJobHandler01.Input(
+                    execDelayMs = 0, text = "retrying", behaviour = ExampleBackgroundJobHandler01.Input.Behaviour.Fail,
+                )
+
+                exampleJob01.queueIfNotWaiting(
+                    data, key = "k-retry", dueAt = MpInstant.now(),
+                    retryPolicy = BackgroundJobRetryPolicy.LinearDelay(delayInMs = 60_000),
+                )
+                runJobsAndWaitForAll()
+
+                withClue("the failed job waits for its retry") {
+                    waiting().single().results.shouldHaveSize(1)
+                }
+
+                exampleJob01.queueIfNotWaiting(data, key = "k-retry")
+
+                waiting().map { it.results.size }.sorted() shouldBe listOf(0, 1)
             }
         }
 
