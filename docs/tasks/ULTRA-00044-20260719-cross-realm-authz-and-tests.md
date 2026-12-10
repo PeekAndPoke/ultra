@@ -62,6 +62,79 @@ Realms: `operators`, `b2b`, `b2b2c`. For every ordered pair (issuer ≠ target):
 - ULTRA-00035 (auth orgs foundation) (realm ≠ tenant; `type` claim; refresh guard).
 - ULTRA-00045 (demo restructure three apps) (the three realms this suite runs against).
 
+## Plan (2026-12-10, routes track; maintainer decision D3 "B: configurable")
+
+### Today (master 1ef36ed52)
+
+- `OrgsApi` floor is `isSuperUser()` (`funktor/saas/src/jvmMain/kotlin/api/OrgsApi.kt:16`); `OrgsApiFeature` is always
+  registered (`funktor/saas/src/jvmMain/kotlin/index_jvm.kt`). A super-user token of ANY realm (all share one signing
+  key) passes it: the demo's admin realm (`AdminUsersRepo.kt:63`) mints such tokens.
+- `OrgIsolationGuard` binds the request org with `permissions.hasOrganisation(org)` (`OrgIsolationGuard.kt:69`),
+  which is `isSuperUser || org == selected` (`UserPermissions.kt:53-54`): a super-user of any realm passes every
+  `OrgAwareParam` route of any org, unless the route pins the user type (the demo's `B2bMembersApi` does).
+- The guard sees only `UserPermissions` (`RouteParamsGuard.guard(params, permissions)`); the user type lives on
+  `User.record.type` (the JWT `type` claim), so the guard cannot tell an operator from another realm's super-user.
+
+### Config shape
+
+```kotlin
+funktor(
+    saas = {
+        useKarango()
+        // Cross-org access and the OrgsApi only for super-users of this user type
+        operatorAccess(userType = OperatorUserModel.USER_TYPE)
+    },
+)
+```
+
+`operatorAccess(userType)` registers a `SaasOperatorAccess(userType)` singleton and the `OrgsApiFeature`.
+
+- With it: `OrgsApi`'s floor is `forAll(isSuperUser(), forUserType(userType))`; the guard lets a caller through to an
+  org other than its selected one only when it is a super-user AND its user type is `userType`.
+- Without it: `OrgsApi` is not registered (not served), and no caller crosses orgs: a super-user is bound to its
+  selected org like any user (no selected org: every `OrgAwareParam` route answers 404).
+
+### Choices beyond the maintainer's words (each with a recommendation)
+
+1. **Unconfigured default (expensive: apps that rely on today's behaviour break).** A: not mounted, no cross-org
+   (fail closed). B: keep today's `isSuperUser()` floor and bypass until configured (fail open). Recommendation: A,
+   the maintainer's "(or is not mounted automatically)" applied to both.
+2. **The guard needs the caller's user type (public API of funktor/rest).** A: `RouteParamsGuard.guard(params,
+   caller: User)` replaces `guard(params, permissions)` (breaking for custom guards; `User` carries `permissions`).
+   B: a second method with a default that delegates (source compatible, two ways to implement). Recommendation: A:
+   the interface is weeks old, its one framework implementation is `OrgIsolationGuard`; two methods invite a guard
+   that implements the wrong one.
+3. **What makes an operator.** A: super-user AND the configured user type. B: the user type alone. Recommendation: A
+   (an operator-realm support user without super-user rights stays bound to its org).
+
+### What breaks (CHANGELOG Breaking lines)
+
+- funktor saas: the organisations API (`OrgsApi`) is served only when `operatorAccess(userType)` is configured, and
+  then only to super-users of that user type. Fix: add `operatorAccess(userType = ...)` to the saas config.
+- funktor saas: a super-user no longer passes `OrgAwareParam` routes of other orgs unless it is a super-user of the
+  configured operator user type; others are bound to their selected org (404 elsewhere).
+- funktor rest: `RouteParamsGuard.guard` receives the caller (`User`) instead of `UserPermissions`
+  (`caller.permissions` has what it had).
+
+### Tests
+
+- Unit (saas, `OrgIsolationSpec`): operator super-user passes another org; a super-user of another type, an operator
+  without super-user, and a super-user with no config are bound to their selected org; no config and no selected
+  org: 404.
+- E2e (funktor/all, Karango; no storage change): `OrgsApi` not served without the config (404 for a super-user);
+  with it, a super-user of the operator type gets 200 and one of another type 401.
+- E2e cross-realm matrix (funktor-demo, three realms `operators`, `b2b`, `b2b2c`): for each ordered pair (6), a token
+  of realm A at a realm-B-only endpoint is refused. Realm-only endpoints: operators `OperatorApi`, b2b
+  `B2bMembersApi`, b2b2c: none exists today, a small `B2b2cMeApi` (floor `forUserType(B2b2cUser)`) is added to the
+  demo for the matrix. Plus: the admin realm's super-user at `OrgsApi` (401) and at another org's `B2bMembersApi`
+  route (404).
+- Mutants: the user-type check dropped from the guard; `isSuperUser` dropped from the operator test; `OrgsApi`
+  registered without the config; the floor's `forUserType` dropped.
+- The demo and the funktor/all test blueprint configure `operatorAccess`.
+
+Not in this ticket: per-realm signing keys (option C, later); the other matrix items above (role-name collision,
+cross-realm refresh and org-selection, same email) stay as listed for a later pass.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00044 (was `docs/tasks/20260719-cross-realm-authz-and-tests.md`).
@@ -69,3 +142,5 @@ Realms: `operators`, `b2b`, `b2b2c`. For every ordered pair (issuer ≠ target):
   automatically), and the org guard lets cross-org access through only for a configured operator user type;
   per-realm signing keys (option C) later. Today a super-user of any realm passes `OrgsApi` (floor `isSuperUser()`)
   and every org route that does not pin the user type.
+- 2026-12-10: plan written (config `operatorAccess(userType)`, unconfigured fails closed, guard receives the caller,
+  operator = super-user of the configured type, 6-pair matrix with a small b2b2c demo endpoint); sent to the coordinator.
