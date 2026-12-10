@@ -1,10 +1,6 @@
 # ULTRA-00054: Error-response information disclosure — audit findings
 
-> **Status (2026-07-22): NOT STARTED.** SPLIT INTO TASKS — this file is now the findings index; no work happens here
-> Date: 2026-07-20
-> Origin: follow-up to the `ApiStatusPages` fail-open fix in
-> ULTRA-00061 (vault hook scope) — "are there other status pages with the same
-> issue?"
+> **Status (2026-12-10): DONE.** findings index: 1-5 and 7 done in code (triage 2026-12-10, file:line in the ticket); 6 in ULTRA-00059, insights head in ULTRA-00390, red team ULTRA-00058
 >
 > **Part of:** ULTRA-00250 (Route auth and error disclosure epic)
 
@@ -158,3 +154,4 @@ the two test assertions noted above). Then 1, then 2. Findings 6 and 7 are indep
 ## History
 
 - 2026-10-21: numbered ULTRA-00054 (was `docs/tasks/20260720-error-response-disclosure-audit.md`).
+- 2026-12-10: DONE. findings index: 1-5 and 7 done in code (triage 2026-12-10, file:line in the ticket); 6 in ULTRA-00059, insights head in ULTRA-00390, red team ULTRA-00058
