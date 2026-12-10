@@ -13,7 +13,7 @@ object FloatAwaker : Awaker {
     // Any? return: a Float input is returned as-is, not unboxed and boxed again.
     override fun awake(data: Any?, context: Awaker.Context): Any? = when (data) {
         is Float -> data
-        is String -> ExactNumbers.nonFiniteFloats[data] ?: ExactNumbers.toFloat(data)
+        is String -> ExactNumbers.nonFiniteDoubles[data]?.toFloat() ?: ExactNumbers.toFloat(data)
         else -> ExactNumbers.toFloat(data)
     }
 }

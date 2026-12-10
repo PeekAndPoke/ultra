@@ -21,9 +21,10 @@ import kotlin.reflect.KType
  * [maxDepth] is the deepest nesting awake and slumber accept: a container (object, list, map) enclosed by more than
  * [maxDepth] containers is refused with a non-recoverable [AwakerException] or a [SlumbererException], before the
  * stack can overflow (ULTRA-00340 decisions 4, 56). A typed value steps into each field and element, scalars
- * included, so a scalar in a container at the limit is refused as well; a null field takes no step on write. It also ends a cycle in an object graph on slumber. Keep it well below the stack's
- * reach: on a default thread stack the engine overflows from about 700 levels, and an overflow inside
- * kotlin-reflect's first resolution of a class can leave reflection unusable until the JVM restarts.
+ * included, so a scalar in a container at the limit is refused as well; a null field takes no step on write. It also
+ * ends a cycle in an object graph on slumber. Keep it well below the stack's reach: on a default thread stack the
+ * engine overflows from about 700 levels, and an overflow inside kotlin-reflect's first resolution of a class can
+ * leave reflection unusable until the JVM restarts.
  *
  * Equality is [modules], [attributes] and [maxDepth]; the [lookup] cache takes no part in it.
  */

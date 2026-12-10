@@ -65,8 +65,6 @@ class C10NumbersSpec : StringSpec({
         shouldThrow<AwakerException> { codec.awake(typeOf<C10Price>(), mapOf("price" to "1e999")) }
         shouldThrow<AwakerException> { codec.awake(typeOf<C10Ratio>(), mapOf("ratio" to 1e39)) }
         shouldThrow<AwakerException> { codec.awake(typeOf<C10Ratio>(), mapOf("ratio" to "1e39")) }
-        shouldThrow<AwakerException> { codec.awake(typeOf<C10Amount>(), mapOf("amount" to "NaN")) }
-        shouldThrow<AwakerException> { codec.awake(typeOf<C10Amount>(), mapOf("amount" to "Infinity")) }
         // A BigDecimal beyond Double (decision 3).
         shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), BigDecimal("1e999")) }
     }
@@ -93,12 +91,17 @@ class C10NumbersSpec : StringSpec({
         codec.awake(typeOf<C10Ratio>(), mapOf("ratio" to "-Infinity")) shouldEqualStrictly
                 C10Ratio(Float.NEGATIVE_INFINITY)
 
-        // Other text stays refused; Number does not read them; Any keeps the String.
+        // Number reads them too, as master did (round 4, S4-1).
+        codec.awake(typeOf<C10Amount>(), mapOf("amount" to "NaN")) shouldEqualStrictly C10Amount(Double.NaN)
+        codec.awake(typeOf<C10Amount>(), mapOf("amount" to "-Infinity")) shouldEqualStrictly
+                C10Amount(Double.NEGATIVE_INFINITY)
+
+        // Other text stays refused; Any keeps the String.
         listOf("nan", "NAN", " NaN", "+Infinity", "Inf", "-NaN", "infinity").forEach { text ->
             shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), text) }
             shouldThrow<AwakerException> { codec.awake(typeOf<Float>(), text) }
+            shouldThrow<AwakerException> { codec.awake(typeOf<Number>(), text) }
         }
-        shouldThrow<AwakerException> { codec.awake(typeOf<Number>(), "NaN") }
         codec.awake(typeOf<Any>(), "NaN") shouldEqualStrictly "NaN"
     }
 

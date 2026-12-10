@@ -30,6 +30,15 @@ data class C11Stats(
  * Step D of ULTRA-00340, cluster C-11. The REST (`SlumberRestCodec.serialize`) and Monko (`Document(slumbered)` through
  * the driver's codec registry) legs were probed once outside this module and deleted; see the ledger.
  */
+@JvmInline
+value class C11Time(val time: MpLocalTime)
+
+@JvmInline
+value class C11Slot(val time: C11Time)
+
+@JvmInline
+value class C11Opening(val time: LocalTime)
+
 class C11MapKeysSpec : StringSpec({
 
     val codec = Codec.default
@@ -116,6 +125,14 @@ class C11MapKeysSpec : StringSpec({
             shouldThrow<AwakerException> { codec.awake(typeOf<Map<MpLocalTime, String>>(), mapOf(text to "a")) }
         }
         shouldThrow<AwakerException> { codec.awake(typeOf<LocalTime>(), "37230") }
+
+        // A value class over a time key, at any depth, reads the same text.
+        val wrapped = mapOf(C11Slot(C11Time(MpLocalTime.of(10, 20, 30, 123))) to "a")
+        val written = codec.slumber(typeOf<Map<C11Slot, String>>(), wrapped)
+        written shouldEqualStrictly mapOf("37230123" to "a")
+        codec.awake(typeOf<Map<C11Slot, String>>(), written) shouldEqualStrictly wrapped
+        codec.awake(typeOf<Map<C11Opening, String>>(), mapOf("37230" to "b")) shouldEqualStrictly
+                mapOf(C11Opening(LocalTime.of(10, 20, 30)) to "b")
         shouldThrow<AwakerException> { codec.awake(typeOf<MpLocalTime>(), "37230123") }
     }
 })

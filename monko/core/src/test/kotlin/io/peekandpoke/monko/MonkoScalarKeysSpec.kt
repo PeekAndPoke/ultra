@@ -63,7 +63,7 @@ class MonkoScalarKeysSpec : StringSpec() {
     data class TimeKeysDoc(val mp: Map<MpLocalTime, String>, val jt: Map<LocalTime, String>)
 
     /** Non-finite numbers (decision 59). */
-    data class NonFiniteDoc(val d: Double, val f: Float, val any: Any?)
+    data class NonFiniteDoc(val d: Double, val f: Float, val any: Any?, val n: Number)
 
     /** An integer beyond Long in a JsonObject field and in an Any field (m7). */
     data class BigDoc(val json: JsonObject, val any: Any?)
@@ -240,15 +240,15 @@ class MonkoScalarKeysSpec : StringSpec() {
             ).forEach { (d, f, text) ->
                 withClue(text) {
                     nonFinite.removeAll()
-                    val expected = NonFiniteDoc(d, f, d)
+                    val expected = NonFiniteDoc(d, f, d, d)
 
                     val stored = nonFinite.insert(expected)
                     stored.value shouldBe expected
 
                     val rawDoc = nonFinite.raw.find().firstOrNull().shouldNotBeNull()
                     // Boxed equals: NaN equals NaN there, unlike in shouldBe.
-                    listOf("d", "f", "any").forEach { field -> (rawDoc[field] == d) shouldBe true }
-                    rawDoc.toJson() shouldContain """"any": {"${'$'}numberDouble": "$text"}"""
+                    listOf("d", "f", "any", "n").forEach { field -> (rawDoc[field] == d) shouldBe true }
+                    rawDoc.toJson() shouldContain """"n": {"${'$'}numberDouble": "$text"}"""
 
                     val found = nonFinite.findById(stored._id).shouldNotBeNull()
                     found.value shouldBe expected

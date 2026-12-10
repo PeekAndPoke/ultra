@@ -37,13 +37,6 @@ internal object ExactNumbers {
         "-Infinity" to Double.NEGATIVE_INFINITY,
     )
 
-    /** The texts a non-finite Float is read from (decision 59). */
-    val nonFiniteFloats: Map<String, Float> = mapOf(
-        "NaN" to Float.NaN,
-        "Infinity" to Float.POSITIVE_INFINITY,
-        "-Infinity" to Float.NEGATIVE_INFINITY,
-    )
-
     /** 2^63 as a Double: the first value above the [Long] range. */
     private const val TWO_POW_63 = 9.223372036854775808E18
 
@@ -110,14 +103,16 @@ internal object ExactNumbers {
 
     /**
      * The input as a [Number]: a [Number] as itself, an integer beyond the Long range as the nearest [Double] (decision
-     * 55); a String of digits as a [Long], beyond the Long range as the nearest Double; plain decimal text as the
-     * nearest [Double] by [toDouble]; anything else `null`.
+     * 55); a String of digits as a [Long], beyond the Long range as the nearest Double; `"NaN"`, `"Infinity"` and
+     * `"-Infinity"` as the non-finite Double (decisions 3, 59); plain decimal text as the nearest [Double] by
+     * [toDouble]; anything else `null`.
      */
     fun toNumber(data: Any?): Number? = when (data) {
         // Beyond the Long range: the nearest Double (decision 55).
         is BigInteger -> if (data.bitLength() > 63) toDouble(data) else data
         is Number -> data
         is String -> when {
+            data in nonFiniteDoubles -> nonFiniteDoubles[data]
             data.length > MAX_TEXT_LENGTH -> null
             integerText.matches(data) -> data.toLongOrNull() ?: toDouble(data)
             else -> toDouble(data)

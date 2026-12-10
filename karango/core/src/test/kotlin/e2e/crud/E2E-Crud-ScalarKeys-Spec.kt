@@ -13,12 +13,15 @@ import io.peekandpoke.karango.vault.EntityRepository
 import io.peekandpoke.karango.vault.KarangoDriver
 import io.peekandpoke.ultra.datetime.MpLocalTime
 import io.peekandpoke.ultra.reflection.kType
+import io.peekandpoke.ultra.slumber.AwakerException
+import io.peekandpoke.ultra.slumber.SlumberConfig
 import io.peekandpoke.ultra.vault.value
 import kotlinx.coroutines.future.await
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.math.BigInteger
 import java.time.LocalTime
+import kotlin.reflect.typeOf
 
 private const val SCALAR_KEYS_COLLECTION = "e2e-scalar-keys"
 
@@ -71,7 +74,7 @@ data class TimeKeysDoc(val mp: Map<MpLocalTime, String>, val jt: Map<LocalTime, 
 data class TimeKeysRaw(val mp: Map<String, String>, val jt: Map<String, String>)
 
 /** Non-finite numbers (decision 59). */
-data class NonFiniteDoc(val d: Double, val f: Float, val any: Any?)
+data class NonFiniteDoc(val d: Double, val f: Float, val any: Any?, val n: Number)
 
 /** An integer beyond Long in a JsonObject field and in an Any field (strict gate round 1, m7). */
 data class BigIntegerDoc(val json: JsonObject, val any: Any?)
@@ -223,6 +226,13 @@ class `E2E-Crud-ScalarKeys-Spec` : StringSpec({
 
         innermost(doublesBeyondLong(nest(3), 3)) shouldBe 1.8446744073709552E19
         innermost(doublesBeyondLong(nest(4), 3)) shouldBe BigInteger.TWO.pow(64)
+
+        // What the walk leaves is what a codec at the same maxDepth reads, or refuses for its depth.
+        val shallow = SlumberConfig.default.copy(maxDepth = 3).codec()
+        innermost(shallow.awake(typeOf<Any>(), doublesBeyondLong(nest(3), 3))) shouldBe 1.8446744073709552E19
+        val tooDeep = doublesBeyondLong(nest(4), 3)
+        shouldThrow<AwakerException> { shallow.awake(typeOf<Any>(), tooDeep) }.reason shouldBe
+                "nested deeper than 3 levels (SlumberConfig.maxDepth)"
     }
 
     "MpLocalTime and LocalTime keys round-trip, and a document written before reads (decision 58)" {
@@ -262,11 +272,12 @@ class `E2E-Crud-ScalarKeys-Spec` : StringSpec({
         ).forEach { (d, f, text) ->
             withClue(text) {
                 // Any reads back the String the driver stored, not the Double (recorded, decision 59).
-                val expected = NonFiniteDoc(d, f, text)
+                val expected = NonFiniteDoc(d, f, text, d)
 
-                val stored = nonFinite.insert(NonFiniteDoc(d, f, d))
+                val stored = nonFinite.insert(NonFiniteDoc(d, f, d, d))
                 stored.value shouldBe expected
-                listOf("d", "f", "any").forEach { field -> rawText(stored._id) shouldContain """"$field":"$text"""" }
+                val raw = rawText(stored._id)
+                listOf("d", "f", "any", "n").forEach { field -> raw shouldContain """"$field":"$text"""" }
 
                 val found = nonFinite.findById(stored._id).shouldNotBeNull()
                 found.value shouldBe expected

@@ -19,6 +19,9 @@ class NumberSlumberSpec : SlumbererSpecHelper(
  * Samples that awake losslessly (ULTRA-00340 decision 2). These must be converted correctly to Number and to Number?
  */
 private val awakeNonNull = listOf(
+    // The non-finite texts, exactly (ULTRA-00340 decisions 3, 59; master read them).
+    tuple("Infinity", Double.POSITIVE_INFINITY),
+    tuple("-Infinity", Double.NEGATIVE_INFINITY),
     tuple(0, 0),
     tuple(0.toByte(), 0.toByte()),
     tuple(0.toShort(), 0.toShort()),
@@ -40,8 +43,6 @@ private val awakeNonNull = listOf(
  * Samples that are refused. Awaking a Number must throw. Awaking a Number? must give null.
  */
 private val awakeNullable = listOf(
-    "NaN",
-    "Infinity",
     "1e999",
     "0x10",
     " 1",
