@@ -122,7 +122,8 @@ and a `uri` pattern.
 Every request that is not GET, HEAD or OPTIONS must declare `Content-Type: application/json`, with a body or without;
 otherwise 415. A cross-site form or simple request cannot set it without a CORS preflight. No opt-out: multipart and
 form-urlencoded posts to API routes (third-party form callbacks too) get 415. The Kotlin `ApiClient`, the generated TS
-SDK and `AppUnderTest` send it; hand-written clients must. Regenerate an older TS SDK and deploy the frontend before or
+SDK and `AppUnderTest` send it; hand-written clients must. `charset` and other parameters are fine; absent, wildcard,
+two header lines or a comma list: 415 (`ApiResponse`, "Expected Content-Type: application/json"). Regenerate an older TS SDK and deploy the frontend before or
 with the server (old bundles get 415 on bodiless requests, sign-out included, silently). A cross-origin server needs
 `allowHeader(HttpHeaders.ContentType)` in CORS.
 
@@ -479,6 +480,11 @@ failed" (403), sign-up "Sign-up failed" (400), the reset routes "Password reset 
 or its factories. `createForSignup` should refuse only with `AuthError.notSupported()`; any other address-dependent
 refusal makes that sign-up answer differently. Sign-up, recovery, reset and set-password mails never fail the request
 (a failed send is logged).
+
+Sign-in / refresh `AuthSignInResponse.Success` states `permissions`, `expiresAt` (null: no expiry) and `userId`, so no
+client decodes the JWT; DISPLAY-ONLY, the server re-derives permissions from the verified token on every request. The
+token is in `session: Session` (sealed, only `Bearer(token)`); read it via the `bearerToken` extension (not on the
+wire, so clients narrow first). `OrgSelectionRequired` is the other variant.
 
 ### Sessions and revocation
 

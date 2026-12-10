@@ -459,6 +459,12 @@ val response = api.auth.refreshToken().firstOrNull()
 // (Success or OrgSelectionRequired), so narrow it first.
 val token = (response?.data as? AuthSignInResponse.Success)?.bearerToken`} lang="kotlin" theme="vitesse-dark"/>
 
+    <p>A sign-in or refresh <code>Success</code> states <code>permissions</code>, <code>expiresAt</code> (null when
+        the token has no expiry) and <code>userId</code>, so no client decodes the JWT. These are for display and
+        refresh scheduling only: the server re-derives permissions from the verified token on every request. The
+        token sits in <code>session</code>, a sealed type with one variant, <code>Bearer</code>; read it through the
+        <code>bearerToken</code> extension, which is not on the wire.</p>
+
     <h2>API access matrix (ApiAcl)</h2>
 
     <p>The <code>GET /auth/my-api-access</code> endpoint returns a flat list of API endpoints the current user
