@@ -356,6 +356,9 @@ val blueprint = kontainer {
         the user's own sessions (below), and user-specific API access queries.
         A matching client library (<code>AuthApiClient</code>) is available for Kotlin/JS frontends.</p>
 
+    <p>Your own routes deny by default: every <code>ApiRoutes</code> group must declare an <code>authFloor</code>
+        (see <a href="/ultra/funktor/rest">REST, the authorization floor</a>).</p>
+
     <p>A refused call never echoes the reason. Public routes answer one fixed text per flow: sign-in and org selection
         &ldquo;Sign-in failed&rdquo; (403), sign-up &ldquo;Sign-up failed&rdquo; (400), the reset routes &ldquo;Password
         reset failed&rdquo;; no realm or provider name. Set password and token refresh answer the code's text as an

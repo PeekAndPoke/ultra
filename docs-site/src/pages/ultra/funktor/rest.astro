@@ -260,6 +260,42 @@ installKontainer { call ->
         a user cannot perform, without making the actual API call.
     </Aside>
 
+    <h2>Params loaded from the URI</h2>
+
+    <p>A <code>Stored&lt;T&gt;</code> (or <code>Storable&lt;T&gt;</code>) field of a params class is loaded by the
+        id in the URI segment of the same name, before the handler runs; a miss answers 404. Name params classes
+        after the entity (<code>EventParam</code>), not a generic <code>IdParam</code>.</p>
+
+    <Code code={`data class EventParam(val id: Stored<Event>)   // "/events/{id}": loaded by its id
+
+val get = GetEvent.mount(EventParam::class) {
+    handle { params -> ApiResponse.ok(params.id.asApiModel()) }   // no findById, no okOrNotFound
+}`} lang="kotlin" theme="vitesse-dark"/>
+
+    <h2>Two-phase evaluation</h2>
+
+    <p>A route's rules are evaluated in two passes around loading its params:</p>
+
+    <ol>
+        <li><strong>Phase 1, before the params are converted:</strong> rules that depend only on the caller (the
+            floor and the permission checks; the caller-only members of a top-level AND). A refused caller
+            costs no database read, and a 401 cannot tell whether an id exists.</li>
+        <li><strong>Phase 2, after conversion:</strong> rules that need the params (<code>forCall {'{ }'}</code>,
+            a <code>ConsistentParam</code> check), then every registered <code>RouteParamsGuard</code>. A guard,
+            or a failed <code>ConsistentParam</code>, answers 404, the same answer as a missing id.</li>
+    </ol>
+
+    <p><code>ConsistentParam</code> is an opt-in for params that must belong together ("this product is in that
+        category"): implement <code>isConsistent()</code> on the params class. It sees only the params, never the
+        caller, so it is no tenant boundary: org isolation is the forced <code>OrgAware</code> /
+        <code>OrgAwareParam</code> mechanism of the <a href="/ultra/funktor/saas">saas module</a>.</p>
+
+    <p>Two extension points let a module add its own checks with its own types: a <code>RouteBootCheck</code>
+        (<code>validate(route)</code> returns error messages; every one runs over every route at start and stops it)
+        and a <code>RouteParamsGuard</code> (<code>guard(params, permissions)</code> returns <code>Pass</code> or
+        <code>DenyAsNotFound</code> in phase 2). Register them in the kontainer; saas contributes its org isolation
+        this way.</p>
+
     <h2>SSE routes</h2>
 
     <p>Server-Sent Events routes stream data from server to client. Same type-safe pattern,
@@ -293,6 +329,11 @@ val sseEvents = SseEvents.mount(Unit::class) {
 
     override fun getRouteGroups() = listOf(users, profiles)
 }`} lang="kotlin" theme="vitesse-dark"/>
+
+    <p>A feature holds several groups because a floor is per group and append-only: one group per audience. Migrating
+        an older group: <code>ApiRoutes("my")</code> with <code>authorize {'{'} isSuperUser() {'}'}</code> on each route
+        becomes <code>ApiRoutes("my", authFloor = {'{'} isSuperUser() {'}'})</code>, a route's own block only to
+        tighten, and public routes move to their own group.</p>
 
     <div class="mt-12">
         <a href="/ultra/funktor/auth"

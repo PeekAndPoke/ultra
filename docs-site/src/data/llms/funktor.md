@@ -266,6 +266,32 @@ reads as a tightening and evaluates as a replacement.
 Rules also support **access estimation** — `ApiRoute.estimateAccess(user)` evaluates them without making
 a request, powering the API access matrix and admin dashboards.
 
+### Params loaded from the URI
+
+A `Stored<T>` / `Storable<T>` field of a params class is loaded by the id in the URI segment of the same name, before
+the handler; a miss answers 404. Name params classes after the entity (`EventParam`), not `IdParam`.
+
+```kotlin
+data class EventParam(val id: Stored<Event>)   // "/events/{id}": loaded by its id
+
+val get = GetEvent.mount(EventParam::class) {
+    handle { params -> ApiResponse.ok(params.id.asApiModel()) }   // no findById, no okOrNotFound
+}
+```
+
+### Two-phase evaluation
+
+- Phase 1, BEFORE param conversion: caller-only rules (floor and permission checks, the caller-only members
+  of a top-level AND). A refused caller costs no DB read; no 404-vs-401 existence oracle.
+- Phase 2, after conversion: param-dependent rules (`forCall {}`, the `ConsistentParam` rule), then every
+  `RouteParamsGuard`. A guard or a failed `ConsistentParam` answers 404, like a missing id.
+
+`ConsistentParam.isConsistent()`: opt-in check that the params belong together (no default). It never sees the
+caller, so it is NOT a tenant boundary; org isolation is saas's forced `OrgAware` / `OrgAwareParam`.
+Extension points, registered in the kontainer: `RouteBootCheck.validate(route): List<String>` (every check over every
+route at start; a message stops the start) and `RouteParamsGuard.guard(params, permissions): GuardVerdict`
+(`Pass` / `DenyAsNotFound`, phase 2). saas adds its org isolation this way.
+
 ### API features
 
 Group related routes into `ApiFeature` implementations and register them in Kontainer. Funktor finds them
@@ -279,9 +305,14 @@ authenticate(AUTH_JWT, AUTH_ANON) {
 }
 ```
 
+One group per audience (a floor is per group, append-only). Migrating: `ApiRoutes("my")` plus a per-route
+`authorize { isSuperUser() }` becomes `ApiRoutes("my", authFloor = { isSuperUser() })`, per-route blocks only to
+tighten, public routes in their own group.
+
 ## Auth Module
 
-Multi-realm authentication with pluggable providers, JWT tokens, and frontend session management.
+Multi-realm authentication with pluggable providers, JWT tokens, and frontend session management. App routes deny by
+default: every `ApiRoutes` group declares an `authFloor` (REST Module).
 
 ### Realms
 
