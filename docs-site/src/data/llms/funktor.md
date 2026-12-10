@@ -456,8 +456,9 @@ the framework defines the hook, the app decides what "accessible" means.
 ### Typed identifiers
 
 `RealmId`, `UserId`, `OrgId` and `EmailAddress` are value classes threaded end to end — JWT claims,
-URI params, storage, API surface. `EmailAddress` canonicalizes on construction (trim + lower-case),
-making lookups case-insensitive by type rather than by convention at each call site.
+URI params, storage, API surface. `EmailAddress` is canonical by construction:
+`EmailAddress.of(raw)` trims and lower-cases; the constructor refuses non-canonical, blank, too long, or control /
+line-separator characters. Lookups are case-insensitive by type rather than by convention at each call site.
 
 ### Localized auth emails
 
@@ -745,6 +746,10 @@ funktorMessaging(config) {
 }
 ```
 
+The provider is a lambda: built at most once, never in test mode. It cannot be a kontainer service (a second
+`EmailSender` candidate makes the blueprint ambiguous). `devConfig` is passed in because it lives on the app's own
+config class.
+
 Tests read what was "sent" from the capture rather than from storage, because auth mails are
 persisted with anonymized links (see below).
 
@@ -821,7 +826,8 @@ re-asserts the envelope, so a template cannot:
 
 ### Sent-message storage and anonymization
 
-`EmailStoring.withAnonymizedContent(refs, tags)` strips links from the PERSISTED copy (body and subject), so the
+`EmailStoring.withAnonymizedContent(refs, tags)` strips links (`href` attributes and bare URLs, so plain-text mails
+too) from the PERSISTED copy (body and subject), so the
 sent-messages inspector, which support staff can read, holds no activation or reset link. Links only: a secret that is
 not a URL (a code) is stored verbatim unless passed to `.redacting(secret)`, which blanks it in the stored copy. Use `withoutContent` to store metadata
 only, `withContent` to store verbatim.

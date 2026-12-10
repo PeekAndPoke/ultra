@@ -80,6 +80,21 @@ ULTRA-00119 (value class emailaddress).
 `com.sun.mail:jakarta.mail:1.6.8` directly (CVE-2025-7962 floor). Only relevant to consumers pinning
 mail libraries themselves.
 
+## Done (2026-12-10, against master after ULTRA-00124)
+
+| Item | Status |
+|---|---|
+| 1 `funktorMessaging(config, builder)` | DONE before: page and mirror show it (`funktor(config, messaging = ...)`, `funktorMessaging(config) { }`) |
+| 2 `useSender` | page had the lambda and not-a-service points; FIXED: why `devConfig` is passed in (page), the three points in the mirror |
+| 3 test capture | DONE before: "Tests capture instead of sending" with `CapturedEmails`. The "never a constructor dependency" rule is a maintainer note for `CapturedEmails` itself, not user docs: left in the KDoc |
+| 4 `Email.hrefs()` | DONE before: in the test snippet, and the Aside says why the stored copy cannot serve |
+| 5 bare URLs anonymized | FIXED: page and mirror say `href` attributes and bare URLs |
+| 6 `isForbiddenInId` | SKIPPED: it lives in `ultra:common`, whose docs home is the open question of ULTRA-00174 |
+| 7 `EmailAddress` control characters | FIXED, and a false statement with it: the docs said it "canonicalizes on construction"; the constructor REFUSES a non-canonical value, `EmailAddress.of(raw)` canonicalizes (`auth.astro` Typed identifiers, mirror) |
+| 8 jakarta.mail | SKIPPED: a dependency note for the CHANGELOG of that release, not reference docs |
+
+docs-site build green; no em or en dashes added. DONE-ready.
+
 ## Where
 
 - `docs-site/src/pages/ultra/*` for the reference prose.
@@ -89,3 +104,4 @@ mail libraries themselves.
 ## History
 
 - 2026-10-21: numbered ULTRA-00122 (was `docs/tasks/20260727-docs-messaging-test-seam.md`).
+- 2026-12-10: checked against master; items 2, 5, 7 written, 6 and 8 skipped with reasons; DONE-ready.
