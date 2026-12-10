@@ -122,7 +122,66 @@ Captcha / proof-of-work on sign-up, or not granting `Capability.SignUp` on publi
 ULTRA-00127 (redteam account activation) §1 (the amplifier), §3 (enumeration), §4
 (pre-registration DoS). COLLECTED — do not execute during feature work.
 
+## Triage and plan summary for the maintainer (2026-12-10, routes track)
+
+### Against master (a17b0c955)
+
+| Premise | State | Evidence |
+|---|---|---|
+| Sign-up mails a caller-chosen address | OPEN | the first sign-up of every NEW address mails at once; per-account throttles do not see a new alias |
+| Re-sign-up of a known address mails without limit | DONE (ULTRA-00051) | pending: `RealmTokenConfig.activationResendDelays` (`RealmTokenConfig.kt:46`); active: `AuthRecord.SignUpAttemptNotice` (`AuthRecord.kt:134`) on the same growing delays |
+| No rate limiting anywhere | OPEN | `grep -riE "ratelimit|rate-limit|throttl"` over `funktor`/`ultra` main code: no hit |
+| `EmailHooks` cannot refuse a send | OPEN | only `OnAfterSend` (`funktor/messaging/src/jvmMain/kotlin/EmailHooks.kt:16`) |
+| Aliasing (`+tags`, gmail dots) multiplies | OPEN | `EmailAddress.of` trims and lowercases only (`EmailAddress.kt:125`) |
+| Unbounded row growth of pending accounts | DONE | pending accounts retire after `pendingAccountLifetime` (`RealmTokenConfig.kt:36`, `AuthSystem.kt:145`, `PendingAccountsExpiryWorker`) |
+| Sign-up enumeration asymmetry | DONE (ULTRA-00051) | an existing address answers like a fresh one |
+| Activation mail has no "did not sign up" | DONE | cancel link, `AccountActivationEmailTemplate.kt:75` |
+| Timing tell of mail vs no mail | moved | ULTRA-00391 (ULTRA-00389 merged into it) |
+| Path `api/AuthApi.kt` | STALE | the routes live in `api/AuthLoginApi.kt` |
+
+What ULTRA-00391 (queue every auth mail) changes here: once mails leave the request path, the answer no longer depends
+on whether a mail goes out, so a throttle can refuse silently without opening a timing channel; and the queue's
+consumer is a natural place to ask a suppression point before sending. It does not limit how many mails go out:
+an attacker still gets one mail per new alias, only later.
+
+### Decisions, the expensive-to-reverse first
+
+**D1. The throttle key (expensive: it decides who shares a budget, and is persisted).**
+Example: `victim+1@gmail.com` ... `victim+500@gmail.com` sign up in one minute.
+- A: the address string as stored. Each alias has its own budget: 500 mails.
+- B: a canonical MAILBOX key for counting only: drop `+tag`, and for gmail/googlemail drop dots. Account identity is
+  unchanged (option C of this ticket is not taken); only the counter is shared, so the inbox gets the budget once.
+- C: change account identity (fold subaddresses in `EmailAddress`). Rejected in this ticket already.
+- Recommendation: B. It stops the amplifier without touching identity.
+
+**D2. Where the decision runs (expensive: public API of messaging).**
+- A: `EmailHooks.OnBeforeSend` in funktor-messaging returning send / suppress, asked for every mail on the ORIGINAL
+  recipient, outside the dev overrides (as the ticket says), and so by ULTRA-00391's queue consumer too.
+- B: inside funktor-auth only, per flow.
+- Recommendation: A. One point for sign-up, re-send, recovery and every future mail; B misses new consumers.
+
+**D3. The counter store (expensive: data on disk, cluster behaviour).**
+- A: in-process (per JVM). Wrong in a cluster: N servers, N budgets.
+- B: a database collection with a TTL (cluster-wide, survives restarts). On Mongo this relies on the TTL shadow that
+  ULTRA-00371 built (Monko `fromEpochSeconds`).
+- Recommendation: B.
+
+**D4. What a refused mail does (cheap).** Nothing visible: the request answers as if it was sent (no enumeration),
+the refusal is logged and counted. Recommendation: that.
+
+**D5. Limits (cheap, configuration).** Per mailbox key: N per window (e.g. 3 per hour, 10 per day); plus a per-realm
+ceiling on sign-up mails per hour as a circuit breaker. Per IP is left out: behind proxies it is unreliable and
+easily rotated. Recommendation: per mailbox plus the realm ceiling, both configurable.
+
+**D6. Order with ULTRA-00391.** Recommendation: ULTRA-00391 first (the queue), then this ticket's suppression point
+asked by the queue consumer; built in the other order, the refusal would run inline and its timing would leak.
+
+What breaks: nothing for apps that send few mails; an app relying on many mails to one mailbox (tests, imports) needs
+the limits configured. A product gate (captcha, option D) stays the app's choice.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00128 (was `docs/tasks/20260727-signup-mail-throttle.md`).
 - 2026-11-04: the re-sign-up timing tell added from the ULTRA-00231 gate.
+- 2026-12-10: triage against master and plan summary (D1 mailbox key for counting, D2 `OnBeforeSend`, D3 database
+  counter, D4 silent refusal, D5 limits, D6 after ULTRA-00391); premises from ULTRA-00051 partly DONE.
