@@ -271,6 +271,18 @@
   hierarchy, default types included) can return an `OrgAware` row. Before, only an `OrgAware` X was forced. Mixed
   hierarchies (`Doc` over `Invoice : OrgAware` and a global `Memo`) now need `{org}` on every such route, `Memo`
   routes included: lay routes out from biggest to finest (`/org/{org}/invoice/{invoice}`) (ULTRA-00094).
+- `funktor/core`, `funktor/rest`, behaviour change: a route whose non-optional param is missing from its URI pattern
+  no longer throws when the route object is built; the start fails instead, with one error listing every such route
+  and the fix ("add {id} to the pattern or give it a default"). `funktor/codegen` refuses to generate for such a
+  route. A `TypedRoute` built directly, and routes of the `Routes` DSL outside the REST `ApiFeature`s, are no longer
+  checked at all (ULTRA-00094).
+- `funktor/rest`, `funktor/saas`, behaviour change: an app composed by hand without `funktorSaas` no longer starts
+  when a route's params implement `OrgAwareParam`; before, the route ran without the org check. An app with its own
+  guard for `OrgAwareParam` is refused too until that guard lists the marker in `RouteParamsGuard.covers` (the start
+  message says how). `funktor(...)` always installs saas and is unaffected (ULTRA-00094).
+- `funktor/rest`, behaviour change: a route whose body type (or a type argument of it) implements a
+  `@RequiresRouteGuard` marker no longer starts, whatever the guards: guards never see bodies; move the marker to the
+  params (ULTRA-00094).
 
 ### New
 
@@ -339,6 +351,10 @@
   `OrgId`, a `Ref` or `Storable` of one, or named `org`, `orgId`, `orgRef`, `organisation`, `organisationId`,
   `organization`, `organizationId`) but are not `OrgAware`. A warning only; collections of org references do not
   count (ULTRA-00094).
+- `funktor/rest`: `@RequiresRouteGuard` for marker interfaces of route params, `RouteParamsGuard.covers` (default:
+  nothing) and `RequiredGuardsBootCheck`: the start fails when a route's params implement a marked interface that no
+  registered guard lists in `covers` (exact class). `UriParamsBootCheck`, and `RouteBootCheck.validateAll` (default:
+  `validate` per route) for a check that reports one error over several routes (ULTRA-00094).
 
 ### Changed
 

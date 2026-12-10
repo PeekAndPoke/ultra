@@ -1,7 +1,7 @@
 # ULTRA-00094: Route-check extension-point follow-ups (param-names, entity linter, branch isolation)
 
-> **Status (2026-12-10): IN REVIEW.** Item 2 done and merged; items 1 and 6 (first note) decided (A, A) and
-> implemented on wt/routes, gate next; items 3 to 5 parked. (created 2026-07-22) Spun out of ULTRA-00090 (two phase auth consistent params)
+> **Status (2026-12-10): PAUSED.** Items 1, 2 and 6 (first note) done and merged (`0390aaf88`, `e551ec134`);
+> items 3 to 5 parked (they wait on branches, ULTRA-00249). Docs: ULTRA-00393 (item 2), ULTRA-00394 (items 1, 6). (created 2026-07-22) Spun out of ULTRA-00090 (two phase auth consistent params)
 >
 > **Part of:** ULTRA-00250 (Route auth and error disclosure epic)
 
@@ -659,3 +659,5 @@ restored, cmp-identical). Suites (XML counts, result files in brackets): rest 15
 - 2026-12-10: round 2 (rung 2) CLEAN in all three charters; the coordinator's MINOR batch done on wt/routes (CHANGELOG
   lines, `Routes` DSL note, body KDocs, body e2e with saas, literal two-route message). The coordinator checks the
   diff and merges.
+- 2026-12-10: items 1 and 6 merged into master (`e551ec134`; core 815, rest 156, codegen 105, saas 84, all 816,
+  demo 67, all green). Status PAUSED: items 3 to 5 parked. DOCS follow-up ULTRA-00394.
