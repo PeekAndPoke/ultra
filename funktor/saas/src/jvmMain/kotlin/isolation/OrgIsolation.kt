@@ -47,7 +47,8 @@ interface OrgAware {
 /**
  * Marks a route-params object whose request is scoped to a single [Organisation], resolved from the
  * URL into [org]. This is the TENANT BOUNDARY: `OrgIsolationGuard` binds the caller's SELECTED
- * session org to [org] (`hasOrganisation`) and checks every [OrgAware] entity in the params belongs
+ * session org to [org] (the request org must equal `permissions.org`; only an operator,
+ * `SaasOperatorAccess.isOperator`, crosses) and checks every [OrgAware] entity in the params belongs
  * to it (`entity.org hasSameIdAs org`); any failure answers 404 (hidden as not-found).
  *
  * Binds against the SELECTED org, never `accessibleOrgs` (the login picker's candidate set, marked

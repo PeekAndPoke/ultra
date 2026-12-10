@@ -7,13 +7,20 @@ import io.peekandpoke.funktor.saas.domain.Organisation
 import io.peekandpoke.funktor.saas.domain.Slugs
 import io.peekandpoke.funktor.saas.domain.asApiModel
 import io.peekandpoke.funktor.saas.funktorSaas
+import io.peekandpoke.funktor.saas.isolation.SaasOperatorAccess
 import io.peekandpoke.funktor.saas.model.BranchModel
 import io.peekandpoke.funktor.saas.model.OrgModel
 import io.peekandpoke.ultra.remote.ApiResponse
 import io.peekandpoke.ultra.vault.Stored
 
-/** Super-user CRUD endpoints for organisations. */
-class OrgsApi : ApiRoutes("orgs", authFloor = { isSuperUser() }) {
+/** CRUD endpoints for organisations, for super-users of the operator user type of [access] (ULTRA-00044). */
+class OrgsApi(access: SaasOperatorAccess) : ApiRoutes(
+    name = "orgs",
+    authFloor = {
+        isSuperUser()
+        forUserType(access.userType)
+    },
+) {
 
     // The organisation is resolved by the entity-binding param converter: `{id}` loads the
     // `Stored<Organisation>` before the handler runs, 404-ing a missing id at the binding.

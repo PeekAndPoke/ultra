@@ -3,7 +3,7 @@ package io.peekandpoke.funktor.saas.isolation
 import io.peekandpoke.funktor.rest.GuardVerdict
 import io.peekandpoke.funktor.rest.RouteParamsGuard
 import io.peekandpoke.ultra.security.user.OrgId
-import io.peekandpoke.ultra.security.user.UserPermissions
+import io.peekandpoke.ultra.security.user.User
 import io.peekandpoke.ultra.vault.Storable
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.value
@@ -18,7 +18,8 @@ import kotlin.reflect.jvm.javaField
  * Request guard (a [RouteParamsGuard]) that enforces org-isolation for [OrgAwareParam] routes:
  *
  * 1. **Caller-binding** — the request's org must be the caller's SELECTED session org
- *    (`permissions.hasOrganisation(param.org._id as OrgId)`; `isSuperUser` passes any org).
+ *    (`permissions.org`). Only an operator ([SaasOperatorAccess.isOperator]: a super-user of the configured user
+ *    type) passes any org; without [operatorAccess] nobody does, a super-user included (ULTRA-00044).
  * 2. **Org-consistency** — every resolved entity that IS an [OrgAware] must belong to that org
  *    (`entity.org hasSameIdAs param.org`). This is why the org logic lives in saas with CONCRETE
  *    types: `Ref<Organisation>.hasSameIdAs(Stored<Organisation>)` typechecks; a `Storable<*>` star
@@ -38,7 +39,10 @@ import kotlin.reflect.jvm.javaField
  * `hasSameIdAs`. There is no `_key`-vs-`_id` mix left to get wrong; a bare `_key` reaching either side
  * cannot even be constructed. See [OrgAware.org] for the matching entity-side contract.
  */
-class OrgIsolationGuard : RouteParamsGuard {
+class OrgIsolationGuard(
+    /** Who may cross orgs; null (no `operatorAccess` configured) means nobody. */
+    private val operatorAccess: SaasOperatorAccess? = null,
+) : RouteParamsGuard {
 
     /** Enforces [OrgAwareParam]: without this guard a route over it does not start. */
     override val covers: Set<KClass<*>> = setOf(OrgAwareParam::class)
@@ -46,7 +50,7 @@ class OrgIsolationGuard : RouteParamsGuard {
     /** Per params-class cache of the entity-ref (`Stored`/`Storable`-typed) properties. */
     private val entityRefFields = ConcurrentHashMap<KClass<*>, List<KProperty1<Any, *>>>()
 
-    override fun guard(params: Any, permissions: UserPermissions): GuardVerdict {
+    override fun guard(params: Any, caller: User): GuardVerdict {
         val orgParam = params as? OrgAwareParam ?: return GuardVerdict.Pass
 
         // (1) caller-binding: the request org is the caller's selected org.
@@ -66,7 +70,10 @@ class OrgIsolationGuard : RouteParamsGuard {
         val requestedOrg = OrgId.parseOrNull(orgParam.org._id)
             ?: return GuardVerdict.DenyAsNotFound
 
-        if (!permissions.hasOrganisation(requestedOrg)) {
+        // Not `permissions.hasOrganisation`, which lets every super-user through: only an operator crosses orgs
+        val isOperator = operatorAccess?.isOperator(caller) == true
+
+        if (!isOperator && caller.permissions.org != requestedOrg) {
             return GuardVerdict.DenyAsNotFound
         }
 

@@ -87,7 +87,8 @@ the cleaner separation: **a first-class `OrgMember` collection in `funktor/saas`
 
 Tenant self-service routes carry the org in the URL (`/orgs/{org}/members/...`), params implement
 `OrgAwareParam` → the hardened part-3 `OrgIsolationGuard` caller-binds `{org}` to the session org.
-The operator surface (cross-tenant) later reuses the SAME pattern (super-user passes any org). Not
+The operator surface (cross-tenant) later reuses the SAME pattern (super-user passes any org; since
+2026-12-10, ULTRA-00044: only an operator, a super-user of the `operatorAccess(userType)` type, passes any org). Not
 session-org-implicit. With `OrgMember` being `OrgAware`, the guard also auto-checks member∈{org}.
 
 ## Increment 1 (core spine) — introduce OrgMember + migrate login off embedded memberships

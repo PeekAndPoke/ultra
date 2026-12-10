@@ -1,6 +1,7 @@
 # ULTRA-00386: ApiMapper: org-scoped entity resolution against id smuggling (design)
 
-> **Status (2026-12-09): DESIGNED.** 
+> **Status (2026-12-10): IN PROGRESS.** Decided (A, D1 to D6 as recommended); plan below, implementation on the
+> routes track.
 >
 > **Part of:** ULTRA-00250 (Epic: Route auth and error disclosure)
 
@@ -84,6 +85,84 @@ URL guard does.
 Tests the work will need: e2e on both backends (`MatrixTest2d`): a body carrying another org's id finds nothing;
 the D1 start refusal with its exact message; mutants on the org comparison and the start check.
 
+## Plan (2026-12-10, routes track; decided A, D1 to D6 as recommended)
+
+### D1: start refusal (funktor/saas `OrgAwareBodyBootCheck`, a `RouteBootCheck`)
+
+- Walks the declared body type: its type arguments, the primary-constructor parameters of each class (what the body
+  codec fills from the client), and for polymorphic classes (sealed, or `Polymorphic.Parent`) their children and
+  default types. Each class once (cycle-safe). Classes of `kotlin.*` and `java.*` are not entered; their type
+  arguments are (`List<Ref<X>>`, `Map<String, Stored<X>>`).
+- Refuses every `Storable` subtype (`Ref`, `Stored`, `New`, `Storable`) whose X is org-owned, by the same rule as the
+  params check (`OrgIsolationBootCheck`): X is `OrgAware`, or the repository storing X, else X's polymorphic hierarchy,
+  can return an `OrgAware` row. That rule moves into one shared internal helper used by both checks.
+- One error per route, naming the paths, for example:
+  "Route 'POST /orgs/{org}/invoices/move': body 'MoveInvoice' carries org-owned (OrgAware) entities (invoice:
+  Ref<Invoice>, lines[]: Stored<Line>), but an entity in a request body is never org-checked: a Ref loads any org's
+  row, a Stored or New is built from the client's JSON. Fix: carry the id (a String) and load it in the handler
+  with ApiMapper.load(repo, id)."
+- A failure to list the types (as in the params check) refuses the start with an error naming it (fail closed).
+
+### D2, D3, D6: `ApiMapper` (funktor/saas, `isolation/ApiMapper.kt`)
+
+```kotlin
+class ApiMapper(userProvider: UserProvider, operatorAccess: SaasOperatorAccess?) {
+    /** The session's selected org; null finds nothing. */
+    val org: OrgId?
+    /** The row of [id] when it belongs to [org]; null for a missing, foreign or non-OrgAware row, or a null id. */
+    suspend fun <X : OrgAware> load(repo: Repository<X>, id: String?): Stored<X>?
+    /** For an operator (ULTRA-00044) a loader bound to [org]; null for everyone else. */
+    fun operatorIn(org: Stored<Organisation>): OperatorMapper?
+}
+inline val RoutingContext.apiMapper: ApiMapper  // plus ApplicationCall, KontainerAware
+```
+
+- Registered as `dynamic(ApiMapper::class)` by the saas module, so each request gets its own with its caller.
+- The org: decided "the route's `{org}`, else the session's selected org". On an `OrgAwareParam` route the guard
+  already passes a non-operator only when `{org}` IS the selected org, so the selected org gives the same org on
+  every request a handler sees; an operator crossing orgs gets the route's org only through `operatorIn(params.org)`,
+  the explicit operator mapper the decision asks for. So the mapper needs no access to the params.
+- A superuser that is not an operator gets the plain mapper of its selected org (no bypass).
+- D6: missing and foreign both give null; the handler answers 404.
+
+Example handler, before and after:
+
+```kotlin
+// before: any org's invoice
+val invoice = invoiceRepo.findById(body.invoiceId) ?: return@handle ApiResponse.notFound()
+// after: a foreign id finds nothing, answered like a missing row
+val invoice = apiMapper.load(invoiceRepo, body.invoiceId) ?: return@handle ApiResponse.notFound()
+```
+
+### D4: storage
+
+`repo.findById(id)`, then the runtime value must be `OrgAware` with `OrgId.parseOrNull(value.org._id) == org`; else
+null. One code path for both backends; list queries are not part of this ticket.
+
+### D5: bypass
+
+Handlers can still call `repo.findById`: convention plus the D1 check. A CHANGELOG line and the saas KDoc name
+ApiMapper as the way to load body ids.
+
+### What breaks (CHANGELOG Breaking line)
+
+- funktor saas: a route whose request body holds `Ref`, `Stored` or `New` of an org-owned (`OrgAware`) type refuses
+  the start. Fix: carry the id and load it with `ApiMapper.load(repo, id)`.
+
+Added: funktor saas `ApiMapper` (per-call, org-scoped loading of ids from request bodies; `operatorIn` for operators).
+
+### Tests
+
+- funktor/all e2e, both backends through `MatrixTest2d` (backend x caller/id shape): a body id of the own org loads
+  (200); a foreign org's id, a missing id and a non-OrgAware row answer 404 identically; a caller without a selected
+  org gets 404; a super-user that is not an operator gets 404 for a foreign id; an operator gets the foreign row only
+  through `operatorIn`; `operatorIn` is null for a non-operator.
+- Start refusal: one refused-start spec per shape (direct `Ref<X>`, `Stored<X>` nested in a property, `List<New<X>>`,
+  a sealed body whose child holds one, a base type whose repository returns OrgAware), each with the exact message;
+  a body with plain ids starts.
+- Mutants: the org comparison dropped; the `OrgAware` runtime check dropped; `operatorIn` without the operator test;
+  the walker not entering ctor params / type args / polymorphic children; the check not registered.
+
 ## The work
 
 - A design section in this ticket, with an example API handler before and after, for the maintainer's review.
@@ -101,3 +180,5 @@ the D1 start refusal with its exact message; mutants on the org comparison and t
   anywhere in a request body; bodies carry plain ids, resolved per call by an `ApiMapper` in funktor/saas that loads
   by id and checks the org (the route's `{org}`, else the session's selected org); a foreign id answers 404 like a
   missing one; superusers only through an explicit operator mapper. (D1 to D6 as recommended in the plan summary.)
+- 2026-12-10: plan written (OrgAwareBodyBootCheck, ApiMapper with `load` and `operatorIn`, in-memory org check,
+  tests on both backends); implementation follows in its own commit.

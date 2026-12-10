@@ -126,14 +126,18 @@ val OrgIsolationE2eModule = module {
     dynamic(MoWidgetsRepo::class)
 }
 
-private fun createOrgIsolationBlueprint(config: FunktorAllTestConfig) = kontainer {
+/** [operatorType] configures `operatorAccess`; null leaves it out (ULTRA-00044). */
+private fun createOrgIsolationBlueprint(config: FunktorAllTestConfig, operatorType: String? = null) = kontainer {
     funktor(
         config = config,
         rest = { jwt() },
         logging = { useKarango() },
         cluster = { useKarango() },
         messaging = { useKarango() },
-        saas = { useKarango() },
+        saas = {
+            useKarango()
+            operatorType?.let { operatorAccess(userType = it) }
+        },
         auth = { useKarango() },
     )
 
@@ -147,6 +151,20 @@ private fun createOrgIsolationBlueprint(config: FunktorAllTestConfig) = kontaine
 private val orgIsolationTestApp = funktorApp<FunktorAllTestConfig>(
     kontainers = { config -> AppKontainers(createOrgIsolationBlueprint(config)) },
 )
+
+/** The user type of the operators in [orgIsolationOperatorTestApp]. */
+private const val OPERATOR_TYPE = "OperatorUser"
+
+private val orgIsolationOperatorTestApp = funktorApp<FunktorAllTestConfig>(
+    kontainers = { config -> AppKontainers(createOrgIsolationBlueprint(config, operatorType = OPERATOR_TYPE)) },
+)
+
+/** A session-backed token of user [type] with [permissions]. */
+private fun AppSpec<FunktorAllTestConfig>.isoToken(permissions: UserPermissions, type: String): String =
+    kontainer.sessionBackedToken(
+        user = JwtUserData(id = UserId("e2e-user"), desc = "e2e", type = type, email = EmailAddress("e2e@test.com")),
+        permissions = permissions,
+    )
 
 /**
  * End-to-end proof of part-3 org-isolation, run against BOTH DB backends (Karango + Monko). A
@@ -164,10 +182,7 @@ class OrgIsolationE2eSpec : AppSpec<FunktorAllTestConfig>(orgIsolationTestApp) {
     private val kaRepo by service(KaWidgetsRepo::class)
     private val moRepo by service(MoWidgetsRepo::class)
 
-    private fun token(permissions: UserPermissions): String = kontainer.sessionBackedToken(
-        user = JwtUserData(id = UserId("e2e-user"), desc = "e2e", type = TestUser.USER_TYPE, email = EmailAddress("e2e@test.com")),
-        permissions = permissions,
-    )
+    private fun token(permissions: UserPermissions): String = isoToken(permissions, type = TestUser.USER_TYPE)
 
     // Two orgs, seeded once (orgs cleared first so reruns don't collide on slug).
     private val orgPair by lazy {
@@ -270,6 +285,46 @@ class OrgIsolationE2eSpec : AppSpec<FunktorAllTestConfig>(orgIsolationTestApp) {
             }
         }
 
+        backends.forEach { (backend, prefix, _) ->
+            "$backend: without operatorAccess a super-user crosses no org: 404 outside its selected org (ULTRA-00044)" {
+                val (acme, globex) = orgPair
+                val globexWidget = seedWidget(backend, globex)
+
+                apiApp {
+                    // Even of the user type an operator would have: nothing is configured
+                    listOf(
+                        UserPermissions(isSuperUser = true, org = OrgId(acme._id)),
+                        UserPermissions(isSuperUser = true),
+                    ).forEach { permissions ->
+                        authenticate(isoToken(permissions, type = OPERATOR_TYPE)) {
+                            request(HttpMethod.Get, "$prefix/orgs/${globex._key}/widgets/$globexWidget") {
+                                status shouldBe HttpStatusCode.NotFound
+                            }
+                        }
+                    }
+
+                    // Inside its selected org it works like any member
+                    val inGlobex = UserPermissions(isSuperUser = true, org = OrgId(globex._id))
+
+                    authenticate(isoToken(inGlobex, type = OPERATOR_TYPE)) {
+                        request(HttpMethod.Get, "$prefix/orgs/${globex._key}/widgets/$globexWidget") {
+                            status shouldBe HttpStatusCode.OK
+                        }
+                    }
+                }
+            }
+        }
+
+        "without operatorAccess the organisations API is not served, not even to a super-user (ULTRA-00044)" {
+            apiApp {
+                authenticate(isoToken(UserPermissions(isSuperUser = true), type = OPERATOR_TYPE)) {
+                    request(HttpMethod.Get, "/api/orgs") {
+                        status shouldBe HttpStatusCode.NotFound
+                    }
+                }
+            }
+        }
+
         // Opt-in ConsistentParam (backend-independent dispatch — exercised on karango only): both
         // widgets are same-org (org-isolation passes), so the ConsistentParamRule gates on the name.
         "karango: opt-in ConsistentParam rejects an inconsistent pair (404), accepts a consistent one (200)" {
@@ -295,6 +350,75 @@ class OrgIsolationE2eSpec : AppSpec<FunktorAllTestConfig>(orgIsolationTestApp) {
         "the saas module registers the org-isolation boot check + guard" {
             kontainer.getAll(RouteBootCheck::class).any { it is OrgIsolationBootCheck } shouldBe true
             kontainer.getAll(RouteParamsGuard::class).any { it is OrgIsolationGuard } shouldBe true
+        }
+    }
+}
+
+/**
+ * ULTRA-00044: with `operatorAccess(userType)`, only a super-user of that user type crosses orgs and uses the
+ * organisations API; a super-user of another type is bound to its selected org and refused at the API. Both backends.
+ */
+class OrgIsolationOperatorE2eSpec : AppSpec<FunktorAllTestConfig>(orgIsolationOperatorTestApp) {
+
+    private val orgs by service(OrgsStorage::class)
+    private val kaRepo by service(KaWidgetsRepo::class)
+    private val moRepo by service(MoWidgetsRepo::class)
+
+    private val orgPair by lazy {
+        runBlocking {
+            orgs.clear()
+            orgs.create(Organisation(slug = "acme-op", name = "Acme")) to
+                    orgs.create(Organisation(slug = "globex-op", name = "Globex"))
+        }
+    }
+
+    private suspend fun seedWidget(backend: String, org: Stored<Organisation>): String = when (backend) {
+        "karango" -> kaRepo.insert(KaWidget(orgId = org._id, name = "w"))._key
+        else -> moRepo.insert(MoWidget(orgId = org._id, name = "w"))._key
+    }
+
+    init {
+        listOf("karango" to "/e2e/ka", "monko" to "/e2e/mo").forEach { (backend, prefix) ->
+
+            "$backend: an operator crosses orgs; a super-user of another type gets 404 outside its selected org" {
+                val (acme, globex) = orgPair
+                val globexWidget = seedWidget(backend, globex)
+                val url = "$prefix/orgs/${globex._key}/widgets/$globexWidget"
+
+                apiApp {
+                    // The operator, with another org selected or none: 200
+                    val inAcme = UserPermissions(isSuperUser = true, org = OrgId(acme._id))
+
+                    listOf(inAcme, UserPermissions(isSuperUser = true))
+                        .forEach { permissions ->
+                            authenticate(isoToken(permissions, type = OPERATOR_TYPE)) {
+                                request(HttpMethod.Get, url) { status shouldBe HttpStatusCode.OK }
+                            }
+                        }
+
+                    // A super-user of another realm's type, and the operator type without super-user: 404
+                    authenticate(isoToken(inAcme, type = TestUser.USER_TYPE)) {
+                        request(HttpMethod.Get, url) { status shouldBe HttpStatusCode.NotFound }
+                    }
+                    authenticate(isoToken(UserPermissions(org = OrgId(acme._id)), OPERATOR_TYPE)) {
+                        request(HttpMethod.Get, url) { status shouldBe HttpStatusCode.NotFound }
+                    }
+                }
+            }
+        }
+
+        "the organisations API answers an operator, and refuses a super-user of another type (401)" {
+            apiApp {
+                authenticate(isoToken(UserPermissions(isSuperUser = true), type = OPERATOR_TYPE)) {
+                    request(HttpMethod.Get, "/api/orgs") { status shouldBe HttpStatusCode.OK }
+                }
+                authenticate(isoToken(UserPermissions(isSuperUser = true), type = TestUser.USER_TYPE)) {
+                    request(HttpMethod.Get, "/api/orgs") { status shouldBe HttpStatusCode.Unauthorized }
+                }
+                authenticate(isoToken(UserPermissions(), type = OPERATOR_TYPE)) {
+                    request(HttpMethod.Get, "/api/orgs") { status shouldBe HttpStatusCode.Unauthorized }
+                }
+            }
         }
     }
 }
