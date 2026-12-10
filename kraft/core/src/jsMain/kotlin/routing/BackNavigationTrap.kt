@@ -123,7 +123,7 @@ class BackNavigationTrap(
      */
     private fun isFragmentNavigation(): Boolean {
         val pushed = pushedHref ?: return false
-        val entry = entryHref ?: pushed
+        val entry = entryHref ?: return false
         val href = window.location.href
 
         if (href == pushed || href.substringBefore('#') != entry.substringBefore('#')) return false

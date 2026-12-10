@@ -68,6 +68,14 @@ a closed modal left behind (its page was left by a pushed navigation) no longer 
 
 Known and left as is:
 
+- Round 3 rerun, recorded: Forward onto a closed upper trap's entry (same address) runs the lower trap's block, e.g.
+  closes the lower FadingModal. The same as on master (per-instance markers); no test covers Forward.
+- Round 3 rerun, recorded: a `replaceUri` while the current entry is an anchor entry above the trap is not followed
+  (its state is null), so the next anchor click runs the block. Sibling of "an anchor after a pushed `navToUri`"
+  below; a Stop trap heals on re-push.
+- Round 3 rerun, recorded: a same-fragment anchor on the trap's own entry (activated at `#section`) replaces the
+  entry and wipes the marker; a variant of the round-1 row "an anchor back to the activation-time fragment".
+
 - Review round 3, recorded: after `deactivate()` then `activate()` in one tick, the earlier entry's marker stays as
   a dead duplicate entry below the new one (its `doGoBack` no longer acts on the new entry), so one extra Back is
   needed after a `Continue`.
@@ -173,7 +181,7 @@ The switch stays (coordinator decision, review round 1: all three reviewers foun
 | Round | Sev | `path:line` | Claim | Disposition | Reason |
 |---|---|---|---|---|---|
 | 1 | MAJOR | `BackNavigationTrap.kt` `isFragmentNavigation` step 2 | Step 2 compares with the address at activation; after a query-only `replaceUri` or a same-page `navToUri` while the trap is up, an anchor click runs the block (closes a FadingModal) | fix | the address of the trap's own entry moves with `replaceUri`; compare with that, keep `pushedHref` for step 1 and `doGoBack` |
-| 1 | MAJOR (security) / MINOR (impl, domain) | `BackNavigationTrap.kt` step 3 | Step 3 (the router check) is untested; `return true` survives | fix | tests: hash route change with the trap up, Path `history.go(-2)` to another path |
+| 1 | MAJOR (security) / MINOR (impl, domain) | `BackNavigationTrap.kt` step 3 | Step 3 (the router check) is untested; `return true` survives | fix | tests: hash route change with the trap up, Path `history.go(-2)` to another query of the same page (`/list?f=0`) |
 | 1 | MINOR | `BackNavigationTrap.kt` `onPopState` | Stacked traps: Back from an anchor entry lands on the upper trap's entry and fires the lower trap's block | fix | an activation sequence number in the marker; a trap ignores markers of traps activated after it |
 | 1 | MINOR | ticket | An anchor back to the activation-time fragment (`#intro` to `#details` to `#intro`) looks like Back | record | under "Known and left as is" unless the fix covers it |
 | 1 | decision | `kraft/core-tests/karma.config.d/history-throttle.js` | `--disable-ipc-flooding-protection` | keep (coordinator decision, all three reviewers found it sound) | |
@@ -188,6 +196,15 @@ The switch stays (coordinator decision, review round 1: all three reviewers foun
 | 3 | MINOR (impl, domain) | ticket | Record: a dead duplicate entry after deactivate then activate; a new entry over the stale one after F5 on a trap's entry | record | |
 | 3 | MINOR (impl) | class KDoc, CHANGELOG | "a later trap of the same page load and bundle that is still active" | fix (text) | |
 | 3 | MINOR (domain) | `BackNavigationTrap.kt` imports | `kotlin.*` imports last, as in `Router.kt` | fix | |
+
+Round 3 rerun at rung 2 (2026-12-10): clean.
+
+| Round | Sev | `path:line` | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 3 rerun | verdict | | CLEAN: all three charters, rung 2 (Fable) | | |
+| 3 rerun | MINOR | ticket | Forward onto a closed upper trap's entry; replaceUri on an anchor entry above the trap; same-fragment anchor on the trap's own entry | record | under "Known and left as is" |
+| 3 rerun | MINOR | ticket | Round-1 step-3 Reason: the test goes to another query of the same page, not another path | fix (text) | |
+| 3 rerun | NIT | `BackNavigationTrap.kt:126` | `entryHref ?: pushed` is dead: both are set together | fix | `?: return false` (the compiler needs a non-null `entry`) |
 
 **Verdict:**
 
@@ -206,3 +223,5 @@ The switch stays (coordinator decision, review round 1: all three reviewers foun
 - 2026-12-10: review round 2 fixes by maintainer decision "Load id + record gaps": page-load id in the marker, `doGoBack` reads the marker and address of its deactivation, two gaps recorded, QUESTION and CHANGELOG reworded. `:kraft:core-tests:jsTest` 629/0, `:kraft:semanticui:jsTest` 31/0.
 - 2026-12-10: review round 3 CLEAN; MINOR batch P1 to P5 (active-set check for later traps, one-tick test, two gaps recorded, KDoc and CHANGELOG wording, import order). `:kraft:core-tests:jsTest` 631/0, `:kraft:semanticui:jsTest` 31/0.
 - 2026-12-10: round 3 clean, MINORs checked by the coordinator.
+- 2026-12-10: round 3 rerun at rung 2 (Fable) clean; three gaps recorded, round-1 Reason cell fixed, dead `?: pushed`
+  dropped (`?: return false`). `:kraft:core-tests:jsTest` 631/0.
