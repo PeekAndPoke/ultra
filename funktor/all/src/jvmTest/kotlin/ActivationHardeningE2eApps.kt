@@ -194,11 +194,6 @@ object ActivateGate {
 }
 
 /**
- * Test hook: holds every re-send's marker write until [parties] of them arrived. Each request has then read the
- * marker and passed the delay check, so the conditional write ALONE decides which one sends (ULTRA-00130). Off (0)
- * by default; [arm] for one burst, [disarm] after it.
- */
-/**
  * Holds every armed sign-up just before its user is created, until all [arm]ed parties have arrived: each has
  * passed the existence check, so all but one must lose at the unique index (ULTRA-00051 round 1).
  */
@@ -229,6 +224,11 @@ object SignUpGate {
     }
 }
 
+/**
+ * Test hook: holds every re-send's marker write until [parties] of them arrived. Each request has then read the
+ * marker and passed the delay check, so the conditional write ALONE decides which one sends (ULTRA-00130). Off (0)
+ * by default; [arm] for one burst, [disarm] after it.
+ */
 object ResendGate {
     @Volatile
     private var parties: Int = 0

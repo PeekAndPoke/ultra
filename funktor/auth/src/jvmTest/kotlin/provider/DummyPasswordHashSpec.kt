@@ -70,8 +70,11 @@ class DummyPasswordHashSpec : FreeSpec() {
                 PasswordHasher.Hash.fromString(CompoundPasswordHasher.default.hashAsString("x")).id shouldBe primary.id
             }
 
-            val services = EmailAndPasswordAuth.Services(HasherOnlyDeps(CompoundPasswordHasher(leaves)))
-            val subject = EmailAndPasswordAuth(
+            // One hasher for the app; `Services` (and the provider) are built per request, as in production
+            val deps = HasherOnlyDeps(CompoundPasswordHasher(leaves))
+            val services = EmailAndPasswordAuth.Services(deps)
+
+            fun subjectWith(services: EmailAndPasswordAuth.Services) = EmailAndPasswordAuth(
                 capabilities = setOf(AuthProviderModel.Capability.SignIn),
                 frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c"),
                 log = NullLog,
@@ -79,11 +82,12 @@ class DummyPasswordHashSpec : FreeSpec() {
             )
             val realm = MinimalTestRealm(onLoadUserByEmail = { null })
             val request = AuthSignInRequest.EmailAndPassword(
-                provider = subject.id, email = "nobody@example.com", password = "a-password",
+                provider = "email-password", email = "nobody@example.com", password = "a-password",
             )
 
-            repeat(2) {
-                shouldThrow<AuthError> { subject.signIn(realm, request) }.code shouldBe
+            // Two requests: the second through a SECOND `Services` on the same hasher
+            listOf(services, EmailAndPasswordAuth.Services(deps)).forEach {
+                shouldThrow<AuthError> { subjectWith(it).signIn(realm, request) }.code shouldBe
                         AuthError.Code.INVALID_CREDENTIALS
             }
 
@@ -92,7 +96,7 @@ class DummyPasswordHashSpec : FreeSpec() {
                 leaves.drop(1).sumOf { it.checks } shouldBe 0
             }
 
-            withClue("the dummy hash was made once, by the primary, across both sign-ins") {
+            withClue("the dummy hash was made once per hasher, by the primary, across both requests") {
                 primary.hashes shouldBe 1
                 leaves.drop(1).sumOf { it.hashes } shouldBe 0
             }

@@ -120,18 +120,19 @@ data class MinimalTestUser(
     override val language: LanguageSettings = LanguageSettings.default,
 ) : AuthUser
 
+/** Messaging for unit tests. Its unexpected-call defaults throw [AssertionError], which no mail wrapper swallows. */
 class TestMessaging(
     val onSendPasswordChangedEmail: suspend (Stored<MinimalTestUser>) -> EmailResult = {
-        error("sendPasswordChangedEmail was not expected to be called")
+        throw AssertionError("sendPasswordChangedEmail was not expected to be called")
     },
     val onSendPasswordRecoveryEmil: suspend (Stored<MinimalTestUser>, String) -> EmailResult = { _, _ ->
-        error("sendPasswordRecoveryEmil was not expected to be called")
+        throw AssertionError("sendPasswordRecoveryEmil was not expected to be called")
     },
     val onSendAccountActivationEmail: suspend (Stored<MinimalTestUser>, String, String) -> EmailResult = { _, _, _ ->
-        error("sendAccountActivationEmail was not expected to be called")
+        throw AssertionError("sendAccountActivationEmail was not expected to be called")
     },
     val onSendSignUpAttemptEmail: suspend (Stored<MinimalTestUser>) -> EmailResult = {
-        error("sendSignUpAttemptEmail was not expected to be called")
+        throw AssertionError("sendSignUpAttemptEmail was not expected to be called")
     },
 ) : AuthRealm.Messaging<MinimalTestUser> {
     override suspend fun sendPasswordChangedEmail(user: Stored<MinimalTestUser>): EmailResult =

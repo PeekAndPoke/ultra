@@ -30,6 +30,7 @@ import io.peekandpoke.funktor.messaging.api.EmailResult
 import io.peekandpoke.ultra.datetime.Kronos
 import io.peekandpoke.ultra.datetime.MpInstant
 import io.peekandpoke.ultra.log.Log
+import io.peekandpoke.ultra.log.LogLevel
 import io.peekandpoke.ultra.remote.buildUri
 import io.peekandpoke.ultra.security.password.PasswordHasher
 import io.peekandpoke.ultra.security.user.EmailAddress
@@ -125,7 +126,8 @@ class EmailAndPasswordAuth(
         /**
          * A hash of a password nobody knows, made by the configured hasher: a check against it costs what a real
          * check costs, which is what an unknown address must cost at sign-in. Make it once per hasher, not per call:
-         * a hash on every call would make the unknown address the slow one.
+         * a hash on every call would make the unknown address the slow one. The default `Services` caches per hasher
+         * INSTANCE, so a `PasswordHasher` built per request defeats the cache.
          */
         fun dummyPasswordHash(): String
 
@@ -629,8 +631,10 @@ class EmailAndPasswordAuth(
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: Error) {
+            throw e
         } catch (e: Throwable) {
-            log.warning("The 'Sign-up attempt' notice for user ${user._id} failed: ${e.message}")
+            log.log(LogLevel.WARNING, "The 'Sign-up attempt' notice for user ${user._id} failed", e)
         }
     }
 
@@ -638,6 +642,9 @@ class EmailAndPasswordAuth(
      * Reserves the next notice slot of [owner] BEFORE the mail, so a failing or slow mail cannot be retried at full
      * speed: the first notice inserts the record under its fixed key, a later one replaces it while unchanged. Of
      * concurrent notices only one write lands; true for that one.
+     *
+     * A cycle older than `pendingAccountLifetime` restarts at the first delay, with this notice: an expired pending
+     * address is signed up anew and mails at once, so an active one does too (ULTRA-00051 round 2).
      */
     private suspend fun reserveSignUpAttemptNotice(realm: AuthRealm<*>, owner: UserId): Boolean {
         val now = services.instantNow()
@@ -647,15 +654,21 @@ class EmailAndPasswordAuth(
                 AuthRecord.SignUpAttemptNotice(realm = realm.id, ownerId = owner, createdAt = now)
             )
 
-        val nextAt = (read.value.lastSentAt ?: read.value.createdAt)
-            .plus(realm.tokenConfig.activationResendDelay(read.value.resends))
+        val notice = read.value
+        val cycleStart = notice.cycleStartedAt ?: notice.createdAt
 
-        if (nextAt > now) return false
+        val next = when {
+            now > cycleStart.plus(realm.tokenConfig.pendingAccountLifetime) -> notice.copy(
+                resends = notice.resends + 1, lastSentAt = now, cycleStartedAt = now, cycleFirst = notice.resends + 1,
+            )
 
-        return services.replaceSignUpAttemptNotice(
-            read = read,
-            next = read.modify { it.copy(resends = it.resends + 1, lastSentAt = now) },
-        ) != null
+            (notice.lastSentAt ?: cycleStart)
+                .plus(realm.tokenConfig.activationResendDelay(notice.resends - notice.cycleFirst)) > now -> return false
+
+            else -> notice.copy(resends = notice.resends + 1, lastSentAt = now)
+        }
+
+        return services.replaceSignUpAttemptNotice(read = read, next = read.withValue(next)) != null
     }
 
     /** Sends one auth mail for [user]; a failed or throwing [send] is logged and answered as a failure, never thrown. */
@@ -664,8 +677,12 @@ class EmailAndPasswordAuth(
             send()
         } catch (e: CancellationException) {
             throw e
+        } catch (e: Error) {
+            throw e
         } catch (e: Throwable) {
-            EmailResult.ofError(e)
+            log.log(LogLevel.WARNING, "Sending the '$what' email threw for user ${user._id}", e)
+
+            return EmailResult.ofError(e)
         }
 
         if (result.success.not()) {
@@ -914,13 +931,8 @@ class EmailAndPasswordAuth(
             generation.takeIf { realm.advanceAuthGeneration(owner, expected = it, password = key, keep = keep) }?.plus(1)
         } ?: throw AuthError.passwordChangedMeanwhile()
 
-        val emailResult = realm.messaging.sendPasswordChangedEmail(user)
-
-        if (emailResult.success.not()) {
-            log.warning(
-                "Sending 'Password Changed' Email failed for user ${user._id} ${user.value.email}"
-            )
-        }
+        // The password is changed: a failing or throwing mail must not answer otherwise
+        sendLogged(what = "Password Changed", user = user) { realm.messaging.sendPasswordChangedEmail(user) }
 
         return AuthSetPasswordResponse(success = true)
     }
@@ -965,17 +977,14 @@ class EmailAndPasswordAuth(
             )
         }
 
-        val emailResult = realm.messaging.sendPasswordRecoveryEmil(
-            user = user,
-            resetUrl = buildUri(frontendUrls.routes.resetPassword.pattern) {
-                set(AuthFrontendRoutes.PROVIDER_PARAM, id)
-                set(AuthFrontendRoutes.TOKEN_PARAM, token)
-            }
-        )
-
-        if (emailResult.success.not()) {
-            log.warning(
-                "Sending 'Password Recovery' Email failed for user ${user._id} ${user.value.email}"
+        // A throw would answer a known address unlike an unknown one (a 500 next to a 200)
+        sendLogged(what = "Password Recovery", user = user) {
+            realm.messaging.sendPasswordRecoveryEmil(
+                user = user,
+                resetUrl = buildUri(frontendUrls.routes.resetPassword.pattern) {
+                    set(AuthFrontendRoutes.PROVIDER_PARAM, id)
+                    set(AuthFrontendRoutes.TOKEN_PARAM, token)
+                }
             )
         }
 
@@ -1070,7 +1079,7 @@ class EmailAndPasswordAuth(
 
         // Send email to the user to notify them that their password has been changed
         realm.users.loadById(tokenRecord.resolve().ownerId)?.let { user ->
-            realm.messaging.sendPasswordChangedEmail(user)
+            sendLogged(what = "Password Changed", user = user) { realm.messaging.sendPasswordChangedEmail(user) }
         }
 
         return AuthRecoverAccountResponse.SetPasswordWithToken(

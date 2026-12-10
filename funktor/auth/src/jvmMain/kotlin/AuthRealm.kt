@@ -31,6 +31,7 @@ import io.peekandpoke.funktor.auth.model.LanguageSettings
 import io.peekandpoke.funktor.auth.model.PasswordPolicy
 import io.peekandpoke.funktor.auth.model.RealmId
 import io.peekandpoke.funktor.auth.provider.AuthProvider
+import io.peekandpoke.funktor.auth.provider.EmailAndPasswordAuth
 import io.peekandpoke.funktor.auth.provider.hasCapability
 import io.peekandpoke.funktor.auth.provider.supportsSignIn
 import io.peekandpoke.funktor.messaging.Email
@@ -708,9 +709,10 @@ interface AuthRealm<USER : AuthUser> {
     /**
      * Signs up a new user. Providers should check their SignUp capability internally.
      *
-     * A provider with the SignUp capability whose sign-up is refused as `notSupported` (a user adapter that creates
-     * no users) answers like any sign-up, with no session: an existing address answers so, and a 400 for a fresh one
-     * would tell them apart (ULTRA-00051). Logged as an error: the realm is misconfigured.
+     * Through the email-and-password provider, a sign-up refused as `notSupported` (a user adapter that creates no
+     * users) answers like any sign-up, with no session: an existing address answers so, and a 400 for a fresh one
+     * would tell them apart (ULTRA-00051). Logged as an error: the realm is misconfigured. SSO keeps the refusal: its
+     * caller proves the address, so the answer tells them nothing new.
      */
     suspend fun signUp(request: AuthSignUpRequest): AuthSignUpResponse {
         val provider = getProvider(request.provider).supporting(Capability.SignUp)
@@ -718,7 +720,7 @@ interface AuthRealm<USER : AuthUser> {
         val result = try {
             provider.signUp(realm = this, request = request)
         } catch (e: AuthError) {
-            if (e.code != AuthError.Code.NOT_SUPPORTED) throw e
+            if (e.code != AuthError.Code.NOT_SUPPORTED || provider !is EmailAndPasswordAuth) throw e
 
             deps.log.error("Sign-up through '${provider.id}' in realm '${id.value}' is not supported below the provider", e)
 

@@ -220,6 +220,42 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
             }
         }
 
+        "An ACTIVE address and one with NO account mail at the same calls, across the pending-account lifetime" {
+            // Round 2: the notice delays grew forever while an expired pending address starts again. The calls climb
+            // the delays, then two calls after the lifetime 6 minutes apart: without the restart the active address
+            // is still at a long delay and the second call sends nothing.
+            val active = freshEmail("active")
+            activeAccount(active)
+            val none = freshEmail("none")
+            val lifetime = tokenConfig.pendingAccountLifetime
+            emails.clear()
+
+            val steps = listOf(
+                0.minutes, 6.minutes, 16.minutes, lifetime - 22.minutes + 1.minutes, 6.minutes,
+            )
+            val mailed = mutableListOf<Pair<Boolean, Boolean>>()
+
+            try {
+                steps.forEach { step ->
+                    kronos.mutate { advanceBy(step) }
+
+                    val before = emails.capturedTo(none).size to emails.capturedTo(active).size
+                    signUp(none).status shouldBe HttpStatusCode.OK
+                    signUp(active).status shouldBe HttpStatusCode.OK
+
+                    mailed += (emails.capturedTo(none).size > before.first) to
+                            (emails.capturedTo(active).size > before.second)
+                }
+            } finally {
+                kronos.set(Kronos.systemUtc)
+            }
+
+            withClue("per call: (no account mailed, active mailed)") {
+                mailed.map { it.second } shouldBe mailed.map { it.first }
+                mailed.map { it.first } shouldBe listOf(true, true, true, true, true)
+            }
+        }
+
         "A burst of sign-ups of one FRESH address answers 200 to every one, and creates one account" {
             // Round 1: the losers of the unique index got 400 while an existing address always gets 200.
             val email = freshEmail("burst")
@@ -260,9 +296,11 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
             answers.map { it.status }.toSet() shouldBe setOf(HttpStatusCode.OK)
             answers.toSet() shouldHaveSize 1
 
-            withClue("one account, one activation mail with its link") {
+            withClue("one account, one mail: the activation link, no stray notice") {
                 users.byEmail(EmailAddress.of(email)).shouldNotBeNull()
-                emails.capturedTo(email).count { it.hrefs().any { href -> href.startsWith(activationLinkPrefix) } } shouldBe 1
+                val mails = emails.capturedTo(email)
+                mails shouldHaveSize 1
+                mails.single().hrefs().first() shouldStartWith activationLinkPrefix
             }
         }
 

@@ -125,7 +125,11 @@ sealed interface AuthRecord : Timestamped {
      * When the owner of an ACTIVE account was last told that someone signed up with its address (ULTRA-00051): the
      * same growing delay as re-sent activation mails (`RealmTokenConfig.activationResendDelays`) keeps that notice
      * from becoming a mail faucet. One per owner and realm, under the fixed key [keyOf]: inserted by the first notice,
-     * then only replaced while unchanged, so of concurrent sign-ups one sends.
+     * then only replaced while [resends] is unchanged, so of concurrent sign-ups one sends.
+     *
+     * The delays run in CYCLES as long as a pending account lives (`RealmTokenConfig.pendingAccountLifetime`): an
+     * expired pending address signs up anew and starts again at the first delay, so an active one must too, or the
+     * mail pattern tells them apart.
      */
     data class SignUpAttemptNotice(
         override val realm: RealmId,
@@ -134,12 +138,16 @@ sealed interface AuthRecord : Timestamped {
         override val createdAt: MpInstant = MpInstant.Epoch,
         override val updatedAt: MpInstant = createdAt,
         /**
-         * Notices sent after the first; indexes `RealmTokenConfig.activationResendDelays`. Named like
-         * [PendingActivation.resends]: the conditional replace of both checks this field.
+         * Notices sent after the very first, over all cycles: only ever grows, so the conditional replace (which
+         * checks this field, as for [PendingActivation.resends]) also tells two cycle restarts apart.
          */
         val resends: Int = 0,
         /** When the last notice was sent; null means the first, at [createdAt]. */
         val lastSentAt: MpInstant? = null,
+        /** When the current cycle began, with a notice; null means [createdAt]. */
+        val cycleStartedAt: MpInstant? = null,
+        /** [resends] at the start of the current cycle: `resends - cycleFirst` indexes the delays. */
+        val cycleFirst: Int = 0,
     ) : AuthRecord {
         companion object : Polymorphic.TypedChild<SignUpAttemptNotice> {
             override val identifier = "sign-up-attempt-notice"
