@@ -391,8 +391,10 @@ class OrgIsolationSpec : StringSpec({
             guard to caller(UserPermissions(isSuperUser = true, org = selected("globex")), type = "Operator"),
             // no operatorAccess configured, a super-user with no selected org
             guard to caller(UserPermissions(isSuperUser = true)),
-        ).forEach { (g, c) ->
-            g.guard(p, c) shouldBe GuardVerdict.DenyAsNotFound
+        ).forEachIndexed { idx, (g, c) ->
+            withClue("case $idx: type ${c.record.type}, ${c.permissions}") {
+                g.guard(p, c) shouldBe GuardVerdict.DenyAsNotFound
+            }
         }
 
         // A super-user that is not an operator still works inside its selected org

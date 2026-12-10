@@ -42,7 +42,7 @@ the latter for anything that mutates tenant data.
 
 Realms: `operators`, `b2b`, `b2b2c`. For every ordered pair (issuer ≠ target):
 
-- [ ] Token from realm A → a realm-B-only endpoint ⇒ **401/403** (6 pairs). Until the primitive lands,
+- [x] Token from realm A → a realm-B-only endpoint ⇒ **401/403** (6 pairs). Done 2026-12-10: `CrossRealmMatrixTest`. Until the primitive lands,
       these fail — that's the point; they lock the boundary once built.
 - [ ] **Role-name collision:** a `b2b` user with role `"admin"` → a `b2b2c` endpoint gated on
       `"admin"` ⇒ rejected (realm boundary must dominate a matching role string).
@@ -52,8 +52,9 @@ Realms: `operators`, `b2b`, `b2b2c`. For every ordered pair (issuer ≠ target):
       `select-org` ⇒ rejected (`findByToken` is realm-scoped — assert it).
 - [ ] **Same email, different realms:** the same email seeded in all three stores; a token from one
       realm must act only as that realm's identity, never grant the others' access.
-- [ ] **Operator scope:** operator token → tenant mutation endpoint ⇒ behaviour matches the decision
-      above (blocked, or allowed-and-audited).
+- [x] **Operator scope:** operator token → tenant mutation endpoint ⇒ behaviour matches the decision
+      above (blocked, or allowed-and-audited). Settled 2026-12-10 by D3 "B": allowed for an operator, NOT audited
+      (see "Known consequences"); `OrgIsolationOperatorE2eSpec` covers the caller-binding.
 - [ ] Baseline crypto: forged/tampered signature ⇒ 401; expired JWT ⇒ 401 (already covered by
       `AuthApiSpec` for one realm — extend across realms).
 
@@ -192,7 +193,7 @@ cross-realm refresh and org-selection, same email) stay as listed for a later pa
 
 ### CHANGELOG lines
 
-The three Breaking lines under "What breaks" above, plus under Added:
+The Breaking lines under "What breaks" above, plus under Added:
 
 - funktor saas: `operatorAccess(userType)` in the saas config names the user type that operates the SaaS (the
   organisations API, cross-org access).
@@ -207,18 +208,22 @@ The three Breaking lines under "What breaks" above, plus under Added:
 
 - `rest.astro:189` and `funktor.md:213`: the `OrgsApi` example with the floor `isSuperUser()` only.
 - `rest.astro:299`, `rest.astro:315-316` and `funktor.md:294`: `guard(params, permissions)`, now `guard(params, caller)`.
+- `saas.astro:19-26` and `funktor.md:883-887`: the wiring paragraph says `useKarango()` registers the `orgs` API;
+  now only `operatorAccess(userType)` does.
 - `saas.astro:70` and `funktor.md:923`: "authorize with the auth rule DSL so super-users pass"; a super-user that is
   not an operator no longer passes another org's `OrgAwareParam` routes.
 - `operatorAccess(userType)` is not documented anywhere yet.
 
 ### Gate
 
-- Round 1 (strict, rung 2, 2026-12-10): CLEAN in all three charters. MINOR batch done: KDocs (`OrgIsolation.kt`
-  binding text, `routing.kt` `[caller]` and the `dispatchPhase2` KDoc moved to its function); the two CHANGELOG lines
-  above; the demo matrix also sends the admin super-user to the b2b and b2b2c endpoints (401) and counts real 401
-  outcomes; `operatorAccess` called twice with different types fails (`check`, `SaasOperatorAccessSpec`); docs list
-  and known consequences recorded. Mutant AB1 (the check removed) RED. Suites: rest 157/0/0 (19 files), saas 88/0/0
-  (10; +3), funktor/all 822/0/0 (79), demo 68/0/0 (15).
+| Round | Rung | Date | Verdict | Fixes (MINOR / NIT) | Commit |
+|---|---|---|---|---|---|
+| 1 | 2 (strict) | 2026-12-10 | CLEAN, all three charters | KDocs (binding text, `[caller]`, `dispatchPhase2` KDoc placement); two CHANGELOG lines; demo matrix: admin super-user at every realm endpoint, real 401 outcomes counted; `operatorAccess` with a second type fails (`SaasOperatorAccessSpec`, mutant AB1 RED); docs list; known consequences | 55c78efe5 |
+| 2 | 3 (strict) | 2026-12-10 | CLEAN, all three charters; gate done | CHANGELOG count wording; `operatorAccess` KDoc narrowed to one saas config block; two more false-docs entries; ULTRA-00099 note; mutants AB2 (blank type) and AB3 (`isSuperUser()` dropped from the `OrgsApi` floor); `withClue` in the unit matrix; matrix boxes ticked | this batch |
+
+Suites after round 1: rest 157/0/0 (19 files), saas 88/0/0 (10), funktor/all 822/0/0 (79), demo 68/0/0 (15).
+After round 2's batch: mutants AB2 and AB3 RED (cmp-identical restore); saas 88/0/0 (10), funktor/all 822/0/0 (79).
+ULTRA-00044 gate done; status stays IN REVIEW until the coordinator merges.
 
 ## History
 
@@ -232,3 +237,4 @@ The three Breaking lines under "What breaks" above, plus under Added:
 - 2026-12-10, maintainer: 1 "A: fail closed (Rec.)"; 2 "A: pass the User (Rec.)"; 3 "A: super-user + type (Rec.)".
 - 2026-12-10: implemented (routes track); mutants AA1 to AA6d RED; sent to the coordinator for the strict gate.
 - 2026-12-10: gate round 1 CLEAN; MINOR batch done (own commit); round 2 (rung 3) next.
+- 2026-12-10: gate round 2 (rung 3) CLEAN, gate done; last MINOR batch committed.
