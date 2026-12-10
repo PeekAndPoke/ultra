@@ -57,6 +57,18 @@ These are the residual/edge scenarios to actively attempt.
 - ULTRA-00094 (route check followups) — the linter/hardening backstops (items 2, 4).
 - ULTRA-00039 (redteam saas orgs) — the broader org red-team; fold these in.
 
+## Added 2026-12-10 (ULTRA-00094 items 1 and 6, gate residuals)
+
+- **Entity side without saas.** An app without the saas module and with a route whose param is `Stored<X>`, `X :
+  OrgAware`, but whose params are not `OrgAwareParam`, starts and serves any org's rows. The start refusal covers
+  `OrgAwareParam` routes only. Attack: build that app and read another org's row.
+- **Routes outside ApiFeatures.** A route mounted through the public `Route.handle` from an `ApiRoutes` not exposed
+  as an `ApiFeature` is never start-checked. Without saas, an `OrgAwareParam` route mounted that way runs unguarded.
+- **Markers on request bodies.** Guards see params only. The start refuses a body whose declared type (or a type
+  argument) implements a guard marker, but not: a sealed body type whose SUBTYPE implements the marker
+  (`MoveToOrg : MoveBody, OrgAwareParam`), nor a marker one property down (`Body(val target: InvoiceParams)`).
+  Attack: smuggle another org's id through either shape (see also ULTRA-00386).
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00095 (was `docs/tasks/20260723-redteam-org-isolation.md`).
