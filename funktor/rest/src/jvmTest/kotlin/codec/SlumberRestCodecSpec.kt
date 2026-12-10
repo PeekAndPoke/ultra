@@ -43,6 +43,10 @@ class SlumberRestCodecSpec : StringSpec({
 
         thrown.message shouldBe
                 "Could not convert request body to '${kType<Body>().type}': VcId must not be blank"
+
+        withClue("the answer shows it: it is the client message (ULTRA-00053)") {
+            thrown.clientMessage shouldBe thrown.message
+        }
     }
 
     // ULTRA-00292: these were a 500 whose answer and log line quoted the whole body, a cleartext password included.
@@ -56,6 +60,7 @@ class SlumberRestCodecSpec : StringSpec({
         // Slumber names the object the field is missing from, not the field.
         thrown.message shouldBe "Could not convert request body to '${kType<Login>().type}': Value at path 'root' must not be null"
         thrown.message shouldNotContain secret
+        thrown.clientMessage shouldBe thrown.message
         withClue("nor does the cause, whose trace a non-production answer shows (ULTRA-00300)") {
             thrown.stackTraceToString() shouldNotContain secret
         }

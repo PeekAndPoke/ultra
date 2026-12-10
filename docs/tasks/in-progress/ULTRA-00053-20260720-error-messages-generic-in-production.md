@@ -1,7 +1,6 @@
 # ULTRA-00053: Error responses must not return `cause.message` in production
 
-> **Status (2026-07-22): NOT STARTED.** tactical slice; see
-> ULTRA-00055 (exception disclosure architecture) for the umbrella design
+> **Status (2026-12-10): IN PROGRESS.** IN REVIEW: implemented on wt/routes, waiting for the review gate
 >
 > **Part of:** ULTRA-00250 (Route auth and error disclosure epic)
 
@@ -370,6 +369,135 @@ Commands:
 - **SSE boundary.** The architecture doc flags `funktor/rest/src/jvmMain/kotlin/routing.kt:164-181`
   as unproven. Not investigated in this pass — still open there, not here.
 
+## Implementation (2026-12-10, wt/routes, together with ULTRA-00055)
+
+Disclosure model C, enforced directly (decision "Rollout: enforce directly"); the staged rollout (section 6) is
+SUPERSEDED, and so is the error id through `withInfo` (decision: typed field).
+
+- `ultra/common/src/commonMain/kotlin/HasClientMessage.kt`: the marker, `val clientMessage: String`.
+- `ultra/remote/src/commonMain/kotlin/ApiResponse.kt`: typed `errorId: String? = null` (last constructor parameter),
+  `withErrorId(...)`; `map()` keeps it. Unknown keys checked first, as the decision asks: the TypeScript schema is a
+  non-strict `z.object`, which drops keys it does not know; the demo Kotlin clients (`funktor-demo/*/api.kt`) and
+  `DevtoolsResponseObserver` decode with `ignoreUnknownKeys = true`. `ApiClient` takes the app's own `Json`, so a
+  Kotlin client app without `ignoreUnknownKeys` on an older ultra than its server cannot read the new field
+  (CHANGELOG line below).
+- `ultra/codegen/src/main/resources/ts/runtime/apiResponse.ts`: `errorId` in the interface and the schema;
+  `ApiResponseParitySpec` and `ts-verify/verifyRuntime.ts` follow. (`http.ts`, the kraft-msg track's, untouched.)
+- `funktor/rest/src/jvmMain/kotlin/ApiStatusPages.kt`: `exposesStackTraces` and `errorDetail` deleted. New:
+  `GENERIC_ERROR_MESSAGE`; `newErrorId()` (12 hex chars from `SecureRandom`, minted once per failure);
+  `exposesDiagnostics(call)` (the call kontainer's `UserProvider`, `isSuperUser`; a throw is a no; no `AppConfig`
+  lookup); `clientMessageOf(cause)` (`clientMessage` or the generic text, never `Throwable.message`);
+  `withDiagnostics(call, cause, errorId)` (sets `errorId`, and for a superuser adds the stack trace as an info
+  message).
+  - 500: the uri line, then `clientMessageOf(cause)`, the id, the trace for a superuser.
+  - 400 (`CouldNotConvertException`): its `clientMessage`, the id, the trace for a superuser. Now logged
+    (`logBadRequest`), so the id resolves.
+  - 404: its one message and the id, NO stack trace for anyone. Decided here (see QUESTION): a 404 is no failure to
+    diagnose, and its one-message shape is what clients key on (`InsightsSwitchOffSpec`, the ULTRA-00190
+    `vue-verify` refusals). An earlier draft added the superuser trace to the 404 and broke `InsightsSwitchOffSpec`
+    line 66 (coordinator's full run); fixed, and pinned by the new superuser 404 case.
+- `funktor/rest/src/jvmMain/kotlin/respond.kt`: the 401's "Failed auth rules" info is gated by
+  `ApiStatusPages.exposesDiagnostics(this)` instead of `appConfig.ktor.isNotProduction`. No environment gate is left
+  on a render boundary.
+- `funktor/core/src/jvmMain/kotlin/error_logging.kt`: `logNotFound`, `logBadRequest`, `logInternalError(message,
+  cause)` take an optional `errorId` and write an `Error-Id: <id>` line. The inspect logging UI searches the
+  message, so the id finds the entry (tested through `LoggingApi.list(search = id)`).
+- `funktor/core/src/jvmMain/kotlin/broker/exception.kt`: `CouldNotConvertException` implements `HasClientMessage`;
+  optional constructor parameters `clientMessage` (default "A request parameter could not be parsed") and
+  `expected`; factories `expecting(expected)` and `forParameter(name, cause)`.
+- `funktor/core/src/jvmMain/kotlin/broker/vault/javatime.kt`: the four throws use `expecting(...)` with a fixed
+  format text, the value is in no message; `mpdatetime.kt:55` names the type, not the value.
+- `funktor/core/src/jvmMain/kotlin/broker/IncomingConverter.kt` (the kraft-msg track edits this file too): ONE added
+  catch clause, new lines 59-61, `catch (e: CouldNotConvertException) { throw
+  CouldNotConvertException.forParameter(k.first.name!!, e) }`. Nothing else in the file changed.
+- `funktor/rest/src/jvmMain/kotlin/codec/SlumberRestCodec.kt`: a body rejection passes its message as
+  `clientMessage` (ULTRA-00292's decision that the body 400 names the type and the path stands); private helper
+  `bodyRejected`; two comments updated. `routing.kt` not touched.
+- `KarangoQueryException` restructuring (section 3): BLOCKED, `karango/core` is outside this track. Its message is
+  never rendered any more, and ULTRA-00300 already took the values out; worth a small karango ticket.
+
+### QUESTIONs
+
+- QUESTION: a 404 carries the id but never a stack trace (see above). Model C says a superuser gets the trace; read
+  as "of a failure", and a 404 has none worth showing. Keep?
+- QUESTION: 401 answers get no `errorId`; "every error answer" read as every answer of the status pages (400, 404,
+  500). Handler-built answers (`ApiResponse.badRequest()` in a handler) get none either. Should 401 carry one?
+- QUESTION: a body 400 names the Kotlin type as `KType.toString()`, an FQCN (ULTRA-00292, kept). The guard against
+  `io.peekandpoke.` covers the 500s, the 404 and the URL-parameter 400. Shorten to the simple name?
+- QUESTION: the superuser's stack trace rides as an `info` message (the ticket's sketch), not a typed field.
+- QUESTION: the superuser's trace of a URL-parameter 400 includes the java.time parser's message, which quotes the
+  caller's own value. Acceptable for a superuser?
+- QUESTION: 400 and 404 still log at INFO; the logging UI's default level filter is WARNING, so their ids show only
+  after lowering it.
+- Follow-ups noticed, not done: an unknown enum value in a URL parameter throws `NoConverterFoundException`
+  (`broker/vault/primitive.kt:53`), a 500 for a client error; a malformed `MpInstant`/`MpLocalDate` URL parameter is
+  a 404 (the `IllegalArgumentException` path).
+
+### Test evidence
+
+- `ErrorDisclosureE2eSpec` (funktor/all, new; `ErrorDisclosureProbeApi.kt` holds its public probe routes and app):
+  run as `ErrorDisclosureProdE2eSpec` (`prod`) and `ErrorDisclosureTestE2eSpec` (`test`), 23 cases each, identical
+  expectations (the regression guard against an environment gate). Anonymous and regular callers: a 500 (exact
+  messages: the uri line and the generic text), a `HasClientMessage` 500 (its client message), a URL-parameter 400
+  ("Parameter 'at' must be a time like '13:45' or '13:45:00'"), a 404 (its one message), a 401 (no failed rules),
+  and a driver error on Karango and on Monko (`MatrixTest2d`); every one carries a 12-hex `errorId`, and the whole
+  body holds none of the seeded secret, `FOR d IN`, `FILTER`, `Error while querying`, `AQL query failed`,
+  `/var/lib`, `java.`, `io.peekandpoke.`, `Exception`, a stack frame. Superuser: the 500, the 400 and both driver
+  errors carry the trace (`IllegalStateException`, `CouldNotConvertException`, `KarangoQueryException`,
+  `MonkoQueryException`); the 401 names "Failed auth rules: Forbidden to everyone"; the 404 keeps its one message.
+  The id is fresh per failure; for a 500 and a 400 it is on exactly one app-log line and the inspect logging API
+  (`LoggingApi.list(search = id, minLevel = INFO)`) finds exactly that entry.
+- `ShowcaseWorkersDisclosureTest` (funktor-demo, new): a stored failed run with a seeded secret; the public
+  `getWorkers` answers "failure" and no secret.
+- Unit: `ApiStatusPagesSpec` (rewritten, 5): generic text, client message, the parameter 400 text, the
+  `CouldNotConvertException` default, error-id shape and freshness. `IncomingConverterSpec` (+1),
+  `IncomingJavaTimeConverterSpec` (+4 types x 2 inputs): the parameter and the format, no value.
+  `SlumberRestCodecSpec`: the body 400's `clientMessage` equals its message. `ApiResponseSpec` (+3): `withErrorId`,
+  `map()`, kotlinx round trip, an envelope without the id, an old-shape reader with `ignoreUnknownKeys`.
+  `ApiResponseParitySpec` and `ts-verify` (`apiResponse: keeps the errorId of an error answer`).
+- RED before: against the old code every e2e case fails on the missing `errorId`; the cases' own claims are pinned
+  by the mutants below.
+- Mutation check (cp backup, mutate, run both ErrorDisclosure specs, restore, cmp), all RED, all restored:
+  - M1 `exposesDiagnostics` always true: 24 of 46 failed (anonymous/regular see traces and failed rules)
+  - M2 `exposesDiagnostics` always false: 10 of 46 (superuser cases)
+  - M3 `clientMessageOf` renders `cause.message`: 14 of 46
+  - M4 the 401 gate always open (the old `test` behaviour): 4 of 46
+  - M5 `IncomingConverter` rethrows without `forParameter`: 4 of 46
+  - M6 `logInternalError` without the id: 2 of 46 (log line, logging API)
+  - M7 the 404 with the superuser trace (the `InsightsSwitchOffSpec` break): 2 of 46
+  - M8 `withDiagnostics` sets no `errorId`: 34 of 46
+  - M9 demo `getWorkers` back to `"failure: ${r.message}"`: `ShowcaseWorkersDisclosureTest` 1 of 1
+- Green via `console/wt-gradle.sh` (counts from the XML): `:funktor:all:jvmTest` 751 / 0 failures / 0 errors;
+  `:funktor-demo:server:test` 58 / 0 / 0; `:funktor:core:jvmTest` 805 / 0 / 0 (2 skipped); `:funktor:rest:jvmTest`
+  136 / 0 / 0; `:ultra:remote:jvmTest` 170 / 0 / 0; `:ultra:codegen:test` 331 / 0 / 0; `:ultra:codegen:tsVerify`
+  passed. The funktor/all run predates only the mutants (each restored, cmp-identical). No JS/native compile sweep
+  for `ultra/remote` (the change is one defaulted common field).
+
+### Proposed CHANGELOG
+
+- Breaking: funktor-rest: a 500 shows "An internal error occurred. Please quote the error id when reporting it."
+  (or the cause's `HasClientMessage.clientMessage`), never the exception's message; the stack trace is in an error
+  answer only for a superuser caller, in every environment (dev and test callers no longer see it). (ULTRA-00053)
+- Breaking: funktor-rest: the 401's "Failed auth rules" line is shown to superuser callers only, in every
+  environment. (ULTRA-00053)
+- Breaking: funktor-rest: `ApiStatusPages.exposesStackTraces` and `ApiStatusPages.errorDetail` are removed; use
+  `exposesDiagnostics(call)` and `clientMessageOf(cause)`. (ULTRA-00053)
+- Breaking: funktor-core: a 400 for a URL parameter names the parameter and the expected format ("Parameter 'at'
+  must be a time like '13:45' or '13:45:00'"), never the value. A `CouldNotConvertException` shows its
+  `clientMessage` (default "A request parameter could not be parsed"), not its message. (ULTRA-00053)
+- Features: funktor-rest: every 400, 404 and 500 of the status pages carries `errorId` and logs it as
+  `Error-Id: <id>`; search for it in the logging UI. (ULTRA-00053)
+- Features: ultra-remote: `ApiResponse.errorId` and `withErrorId`; the TS runtime's `ApiResponse` has `errorId`. A
+  Kotlin client whose `Json` does not ignore unknown keys needs this ultra version to read answers of a server of
+  this version. (ULTRA-00053)
+- Features: ultra-common: `HasClientMessage`, the one way an exception's own text reaches a client. (ULTRA-00053)
+
+### Docs statements
+
+- No docs page or LLM mirror says error answers carry stack traces, names `exposesStackTraces`/`errorDetail` or
+  lists the envelope fields (grep of `docs-site/src`): nothing became false. Missing, for the docs follow-up:
+  `errorId` and finding it in the logging UI, `HasClientMessage` for app exceptions, the superuser-only trace.
+
 ## Review record (filled by /feature-review)
 
 | Reviewer | Verdict | Confirmed findings |
@@ -393,3 +521,5 @@ Fixes applied: ...
 ## History
 
 - 2026-10-21: numbered ULTRA-00053 (was `docs/tasks/20260720-error-messages-generic-in-production.md`).
+- 2026-12-10: implemented on wt/routes with ULTRA-00055 (model C, typed `errorId`, enforced directly); IN REVIEW.
+- 2026-12-10: IN PROGRESS. IN REVIEW: implemented on wt/routes, waiting for the review gate

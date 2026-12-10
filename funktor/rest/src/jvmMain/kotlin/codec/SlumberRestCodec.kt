@@ -114,8 +114,7 @@ class SlumberRestCodec(
      * reflectively while awaking, so a violated invariant arrives wrapped in an
      * [InvocationTargetException] — which is neither an `AwakerException` (so slumber's
      * [awake] does not handle it) nor a [CouldNotConvertException] (so the status-page mapping
-     * would report it as an internal server error, log it as an internal error, and outside
-     * production echo the stack trace back to the caller).
+     * would report it as an internal server error and log it as an internal error).
      *
      * The body is CLIENT-supplied, so a rejected value is a client error. This mirrors what
      * `IncomingValueClassConverter` already does on the URI-param path, where the same failure
@@ -130,16 +129,14 @@ class SlumberRestCodec(
         try {
             return awake(asType, data)
         } catch (e: AwakerException) {
-            // Only the failing path goes into the message, which production answers show. The cause keeps the
-            // diagnostics (root type, tracking log), for the stack trace that only a non-production answer shows.
+            // Only the failing path goes into the message, which every answer shows. The cause keeps the
+            // diagnostics (root type, tracking log), for the stack trace that only a superuser's answer shows.
             // Neither quotes the input since ULTRA-00300; it stays on `AwakerException.input`.
-            throw CouldNotConvertException("Could not convert request body to '$asType': ${e.safeAwakerMessage()}", e)
+            throw bodyRejected(asType, e.safeAwakerMessage(), e)
         } catch (e: Throwable) {
             val rejected = e.rejectedValueCause() ?: throw e
 
-            throw CouldNotConvertException(
-                "Could not convert request body to '$asType': ${rejected.message}", rejected,
-            )
+            throw bodyRejected(asType, rejected.message, rejected)
         }
     }
 
@@ -161,7 +158,14 @@ class SlumberRestCodec(
     private fun parseBody(asType: KType, content: String): Any? = try {
         json.parseToJsonElement(content).unwrap()
     } catch (e: SerializationException) {
-        throw CouldNotConvertException("Could not convert request body to '$asType': the body is not valid JSON", e)
+        throw bodyRejected(asType, "the body is not valid JSON", e)
+    }
+
+    /** A rejected body: the answer shows the message, which names the type and the reason, never a value. */
+    private fun bodyRejected(asType: KType, reason: String?, cause: Throwable): CouldNotConvertException {
+        val message = "Could not convert request body to '$asType': $reason"
+
+        return CouldNotConvertException(message = message, cause = cause, clientMessage = message)
     }
 
     /** Walks the cause chain for a constructor-thrown `require`/`check` failure. */

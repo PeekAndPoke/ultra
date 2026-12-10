@@ -69,6 +69,8 @@ export interface ApiResponse<T> {
     data: T | null
     messages?: Message[] | null
     insights?: Insights | null
+    /** Names the server's log entry of a failed request; quote it when reporting the error. */
+    errorId?: string | null
 }
 
 /**
@@ -83,6 +85,7 @@ export function apiResponse<T>(data: z.ZodType<T>): z.ZodType<ApiResponse<T>> {
         data: data.nullable(),
         messages: z.array(Message).nullish(),
         insights: Insights.nullish(),
+        errorId: z.string().nullish(),
     })
 }
 

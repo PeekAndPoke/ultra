@@ -56,6 +56,9 @@ class IncomingConverter(
                                 }
 
                                 k.first to converted
+                            } catch (e: CouldNotConvertException) {
+                                // A 400 names the parameter and the format, never the value (ULTRA-00053)
+                                throw CouldNotConvertException.forParameter(k.first.name!!, e)
                             } catch (_: IllegalArgumentException) {
                                 // NOTICE: we ignore decoding errors if the parameter is optional
                                 if (k.first.isOptional) {

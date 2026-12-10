@@ -88,7 +88,7 @@ class ApiResponseParitySpec : FreeSpec() {
             val slumbered = slumberedKeys(typeOf<ApiResponse<String>>(), ApiResponse.ok("hello"))
 
             withClue("Slumber writes every field, nulls included — nothing may be missing from the schema") {
-                slumbered shouldBe setOf("status", "data", "messages", "insights")
+                slumbered shouldBe setOf("status", "data", "messages", "insights", "errorId")
             }
 
             runtimeTs.keysAfter("export function apiResponse", "z.object({") shouldBe slumbered

@@ -16,6 +16,8 @@ data class ApiResponse<out T>(
     val messages: List<Message>? = null,
     /** Insights */
     val insights: Insights? = null,
+    /** Names the server's log entry of a failed request; quote it when reporting the error. */
+    val errorId: String? = null,
 ) {
     @Serializable
     data class Insights(
@@ -411,6 +413,9 @@ data class ApiResponse<out T>(
     /** Returns a new [ApiResponse] with the given [insights] set */
     fun withInsights(insights: Insights) = copy(insights = insights)
 
+    /** Returns a new [ApiResponse] with the given [errorId] set */
+    fun withErrorId(errorId: String?) = copy(errorId = errorId)
+
     /** Returns a new [ApiResponse] while adding messages of type "info" */
     fun withInfo(vararg text: String): ApiResponse<T> = withMessages(Message.Type.info, text)
 
@@ -443,6 +448,7 @@ data class ApiResponse<out T>(
             data = mapper(data),
             messages = messages,
             insights = insights,
+            errorId = errorId,
         )
     }
 
