@@ -58,7 +58,7 @@ object ApiStatusPages {
     }
 
     /** Sets the [errorId] and, for a superuser caller only, adds the stack trace of [cause]. */
-    fun <T> ApiResponse<T>.withDiagnostics(call: ApplicationCall, cause: Throwable, errorId: String): ApiResponse<T> =
+    private fun <T> ApiResponse<T>.withDiagnostics(call: ApplicationCall, cause: Throwable, errorId: String): ApiResponse<T> =
         withErrorId(errorId).let {
             when (exposesDiagnostics(call)) {
                 true -> it.withInfo(cause.stackTraceToString())

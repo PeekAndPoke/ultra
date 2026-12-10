@@ -68,6 +68,13 @@ data class Ed0TimeParams(val at: LocalTime)
 
 data class Ed0BackendParams(val backend: Ed0Backend)
 
+/** An app body type whose `require` quotes the caller's value, as app code does. */
+data class Ed0EchoBody(val code: String) {
+    init {
+        require(code.length < 5) { "Code '$code' is too long" }
+    }
+}
+
 /** Public on purpose: an anonymous caller reaches every failure. */
 class Ed0Api : ApiRoutes("error-disclosure-e2e", authFloor = { public() }) {
 
@@ -86,6 +93,7 @@ class Ed0Api : ApiRoutes("error-disclosure-e2e", authFloor = { public() }) {
         const val TIME_URI = "/_/e2e/errors/time/{at}"
         const val DB_URI = "/_/e2e/errors/db/{backend}"
         const val NOT_FOUND_URI = "/_/e2e/errors/not-found"
+        const val BODY_URI = "/_/e2e/errors/body"
     }
 
     val internal = route {
@@ -98,6 +106,10 @@ class Ed0Api : ApiRoutes("error-disclosure-e2e", authFloor = { public() }) {
 
     val notFound = route {
         get<ApiResponse<String>>(NOT_FOUND_URI).handle { throw NotFoundException(INTERNAL_TEXT) }
+    }
+
+    val body = route {
+        post<Ed0EchoBody, ApiResponse<String>>(BODY_URI).handle { body -> ApiResponse.ok(body.code) }
     }
 
     val time = route {

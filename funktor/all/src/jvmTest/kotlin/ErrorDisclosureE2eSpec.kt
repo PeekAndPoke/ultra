@@ -9,13 +9,13 @@ import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldMatch
 import io.kotest.matchers.string.shouldNotContain
+import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.peekandpoke.funktor.inspect.logging.api.LogEntryModel
 import io.peekandpoke.funktor.logging.api.LoggingApi
 import io.peekandpoke.funktor.logging.api.LoggingApiFeature
-import io.peekandpoke.funktor.rest.ApiStatusPages
 import io.peekandpoke.funktor.testing.matrixTest2d
 import io.peekandpoke.ultra.log.LogLevel
 import io.peekandpoke.ultra.model.Message
@@ -52,12 +52,14 @@ abstract class ErrorDisclosureE2eSpec(private val environment: String) : Funktor
         val messages: List<Pair<Message.Type, String>> = response.messages.orEmpty().map { it.type to it.text }
     }
 
-    private suspend fun fetch(caller: Caller, uri: String): Answer {
+    private suspend fun fetch(caller: Caller, uri: String, postBody: String? = null): Answer {
         var answer: Answer? = null
 
         apiApp {
             authenticate(tokenOf(caller)) {
-                request(HttpMethod.Get, uri) {
+                val method = if (postBody == null) HttpMethod.Get else HttpMethod.Post
+
+                request(method, uri, setup = { if (postBody != null) setBody(postBody) }) {
                     answer = Answer(status = status, body = bodyAsText(), response = apiResponse<String>())
                 }
             }
@@ -91,7 +93,10 @@ abstract class ErrorDisclosureE2eSpec(private val environment: String) : Funktor
 
     private fun notFound(uri: String) = Message.Type.error to "The Resource '$uri' was not found"
 
-    private val generic = Message.Type.error to ApiStatusPages.GENERIC_ERROR_MESSAGE
+    // A literal, pinned once: the constant could change unnoticed
+    private val generic = Message.Type.error to "An internal error occurred. Please quote the error id when reporting it."
+
+    private val echoBody get() = """{"code":"$secret"}"""
 
     private fun dbUri(backend: Ed0Backend) = "/_/e2e/errors/db/$backend"
 
@@ -151,6 +156,21 @@ abstract class ErrorDisclosureE2eSpec(private val environment: String) : Funktor
                         answer.messages shouldBe listOf(
                             Message.Type.error to "Parameter 'at' must be a time like '13:45' or '13:45:00'",
                         )
+                        // Not on the body: its insights head echoes the request url, the caller's own value with it
+                        answer.messages.joinToString { it.second } shouldNotContain value
+                        answer.shouldDiscloseNothing()
+                    }
+
+                    "a body a type's require refuses: a 400 with fixed words and the simple type name, no value" {
+                        val answer = fetch(caller, Ed0Api.BODY_URI, postBody = echoBody)
+
+                        answer.status shouldBe HttpStatusCode.BadRequest
+                        answer.shouldCarryAnErrorId()
+                        answer.messages shouldBe listOf(
+                            Message.Type.error to "Could not convert request body to 'Ed0EchoBody': " +
+                                    "a value does not satisfy its type's constraints",
+                        )
+                        answer.shouldDiscloseNothing()
                     }
 
                     "a 404: its one message and an error id" {
@@ -168,6 +188,7 @@ abstract class ErrorDisclosureE2eSpec(private val environment: String) : Funktor
                         answer.status shouldBe HttpStatusCode.Unauthorized
                         answer.body shouldNotContain "Failed auth rules"
                         answer.body shouldNotContain "Forbidden to everyone"
+                        answer.shouldDiscloseNothing()
                     }
 
                     "a driver error" - {
@@ -206,6 +227,14 @@ abstract class ErrorDisclosureE2eSpec(private val environment: String) : Funktor
                     answer.status shouldBe HttpStatusCode.BadRequest
                     answer.shouldCarryAnErrorId()
                     answer.shouldShowTheStackTraceOf("CouldNotConvertException")
+                }
+
+                "a body a type's require refuses: the 400, and the require text in the stack trace" {
+                    val answer = fetch(Caller.SUPERUSER, Ed0Api.BODY_URI, postBody = echoBody)
+
+                    answer.status shouldBe HttpStatusCode.BadRequest
+                    answer.shouldCarryAnErrorId()
+                    answer.shouldShowTheStackTraceOf("Code '$secret' is too long")
                 }
 
                 "a 404: the same one message and an error id, no stack trace (its shape is what clients key on)" {
@@ -254,9 +283,10 @@ abstract class ErrorDisclosureE2eSpec(private val environment: String) : Funktor
                     first.shouldNotBeNull() shouldNotBe second
                 }
 
-                for ((what, uri) in listOf(
-                    "an internal error" to Ed0Api.INTERNAL_URI,
-                    "a 400" to "/_/e2e/errors/time/Ed0-Value-4711",
+                for ((what, uri, exceptionClass) in listOf(
+                    Triple("an internal error", Ed0Api.INTERNAL_URI, "IllegalStateException"),
+                    Triple("a 400", "/_/e2e/errors/time/Ed0-Value-4711", "CouldNotConvertException"),
+                    Triple("a 404", Ed0Api.NOT_FOUND_URI, "NotFoundException"),
                 )) {
                     "of $what names its log entry, which the inspect logging API finds by the id" {
                         capture.lines.clear()
@@ -281,6 +311,10 @@ abstract class ErrorDisclosureE2eSpec(private val environment: String) : Funktor
                         withClue("the persisted log, searched by the id as the inspect UI does") {
                             found shouldHaveSize 1
                             found.single().message.shouldNotBeNull() shouldContain uri
+                        }
+
+                        withClue("the entry holds the full trace, which the answer shows only to a superuser") {
+                            found.single().stackTrace.shouldNotBeNull() shouldContain exceptionClass
                         }
                     }
                 }

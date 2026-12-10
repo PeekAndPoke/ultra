@@ -34,13 +34,17 @@ class CouldNotConvertException(
             expected = expected,
         )
 
-        /** Names the route or query parameter [name] whose conversion failed with [cause]. */
+        /**
+         * Names the route or query parameter [name] whose conversion failed with [cause]: with what it expected, else
+         * with the cause's own client message when it declared one.
+         */
         fun forParameter(name: String, cause: CouldNotConvertException) = CouldNotConvertException(
             message = "Parameter '$name': ${cause.message}",
             cause = cause,
-            clientMessage = when (val expected = cause.expected) {
-                null -> "Parameter '$name' could not be parsed"
-                else -> "Parameter '$name' must be $expected"
+            clientMessage = when {
+                cause.expected != null -> "Parameter '$name' must be ${cause.expected}"
+                cause.clientMessage != DEFAULT_CLIENT_MESSAGE -> "Parameter '$name': ${cause.clientMessage}"
+                else -> "Parameter '$name' could not be parsed"
             },
             expected = cause.expected,
         )

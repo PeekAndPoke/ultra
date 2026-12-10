@@ -6,7 +6,7 @@ import io.ktor.server.plugins.origin
 import io.peekandpoke.ultra.log.Log
 import io.peekandpoke.ultra.log.LogLevel
 
-/** Logs a 404 not-found event with request details, optional hint, cause, and the [errorId] of the answer. */
+/** Logs a 404 not-found event: request details, optional hint, the [cause] with its trace, the [errorId]. */
 fun ApplicationCall.logNotFound(cause: Throwable? = null, hint: String? = null, errorId: String? = null) {
     val content = listOfNotNull(
         "Not found '${request.methodAndUrl()}'",
@@ -18,18 +18,19 @@ fun ApplicationCall.logNotFound(cause: Throwable? = null, hint: String? = null, 
         cause?.let { "Cause: ${it.message}" }
     ).joinToString("\n")
 
+    // With the throwable, so the entry the error id finds holds the full trace
     when (val log = kontainerOrNull?.getOrNull(Log::class)) {
         null -> {
-            application.log.info(content)
+            application.log.info(content, cause)
         }
 
         else -> {
-            log.info(content)
+            log.log(LogLevel.INFO, content, cause)
         }
     }
 }
 
-/** Logs a 400 bad-request event with request details, cause, and the [errorId] of the answer. */
+/** Logs a 400 bad-request event: request details, the [cause] with its trace, the [errorId]. */
 fun ApplicationCall.logBadRequest(cause: Throwable? = null, errorId: String? = null) {
     val content = listOfNotNull(
         "Bad Request '${request.methodAndUrl()}'",
@@ -40,13 +41,14 @@ fun ApplicationCall.logBadRequest(cause: Throwable? = null, errorId: String? = n
         cause?.let { "Cause: ${it.message}" }
     ).joinToString("\n")
 
+    // With the throwable, so the entry the error id finds holds the full trace
     when (val log = kontainerOrNull?.getOrNull(Log::class)) {
         null -> {
-            application.log.info(content)
+            application.log.info(content, cause)
         }
 
         else -> {
-            log.info(content)
+            log.log(LogLevel.INFO, content, cause)
         }
     }
 }

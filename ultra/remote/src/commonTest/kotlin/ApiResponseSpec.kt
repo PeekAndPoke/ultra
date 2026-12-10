@@ -6,8 +6,13 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.peekandpoke.ultra.model.Message
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+
+/** The envelope as an older ultra declared it: no errorId. */
+@Serializable
+private data class EnvelopeBeforeErrorId(val status: HttpStatusCode, val messages: List<Message>? = null)
 
 class ApiResponseSpec : StringSpec() {
 
@@ -41,8 +46,7 @@ class ApiResponseSpec : StringSpec() {
                 ApiResponse.internalServerError<String>().withErrorId("0a1b2c3d4e5f"),
             )
 
-            // EmptyApiResponse has no errorId field, as an older ApiResponse had none
-            lenient.decodeFromString(EmptyApiResponse.serializer(), encoded).status shouldBe
+            lenient.decodeFromString(EnvelopeBeforeErrorId.serializer(), encoded).status shouldBe
                     HttpStatusCode.InternalServerError
         }
 

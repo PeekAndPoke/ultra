@@ -30,6 +30,19 @@ class ApiStatusPagesSpec : StringSpec({
         ApiStatusPages.clientMessageOf(cause) shouldBe "Parameter 'at' must be a time like '13:45'"
     }
 
+    "a parameter whose cause declares a client message but no format names the parameter and that message" {
+        val inner = CouldNotConvertException(message = "Secret-Marker-4711", clientMessage = "Use one of: day, week")
+        val cause = CouldNotConvertException.forParameter("range", inner)
+
+        ApiStatusPages.clientMessageOf(cause) shouldBe "Parameter 'range': Use one of: day, week"
+    }
+
+    "a parameter whose cause declares nothing names the parameter only" {
+        val cause = CouldNotConvertException.forParameter("range", CouldNotConvertException("Secret-Marker-4711"))
+
+        ApiStatusPages.clientMessageOf(cause) shouldBe "Parameter 'range' could not be parsed"
+    }
+
     "a CouldNotConvertException that names nothing shows the default text" {
         ApiStatusPages.clientMessageOf(CouldNotConvertException("Secret-Marker-4711")) shouldBe
                 CouldNotConvertException.DEFAULT_CLIENT_MESSAGE

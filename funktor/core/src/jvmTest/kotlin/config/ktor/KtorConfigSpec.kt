@@ -8,9 +8,8 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.peekandpoke.funktor.core.config.ConfigError
 
-// The environment classification decides whether error responses expose full stack traces
-// (see ApiStatusPages.withCause) and whether fixtures may wipe repos, so a mis-classified environment
-// leaks internals to clients or deletes data.
+// The environment classification decides, among others, whether fixtures may wipe repos, so a mis-classified
+// environment deletes data. Error answers no longer depend on it (disclosure model C, ULTRA-00053).
 class KtorConfigSpec : StringSpec({
 
     fun configFor(environment: String) = KtorConfig(
@@ -27,8 +26,8 @@ class KtorConfigSpec : StringSpec({
     }
 
     "the default environment must be treated as production" {
-        // The default is "prod" — if that were not classified as production, a default-configured
-        // app would serve full stack traces to clients
+        // The default is "prod": if that were not classified as production, a default-configured
+        // app would run its non-production paths, fixtures among them
         KtorConfig().isProduction shouldBe true
     }
 

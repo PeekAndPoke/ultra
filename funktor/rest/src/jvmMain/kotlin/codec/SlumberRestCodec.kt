@@ -11,6 +11,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import java.lang.reflect.InvocationTargetException
+import kotlin.reflect.KClass
 import kotlin.reflect.KType
 import kotlin.reflect.typeOf
 
@@ -22,6 +23,9 @@ class SlumberRestCodec(
 ) : RestCodec, Codec(config) {
 
     companion object {
+        /** What a body 400 says when a constructor's `require`/`check` refused a value; its own text is not shown. */
+        const val REJECTED_VALUE_REASON = "a value does not satisfy its type's constraints"
+
         /**
          * Text layer only. Slumber does every bit of the mapping; this turns its plain tree into JSON
          * and back, which is all the Jackson `ObjectMapper` here ever did.
@@ -123,7 +127,8 @@ class SlumberRestCodec(
      * Beyond that, deliberately narrow: only a failure thrown from a CONSTRUCTOR
      * ([InvocationTargetException]) whose cause is an [IllegalArgumentException] /
      * [IllegalStateException] — i.e. a `require`/`check` in an `init` block — is translated.
-     * Anything else keeps propagating, so a genuine server-side bug still surfaces as a 500.
+     * Anything else keeps propagating, so a genuine server-side bug still surfaces as a 500. The constructor's own
+     * text never reaches the answer, which says [REJECTED_VALUE_REASON] instead.
      */
     private fun awakeBody(asType: KType, data: Any?): Any? {
         try {
@@ -136,7 +141,9 @@ class SlumberRestCodec(
         } catch (e: Throwable) {
             val rejected = e.rejectedValueCause() ?: throw e
 
-            throw bodyRejected(asType, rejected.message, rejected)
+            // An app's `require` text may interpolate the caller's value, so it goes to the log and the superuser's
+            // trace only; the answer says why in fixed words (ULTRA-00053 round 1, reopens ULTRA-00292 NIT 1.6).
+            throw bodyRejected(asType, rejected.message, rejected, clientReason = REJECTED_VALUE_REASON)
         }
     }
 
@@ -161,11 +168,23 @@ class SlumberRestCodec(
         throw bodyRejected(asType, "the body is not valid JSON", e)
     }
 
-    /** A rejected body: the answer shows the message, which names the type and the reason, never a value. */
-    private fun bodyRejected(asType: KType, reason: String?, cause: Throwable): CouldNotConvertException {
-        val message = "Could not convert request body to '$asType': $reason"
+    /**
+     * A rejected body. The message names the full type and [reason], for the log and a superuser's trace. The answer
+     * shows the simple type name and [clientReason], which must never carry a value: Slumber's path, or fixed words.
+     */
+    private fun bodyRejected(
+        asType: KType,
+        reason: String?,
+        cause: Throwable,
+        clientReason: String? = reason,
+    ): CouldNotConvertException {
+        val simpleName = (asType.classifier as? KClass<*>)?.simpleName ?: "the expected type"
 
-        return CouldNotConvertException(message = message, cause = cause, clientMessage = message)
+        return CouldNotConvertException(
+            message = "Could not convert request body to '$asType': $reason",
+            cause = cause,
+            clientMessage = "Could not convert request body to '$simpleName': $clientReason",
+        )
     }
 
     /** Walks the cause chain for a constructor-thrown `require`/`check` failure. */
