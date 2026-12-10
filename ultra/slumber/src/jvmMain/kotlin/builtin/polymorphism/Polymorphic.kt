@@ -2,6 +2,7 @@ package io.peekandpoke.ultra.slumber.builtin.polymorphism
 
 import io.peekandpoke.ultra.reflection.ReifiedKType
 import io.peekandpoke.ultra.slumber.AdditionalSerialName
+import io.peekandpoke.ultra.slumber.Codec.Companion.approximatedType
 import io.peekandpoke.ultra.slumber.Polymorphic
 import io.peekandpoke.ultra.slumber.PolymorphicChildrenToSerializers
 import io.peekandpoke.ultra.slumber.builtin.objects.DataClassSlumberer
@@ -19,7 +20,6 @@ import kotlin.reflect.full.isSubclassOf
 import kotlin.reflect.full.primaryConstructor
 import kotlin.reflect.full.withNullability
 import kotlin.reflect.jvm.jvmName
-import io.peekandpoke.ultra.slumber.Codec.Companion.approximatedType
 
 /**
  * Reflection helpers for the CHILD side of a polymorphic hierarchy: recognition and type identifiers.

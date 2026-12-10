@@ -18,7 +18,9 @@ inline fun <reified T> Codec.getAwaker(): Awaker {
 
 /**
  * [value] checked against the class of [type]: a value of another class (a module that returned the wrong thing) is a
- * [ClassCastException], in every `awake` overload alike (B11). Type arguments are erased and not checked.
+ * [ClassCastException]. Every typed `awake` overload checks alike (`KClass`, `TypeRef`, reified, and the nested
+ * `Awaker.Context.awake(KClass)`); the `KType` overloads return what the awaker made (B11). Type arguments are erased
+ * and not checked.
  */
 @PublishedApi
 internal fun checkedAwoken(type: KType, value: Any?): Any? {
@@ -73,7 +75,10 @@ fun Codec.slumber(data: Any?): Any? {
     return slumber(cls, data)
 }
 
-/** Serializes [data] as the given [targetType]; the result is raw data (a Map, a List or a scalar), not a [targetType] (B3). */
+/**
+ * Serializes [data] as the given [targetType]; the result is raw data (a Map, a List or a scalar), not a [targetType]
+ * (B3).
+ */
 fun Codec.slumber(targetType: KClass<*>, data: Any?): Any? {
     return slumber(targetType.approximatedType(), data)
 }

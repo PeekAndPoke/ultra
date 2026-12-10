@@ -2692,7 +2692,24 @@ and one-argument constructors; it is a `RuntimeException` with a `cause`, the su
   `Codec.slumber(KClass, data)` returns `Any?`; `Awaker.Context.reportNullError(input)` takes no context.
 - Breaking: the `KClass` and `TypeRef` `awake` overloads throw `ClassCastException` when a module returns another
   class, as the reified one did.
-- Fixes: `PolymorphicChildrenToSerializers` equals a Set of the same types both ways.
+- Breaking: `PolymorphicChildrenToSerializers.equals` / `hashCode` are the Set's on the child types: `base` and the
+  serializers take no part, and it equals any Set of the same types, both ways (P6A-9).
+
+### F8 gate round 1 (rung 1, 2026-12-10)
+
+Opus high, three charters (implementation and code style, domain expert, security): CLEAN, 0 CRITICAL, 0 MAJOR. MINORs
+taken as one batch, no new gate (the coordinator checks the diff):
+
+| # | Finding (all three charters unless named) | Verdict | Change |
+|---|---|---|---|
+| 1 | `Codec.awake(KClass<T>, data, context)`, reached by the public `Awaker.Context.awake(KClass)`, still cast erased, so the `checkedAwoken` KDoc ("every overload alike") was false | FIX | routed through `checkedAwoken`; KDoc names the checked overloads and says the `KType` ones are raw. Test `ApiContractSpec` "the nested Awaker.Context.awake(KClass) checks ..."; mutant N5 (check removed) RED (1) |
+| 2 | P6A-9 test: no List case, no different-base case | FIX | `c2s == listOf(...)` false; another `base`, same child types: equal, equal hash code. The asked mutant `is Set<*>` to `is Collection<*>` (N6) stays GREEN and is EQUIVALENT: the comparison is still `typeSet == other`, and `AbstractSet.equals` is false for a non-Set. A non-equivalent variant, member-wise (`is Collection<*>` and `containsAll` both ways, N6b), is RED (1) on the new List assertion |
+| 3 | CHANGELOG: P6A-9 is a behaviour break | FIX | moved to Breaking, says base and serializers take no part |
+| NIT | import order `Polymorphic.kt`; `codec_helpers.kt` line length; `ApiContractSpec` B1 duplicates C9 | FIX | sorted (kotlinx in the first group, as ktlint orders it); KDoc wrapped; the duplicate removed, C9 keeps B1 |
+| NIT | `reportNullError` | LEFT | decision 44, the maintainer's |
+
+After the batch: `:ultra:slumber:jvmTest` 106 files, 3,112 tests, 0 failures (XML). N5, N6, N6b restored `cmp`
+identical.
 
 ## History
 
@@ -2789,3 +2806,5 @@ and one-argument constructors; it is a `RuntimeException` with a `cause`, the su
 - 2026-12-10: fix batch F8 (API) on `wt/slumber-fixes` (section "Fix batch F8"): B1, P1A-9 (B2), P1A-15 (B3), B6, B9,
   B11, P6A-9, I3 DS2 and P1A-16 fixed (B8 was F2); decisions 18, 32 and 43 applied; 3 mutants RED plus a compile
   experiment; no consumer change needed; standard gate pending.
+- 2026-12-10: F8 gate round 1 (rung 1) CLEAN in all three charters; MINOR batch applied (nested `awake(KClass)`
+  checked, P6A-9 test widened, CHANGELOG entry moved to Breaking, three NITs); N5 and N6b RED, N6 equivalent.

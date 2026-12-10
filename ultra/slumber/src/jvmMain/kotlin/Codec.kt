@@ -108,10 +108,15 @@ open class Codec(
     /** Returns the [Slumberer] registered for the given [type]. Throws if no slumberer is found. */
     fun getSlumberer(type: KType): Slumberer = config.getSlumberer(type)
 
-    /** Nested awake against an approximated type; see `Codec.Companion.approximatedType` for the approximation. */
+    /**
+     * Nested awake against an approximated type; see `Codec.Companion.approximatedType` for the approximation. The
+     * result is checked against [type] (`checkedAwoken`, B11).
+     */
     internal fun <T : Any> awake(type: KClass<T>, data: Any?, context: Awaker.Context): T? {
+        val approximated = type.approximatedType()
+
         @Suppress("UNCHECKED_CAST")
-        return awake(type.approximatedType(), data, context) as T?
+        return checkedAwoken(approximated, awake(approximated, data, context)) as T?
     }
 
     /**

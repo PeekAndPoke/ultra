@@ -123,5 +123,15 @@ class C13KotlinxInteropSpec : StringSpec({
         (plain == c2s) shouldEqualStrictly true
         c2s.hashCode() shouldEqualStrictly plain.hashCode()
         (c2s == setOf<KClass<*>>()) shouldEqualStrictly false
+        // A List of the same types is not a Set.
+        (c2s == listOf<KClass<*>>(C13ChildA::class)) shouldEqualStrictly false
+
+        // Equality is the Set's: base and serializers take no part.
+        val otherBase = PolymorphicChildrenToSerializers(
+            Any::class,
+            listOf(PolymorphicChildrenToSerializers.TypeAndSerializer(C13ChildA::class, C13StubSerializer)),
+        )
+        (c2s == otherBase) shouldEqualStrictly true
+        c2s.hashCode() shouldEqualStrictly otherBase.hashCode()
     }
 })
