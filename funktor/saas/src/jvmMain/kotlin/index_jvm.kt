@@ -8,6 +8,8 @@ import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks
 import io.peekandpoke.funktor.core.security.PermissionsChangedListener
 import io.peekandpoke.funktor.saas.api.OrgsApiFeature
 import io.peekandpoke.funktor.saas.domain.normalizeSlug
+import io.peekandpoke.funktor.saas.isolation.ApiMapper
+import io.peekandpoke.funktor.saas.isolation.OrgAwareBodyBootCheck
 import io.peekandpoke.funktor.saas.isolation.OrgAwareEntityLintOnAppStarting
 import io.peekandpoke.funktor.saas.isolation.OrgIsolationBootCheck
 import io.peekandpoke.funktor.saas.isolation.OrgIsolationGuard
@@ -37,6 +39,10 @@ inline val KontainerAware.funktorOrgMembers: OrgMembersStorage get() = kontainer
 inline val ApplicationCall.funktorOrgMembers: OrgMembersStorage get() = kontainer.funktorOrgMembers
 inline val RoutingContext.funktorOrgMembers: OrgMembersStorage get() = call.funktorOrgMembers
 
+inline val KontainerAware.apiMapper: ApiMapper get() = kontainer.get()
+inline val ApplicationCall.apiMapper: ApiMapper get() = kontainer.apiMapper
+inline val RoutingContext.apiMapper: ApiMapper get() = call.apiMapper
+
 val Funktor_Saas = module { builder: FunktorSaasBuilder.() -> Unit ->
     // Organisation storage — no-op until a backend is selected
     singleton(OrgsStorage::class, OrgsStorage.Null::class)
@@ -50,6 +56,9 @@ val Funktor_Saas = module { builder: FunktorSaasBuilder.() -> Unit ->
     // guard (RouteParamsGuard) enforces caller-binding + entity-org consistency at request time.
     singleton(OrgIsolationBootCheck::class)
     singleton(OrgIsolationGuard::class)
+    // A request body must carry ids, not org-owned entities; ApiMapper loads them per request (ULTRA-00386)
+    singleton(OrgAwareBodyBootCheck::class)
+    dynamic(ApiMapper::class)
     // Warns at start about entities that look org-owned but are not OrgAware (heuristic, never an error)
     singleton(OrgAwareEntityLintOnAppStarting::class)
 

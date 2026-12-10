@@ -127,7 +127,7 @@ val OrgIsolationE2eModule = module {
 }
 
 /** [operatorType] configures `operatorAccess`; null leaves it out (ULTRA-00044). */
-private fun createOrgIsolationBlueprint(config: FunktorAllTestConfig, operatorType: String? = null) = kontainer {
+internal fun createOrgIsolationBlueprint(config: FunktorAllTestConfig, operatorType: String? = null) = kontainer {
     funktor(
         config = config,
         rest = { jwt() },
@@ -153,14 +153,14 @@ private val orgIsolationTestApp = funktorApp<FunktorAllTestConfig>(
 )
 
 /** The user type of the operators in [orgIsolationOperatorTestApp]. */
-private const val OPERATOR_TYPE = "OperatorUser"
+internal const val OPERATOR_TYPE = "OperatorUser"
 
 private val orgIsolationOperatorTestApp = funktorApp<FunktorAllTestConfig>(
     kontainers = { config -> AppKontainers(createOrgIsolationBlueprint(config, operatorType = OPERATOR_TYPE)) },
 )
 
 /** A session-backed token of user [type] with [permissions]. */
-private fun AppSpec<FunktorAllTestConfig>.isoToken(permissions: UserPermissions, type: String): String =
+internal fun AppSpec<FunktorAllTestConfig>.isoToken(permissions: UserPermissions, type: String): String =
     kontainer.sessionBackedToken(
         user = JwtUserData(id = UserId("e2e-user"), desc = "e2e", type = type, email = EmailAddress("e2e@test.com")),
         permissions = permissions,
