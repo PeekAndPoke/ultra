@@ -64,6 +64,10 @@ These are the residual/edge scenarios to actively attempt.
   `OrgAwareParam` routes only. Attack: build that app and read another org's row.
 - **Routes outside ApiFeatures.** A route mounted through the public `Route.handle` from an `ApiRoutes` not exposed
   as an `ApiFeature` is never start-checked. Without saas, an `OrgAwareParam` route mounted that way runs unguarded.
+  Wider (ULTRA-00059 gate, 2026-12-10): an `ApiRoute` built by hand (`ApiRoute.Plain(...)`; every subclass defaults
+  `authRules = emptyList()`, and `copy` can empty a chain) and mounted with the public `Route.handle` is served to
+  ANONYMOUS callers: an empty chain passes phase 1 and phase 2 (`routing.kt` `failed.isEmpty() -> onGranted()`), and
+  neither the floor nor `AuthChainBootCheck` ever sees it. Attack: find app code that mounts routes by hand.
 - **Markers on request bodies.** Guards see params only. The start refuses a body whose declared type (or a type
   argument) implements a guard marker, but not: a sealed body type whose SUBTYPE implements the marker
   (`MoveToOrg : MoveBody, OrgAwareParam`), nor a marker one property down (`Body(val target: InvoiceParams)`).
