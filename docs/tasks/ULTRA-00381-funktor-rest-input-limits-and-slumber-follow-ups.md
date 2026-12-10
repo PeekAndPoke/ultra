@@ -16,6 +16,11 @@ Decided by the maintainer in ULTRA-00340 "Step E decisions" (numbers below). Dep
 
 - Decision 4: request body size limit, default 10 MB, configurable per app; a nesting-depth check (256, as `SlumberConfig`) before parsing; both answered with 400. (P7C-2, P7C-F1)
 - Decision 3: `SlumberRestCodec` refuses any non-finite number in a request body (400); fix the `render` KDoc that blames NaN on division by zero. (P7C-1)
+  - Note (2026-12-11, ULTRA-00340 gate round 4): a body tree never holds a non-finite number (`JsonUtil` refuses the
+    literal); it holds the TEXT `"NaN"`, `"Infinity"`, `"-Infinity"`, which `Double`/`Float` (and `Number`) targets
+    read since decision 59. So the refusal must cover those texts reaching a `Double`, `Float` or `Number` target, or
+    check the awoken value; a check on number literals catches nothing. Test through a real endpoint with the string
+    spelling.
 - Decision 17: drop the response `SlumberCache` from `index_jvm.kt` (Slumber removes `SlumberCache` in batch F1). (P7B-2, P7C-7)
 - `String` request body not JSON-decoded (P7A-5, P7B-1).
 - A `Ref` in a body with no `Database` bound reported as the client's 400 (P7A-7); the `// 128 MB` comment (P7A-8).
