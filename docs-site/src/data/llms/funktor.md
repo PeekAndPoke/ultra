@@ -892,7 +892,9 @@ funktor(
 
 Registers the org/membership repositories AND the isolation boot check + request guard; the `orgs` API only
 with `operatorAccess`. The check and guard come with the saas module itself (`funktorSaas`, which `funktor(...)`
-always installs); in a blueprint without it an `OrgAwareParam` route refuses to start (see Org isolation).
+always installs); in a blueprint without it an `OrgAwareParam` route refuses to start (see Org isolation). The saas
+module needs a `UserProvider` (`ultraSecurity(...)`, installed by `funktor(...)`); without one the kontainer fails
+validation.
 
 ### Storage
 
@@ -961,7 +963,8 @@ data class InvoiceParams(
 - Enforcement lives in the saas module (`funktorSaas`, which `funktor(...)` always installs). Composed by hand
   without it, an `OrgAwareParam` route refuses to start (the marker is `@RequiresRouteGuard`, no guard covers it); a
   route resolving an `OrgAware` entity without `OrgAwareParam` is caught only by saas's boot check. Body entities are
-  never covered; a body implementing `OrgAwareParam` refuses the start.
+  never covered by the guard (see Loading ids from a request body); a body implementing `OrgAwareParam` refuses the
+  start.
 
 **Contract:** `OrgAware.org` must carry the org's CANONICAL `_id` (collection-qualified, e.g.
 `organisation/acme`), because the guard compares on `_id`. A persisted `Ref<Organisation>` satisfies
@@ -979,3 +982,45 @@ super-users (super-user AND that type):
   no selected org it gets 404 on every `OrgAwareParam` route.
 - One operator user type per saas config block (a second call with another type fails). A hand-registered
   `OrgsApiFeature` needs `operatorAccess` or fails kontainer validation.
+
+### Loading ids from a request body
+
+The guard checks URL params only. Bodies carry ids (Strings); load them with `apiMapper` (on `RoutingContext`,
+`ApplicationCall`, `KontainerAware`; one `ApiMapper` per request):
+
+```kotlin
+// Ids, never a Ref, Stored or New of an org-owned type: the start refuses those in a body
+data class MoveInvoiceBody(val invoiceId: String, val projectId: String)
+
+// POST /orgs/{org}/invoices/move, OrgParams is OrgAwareParam
+val move = MoveInvoice.mount(OrgParams::class) {
+    handle { _, body ->
+        val invoice = apiMapper.load(invoiceRepo, body.invoiceId)
+        val project = apiMapper.load(projectRepo, body.projectId)
+
+        if (invoice == null || project == null) {
+            ApiResponse.notFound()   // missing or another org's: the same answer
+        } else {
+            ApiResponse.ok(invoices.move(invoice, project).asApiModel())
+        }
+    }
+}
+```
+
+- `apiMapper.load(repo, id)`: the row only when it is `OrgAware` and in the caller's SELECTED org. Missing, another
+  org's, not `OrgAware` (base-type repository) and a null id all give null: answer 404.
+- On an `OrgAwareParam` route a non-operator only gets in when the route's org is the selected one, so the plain
+  mapper loads in the route's org. An operator on another org's route uses `apiMapper.operatorIn(params.org)` (null
+  for non-operators); the plain mapper still loads in the operator's selected org.
+- For a `New`: carry the fields, build the entity in the handler with the org from `apiMapper.org`.
+
+Start refusal (`OrgAwareBodyBootCheck`), a request body holding:
+
+- `Stored` / `New` / `Storable` of an org-owned type (`OrgAware`, or its repository or own hierarchy can return an
+  `OrgAware` row); the value type of any `Stored` / `New` / `Storable` is walked too.
+- ANY `Ref` (and any `Storable`, treated like a `Ref`) once a repository can return an `OrgAware` row (always with a
+  saas storage backend: `OrgMember`), or when there is no `Database`.
+- a type that cannot be listed: `Ref<*>` or another star projection, a `childTypes` cycle, a generic `Stored<T>`.
+
+Why: nothing org-checks a body. A `Ref` loads the row its id names, in any collection and any org, whatever its
+declared type; a `Stored` / `New` is built from the client's JSON, `_id` and `org` included.

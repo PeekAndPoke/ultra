@@ -42,3 +42,14 @@ and `OrgAwareBodyBootCheck.kt`.
 ## History
 
 - 2026-12-10: created at the merge of ULTRA-00386.
+- 2026-12-10: DONE-ready. saas page (`#request-body`) and mirror (`### Loading ids from a request body`), one handler
+  example (`MoveInvoiceBody` with String ids, `apiMapper.load`, 404 for missing and foreign alike): `load` semantics
+  (OrgAware and in the selected org; missing, foreign, not OrgAware, null id give null), the plain mapper on an
+  `OrgAwareParam` route, `operatorIn(params.org)` for operators, `New` built in the handler with `apiMapper.org`, the
+  three accessors. The start refusal (Stored/New/Storable of org-owned types with values walked; every Ref and
+  Storable once a repository returns OrgAware, always with a saas backend, or without a Database; unlistable types)
+  and its reason. `UserProvider` requirement added to the wiring text on both. The guard-coverage note on body
+  entities links the new section. Checked against `ApiMapper.kt`, `OrgAwareBodyBootCheck.kt` (generic `Stored<T>`:
+  a type parameter classifier lands in `unknown`), `index_jvm.kt`, `ApiRoutes.kt` (`mount(params)` with
+  `handle { params, body -> }`) and `ApiMapperE2eSpec`. No docs example posts a Ref, Stored or New of an org-owned
+  type in a body (grepped rest/saas/auth pages and the mirror). `pnpm run build` green; no dashes added.
