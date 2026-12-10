@@ -1,5 +1,7 @@
 package io.peekandpoke.funktor.demo.server
 
+import io.kotest.matchers.collections.shouldContainOnly
+import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.http.HttpMethod
@@ -16,8 +18,8 @@ import io.peekandpoke.funktor.testing.AppSpec
 /**
  * Cross-realm matrix (ULTRA-00044). All realms share one JWT signing key, so each realm-only endpoint must refuse a
  * token of every other realm. Realms and their endpoints: operators at the operator console, b2b at the org members,
- * b2b2c at the end-user's own API. The admin realm's super-user is no operator: it is refused at the organisations
- * API. Each realm's own endpoint answering 200 proves the endpoints are mounted.
+ * b2b2c at the end-user's own API. The admin realm's super-user is no operator: it is refused at all of them and at
+ * the organisations API. Each realm's own endpoint answering 200 proves the endpoints are mounted.
  */
 class CrossRealmMatrixTest : AppSpec<FunktorDemoConfig>(testApp) {
 
@@ -65,32 +67,33 @@ class CrossRealmMatrixTest : AppSpec<FunktorDemoConfig>(testApp) {
                     token
                 }
 
-                var refused = 0
+                /** (caller realm, endpoint realm) to the status the endpoint answered. */
+                val outcomes = mutableMapOf<Pair<String, String>, HttpStatusCode?>()
 
                 endpoints.forEach { (endpointRealm, url) ->
                     endpoints.keys.forEach { callerRealm ->
                         authenticate(tokens.getValue(callerRealm)) {
                             request(HttpMethod.Get, url) {
-                                val expected = when (callerRealm) {
-                                    endpointRealm -> HttpStatusCode.OK
-                                    else -> HttpStatusCode.Unauthorized.also { refused++ }
-                                }
-                                status shouldBe expected
+                                outcomes[callerRealm to endpointRealm] = status
                             }
                         }
                     }
                 }
 
-                // The six ordered pairs of distinct realms
-                refused shouldBe 6
+                outcomes.filterKeys { (caller, endpoint) -> caller == endpoint }.values
+                    .shouldContainOnly(HttpStatusCode.OK)
 
-                // The admin realm's super-user is no operator: not at the operator console, not at the orgs API
+                // The six ordered pairs of distinct realms, each answered 401
+                outcomes.filterKeys { (caller, endpoint) -> caller != endpoint }
+                    .filterValues { it == HttpStatusCode.Unauthorized }
+                    .keys shouldHaveSize 6
+
+                // The admin realm's super-user is no operator and of none of these realms: 401 everywhere
                 authenticate(tokens.getValue("admin-user")) {
-                    request(HttpMethod.Get, "/api/operator/dashboard/stats") {
-                        status shouldBe HttpStatusCode.Unauthorized
-                    }
-                    request(HttpMethod.Get, "/api/orgs") {
-                        status shouldBe HttpStatusCode.Unauthorized
+                    (endpoints.values + "/api/orgs").forEach { url ->
+                        request(HttpMethod.Get, url) {
+                            status shouldBe HttpStatusCode.Unauthorized
+                        }
                     }
                 }
 

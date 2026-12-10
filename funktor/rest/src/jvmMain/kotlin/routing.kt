@@ -162,14 +162,8 @@ private suspend fun ApplicationCall.passesContentType(): Boolean {
 }
 
 /**
- * Phase-2 outcome: runs [onGranted] when no param-dependent rule failed; otherwise fails closed. A
- * failed rule marked [HideFailureAsNotFound] throws the same `NotFoundException` a missing entity
- * would — a byte-identical 404 that leaks nothing about existence or ownership. Any other failure
- * responds 401.
- */
-/**
  * Runs every registered phase-2 [RouteParamsGuard] (from the request kontainer) against the resolved
- * [params] + [permissions]. Returns true if any guard denies — the caller then throws the shared
+ * [params] + [caller]. Returns true if any guard denies — the caller then throws the shared
  * `NotFoundException` (404, byte-identical to not-found). Guards run only on param-bearing routes;
  * `Unit`/null params abstain. Not a [RoutingContext] extension so the SSE path (a `ServerSSESession`)
  * can reuse it — hence the explicit [call].
@@ -181,6 +175,12 @@ private fun deniedByGuards(call: ApplicationCall, params: Any?, caller: User): B
     }
 }
 
+/**
+ * Phase-2 outcome: runs [onGranted] when no param-dependent rule failed; otherwise fails closed. A
+ * failed rule marked [HideFailureAsNotFound] throws the same `NotFoundException` a missing entity
+ * would — a byte-identical 404 that leaks nothing about existence or ownership. Any other failure
+ * responds 401.
+ */
 @PublishedApi
 internal suspend fun RoutingContext.dispatchPhase2(
     route: ApiRoute<*>,

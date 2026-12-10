@@ -124,6 +124,10 @@ funktor(
   configured operator user type; others are bound to their selected org (404 elsewhere).
 - funktor rest: `RouteParamsGuard.guard` receives the caller (`User`) instead of `UserPermissions`
   (`caller.permissions` has what it had).
+- funktor saas: `OrgsApi` and `OrgsApiFeature` take a `SaasOperatorAccess`; a hand-registered `OrgsApiFeature` needs
+  `operatorAccess(userType)` or fails kontainer validation.
+- funktor saas: a super-user with NO selected org now gets 404 on every `OrgAwareParam` route (unless it is an
+  operator).
 
 ### Tests
 
@@ -193,6 +197,29 @@ The three Breaking lines under "What breaks" above, plus under Added:
 - funktor saas: `operatorAccess(userType)` in the saas config names the user type that operates the SaaS (the
   organisations API, cross-org access).
 
+### Known consequences of D3 "B: configurable" (pooled for the maintainer by the coordinator)
+
+- An operator passes caller-binding on every `OrgAwareParam` route of any org, mutations included, and nothing
+  audits it.
+- Role rules (`forRole`, `forAnyRole`) pass for a super-user, so an operator also passes an org route's role rules.
+
+### Docs made false (for the DOCS follow-up; docs-site not edited here)
+
+- `rest.astro:189` and `funktor.md:213`: the `OrgsApi` example with the floor `isSuperUser()` only.
+- `rest.astro:299`, `rest.astro:315-316` and `funktor.md:294`: `guard(params, permissions)`, now `guard(params, caller)`.
+- `saas.astro:70` and `funktor.md:923`: "authorize with the auth rule DSL so super-users pass"; a super-user that is
+  not an operator no longer passes another org's `OrgAwareParam` routes.
+- `operatorAccess(userType)` is not documented anywhere yet.
+
+### Gate
+
+- Round 1 (strict, rung 2, 2026-12-10): CLEAN in all three charters. MINOR batch done: KDocs (`OrgIsolation.kt`
+  binding text, `routing.kt` `[caller]` and the `dispatchPhase2` KDoc moved to its function); the two CHANGELOG lines
+  above; the demo matrix also sends the admin super-user to the b2b and b2b2c endpoints (401) and counts real 401
+  outcomes; `operatorAccess` called twice with different types fails (`check`, `SaasOperatorAccessSpec`); docs list
+  and known consequences recorded. Mutant AB1 (the check removed) RED. Suites: rest 157/0/0 (19 files), saas 88/0/0
+  (10; +3), funktor/all 822/0/0 (79), demo 68/0/0 (15).
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00044 (was `docs/tasks/20260719-cross-realm-authz-and-tests.md`).
@@ -204,3 +231,4 @@ The three Breaking lines under "What breaks" above, plus under Added:
   operator = super-user of the configured type, 6-pair matrix with a small b2b2c demo endpoint); sent to the coordinator.
 - 2026-12-10, maintainer: 1 "A: fail closed (Rec.)"; 2 "A: pass the User (Rec.)"; 3 "A: super-user + type (Rec.)".
 - 2026-12-10: implemented (routes track); mutants AA1 to AA6d RED; sent to the coordinator for the strict gate.
+- 2026-12-10: gate round 1 CLEAN; MINOR batch done (own commit); round 2 (rung 3) next.

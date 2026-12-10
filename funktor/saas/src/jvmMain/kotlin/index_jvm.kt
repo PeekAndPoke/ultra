@@ -60,6 +60,9 @@ val Funktor_Saas = module { builder: FunktorSaasBuilder.() -> Unit ->
 
 class FunktorSaasBuilder internal constructor(private val kontainer: KontainerBuilder) {
 
+    /** The user type of the first [operatorAccess] call. */
+    private var operatorType: String? = null
+
     fun useKarango(
         orgsRepoName: String = "saas_organisations",
         orgMembersRepoName: String = "saas_org_members",
@@ -148,9 +151,16 @@ class FunktorSaasBuilder internal constructor(private val kontainer: KontainerBu
      * Super-users of [userType] operate the SaaS (ULTRA-00044): the organisations API ([OrgsApiFeature]) is served to
      * them only, and only they pass `OrgAwareParam` routes of an org other than their selected one. Without this call
      * the organisations API is not served and nobody crosses orgs: a super-user is bound to its selected org.
+     * One operator user type per app: a second call with another type fails.
      */
     fun operatorAccess(userType: String) {
         val access = SaasOperatorAccess(userType = userType)
+
+        check(operatorType == null || operatorType == userType) {
+            "operatorAccess(userType = '$userType'): already called with userType '$operatorType'; " +
+                    "an app has one operator user type"
+        }
+        operatorType = userType
 
         with(kontainer) {
             instance(access)
