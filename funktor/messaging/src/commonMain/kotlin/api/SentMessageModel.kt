@@ -29,6 +29,8 @@ data class SentMessageModel(
             val source: String,
             val body: EmailBody,
             val result: EmailResult,
+            /** The display name sent with [source]; `null` for the bare address and in records stored before it existed. */
+            val sourceName: String? = null,
         ) : Content() {
             override fun getMessageId(): String? {
                 return result.messageId

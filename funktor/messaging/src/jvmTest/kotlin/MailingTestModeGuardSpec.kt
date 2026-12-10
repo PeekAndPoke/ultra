@@ -4,6 +4,7 @@ import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.peekandpoke.funktor.core.config.AppConfig
 import io.peekandpoke.funktor.core.config.ktor.KtorConfig
+import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.funktor.messaging.api.EmailBody
 import io.peekandpoke.funktor.messaging.api.EmailDestination
 import io.peekandpoke.funktor.messaging.api.EmailResult
@@ -49,6 +50,7 @@ class MailingTestModeGuardSpec : StringSpec({
         extra: KontainerBuilder.() -> Unit = {},
     ): Kontainer = kontainer {
         instance(config(environment))
+        singleton(AppStartFindings::class)
         ultraLogging()
         funktorMessaging(config(environment), messaging)
         extra()

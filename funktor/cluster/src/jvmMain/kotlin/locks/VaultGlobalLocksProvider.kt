@@ -11,6 +11,7 @@ import io.peekandpoke.ultra.vault.Repository
 import io.peekandpoke.ultra.vault.map
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -25,6 +26,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 /**
  * Global Lock Provider that stores its locks in a [Repo].
@@ -34,8 +36,9 @@ import kotlin.time.Duration.Companion.seconds
  * a version without heartbeats (empty [GlobalLockEntry.token]) is dead once its [GlobalLockEntry.expires] has passed.
  *
  * Operating constraints:
- * - [ttl] must exceed the worst database stall plus the clock skew between servers plus one [heartbeatInterval];
- *   otherwise a live lock can be taken over.
+ * - [ttl] must exceed two [heartbeatInterval]s plus the worst database stall plus the clock skew between servers;
+ *   otherwise a live lock can be taken over. A failed beat waits one interval before the next; a hung one is cut
+ *   off after one interval and retried at once, so either leaves the lock silent for about two intervals.
  * - [ttl] and [heartbeatInterval] must be the same on every server, so changing them takes two deploys: a server
  *   judges other servers' locks by its own [ttl].
  * - A lock makes concurrent work unlikely, not impossible: a write that protects an invariant also needs a
@@ -43,6 +46,12 @@ import kotlin.time.Duration.Companion.seconds
  *
  * When acquiring the lock fails, this provider will wait until it retries.
  * The duration of this delay can be configured by [retryDelayMs].
+ *
+ * [maxHold] (off by default) caps how long one acquisition keeps its lock alive: once a handler has held the lock
+ * longer, its heartbeat stops with one warning naming the key, the lock dies after [ttl], and others may take it. The
+ * handler is not cancelled, so the guarded work may then run twice, and stuck handlers can pile up (one more every
+ * `maxHold + ttl`): give them their own timeouts. It must be longer than [ttl]. It applies to every lock of this
+ * provider.
  */
 open class VaultGlobalLocksProvider(
     val repository: Repo,
@@ -50,6 +59,7 @@ open class VaultGlobalLocksProvider(
     val retryDelayMs: Long = 100,
     val ttl: Duration = 60.seconds,
     val heartbeatInterval: Duration = ttl / 3,
+    val maxHold: Duration? = null,
     private val log: Log = NullLog,
 ) : GlobalLocksProviderBase() {
 
@@ -79,16 +89,25 @@ open class VaultGlobalLocksProvider(
         // Its own threads, beyond the limit of Dispatchers.IO, which blocking handlers may saturate. Few suffice:
         // a beat suspends while the database works.
         private val heartbeatDispatcher = Dispatchers.IO.limitedParallelism(4, "global-locks-heartbeat")
+
+        /** The rules for [ttl], [heartbeatInterval] and [maxHold]; also checked where they are configured. */
+        internal fun validate(ttl: Duration, heartbeatInterval: Duration, maxHold: Duration?) {
+            require(heartbeatInterval.isPositive() && heartbeatInterval < ttl) {
+                "heartbeatInterval ($heartbeatInterval) must be positive and shorter than ttl ($ttl)"
+            }
+            // Otherwise a server without heartbeats, judging by `expires`, takes over a lock this one still counts as alive.
+            require(ttl <= legacyExpiry) {
+                "ttl ($ttl) must not exceed $legacyExpiry"
+            }
+            // A shorter cap would let a lock die before its first takeover window
+            require(maxHold == null || maxHold > ttl) {
+                "maxHold ($maxHold) must be longer than ttl ($ttl)"
+            }
+        }
     }
 
     init {
-        require(heartbeatInterval.isPositive() && heartbeatInterval < ttl) {
-            "heartbeatInterval ($heartbeatInterval) must be positive and shorter than ttl ($ttl)"
-        }
-        // Otherwise a server without heartbeats, judging by `expires`, takes over a lock this one still counts as alive.
-        require(ttl <= legacyExpiry) {
-            "ttl ($ttl) must not exceed $legacyExpiry"
-        }
+        validate(ttl = ttl, heartbeatInterval = heartbeatInterval, maxHold = maxHold)
     }
 
     /**
@@ -178,10 +197,23 @@ open class VaultGlobalLocksProvider(
         }
     }
 
-    /** Beats until cancelled. Gives up, with a warning, once the lock turns out to be no longer ours. */
+    /** Beats until cancelled. Gives up, with a warning, once the lock is no longer ours or was held past [maxHold]. */
     private suspend fun keepAlive(key: String, token: String) {
+        val acquired = TimeSource.Monotonic.markNow()
+        // A hung beat has already used up an interval: the next attempt goes at once
+        var retryAtOnce = false
+
         while (true) {
-            delay(heartbeatInterval)
+            if (!retryAtOnce) delay(heartbeatInterval)
+            retryAtOnce = false
+
+            if (maxHold != null && acquired.elapsedNow() > maxHold) {
+                log.warning(
+                    "Global lock '$key' was held longer than maxHold ($maxHold): its heartbeat stops and it dies after " +
+                            "ttl ($ttl); the handler still runs, so the guarded work may run twice"
+                )
+                return
+            }
 
             val now = MpInstant.now()
 
@@ -193,7 +225,9 @@ open class VaultGlobalLocksProvider(
             } catch (e: Throwable) {
                 // Only our own cancellation ends the beating; any other failure is retried with the next beat.
                 currentCoroutineContext().ensureActive()
-                log.log(LogLevel.WARNING, "Global lock '$key': heartbeat failed, retrying in $heartbeatInterval", e)
+                retryAtOnce = e is TimeoutCancellationException
+                val next = if (retryAtOnce) "at once" else "in $heartbeatInterval"
+                log.log(LogLevel.WARNING, "Global lock '$key': heartbeat failed, retrying $next", e)
                 continue
             }
 

@@ -5,6 +5,7 @@ import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.comparables.shouldBeGreaterThan
+import io.kotest.matchers.comparables.shouldBeGreaterThanOrEqualTo
 import io.kotest.matchers.comparables.shouldBeLessThan
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.ints.shouldBeLessThanOrEqual
@@ -45,6 +46,7 @@ import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 /** The heartbeat and takeover rules of [VaultGlobalLocksProvider], run against each [VaultGlobalLocksProvider.Repo]. */
 abstract class VaultGlobalLocksProviderSpecBase : GlobalLockProviderSpecBase() {
@@ -56,12 +58,14 @@ abstract class VaultGlobalLocksProviderSpecBase : GlobalLockProviderSpecBase() {
         heartbeatInterval: Duration = ttl / 4,
         log: Log = NullLog,
         repository: VaultGlobalLocksProvider.Repo = repo,
+        maxHold: Duration? = null,
     ) = VaultGlobalLocksProvider(
         repository = repository,
         serverId = GlobalServerId.withoutConfig(),
         retryDelayMs = 10,
         ttl = ttl,
         heartbeatInterval = heartbeatInterval,
+        maxHold = maxHold,
         log = log,
     )
 
@@ -130,6 +134,17 @@ abstract class VaultGlobalLocksProviderSpecBase : GlobalLockProviderSpecBase() {
         }
     }
 
+    /** The repo, recording the `heartbeatAt` of every beat that landed: what a contender judges the lock by. */
+    private fun recordingHeartbeats(into: MutableCollection<MpInstant>): VaultGlobalLocksProvider.Repo {
+        val inner = repo
+
+        return object : VaultGlobalLocksProvider.Repo by inner {
+            override suspend fun heartbeat(key: String, token: String, heartbeatAt: MpInstant, expiresAt: MpInstant): Boolean =
+                inner.heartbeat(key = key, token = token, heartbeatAt = heartbeatAt, expiresAt = expiresAt)
+                    .also { if (it) into.add(heartbeatAt) }
+        }
+    }
+
     private suspend fun runCleanupWorker(servers: GlobalServerList, log: Log = NullLog) {
         GlobalLocksCleanupWorker(servers = servers, globalLocks = createSubject(ttl = 300.milliseconds), log = log)
             .execute { WorkersRunner.State.Running }
@@ -160,6 +175,79 @@ abstract class VaultGlobalLocksProviderSpecBase : GlobalLockProviderSpecBase() {
             }
 
             contender.lock("key", timeout = 1.seconds) { "after" } shouldBe "after"
+        }
+
+        //  maxHold (ULTRA-00224)  ///////////////////////////////////////////////////////////////////////////////////
+
+        "A handler held beyond maxHold loses its lock after the ttl, a contender acquires it, with one warning" {
+            val ttl = 300.milliseconds
+            val maxHold = 600.milliseconds
+            val heartbeatInterval = 50.milliseconds
+            val log = CapturingLog()
+            val beats = ConcurrentLinkedDeque<MpInstant>()
+            val holder = createSubject(
+                ttl = ttl, heartbeatInterval = heartbeatInterval, maxHold = maxHold, log = log, repository = recordingHeartbeats(beats),
+            )
+            val contender = createSubject(ttl = ttl)
+            val holding = CompletableDeferred<Unit>()
+            val done = CompletableDeferred<Unit>()
+
+            coroutineScope {
+                val held = async { holder.lock("key") { holding.complete(Unit); done.await(); "holder" } }
+                holding.await()
+                val start = Kronos.systemUtc.instantNow()
+                val acquired = stored("key")!!
+
+                // The holder is still running: the contender gets the lock only because the heartbeat stopped
+                val (token, takenOverAt) = contender.lock("key", timeout = 5.seconds) { stored("key")!!.token to MpInstant.now() }
+                val waited = Kronos.systemUtc.instantNow() - start
+                token shouldNotBe acquired.token
+
+                done.complete(Unit)
+                held.await() shouldBe "holder"
+
+                // Judged by the beats themselves, so a slow or timed-out last beat cannot make this flaky
+                val lastBeat = beats.peekLast() ?: acquired.lastHeartbeat
+                withClue("no beat later than maxHold after the acquisition: $beats") {
+                    lastBeat - acquired.created shouldBeLessThan maxHold + heartbeatInterval
+                }
+                withClue("taken over no earlier than ttl after the last beat") {
+                    takenOverAt - lastBeat shouldBeGreaterThanOrEqualTo ttl
+                }
+                // An early cap fails the first, a late one (or none) the last, a takeover without the ttl the second
+                withClue("waited $waited") {
+                    waited shouldBeGreaterThan maxHold
+                    waited shouldBeLessThan maxHold + ttl + 600.milliseconds
+                }
+            }
+
+            log.warnings.filter { it.contains("maxHold") }.let {
+                it shouldHaveSize 1
+                it.single() shouldContain "'key'"
+            }
+            // the heartbeat stopped at maxHold: it did not go on to notice the takeover
+            log.warnings.filter { it.contains("taken over") }.shouldBeEmpty()
+        }
+
+        "A handler within maxHold keeps its lock past the ttl, without a warning" {
+            val ttl = 300.milliseconds
+            val log = CapturingLog()
+            val holder = createSubject(ttl = ttl, maxHold = 10.seconds, log = log)
+            val contender = createSubject(ttl = ttl)
+
+            coroutineScope {
+                val held = async { holder.lock("key") { delay(ttl * 4); "holder" } }
+
+                delay(ttl * 2)
+                shouldThrow<LocksException.Timeout> {
+                    contender.lock("key", timeout = ttl) { "contender" }
+                }
+
+                held.await() shouldBe "holder"
+            }
+
+            // only maxHold: a slow real beat may log "heartbeat failed"
+            log.warnings.filter { it.contains("maxHold") }.shouldBeEmpty()
         }
 
         "A handler that blocks its thread keeps its lock" {
@@ -284,6 +372,27 @@ abstract class VaultGlobalLocksProviderSpecBase : GlobalLockProviderSpecBase() {
                 log.warningCauses.filterIsInstance<TimeoutCancellationException>().size shouldBeGreaterThanOrEqual 2
             }
             hangs.get() shouldBeLessThanOrEqual 0
+        }
+
+        "A hung beat is retried at once, without waiting another interval (ULTRA-00224 review)" {
+            val heartbeatInterval = 100.milliseconds
+            val attempts = ConcurrentLinkedDeque<TimeSource.Monotonic.ValueTimeMark>()
+            val hangs = AtomicInteger(1)
+            val subject = createSubject(
+                ttl = 1.seconds,
+                heartbeatInterval = heartbeatInterval,
+                // The first beat hangs until the timeout cuts it off
+                repository = interceptingHeartbeat { beat ->
+                    attempts.add(TimeSource.Monotonic.markNow())
+                    if (hangs.getAndDecrement() > 0) awaitCancellation() else beat()
+                },
+            )
+
+            subject.lock("key") { delay(heartbeatInterval * 4) }
+
+            val (hung, retried) = attempts.take(2)
+            // The timeout takes one interval; waiting another before the retry would make it two
+            withClue("from the hung attempt to the retry") { retried - hung shouldBeLessThan heartbeatInterval * 3 / 2 }
         }
 
         "A lock whose holder stopped beating is taken over once the ttl has passed" {

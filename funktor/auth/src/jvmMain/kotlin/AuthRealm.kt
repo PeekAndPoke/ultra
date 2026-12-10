@@ -135,7 +135,8 @@ interface AuthRealm<USER : AuthUser> {
             }
 
             val email = try {
-                val built = build(userEmail)
+                // The realm's display name goes into the From header, unless the template set one of its own
+                val built = build(userEmail).let { it.copy(sourceName = it.sourceName ?: senderName) }
 
                 // Inside the try on purpose, so a violation degrades to a failed EmailResult
                 // rather than a 500. See requireAuthEmailEnvelope for why it is re-asserted at all.

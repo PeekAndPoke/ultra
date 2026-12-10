@@ -68,11 +68,6 @@ class MailingOverrides(
 interface MailingOverride {
     operator fun invoke(email: Email): Email
 
-    /** No-op override that passes the email through unchanged. */
-    object None : MailingOverride {
-        override fun invoke(email: Email): Email = email
-    }
-
     /** Replaces the email destination (useful for dev/staging environments). */
     class ReplaceDestination(private val newDestination: EmailDestination) : MailingOverride {
 

@@ -1,12 +1,9 @@
 package io.peekandpoke.funktor
 
-import io.kotest.assertions.throwables.shouldThrowAny
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
-import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
-import io.kotest.matchers.string.shouldStartWith
 import io.ktor.http.HttpMethod
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
@@ -16,7 +13,6 @@ import io.peekandpoke.funktor.core.AppKontainers
 import io.peekandpoke.funktor.core.config.ktor.KtorConfig
 import io.peekandpoke.funktor.core.funktorApp
 import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks
-import io.peekandpoke.funktor.core.lifecycle.AppStartException
 import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.funktor.core.model.InsightsConfig
 import io.peekandpoke.funktor.insights.CollectorKeyUniquenessCheck
@@ -24,6 +20,7 @@ import io.peekandpoke.funktor.insights.InsightsCollector
 import io.peekandpoke.funktor.insights.InsightsCollectorData
 import io.peekandpoke.funktor.insights.InsightsEnvironmentCheck
 import io.peekandpoke.funktor.insights.collectors.RequestCollector
+import io.peekandpoke.funktor.messaging.MessagingStartCheck
 import io.peekandpoke.funktor.rest.ApiFeature
 import io.peekandpoke.funktor.rest.ApiRoutes
 import io.peekandpoke.funktor.rest.ValidateRoutesOnAppStarting
@@ -39,28 +36,6 @@ import io.peekandpoke.ultra.vault.hooks.TimestampedHook
 import java.util.concurrent.atomic.AtomicInteger
 
 //  ULTRA-00379: each start check reports into AppStartFindings; an error stops the start, a warning does not  ///////
-
-/** Starts the app with a first request; it fails, and this returns the message of its [AppStartException]. */
-private suspend fun AppSpec<FunktorAllTestConfig>.failedStartMessage(): String {
-    val thrown = shouldThrowAny {
-        testApp(host = "api.funktor.local").anonymous {
-            request(HttpMethod.Get, "/") {}
-        }
-    }
-
-    val startError = generateSequence(thrown) { it.cause }.filterIsInstance<AppStartException>().firstOrNull()
-
-    withClue("the start failed with an AppStartException, not with something else: $thrown") {
-        startError.shouldNotBeNull()
-    }
-
-    return startError!!.message.shouldNotBeNull()
-}
-
-/** One error from [source], and nothing else. */
-private fun String.shouldNameOneErrorFrom(source: String) {
-    this shouldStartWith "The app cannot start, 1 error(s) found at start:\n  - [$source] "
-}
 
 //  Duplicate realm  ///////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -103,6 +78,35 @@ class StartCheckInsightsEnvironmentE2eSpec : AppSpec<FunktorAllTestConfig>(sf2In
             failedStartMessage().let {
                 it.shouldNameOneErrorFrom(InsightsEnvironmentCheck.SOURCE)
                 it shouldContain "'prod'"
+            }
+        }
+    }
+}
+
+//  Production without a mail sender  /////////////////////////////////////////////////////////////////////////////////
+
+private val sf7NoMailSenderApp = funktorApp<FunktorAllTestConfig>(
+    kontainers = { config ->
+        AppKontainers(
+            createBlueprint(
+                config.copy(
+                    ktor = config.ktor.copy(deployment = KtorConfig.Deployment(environment = "prod")),
+                    // insights is on in the test config and refused in production: off, so Messaging is the one error
+                    funktor = config.funktor.copy(insights = InsightsConfig(enabled = false)),
+                ),
+                withMailSender = false,
+            )
+        )
+    },
+)
+
+/** Production without `useSender`: the app does not start (ULTRA-00124), and the message names the opt-out. */
+class StartCheckMessagingNoSenderE2eSpec : AppSpec<FunktorAllTestConfig>(sf7NoMailSenderApp) {
+    init {
+        "an app in production without a mail sender does not start, and names the fix" {
+            failedStartMessage().let {
+                it.shouldNameOneErrorFrom(MessagingStartCheck.SOURCE)
+                it shouldContain MessagingStartCheck.NO_SENDER
             }
         }
     }

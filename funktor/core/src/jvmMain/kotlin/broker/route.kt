@@ -3,6 +3,7 @@ package io.peekandpoke.funktor.core.broker
 import io.ktor.http.HttpMethod
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.routing.Route
+import io.ktor.server.routing.RoutingCall
 import io.ktor.server.routing.RoutingContext
 import io.ktor.server.routing.RoutingHandler
 import io.ktor.server.routing.delete
@@ -20,8 +21,25 @@ suspend fun <PARAMS> ApplicationCall.convertIncomingParameters(route: TypedRoute
     return incomingConverter.convert(
         parameters,
         request.queryParameters,
-        route.reifiedParamsType
+        route.reifiedParamsType,
+        csrfPathToken(route),
     ) as PARAMS
+}
+
+/**
+ * The `{csrf}` path value of [route], or null when its pattern has no `{csrf}`. A `csrf` query parameter is never
+ * taken for it. A `{csrf}` pattern without a path value gives "", which no token matches: the check fails closed.
+ */
+private fun ApplicationCall.csrfPathToken(route: TypedRoute<*>): String? {
+    if (!route.parsedUriParams.contains("csrf")) return null
+
+    if (this is RoutingCall) return pathParameters["csrf"] ?: ""
+
+    // The merged parameters hold the query's values and the path's: take the query's out
+    val remaining = parameters.getAll("csrf").orEmpty().toMutableList()
+    request.queryParameters.getAll("csrf").orEmpty().forEach { remaining.remove(it) }
+
+    return remaining.firstOrNull() ?: ""
 }
 
 /**

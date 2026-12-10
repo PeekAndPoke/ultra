@@ -206,6 +206,8 @@ fun <RESPONSE> Route.handlePlain(route: ApiRoute.Plain<RESPONSE>): Route {
         handle {
             // Phase 1 — caller-only rules, then the Content-Type gate
             if (!passesPreConversionGates(route, uri)) return@handle
+            // Checks a `{csrf}` in the path (ULTRA-00165); there are no params to convert
+            call.convertIncomingParameters(route.route)
             // Phase 2 — param-dependent rules (no params here, but forCall {} rules may exist)
             val ctx: AuthRule.CheckCtx<Unit, Unit> = AuthRule.CheckCtx.plain(call)
             dispatchPhase2(route, uri, route.checkParamPhase(ctx).failedRules) {
@@ -233,6 +235,8 @@ inline fun <reified RESULT : Any> Route.handle(
         handle {
             // Phase 1 — caller-only rules, then the Content-Type gate
             if (!passesPreConversionGates(route, uri)) return@handle
+            // Checks a `{csrf}` in the path (ULTRA-00165); there are no params to convert
+            call.convertIncomingParameters(route.route)
             // Phase 2 — param-dependent rules
             val ctx: AuthRule.CheckCtx<Unit, Unit> = AuthRule.CheckCtx.plain(call)
             dispatchPhase2(route, uri, route.checkParamPhase(ctx).failedRules) {
@@ -280,6 +284,8 @@ fun <BODY, RESPONSE> Route.handleWithBody(
         handle {
             // Phase 1 — caller-only rules, then the Content-Type gate, BEFORE receiving/deserializing the body
             if (!passesPreConversionGates(route, uri)) return@handle
+            // Checks a `{csrf}` in the path (ULTRA-00165); there are no params to convert
+            call.convertIncomingParameters(route.route)
             // Receive the request body — reachable only past the floor and the Content-Type gate
             val bodyContent = call.receive<ByteArray>()
             // Awake the request body

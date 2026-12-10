@@ -11,7 +11,7 @@ import io.peekandpoke.ultra.vault.VaultConfig
 
 /** Typed representation of the funktor configuration block (security, tracking, vault, auth, insights). */
 data class FunktorConfig(
-    val security: UltraSecurityConfig = UltraSecurityConfig(Redacted("CHANGE_ME"), 0L),
+    val security: UltraSecurityConfig = UltraSecurityConfig(Redacted(CSRF_SECRET_PLACEHOLDER), 0L),
     val tracking: TrackingConfig = TrackingConfig(),
     val cookieConsent: CookieConsentConfig = CookieConsentConfig(),
     val vault: VaultConfig = VaultConfig(),
@@ -22,6 +22,11 @@ data class FunktorConfig(
      */
     val insights: InsightsConfig = InsightsConfig(),
 ) {
+    companion object {
+        /** The default csrf secret; refused outside dev and test by `CsrfSecretStartCheck`. */
+        const val CSRF_SECRET_PLACEHOLDER = "CHANGE_ME"
+    }
+
     data class AuthConfig(
         val jwt: JwtConfig? = null,
         val baseUrls: Map<String, String> = emptyMap(),

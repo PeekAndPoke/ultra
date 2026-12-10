@@ -21,6 +21,9 @@ abstract class SentMessagesStorageBaseSpec : FreeSpec() {
 
     abstract fun FunktorMessagingBuilder.configureMessaging()
 
+    /** Removes `content.sourceName` from the stored document [key], as a record written before the field existed. */
+    abstract suspend fun Kontainer.stripSourceName(key: String)
+
     suspend fun createKontainer(): Kontainer {
         return createMessagingTestContainer(
             configureKontainer = { configureKontainer() },
@@ -32,12 +35,14 @@ abstract class SentMessagesStorageBaseSpec : FreeSpec() {
         subject: String,
         to: List<String>,
         source: String = "test@example.com",
+        sourceName: String? = null,
     ) = SentMessageModel.Content.EmailContent(
         subject = subject,
         destination = EmailDestination(toAddresses = to),
         source = source,
         body = EmailBody.Text(content = "Test body for $subject"),
         result = EmailResult.ofMessageId("msg-$subject"),
+        sourceName = sourceName,
     )
 
     init {
@@ -182,6 +187,54 @@ abstract class SentMessagesStorageBaseSpec : FreeSpec() {
             val stored = storage.findByRefs(refs = setOf("ref-att")).toList()
             stored shouldHaveSize 1
             stored[0].resolve().attachments shouldBe attachments
+        }
+
+        "The sourceName round-trips, and none reads back as null (ULTRA-00124 item 3)" {
+            val kontainer = createKontainer()
+            val storage = kontainer.get(SentMessagesStorage::class)
+            storage.clear()
+
+            val named = emailContent(subject = "Named", to = listOf("n@example.com"), sourceName = "Acme Support")
+            val bare = emailContent(subject = "Bare", to = listOf("b@example.com"))
+
+            listOf("ref-named" to named, "ref-bare" to bare).forEach { (ref, content) ->
+                storage.storeSentEmail(
+                    result = content.result,
+                    refs = setOf(ref),
+                    tags = emptySet(),
+                    content = content,
+                    attachments = emptyList(),
+                )
+            }
+
+            val readNamed = storage.findByRefs(refs = setOf("ref-named")).toList().single().resolve().content
+            val readBare = storage.findByRefs(refs = setOf("ref-bare")).toList().single().resolve().content
+
+            readNamed shouldBe named
+            (readNamed as SentMessageModel.Content.EmailContent).sourceName shouldBe "Acme Support"
+            (readBare as SentMessageModel.Content.EmailContent).sourceName shouldBe null
+        }
+
+        "A record stored before sourceName existed reads with none (ULTRA-00124 item 3)" {
+            val kontainer = createKontainer()
+            val storage = kontainer.get(SentMessagesStorage::class)
+            storage.clear()
+
+            storage.storeSentEmail(
+                result = EmailResult.ofMessageId("msg-old"),
+                refs = setOf("ref-old"),
+                tags = emptySet(),
+                content = emailContent(subject = "Old", to = listOf("o@example.com"), sourceName = "Was Set"),
+                attachments = emptyList(),
+            )
+
+            val key = storage.findByRefs(refs = setOf("ref-old")).toList().single()._key
+            kontainer.stripSourceName(key)
+
+            val content = storage.findByRefs(refs = setOf("ref-old")).toList().single().resolve().content
+
+            (content as SentMessageModel.Content.EmailContent).subject shouldBe "Old"
+            content.sourceName shouldBe null
         }
     }
 }

@@ -88,4 +88,23 @@ class FileSystemRepositorySpec : StringSpec({
 
         target.exists() shouldBe false
     }
+
+    //  ULTRA-00164 F4: the listing is in name order  ////////////////////////////////////////////////////////////////
+
+    "listItems is in name order, folders and files together" {
+        val dir = tempdir()
+        listOf("z.txt", "b-x", "b0", "a.txt").forEach { File(dir, it).writeText(it) }
+        File(dir, "b").mkdirs()
+        File(dir, "m").mkdirs()
+
+        repoOver(dir).listItems("").map { it.name } shouldBe listOf("a.txt", "b", "b-x", "b0", "m", "z.txt")
+    }
+
+    "a limit takes the first by name" {
+        val dir = tempdir()
+        (9 downTo 0).forEach { File(dir, "records-2026-01-0$it.json").writeText("$it") }
+
+        repoOver(dir).listItems("", limit = 3).map { it.name } shouldBe
+                listOf("records-2026-01-00.json", "records-2026-01-01.json", "records-2026-01-02.json")
+    }
 })

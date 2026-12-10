@@ -9,7 +9,6 @@ import io.peekandpoke.ultra.security.csrf.CsrfProtection
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import java.net.URLDecoder
 import kotlin.reflect.KType
 import kotlin.reflect.full.createInstance
 import kotlin.reflect.full.primaryConstructor
@@ -22,23 +21,40 @@ class IncomingConverter(
     private val lookUp: IncomingConverterLookup,
     private val converters: Lookup<IncomingParamConverter>,
 ) {
-    suspend fun convert(routeParams: Parameters, queryParams: Parameters, type: TypeRef<*>): Any {
-        return convert(routeParams, queryParams, type.type)
+    /** Converts to [type]; a non-null [csrfToken] (the `{csrf}` path value) must be valid for the result. */
+    suspend fun convert(
+        routeParams: Parameters,
+        queryParams: Parameters,
+        type: TypeRef<*>,
+        csrfToken: String? = null,
+    ): Any {
+        return convert(routeParams, queryParams, type.type, csrfToken)
     }
 
-    suspend fun convert(routeParams: Parameters, queryParams: Parameters, type: KType): Any {
-        return convert(routeParams, queryParams, ReifiedKType(type))
+    /** Converts to [type]; a non-null [csrfToken] (the `{csrf}` path value) must be valid for the result. */
+    suspend fun convert(
+        routeParams: Parameters,
+        queryParams: Parameters,
+        type: KType,
+        csrfToken: String? = null,
+    ): Any {
+        return convert(routeParams, queryParams, ReifiedKType(type), csrfToken)
     }
 
-    suspend fun convert(routeParams: Parameters, queryParams: Parameters, type: ReifiedKType): Any {
+    /** Converts to [type]; a non-null [csrfToken] (the `{csrf}` path value) must be valid for the result. */
+    suspend fun convert(
+        routeParams: Parameters,
+        queryParams: Parameters,
+        type: ReifiedKType,
+        csrfToken: String? = null,
+    ): Any {
 
         return when (type.cls) {
 
-            Unit::class, Any::class -> Unit
+            // No params, but a `{csrf}` in the path is still checked: the renderer signs it over Unit
+            Unit::class, Any::class -> Unit.also { checkCsrf(csrfToken, it) }
 
             else -> coroutineScope {
-
-                val csrf = routeParams["csrf"]
 
                 // check if all non optional values are provided
                 val callParams = type.ctorParams2Types
@@ -47,9 +63,8 @@ class IncomingConverter(
                     .map { (k, v) ->
                         async {
                             try {
-                                // NOTICE: The 'decode' is a work-around for a bug in KTOR's test application calls.
-                                //         In test application call the values are not decoded properly.
-                                val converted = convert(decode(v as String), k.second)
+                                // Ktor has decoded the value already; decoding it again turns '+' into ' '
+                                val converted = convert(v as String, k.second)
 
                                 if (converted == null && !k.first.type.isMarkedNullable) {
                                     throw IllegalArgumentException("Route-Parameter '${k.first.name}' cannot be null")
@@ -77,12 +92,19 @@ class IncomingConverter(
                     else -> ctor.callBy(callParams)
                 }
 
-                if (csrf != null && !csrfProtection.validateToken(result.toString(), csrf)) {
-                    error("Invalid csrf token")
-                }
+                checkCsrf(csrfToken, result)
 
                 return@coroutineScope result
             }
+        }
+    }
+
+    /** An invalid `{csrf}` token answers like a route that does not exist: [NotFoundException]. */
+    private fun checkCsrf(csrfToken: String?, params: Any) {
+        if (csrfToken == null) return
+
+        if (!csrfProtection.validateToken(params.toString(), csrfToken)) {
+            throw NotFoundException()
         }
     }
 
@@ -98,6 +120,4 @@ class IncomingConverter(
     private fun findConverter(type: KType) = lookUp.getOrPut(type) {
         converters.all().firstOrNull { it.canHandle(type) }?.let { it::class }
     }
-
-    private fun decode(str: String) = URLDecoder.decode(str, "UTF-8")
 }

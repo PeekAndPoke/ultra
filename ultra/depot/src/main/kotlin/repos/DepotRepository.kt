@@ -32,10 +32,10 @@ interface DepotRepository<in T> {
             .joinToString("/")
     }
 
-    /** Lists all files in the bucket */
+    /** Lists the files and folders directly in [path], ordered by [DepotItem.nameOrder] on every backend. */
     suspend fun listItems(path: String = ""): List<DepotItem>
 
-    /** Lists [limit] newest files in the bucket */
+    /** The first [limit] items of [listItems] for [path], in the same order: the first by name, not the newest. */
     suspend fun listItems(path: String = "", limit: Int = 100): List<DepotItem>
 
     /** Gets the item with the given [path] */

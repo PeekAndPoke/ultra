@@ -122,14 +122,9 @@ export type UrlParam = string | number | boolean | null | undefined
  * Encoding uses `encodeURIComponent`, matching `encodeUriComponent`
  * (`ultra/common/src/commonMain/kotlin/strings_mp.kt`) character for character.
  *
- * **NOT `TypedRouteRenderer`**, despite what this KDoc claimed until 2026-07-30. That class is the
- * SERVER-SIDE link renderer, and it double-encodes query values: it calls
- * `encodeURLQueryComponent(encodeFull = true)` (`TypedRouteRenderer.kt:43`) and then hands the
- * already-encoded string to `toUri`, which runs `URLEncoder.encode` over it again
- * (`ultra/common/src/jvmMain/kotlin/strings.kt:33`). So `?at=2026-07-30T10:15:30Z` renders as
- * `at=2026%252D07%252D30T10%253A15%253A30Z` there and `at=2026-07-30T10%3A15%3A30Z` here. Path
- * parameters ARE equivalent on both sides; only the query diverges. Do not "fix" this file to match
- * — the double-encode is the defect, tracked separately.
+ * `TypedRouteRenderer`, the SERVER-SIDE link renderer, encodes once as well since ULTRA-00165: query values
+ * go through `toUri` (`URLEncoder`, a space as `+`), path values through `encodeURLQueryComponent`. The
+ * bytes can differ from this file's (`%20` here), the values the server decodes do not.
  *
  * @throws if [pattern] still contains an unfilled `{placeholder}` — otherwise the literal braces would
  *   be sent and surface as a puzzling 404.

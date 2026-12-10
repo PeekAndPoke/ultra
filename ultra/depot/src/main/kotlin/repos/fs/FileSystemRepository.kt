@@ -167,6 +167,8 @@ abstract class FileSystemRepository<in T>(override val name: String, dir: String
                     else -> null
                 }
             }
+            // listFiles() has no defined order; the interface promises one
+            .sortedWith(DepotItem.nameOrder)
     }
 
     override suspend fun listItems(path: String, limit: Int): List<DepotItem> {

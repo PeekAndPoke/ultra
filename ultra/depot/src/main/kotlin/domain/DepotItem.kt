@@ -8,6 +8,11 @@ import io.peekandpoke.ultra.depot.repos.DepotRepository
  */
 sealed interface DepotItem {
 
+    companion object {
+        /** The order of every listing: by [name], compared as strings; a folder before a file of the same name. */
+        val nameOrder: Comparator<DepotItem> = compareBy<DepotItem> { it.name }.thenBy { it !is Folder }
+    }
+
     interface Folder : DepotItem
 
     interface File : DepotItem {

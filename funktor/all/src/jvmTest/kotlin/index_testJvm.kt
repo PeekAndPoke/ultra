@@ -12,6 +12,7 @@ import io.peekandpoke.funktor.core.funktorApp
 import io.peekandpoke.funktor.core.model.InsightsConfig
 import io.peekandpoke.funktor.insights.InsightsFileRepository
 import io.peekandpoke.funktor.insights.InsightsRepository
+import io.peekandpoke.funktor.messaging.senders.NullEmailSender
 import io.peekandpoke.funktor.testing.AppSpecAware
 import io.peekandpoke.funktor.testing.AppUnderTest
 import io.peekandpoke.karango.config.ArangoDbConfig
@@ -25,7 +26,8 @@ data class FunktorAllTestConfig(
     override val keys: Map<String, Redacted<String>> = emptyMap(),
 ) : AppConfig
 
-fun createBlueprint(config: FunktorAllTestConfig) = kontainer {
+/** [withMailSender] false leaves `useSender` out, for the messaging start check (ULTRA-00124). */
+fun createBlueprint(config: FunktorAllTestConfig, withMailSender: Boolean = true) = kontainer {
     funktor(
         config = config,
         rest = {
@@ -39,6 +41,8 @@ fun createBlueprint(config: FunktorAllTestConfig) = kontainer {
         },
         messaging = {
             useKarango()
+            // Never constructed in test mode; a start outside test mode needs a sender (MessagingStartCheck)
+            if (withMailSender) useSender { NullEmailSender() }
         },
         saas = {
             useKarango()

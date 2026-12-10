@@ -1,6 +1,7 @@
 package io.peekandpoke.funktor.messaging
 
 import io.peekandpoke.funktor.core.config.AppConfig
+import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.ultra.datetime.Kronos
 import io.peekandpoke.ultra.kontainer.Kontainer
 import io.peekandpoke.ultra.kontainer.KontainerBuilder
@@ -20,6 +21,7 @@ suspend fun createMessagingTestContainer(
 ): Kontainer {
     val kontainer = kontainer {
         instance(Kronos.systemUtc)
+        singleton(AppStartFindings::class)
 
         ultraLogging()
         ultraVault(VaultConfig.default)

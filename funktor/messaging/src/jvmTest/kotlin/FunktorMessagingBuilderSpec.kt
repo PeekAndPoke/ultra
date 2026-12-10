@@ -3,9 +3,12 @@ package io.peekandpoke.funktor.messaging
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.string.shouldStartWith
 import io.peekandpoke.funktor.core.config.AppConfig
 import io.peekandpoke.funktor.core.config.ktor.KtorConfig
+import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.funktor.messaging.api.EmailAttachment
 import io.peekandpoke.funktor.messaging.api.EmailBody
 import io.peekandpoke.funktor.messaging.api.EmailDestination
@@ -18,6 +21,8 @@ import io.peekandpoke.funktor.messaging.storage.SentMessage
 import io.peekandpoke.funktor.messaging.storage.SentMessagesStorage
 import io.peekandpoke.ultra.kontainer.KontainerBlueprint
 import io.peekandpoke.ultra.kontainer.kontainer
+import io.peekandpoke.ultra.log.Log
+import io.peekandpoke.ultra.log.LogLevel
 import io.peekandpoke.ultra.log.ultraLogging
 import io.peekandpoke.ultra.model.PagedSearchFilter
 import io.peekandpoke.ultra.vault.Cursor
@@ -44,6 +49,7 @@ class FunktorMessagingBuilderSpec : StringSpec({
     /** Records what the storing hook was asked to persist. */
     class RecordingStorage : SentMessagesStorage {
         val stored = mutableListOf<SentMessageModel.Content.EmailContent>()
+        val results = mutableListOf<EmailResult>()
 
         override suspend fun clear() = Unit
 
@@ -60,6 +66,7 @@ class FunktorMessagingBuilderSpec : StringSpec({
             attachments: List<EmailAttachment>,
         ) {
             stored.add(content)
+            results.add(result)
         }
     }
 
@@ -80,6 +87,7 @@ class FunktorMessagingBuilderSpec : StringSpec({
         messaging: FunktorMessagingBuilder.() -> Unit,
     ): KontainerBlueprint = kontainer {
         instance(config(environment))
+        singleton(AppStartFindings::class)
         ultraLogging()
         funktorMessaging(config(environment), messaging)
         if (storage != null) {
@@ -259,5 +267,90 @@ class FunktorMessagingBuilderSpec : StringSpec({
 
         blueprint.create().get(CapturedEmails::class).captured.map { it.subject } shouldBe
                 listOf("from-kontainer-1", "from-kontainer-2")
+    }
+
+    "the storing hook persists the sourceName (ULTRA-00124 item 3)" {
+        val storage = RecordingStorage()
+
+        val subject = blueprint("dev", storage = storage) { useSender { DeliveringSpy() } }.create()
+
+        subject.get(Mailing::class).send(
+            mail().copy(sourceName = "Acme Support").store(EmailStoring.withContent())
+        )
+        subject.get(Mailing::class).send(
+            mail().copy(sourceName = "Acme Audit").store(EmailStoring.withoutContent())
+        )
+
+        storage.stored.map { it.sourceName } shouldBe listOf("Acme Support", "Acme Audit")
+    }
+
+    "a redacted secret is blanked in the stored subject and body, not in what is sent (ULTRA-00124 item 2)" {
+        val storage = RecordingStorage()
+        val provider = DeliveringSpy()
+
+        val subject = blueprint("dev", storage = storage) { useSender { provider } }.create()
+
+        val policy = EmailStoring.withContent().redacting("481516")
+
+        subject.get(Mailing::class).send(
+            mail(subject = "Your code 481516").copy(body = EmailBody.Text("Type 481516")).store(policy)
+        )
+
+        storage.stored.single().let {
+            it.subject shouldBe "Your code #redacted"
+            (it.body as EmailBody.Text).content shouldBe "Type #redacted"
+        }
+
+        provider.delivered.single().subject shouldBe "Your code 481516"
+    }
+
+    "with a dev config, a redacted secret in the subject reaches no stored result attribute (ULTRA-00124 review s1)" {
+        val storage = RecordingStorage()
+        val provider = DeliveringSpy()
+
+        val subject = blueprint("dev", storage = storage) {
+            useSender(devConfig = MailingDevConfig(destination = "dev-inbox@corp.test")) { provider }
+        }.create()
+
+        subject.get(Mailing::class).send(
+            mail(subject = "Your code 481516").store(EmailStoring.withContent().redacting("481516"))
+        )
+
+        // the dev config was active: it redirected and prefixed what was sent
+        provider.delivered.single().destination.toAddresses shouldBe listOf("dev-inbox@corp.test")
+        provider.delivered.single().subject shouldBe "[Application | dev]Your code 481516"
+
+        storage.stored.single().subject shouldBe "Your code #redacted"
+        listOf(storage.results.single(), storage.stored.single().result).forEach { result ->
+            result.attributes.toString() shouldNotContain "481516"
+        }
+    }
+
+    "the debug log shows the subject through the mail's own policy, never raw (ULTRA-00124 review m-b)" {
+        val lines = mutableListOf<String>()
+        val recorder = object : Log {
+            override fun log(level: LogLevel, message: String, error: Throwable?) {
+                lines.add(message)
+            }
+        }
+
+        val subject = kontainer {
+            instance(config("dev"))
+            singleton(AppStartFindings::class)
+            instance(Log::class, recorder)
+            funktorMessaging(config("dev")) { useSender { DeliveringSpy() } }
+        }.create()
+
+        val mailing = subject.get(Mailing::class)
+
+        mailing.send(mail(subject = "Your code 481516").store(EmailStoring.withContent().redacting("481516")))
+        mailing.send(mail(subject = "Your code 271828").store(EmailStoring.withoutContent()))
+        mailing.send(mail(subject = "Your code 314159"))
+
+        val sent = lines.filter { it.startsWith("Email sent to") }
+
+        sent.size shouldBe 3
+        sent[0] shouldContain "subject='Your code #redacted'"
+        listOf("481516", "271828", "314159").forEach { code -> sent.joinToString("\n") shouldNotContain code }
     }
 })

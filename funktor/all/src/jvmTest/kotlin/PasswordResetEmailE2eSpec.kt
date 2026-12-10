@@ -112,6 +112,8 @@ class PasswordResetEmailE2eSpec : FunktorApiSpec() {
 
                     recoveryMail.subject shouldBe "Funktor All Test: Recover your Account"
                     recoveryMail.source shouldBe "test@example.com"
+                    // the realm's senderName reaches the From header (ULTRA-00124 item 3)
+                    recoveryMail.sourceName shouldBe "Test"
 
                     //  ... carrying a link the server will accept  //////////////////////////////
 
