@@ -186,7 +186,10 @@ installKontainer { call ->
         group cannot be written without deciding who may reach it &mdash; the floor is prepended to every
         route in the group, and it is append-only: a route can add restrictions, never remove them.</p>
 
-    <Code code={`class OrgsApi : ApiRoutes("orgs", authFloor = { isSuperUser() }) {
+    <Code code={`class OrgsApi(access: SaasOperatorAccess) : ApiRoutes("orgs", authFloor = {
+    isSuperUser()
+    forUserType(access.userType)
+}) {
     val list = OrgsApiClient.List.mount {
         handle { ApiResponse.ok(funktorSaas.findAll().map { it.asApiModel() }) }
     }
@@ -296,7 +299,7 @@ val get = GetEvent.mount(EventParam::class) {
 
     <p>Two extension points let a module add its own checks with its own types: a <code>RouteBootCheck</code>
         (<code>validate(route)</code> returns error messages; every one runs over every route at start and stops it)
-        and a <code>RouteParamsGuard</code> (<code>guard(params, permissions)</code> returns <code>Pass</code> or
+        and a <code>RouteParamsGuard</code> (<code>guard(params, caller)</code>, the caller a <code>User</code>, returns <code>Pass</code> or
         <code>DenyAsNotFound</code> in phase 2). Register them in the kontainer; saas contributes its org isolation
         this way. A check that reports one error over several routes overrides <code>validateAll(routes)</code>.</p>
 
@@ -312,8 +315,8 @@ interface TeamScopedParam { val team: Stored<Team> }
 class TeamGuard : RouteParamsGuard {
     override val covers = setOf(TeamScopedParam::class)
 
-    override fun guard(params: Any, permissions: UserPermissions) = when (params) {
-        is TeamScopedParam -> if (isMember(permissions, params.team)) GuardVerdict.Pass else GuardVerdict.DenyAsNotFound
+    override fun guard(params: Any, caller: User) = when (params) {
+        is TeamScopedParam -> if (isMember(caller, params.team)) GuardVerdict.Pass else GuardVerdict.DenyAsNotFound
         else -> GuardVerdict.Pass
     }
 }`} lang="kotlin" theme="vitesse-dark"/>

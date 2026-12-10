@@ -210,7 +210,10 @@ is append-only: a route may add restrictions, never remove them. Floors are mate
 at group construction, so a malformed one aborts app start.
 
 ```kotlin
-class OrgsApi : ApiRoutes("orgs", authFloor = { isSuperUser() }) {
+class OrgsApi(access: SaasOperatorAccess) : ApiRoutes("orgs", authFloor = {
+    isSuperUser()
+    forUserType(access.userType)
+}) {
     val list = OrgsApiClient.List.mount {
         handle { ApiResponse.ok(funktorSaas.findAll().map { it.asApiModel() }) }
     }
@@ -291,7 +294,7 @@ val get = GetEvent.mount(EventParam::class) {
 `ConsistentParam.isConsistent()`: opt-in check that the params belong together (no default). It never sees the
 caller, so it is NOT a tenant boundary; org isolation is saas's forced `OrgAware` / `OrgAwareParam`.
 Extension points, registered in the kontainer: `RouteBootCheck.validate(route): List<String>` (every check over every
-route at start; a message stops the start) and `RouteParamsGuard.guard(params, permissions): GuardVerdict`
+route at start; a message stops the start) and `RouteParamsGuard.guard(params, caller: User): GuardVerdict`
 (`Pass` / `DenyAsNotFound`, phase 2). saas adds its org isolation this way. `validateAll(routes)` (default: `validate`
 per route) for one error over several routes.
 
@@ -880,13 +883,16 @@ Organisations, memberships, and a boot-enforced cross-tenant isolation boundary.
 funktor(
     config = config,
     auth = { useKarango() },
-    saas = { useKarango() },   // or useMonko()
+    saas = {
+        useKarango()   // or useMonko()
+        operatorAccess(userType = OperatorUserModel.USER_TYPE)   // optional, see Operator access
+    },
 )
 ```
 
-Registers the org/membership repositories, the `orgs` API, AND the isolation boot check + request
-guard. The check and guard come with the saas module itself (`funktorSaas`, which `funktor(...)` always
-installs); the marker interfaces below are inert in a blueprint without it.
+Registers the org/membership repositories AND the isolation boot check + request guard; the `orgs` API only
+with `operatorAccess`. The check and guard come with the saas module itself (`funktorSaas`, which `funktor(...)`
+always installs); in a blueprint without it an `OrgAwareParam` route refuses to start (see Org isolation).
 
 ### Storage
 
@@ -920,7 +926,8 @@ orgMembers.remove(member)   // soft delete
 
 `OrgRole.OWNER` / `OrgRole.ADMIN` are reserved; other roles are the app's. Predicates `isOrgOwner`, `isOrgAdmin`,
 `canManageOrgMembers` (role sets) and `isOwner`, `isAdmin`, `canManageMembers` (`OrgMembership`); `ownerIdsOf` and
-`wouldRemoveLastOwner` guard the last owner. Authorize with the auth rule DSL so super-users pass.
+`wouldRemoveLastOwner` guard the last owner. Authorize with the auth rule DSL so super-users pass the role rules;
+that does not open other orgs (only an operator crosses orgs, see Operator access).
 
 `Slugs` validates for subdomain use: 2–63 chars; `normalize()` trims and lower-cases;
 `validationError(slug)` returns a reason string rather than a bare boolean.
@@ -944,8 +951,9 @@ data class InvoiceParams(
   repository: X's polymorphic hierarchy, default types included): in a mixed hierarchy (`Doc` over
   `Invoice : OrgAware` and a global `Memo`) `Memo` routes need `{org}` too. Lay routes out from biggest to finest
   (`/org/{org}/invoice/{invoice}`).
-- **At request time:** the guard compares each loaded entity's `org` ref against the request's org and
-  refuses a mismatch. An own-org row of ANOTHER type (an `Invoice` id in a `Stored<Memo>` slot of the same
+- **At request time:** the guard answers 404 when the request's org is not the caller's selected org (unless the
+  caller is an operator), and compares each loaded entity's `org` ref against the request's org and refuses a
+  mismatch. An own-org row of ANOTHER type (an `Invoice` id in a `Stored<Memo>` slot of the same
   repository) passes the guard: the route's `ConsistentParam.isConsistent()` must check the params fit (404 if not).
 - **Start warning:** a stored entity type that looks org-owned (a field typed `Organisation`/`OrgId`, a single `Ref`
   or `Storable` of one, or named `org`, `orgId`, `orgRef`, `organisation`, `organisationId`, `organization`,
@@ -959,3 +967,15 @@ data class InvoiceParams(
 `organisation/acme`), because the guard compares on `_id`. A persisted `Ref<Organisation>` satisfies
 this automatically; a hand-built one must use `_id`, never a bare `_key`. Getting it wrong fails
 CLOSED — every same-org request 404s — so it is an availability landmine, not an IDOR.
+
+### Operator access
+
+`operatorAccess(userType)` in the saas config names the user type that operates the SaaS. Operators are its
+super-users (super-user AND that type):
+
+- `OrgsApi` (the organisations API) is served, to operators only (floor `isSuperUser()` + `forUserType(userType)`).
+- An operator passes `OrgAwareParam` routes of any org, writes included. Nothing audits that.
+- Unconfigured: no `OrgsApi`, nobody crosses orgs. A super-user is bound to its selected org (404 elsewhere); with
+  no selected org it gets 404 on every `OrgAwareParam` route.
+- One operator user type per saas config block (a second call with another type fails). A hand-registered
+  `OrgsApiFeature` needs `operatorAccess` or fails kontainer validation.

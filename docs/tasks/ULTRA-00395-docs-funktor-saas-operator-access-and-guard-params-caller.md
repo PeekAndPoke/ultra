@@ -41,3 +41,13 @@ Line numbers are as of `ca80bc96a`; re-find them.
 ## History
 
 - 2026-12-10: created at the merge of ULTRA-00044.
+- 2026-12-10: DONE-ready. Page and mirror together. rest: `OrgsApi` example shows the real floor (`isSuperUser()` +
+  `forUserType(access.userType)`); `guard(params, caller)` in the prose, the mirror and the TeamGuard example. saas:
+  wiring no longer says `useKarango()` registers the orgs API (example shows `operatorAccess`, marked optional);
+  "so super-users pass" now says super-users pass the role rules but only an operator crosses orgs; the request-time
+  bullet names the caller-binding; new "Operator access" section (page `#operator-access`, mirror `### Operator
+  access`): operators, OrgsApi, cross-org writes not audited, unconfigured = nobody crosses (no selected org: 404),
+  one type per block, hand-registered `OrgsApiFeature`. Also fixed in the mirror: "the marker interfaces below are
+  inert" without saas (false since ULTRA-00394: an `OrgAwareParam` route refuses to start). Checked against
+  `index_jvm.kt`, `SaasOperatorAccess.kt`, `OrgIsolationGuard.kt`, `OrgsApi.kt`, `RouteParamsGuard.kt`. No page or
+  mirror shows `guard(params, permissions)`. `pnpm run build` green (119 pages); no dashes added.

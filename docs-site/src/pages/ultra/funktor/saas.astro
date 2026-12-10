@@ -19,11 +19,15 @@ import {Code} from 'astro:components';
     <Code code={`funktor(
     config = config,
     auth = { useKarango() },
-    saas = { useKarango() },   // or useMonko()
+    saas = {
+        useKarango()   // or useMonko()
+        operatorAccess(userType = OperatorUserModel.USER_TYPE)   // optional
+    },
 )`} lang="kotlin" theme="vitesse-dark"/>
 
-    <p>This registers the organisation and membership repositories, the <code>orgs</code> API, and &mdash;
-        importantly &mdash; the isolation boot check and request guard described below.</p>
+    <p>This registers the organisation and membership repositories and, importantly, the isolation boot check and
+        request guard described below. The <code>orgs</code> API comes only with
+        <a href="#operator-access"><code>operatorAccess</code></a>.</p>
 
     <h2>Storage</h2>
 
@@ -67,7 +71,9 @@ orgMembers.remove(member)       // soft delete`} lang="kotlin" theme="vitesse-da
         app's. Predicates: <code>isOrgOwner</code>, <code>isOrgAdmin</code>, <code>canManageOrgMembers</code> on a role
         set (and <code>isOwner</code>, <code>isAdmin</code>, <code>canManageMembers</code> on an
         <code>OrgMembership</code>); <code>ownerIdsOf</code> and <code>wouldRemoveLastOwner</code> guard the last
-        owner. Authorize routes with the auth rule DSL, not the raw predicates, so super-users pass.</p>
+        owner. Authorize routes with the auth rule DSL, not the raw predicates, so super-users pass the role rules.
+        That does not open other orgs: a super-user who is not an <a href="#operator-access">operator</a> is bound to
+        its selected org like any user.</p>
 
     <h2>Slugs are subdomain-safe</h2>
 
@@ -102,8 +108,9 @@ data class InvoiceParams(
             (<code>Doc</code> over <code>Invoice : OrgAware</code> and a global <code>Memo</code>) every such route
             needs the org, <code>Memo</code> routes included.
         </li>
-        <li><strong>At request time</strong>, the guard compares each loaded entity's <code>org</code>
-            reference against the request's organisation. A mismatch is refused.
+        <li><strong>At request time</strong>, the guard refuses (404) a request whose organisation is not the
+            caller's selected one, unless the caller is an <a href="#operator-access">operator</a>, and compares each
+            loaded entity's <code>org</code> reference against the request's organisation. A mismatch is refused.
         </li>
     </ul>
 
@@ -121,6 +128,22 @@ data class InvoiceParams(
         remembered to route through it; a boot check protects the ones they forgot, which are the ones
         that leak.
     </Aside>
+
+    <h2 id="operator-access">Operator access</h2>
+
+    <p><code>operatorAccess(userType)</code> in the saas config names the user type that operates the SaaS. Its
+        super-users (super-user AND that user type) are the operators:</p>
+
+    <ul>
+        <li>The organisations API (<code>OrgsApi</code>) is served, to operators only.</li>
+        <li>An operator passes <code>OrgAwareParam</code> routes of any org, writes included. Nothing audits
+            that.</li>
+    </ul>
+
+    <p>Without it the organisations API is not served and nobody crosses orgs: every caller, a super-user included,
+        gets 404 outside its selected org, and a super-user with no selected org gets 404 on every such route. One
+        operator user type per saas config block; a second call with another type fails the start. A hand-registered
+        <code>OrgsApiFeature</code> needs <code>operatorAccess</code>.</p>
 
     <h2>The one contract to get right</h2>
 
