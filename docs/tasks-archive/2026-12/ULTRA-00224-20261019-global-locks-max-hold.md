@@ -1,6 +1,6 @@
 # ULTRA-00224: Global locks: an opt-in maximum hold
 
-> **Status (2026-12-10): IN PROGRESS.** IN REVIEW: maxHold, plus ttl, heartbeatInterval and maxHold on useKarango/useMonko
+> **Status (2026-12-10): DONE.** merged into master 2026-12-10 (306887adf), gates clean, MINORs checked by the coordinator
 >
 > **Part of:** ULTRA-00251 (Funktor framework epic)
 
@@ -173,3 +173,4 @@ Round 1: impl and domain charters clean apart from the shared MINORs. Round 2: c
 - 2026-12-10: implementation, tests and mutants MH1 to MH5 done; suites green; waiting for the review gate.
 - 2026-12-10: review round 1 (rung 1) not clean, 1 MAJOR (heartbeatInterval rule untested); fix batch done with MINORs (1) to (5) and NITs; waiting for round 2.
 - 2026-12-10: review round 2 (rung 2) clean; MINOR batch r2-1 to r2-3 and NITs done.
+- 2026-12-10: DONE. merged into master 2026-12-10 (306887adf), gates clean, MINORs checked by the coordinator

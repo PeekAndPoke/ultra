@@ -1,6 +1,6 @@
 # ULTRA-00203: BackNavigationTrap fires on in-page fragment navigation
 
-> **Status (2026-12-09): IN PROGRESS.** IN REVIEW: implemented on wt/kraft-msg, waiting for the review gate.
+> **Status (2026-12-10): DONE.** merged into master 2026-12-10 (306887adf), gates clean, MINORs checked by the coordinator
 >
 > **Part of:** ULTRA-00257 (Kraft forms and components epic)
 
@@ -225,3 +225,4 @@ Round 3 rerun at rung 2 (2026-12-10): clean.
 - 2026-12-10: round 3 clean, MINORs checked by the coordinator.
 - 2026-12-10: round 3 rerun at rung 2 (Fable) clean; three gaps recorded, round-1 Reason cell fixed, dead `?: pushed`
   dropped (`?: return false`). `:kraft:core-tests:jsTest` 631/0.
+- 2026-12-10: DONE. merged into master 2026-12-10 (306887adf), gates clean, MINORs checked by the coordinator

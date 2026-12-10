@@ -1,6 +1,6 @@
 # ULTRA-00387: funktor: refuse to start outside dev and test while csrfSecret is the CHANGE_ME placeholder
 
-> **Status (2026-12-10): IN REVIEW.** Security-critical: yes (red-team scenario belongs to ULTRA-00058 or a new red-team ticket).
+> **Status (2026-12-10): DONE.** merged into master 2026-12-10 (306887adf), gates clean, MINORs checked by the coordinator
 
 ## Why this exists
 
@@ -176,3 +176,4 @@ the diff):
 - 2026-12-10: review round 2 (rung 2, Fable) CLEAN in all three charters. MINOR batch: `executionOrder` pinned, the
   "CHANGE_ME" literal, trimmed compare and the testOnly value refused (coordinator decision), gaps and the ttl-0 point
   recorded, NITs. Mutants M5 to M7 killed. `:funktor:core:jvmTest` 799/0, `:funktor:all:jvmTest` 713/0.
+- 2026-12-10: DONE. merged into master 2026-12-10 (306887adf), gates clean, MINORs checked by the coordinator

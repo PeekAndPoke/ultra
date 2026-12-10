@@ -1,6 +1,6 @@
 # ULTRA-00124: Messaging follow-ups from the email review gate
 
-> **Status (2026-12-09): IN PROGRESS.** IN REVIEW: implemented on wt/kraft-msg, waiting for the review gate.
+> **Status (2026-12-10): DONE.** merged into master 2026-12-10 (306887adf), gates clean, MINORs checked by the coordinator
 >
 > **Part of:** ULTRA-00251 (Funktor framework epic)
 
@@ -388,3 +388,4 @@ Mutants (cp backup, mutate, run, restore, cmp):
 - 2026-12-09: IN PROGRESS. IN REVIEW: implemented on wt/kraft-msg, waiting for the review gate.
 - 2026-12-10: round 2 not clean (domain MAJOR on DEV_CONFIG_OUTSIDE_DEV); maintainer "Skip QA, reword"; fix batch D, s1 to s4 done, s5 recorded; waiting for round 3.
 - 2026-12-10: round 3 (rung 2) clean; MINOR batch r3-1, r3-2, NIT done, r3-3 recorded as QUESTIONs.
+- 2026-12-10: DONE. merged into master 2026-12-10 (306887adf), gates clean, MINORs checked by the coordinator

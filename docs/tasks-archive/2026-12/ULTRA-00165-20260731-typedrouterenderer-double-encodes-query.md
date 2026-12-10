@@ -1,6 +1,6 @@
 # ULTRA-00165: `TypedRouteRenderer` double-encodes query parameter values
 
-> **Status (2026-12-09): IN PROGRESS.** IN REVIEW: implemented on wt/kraft-msg, waiting for the review gate.
+> **Status (2026-12-10): DONE.** merged into master 2026-12-10 (306887adf), gates clean, MINORs checked by the coordinator
 >
 > **Part of:** ULTRA-00257 (Kraft forms and components epic)
 
@@ -229,3 +229,4 @@ sharing the params class; every Plain route shares one salt.
 - 2026-12-09: review round 1 fixes (R1-1 to R1-6): csrf checked on routes without params, ticket text corrected, tests added, codegen comments; all suites green with MongoDB up.
 - 2026-12-09: review round 2 MINORs (C1 to C3): csrf token from the `{csrf}` path segment only, Breaking text, inline-handle probe. Suites after round 2, counts from the XML: `:funktor:core:jvmTest` 789/0 (2 skipped), `:funktor:rest:jvmTest` 134/0, `:kraft:semanticui:jsTest` 31/0, `:kraft:core-tests:jsTest` 626/0; `:funktor:all:jvmTest` 701 tests, 34 failures, RouteEncodingE2eSpec 11/0: 31 of the failures are NoClassDefFoundError / ClassNotFoundException in funktor/auth and ultra/depot classes (another build in this worktree recompiled them during the run, twice), 2 follow from them (SessionRevocation `my-api-access` after a failed step), 1 is StartCheckInsightsEnvironmentE2eSpec failing on the uncommitted ULTRA-00124 `MessagingStartCheck` of the other implementer. A clean funktor-all run is still owed.
 - 2026-12-09: round 2 clean, MINORs checked by the coordinator; hardening: a `{csrf}` pattern without a path value fails closed.
+- 2026-12-10: DONE. merged into master 2026-12-10 (306887adf), gates clean, MINORs checked by the coordinator

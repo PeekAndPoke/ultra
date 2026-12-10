@@ -203,6 +203,34 @@
   bodiless unsafe request now lists `content-type` in its CORS preflight, so a cross-origin server needs
   `allowHeader(HttpHeaders.ContentType)`. `multipart/form-data` and `application/x-www-form-urlencoded` POSTs to API
   routes, third-party form callbacks included, are refused with 415, with no opt-out (ULTRA-00299).
+- `funktor/core`, behaviour change (no compile signal): apps refuse to start outside the environments `dev` and `test`
+  (exactly these, any case; `development`, `local`, `ci` and every qa environment refuse) while
+  `funktor.security.csrfSecret` is the default "CHANGE_ME" (compared trimmed), blank or the
+  `UltraSecurityConfig.testOnly` secret: a start-check error (source `CsrfSecret`) names the key. Tokens signed with
+  the default could be forged. Set both keys in the deployed config, e.g.
+  `funktor { security { csrfSecret = ${?CSRF_SECRET}, csrfTtlMillis = 300000 } }`: without `csrfTtlMillis` the block
+  falls back to the default and the app still refuses (ULTRA-00387).
+- `funktor/core`, `funktor/rest`: route and query values are decoded once. Links the old `TypedRouteRenderer` already
+  issued (mails, bookmarks, stored URLs) carry query values double-encoded for every character but letters and digits
+  (`-` as `%252D`); they now arrive as the literal `%XX`: lookups fail, optional params fall back to their defaults,
+  and `{csrf}` routes with such query params answer 404. Re-render such links. A `+` in a path segment is no longer
+  read as a space: clients that form-encode path segments must send a space as `%20` (ULTRA-00165).
+- `funktor/core`, `funktor/rest`: every `{csrf}` route whose params type is `Unit` or `Any` now checks its token
+  (`ApiRoute.Plain`, `ApiRoute.WithBody`, `Sse<Unit>`, `WithParams<Unit>` and the `TypedRoute` handlers). They
+  accepted any token before, so such links now answer 404 when the app runs on the default `funktor.security` (ttl 0,
+  secret `CHANGE_ME`), when the link was rendered for another user or IP (e.g. a mail sent from a background job),
+  when it is older than the csrf ttl, or when a `TypedRoute<Any>` was rendered with an object that is not `Unit`. An
+  SSE route closes the stream instead. The token is read from the `{csrf}` path segment only, and only on routes whose
+  pattern has `{csrf}`; a `csrf` query parameter is ignored (ULTRA-00165).
+- `funktor/messaging`: the start stops outside test and dev without `useSender` (opt-out
+  `useSender { NullEmailSender() }`), and in dev without a `MailingDevConfig` (opt-out `allowDevWithoutDevConfig()`);
+  test mode logs one warning. Hand-built kontainers with `funktorMessaging` need `AppStartFindings`.
+  `MailingOverride.None` is removed. `EmailStoring.withContent()` and `withAnonymizedContent()` return
+  `EmailStoring.WithContent` (source compatible; recompile) (ULTRA-00124).
+- `ultra/depot`: the order of `listItems` (folders and files mixed, by name) is part of `DepotRepository`; a
+  third-party implementation must sort with `DepotItem.nameOrder`. S3 `listItems(path, limit)` reads the whole folder
+  (about n/1000 LIST calls, all in memory) before taking the first by name; S3-compatible stores must support
+  ListObjectsV2 (ULTRA-00164).
 
 ### New
 
@@ -251,6 +279,18 @@
 - `funktor/testing`: `AppUnderTest.client` is public. `AppUnderTest` requests (typed and the raw
   `request(method, url)`) declare `application/json` on every method but GET, HEAD and OPTIONS, and bodiless requests
   send `{}`, before `setup`, which can override with `contentType(...)` (ULTRA-00299).
+- `funktor/cluster`: global locks take an opt-in `maxHold`: a lock held longer stops its heartbeat with one warning
+  and dies after `ttl`, so a stuck handler no longer blocks its key forever. The handler is not cancelled, so its work
+  may run twice, and handlers past `maxHold` can pile up (one more every `maxHold + ttl`): give them their own
+  timeouts. `useKarango`/`useMonko` in `funktorCluster` take `ttl`, `heartbeatInterval` and `maxHold`, checked while
+  the kontainer blueprint is built; keep `heartbeatInterval` at `ttl / 3` or below (ULTRA-00224).
+- `funktor/messaging`: `Email.sourceName`, the display name of the `From` header, for SES and SendGrid, stored with
+  the sent message; auth mails carry the realm's `senderName` there. `Email` refuses a `sourceName` with control
+  characters, so an auth realm whose `senderName` holds one now fails its auth mails. On SES a `source` that carries
+  its own name (`Acme <noreply@acme.com>`) takes the `sourceName` instead. `EmailStoring.WithContent.redacting(secrets)`
+  blanks given secrets in the stored subject and body (ULTRA-00124).
+- `funktor/messaging`: start warnings for a dev config that neither disables nor redirects mail (with a provider; its
+  own text outside dev), and for a dev config outside dev, test and qa (ULTRA-00124).
 
 ### Changed
 
@@ -295,6 +335,9 @@
   is not counted. Insights records written before this store totals that include the EXPLAIN, and an older Monko
   record's Query time includes its deserialization; both insights UIs now sum each query's total from its parts,
   which repairs the first but not the second (ULTRA-00375).
+- `kraft/core`: `BackNavigationTrap` with stacked traps: a lower trap ignores Back or Forward onto the entry of a later
+  trap of the same page load and bundle that is still active. Markers carry a page-load id, so markers left by an
+  earlier load or another bundle are no longer misread (ULTRA-00203).
 
 ### Fixes
 
@@ -392,6 +435,20 @@
 
 - `funktor/rest`, security: a plain (bodiless) POST route was reachable by a cross-site simple request with no CORS
   preflight; it now needs `Content-Type: application/json` (ULTRA-00299).
+- `funktor/core`: `TypedRouteRenderer` encodes query values once (`?at=2026-07-30T10:15:30Z` renders as
+  `?at=2026-07-30T10%3A15%3A30Z`). A `+` or `%` in a route or query value sent by a once-encoding client (browser,
+  `ultra/remote`, the TypeScript SDK) arrives unchanged. The `{csrf}` placeholder is path-encoded, and an invalid csrf
+  token answers 404 instead of 500 (ULTRA-00165).
+- `kraft/core`: `BackNavigationTrap` no longer fires on an in-page anchor (`href="#section"`) under path routing, where
+  an active trap kept the user on the page (`Stop`) or silently switched itself off (`Continue`). This holds for an
+  anchor on the trap's entry, also after a `replaceUri` while the trap is up; after a pushed `navToUri` an anchor still
+  runs the block (ULTRA-00203).
+- `funktor/messaging`: SES fails the send instead of throwing when the source does not parse. The dev config's
+  overriding sender no longer copies the subject into the send result's attributes. SendGrid attachments kept their
+  file name and MIME type swapped. The debug log line no longer shows a subject the storing policy does not store
+  (ULTRA-00124).
+- `ultra/depot`: `listItems` is ordered by name on every backend. The S3 `listItems(path)` reads every page (it stopped
+  at 1000 entries), and S3 `listItems("docs")` lists the folder `docs/`, as the file system does (ULTRA-00164).
 
 ### Docs
 
