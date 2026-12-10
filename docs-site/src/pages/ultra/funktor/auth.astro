@@ -474,16 +474,17 @@ if (acl.canAccess(MyApiClient.DeleteEvent)) {
         destructive actions included; gating a delete on <code>canFullyAccess</code> would hide it
         from the user on their own resource. <code>canPartiallyAccess</code> is <code>Partial</code>
         only and <code>isDenied</code> is the negation of <code>canAccess</code>. Only a rule that
-        <em>estimates</em> <code>Partial</code> produces it &mdash; <code>forCall</code> given an
-        <code>estimateFn</code>, or an <code>AccessLevelCheck</code>; the built-in rules never do, so do
-        not gate on <code>canPartiallyAccess</code> expecting the branch to run.</p>
+        <em>estimates</em> <code>Partial</code> produces it: <code>forCall</code> (unless given an
+        <code>estimateFn</code>) or an <code>AccessLevelCheck</code>; the other built-in rules yield
+        <code>Granted</code> or <code>Denied</code>.</p>
 
     <p><code>canFullyAccess</code> means only that no auth rule <em>reported</em> an argument check
         &mdash; <strong>not</strong> that the route works for every resource. A <code>forCall</code>
-        rule estimates <code>Granted</code> unless it is given an <code>estimateFn</code>, so an
-        ownership check written with it reads as full access; checks inside a handler, and
-        <code>RouteParamsGuard</code>s such as the saas <code>OrgIsolationGuard</code>, are not auth
-        rules and are invisible too.</p>
+        rule estimates <code>Partial</code> unless it is given an <code>estimateFn</code>, so an
+        ownership check written with it reads as partial access; a rule on the caller only ("is admin")
+        passes <code>estimateFn = {'{'} ApiAccessLevel.Granted {'}'}</code> to read as full access. Checks
+        inside a handler, and <code>RouteParamsGuard</code>s such as the saas <code>OrgIsolationGuard</code>,
+        are not auth rules and are invisible.</p>
 
     <p><code>ApiAcl.empty</code> denies everything, and unknown endpoints default to
         <code>Denied</code>. Note that this includes <code>public()</code> routes &mdash; a logged-out

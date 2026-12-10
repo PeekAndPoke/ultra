@@ -39,6 +39,19 @@ class MyConfigCheck(
 singleton(MyConfigCheck::class)
 ```
 
+### Environments and fixtures
+
+`ktor.deployment.environment` names the environment. Only `dev`, `test`, `qa`, `qa-<name>` and `qa<digits>` (any
+case) are development (`KtorConfig.isDevelopment`); every other name (`staging`, `local`, `ci`, a typo) is production:
+`isProduction` is `!isDevelopment`, `isNotProduction` equals `isDevelopment`. Code that switches real side effects on
+`isProduction` does the production thing on those names too. A blank environment or an unresolved `${...}` refuses to
+start: loading the config (`App.run`, `TestBed`, `AppConfig.of`) throws `ConfigError`; a `KtorConfig` built in code is
+not checked.
+
+Fixtures install only on development environments: elsewhere the `NullFixtureInstaller` is bound, the `fixtures:*` CLI
+commands do not exist, `SimpleFixtureInstaller` refuses to clear or install, and in `funktor/testing`
+`installFixturesBeforeSpec` / `installAllFixturesBeforeSpec` fail the spec.
+
 ## REST Module
 
 Type-safe API routes with compile-time parameter, body, and response types.
@@ -67,6 +80,15 @@ val getUsers = GetUsers.mount {
 
 `TypedApiEndpoint` subclasses: `Get`, `Post`, `Put`, `Delete`, `Head`, `Sse`. Each carries an `httpMethod` property
 and a `uri` pattern.
+
+### Request content type
+
+Every request that is not GET, HEAD or OPTIONS must declare `Content-Type: application/json`, with a body or without;
+otherwise 415. A cross-site form or simple request cannot set it without a CORS preflight. No opt-out: multipart and
+form-urlencoded posts to API routes (third-party form callbacks too) get 415. The Kotlin `ApiClient`, the generated TS
+SDK and `AppUnderTest` send it; hand-written clients must. Regenerate an older TS SDK and deploy the frontend before or
+with the server (old bundles get 415 on bodiless requests, sign-out included, silently). A cross-origin server needs
+`allowHeader(HttpHeaders.ContentType)` in CORS.
 
 ### Authentication pipeline
 
@@ -463,13 +485,14 @@ resource". The user may use the route and its UI; the per-resource rule is the b
 `canFullyAccess` hides it from the user on their OWN resource.
 
 **`canFullyAccess` means only that no rule REPORTED an argument check** — not that the route works
-for every resource. `forCall` estimates `Granted` unless given an `estimateFn`, so an ownership check
-written with it reads as full access; handler checks and `RouteParamsGuard`s such as the saas
+for every resource. `forCall` estimates `Partial` unless given an `estimateFn`, so an ownership check
+written with it reads as partial access; a caller-only rule ("is admin") passes
+`estimateFn = { ApiAccessLevel.Granted }` to read as full access. Handler checks and `RouteParamsGuard`s such as the saas
 `OrgIsolationGuard` are not `AuthRule`s, so `estimateAccess` cannot see them either.
 
-**`Partial` comes only from a rule that estimates it** — `forCall(..., estimateFn = { Partial })` or
-an `AccessLevelCheck`. The built-in rules yield `Granted` or `Denied` and `and`/`or` fold with
-`maxOf`/`minOf`. Do not gate on `canPartiallyAccess` expecting the branch to run.
+**`Partial` comes only from a rule that estimates it**: `forCall` (unless given an `estimateFn`) or an
+`AccessLevelCheck`. The other built-in rules yield `Granted` or `Denied`, and `and`/`or` fold with
+`maxOf`/`minOf`.
 
 Key classes:
 

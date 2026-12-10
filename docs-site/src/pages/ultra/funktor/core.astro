@@ -82,8 +82,9 @@ get(UserRoutes.getUser) { params ->
     <h2>CLI framework</h2>
 
     <p>Register <a href="https://ajalt.github.io/clikt/" target="_blank" rel="noopener">Clikt</a> commands in
-        Kontainer. Run them with <code>--cli</code>. Built-in commands include <code>app:info</code>,
-        <code>app:config</code>, <code>fixtures:install</code>, and <code>fixtures:list</code>.</p>
+        Kontainer. Run them with <code>--cli</code>. Built-in commands include <code>app:info</code> and
+        <code>app:config</code>; on a development environment also <code>fixtures:install</code> and
+        <code>fixtures:list</code>.</p>
 
     <Code code={`class MyCommand : CliktCommand(name = "my:command") {
     val count by option().int().default(10)
@@ -121,13 +122,23 @@ val MyModule = module {
         (<code>application.conf</code>, or the one given with <code>-config=</code>) into your <code>AppConfig</code>
         class. Environment files share settings through HOCON <code>include</code>; nothing is merged by name.</p>
 
+    <p><code>ktor.deployment.environment</code> names the environment. Only <code>dev</code>, <code>test</code>,
+        <code>qa</code>, <code>qa-&lt;name&gt;</code> and <code>qa&lt;digits&gt;</code> (any case) are development
+        (<code>KtorConfig.isDevelopment</code>). Every other name, <code>staging</code>, <code>local</code>,
+        <code>ci</code> or a typo, is production: <code>isProduction</code> is <code>!isDevelopment</code>. Code that
+        switches real side effects (payments, mail, webhooks) on <code>isProduction</code> does the production thing
+        there too. A blank environment, or one holding an unresolved <code>{'${...}'}</code>, refuses to start: loading
+        the config (<code>App.run</code>, <code>TestBed</code>, <code>AppConfig.of</code>) throws
+        <code>ConfigError</code>. A <code>KtorConfig</code> built in code is not checked.</p>
+
     <h2>Repair system</h2>
 
     <p>Register <code>RepairMan.Repair</code> implementations to run data migrations or fixes on startup.
         Failures are logged but don't prevent the app from starting.</p>
 
-    <Aside>Fixtures are for dev/test. Repairs are for production.
-        Fixtures install on demand (CLI or a test spec), and never in production; repairs run on every startup.
+    <Aside>Fixtures are for development environments (<code>dev</code>, <code>test</code>, <code>qa*</code>). Repairs
+        are for production. Fixtures install on demand (CLI or a test spec) and only there: elsewhere the installer is a
+        no-op and the <code>fixtures:*</code> commands do not exist. Repairs run on every startup.
     </Aside>
 
     <div class="mt-12">

@@ -57,7 +57,9 @@ import {Code} from 'astro:components';
     <h2>Fixtures in tests</h2>
 
     <p>Install fixtures before each spec or before individual tests.
-        Fixtures are cleared and re-installed to ensure a clean state.</p>
+        Fixtures are cleared and re-installed to ensure a clean state. They install on development environments
+        only (<code>dev</code>, <code>test</code>, <code>qa*</code>): elsewhere <code>installFixturesBeforeSpec</code>
+        and <code>installAllFixturesBeforeSpec</code> fail the spec.</p>
 
     <Code code={`class OrderSpec : AppSpec<MyConfig>(app) {
     val orderFixtures: OrderFixtures by service()
