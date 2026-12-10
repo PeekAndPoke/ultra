@@ -1,6 +1,6 @@
 package io.peekandpoke.funktor.rest
 
-import io.peekandpoke.ultra.security.user.UserPermissions
+import io.peekandpoke.ultra.security.user.User
 import kotlin.reflect.KClass
 
 /**
@@ -19,8 +19,11 @@ interface RouteParamsGuard {
      */
     val covers: Set<KClass<*>> get() = emptySet()
 
-    /** Verdict for the resolved [params] and caller [permissions]. Return [GuardVerdict.Pass] to abstain. */
-    fun guard(params: Any, permissions: UserPermissions): GuardVerdict
+    /**
+     * Verdict for the resolved [params] and the [caller] (its permissions, and its record with the user type).
+     * Return [GuardVerdict.Pass] to abstain.
+     */
+    fun guard(params: Any, caller: User): GuardVerdict
 }
 
 /** The outcome of a [RouteParamsGuard]. */

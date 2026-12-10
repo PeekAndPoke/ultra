@@ -15,7 +15,7 @@ import io.peekandpoke.funktor.rest.auth.OrAuthRule
 import io.peekandpoke.funktor.rest.auth.PublicRule
 import io.peekandpoke.ultra.reflection.TypeRef
 import io.peekandpoke.ultra.reflection.kType
-import io.peekandpoke.ultra.security.user.UserPermissions
+import io.peekandpoke.ultra.security.user.User
 import kotlinx.coroutines.runBlocking
 import org.slf4j.helpers.NOPLogger
 import kotlin.reflect.KClass
@@ -322,7 +322,7 @@ class ValidateRoutesOnAppStartingSpec : StringSpec({
 
     "a guard that declares nothing covers nothing (the source compatible default)" {
         object : RouteParamsGuard {
-            override fun guard(params: Any, permissions: UserPermissions) = GuardVerdict.Pass
+            override fun guard(params: Any, caller: User) = GuardVerdict.Pass
         }.covers shouldBe emptySet()
     }
 })
@@ -354,5 +354,5 @@ data class VrSelfMarkedParams(val id: String)
 data class VrMarkedBody(val name: String) : VrNeedsGuard
 
 class VrGuard(override val covers: Set<KClass<*>>) : RouteParamsGuard {
-    override fun guard(params: Any, permissions: UserPermissions) = GuardVerdict.Pass
+    override fun guard(params: Any, caller: User) = GuardVerdict.Pass
 }

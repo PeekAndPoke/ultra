@@ -1,6 +1,8 @@
 # ULTRA-00044: Cross-realm authorization boundary + security tests
 
-> **Status (2026-07-22): PAUSED.** IN PROGRESS (2026-07-22) — the near-term primitive is BUILT: `AuthRule.forUserType(type)`
+> **Status (2026-12-10): IN REVIEW.** D3 implemented (operator access, see Implementation); strict gate pending.
+>
+> Earlier: **(2026-07-22): PAUSED.** IN PROGRESS (2026-07-22) — the near-term primitive is BUILT: `AuthRule.forUserType(type)`
 > (+ `AuthRuleBuilder.forUserType`) landed in funktor/rest and guards `OperatorApi`
 > (`forAll(isSuperUser(), forUserType(OperatorUserModel.USER_TYPE))`). First boundary tests are live in
 > `OperatorApiTest`: admin-realm super-user ⇒ 401, b2b user ⇒ 401 at the operator console. Confirmed
@@ -107,6 +109,13 @@ funktor(
 3. **What makes an operator.** A: super-user AND the configured user type. B: the user type alone. Recommendation: A
    (an operator-realm support user without super-user rights stays bound to its org).
 
+### Maintainer decisions (2026-12-10)
+
+- Choice 1: "A: fail closed (Rec.)" (unconfigured: no OrgsApi, nobody crosses orgs, a super-user is bound to its
+  selected org, 404 elsewhere).
+- Choice 2: "A: pass the User (Rec.)" (`RouteParamsGuard.guard(params, caller: User)`, breaking, CHANGELOG).
+- Choice 3: "A: super-user + type (Rec.)".
+
 ### What breaks (CHANGELOG Breaking lines)
 
 - funktor saas: the organisations API (`OrgsApi`) is served only when `operatorAccess(userType)` is configured, and
@@ -135,6 +144,55 @@ funktor(
 Not in this ticket: per-realm signing keys (option C, later); the other matrix items above (role-name collision,
 cross-realm refresh and org-selection, same email) stay as listed for a later pass.
 
+## Implementation (2026-12-10, routes track)
+
+- funktor rest: `RouteParamsGuard.guard(params: Any, caller: User)`; the dispatch (`deniedByGuards`, routing.kt) passes
+  `ctx.user`.
+- funktor saas: `SaasOperatorAccess(userType)` (isolation/SaasOperatorAccess.kt), `isOperator(caller)` = super-user AND
+  `caller.record.type == userType`. `FunktorSaasBuilder.operatorAccess(userType)` registers it and `OrgsApiFeature`;
+  the saas module no longer registers `OrgsApiFeature` by itself. `OrgsApi(access)` floor: `isSuperUser()` plus
+  `forUserType(access.userType)`.
+- `OrgIsolationGuard(operatorAccess: SaasOperatorAccess?)`: caller-binding is `permissions.org == requested` unless the
+  caller is an operator; `hasOrganisation` (which lets every super-user through) is no longer used. Org-consistency
+  is unchanged and applies to operators too.
+- Blueprints: funktor-demo `operatorAccess(OperatorUserModel.USER_TYPE)`; funktor/all test blueprint
+  `operatorAccess(TestUser.USER_TYPE)` (its `OrgsApiSpec` and `StoredParamMigrationE2eSpec` super-users are that type).
+- Demo: `B2b2cMeApi` (`GET /api/b2b2c/me`, floor `forUserType(B2b2cUser)`) with `B2b2cMeApiClient` in common.
+- Deviation from the plan: the admin super-user at another org's `B2bMembersApi` gets 401, not 404, because that
+  floor (`forUserType(B2bUser)`) refuses first. The 404 of a non-operator super-user is proven on a route with an
+  `authenticated()` floor in funktor/all, on both backends.
+
+### Tests
+
+- saas `OrgIsolationSpec`: operator passes any org (none or another selected); bound to the selected org: super-user
+  of another type, super-user with no type, operator type without super-user, unconfigured super-user of the operator
+  type, unconfigured super-user with no selected org; a non-operator super-user still passes inside its selected org;
+  an operator is still subject to org-consistency.
+- funktor/all `OrgIsolationE2eSpec` (unconfigured app, karango + monko): a super-user crosses no org (404), works in its
+  selected org (200); `/api/orgs` is not served (404). New `OrgIsolationOperatorE2eSpec` (configured app, karango +
+  monko): operator crosses orgs (200, another or no org selected); super-user of another type and operator type
+  without super-user get 404; `/api/orgs`: operator 200, super-user of another type 401, operator type without
+  super-user 401.
+- funktor-demo `CrossRealmMatrixTest`: real sign-ins in realms operators, b2b, b2b2c and admin-user; each realm-only
+  endpoint answers its realm (200) and refuses the six other-realm pairs (401, counted); the admin super-user gets 401
+  at the operator console and at `/api/orgs`, the operator 200 at `/api/orgs`.
+- Mutants (all RED, restore cmp-identical): AA1 type check dropped from `isOperator` (saas unit; AA1e e2e both
+  backends); AA2 super-user check dropped (saas unit); AA3 binding back to `hasOrganisation` (saas unit; AA3e e2e, 4
+  failures); AA4e `OrgsApiFeature` plus an operator access registered by the module without config (3 failures);
+  AA5e / AA5d `forUserType` dropped from the `OrgsApi` floor (funktor/all and demo); AA6d `B2b2cMeApi` floor weakened
+  to `authenticated()` (demo matrix).
+- Suites (one run under the heavy lock, XML counts): rest 157/0/0 (19 files), saas 85/0/0 (9), funktor/all 822/0/0
+  (79; +6), demo 68/0/0 (15; +1), codegen 105/0/0 (9); demo common compiles for JS.
+- Database: no storage change, so no MatrixTest2d; the e2e still runs both backends because the guard reads entities
+  of both.
+
+### CHANGELOG lines
+
+The three Breaking lines under "What breaks" above, plus under Added:
+
+- funktor saas: `operatorAccess(userType)` in the saas config names the user type that operates the SaaS (the
+  organisations API, cross-org access).
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00044 (was `docs/tasks/20260719-cross-realm-authz-and-tests.md`).
@@ -144,3 +202,5 @@ cross-realm refresh and org-selection, same email) stay as listed for a later pa
   and every org route that does not pin the user type.
 - 2026-12-10: plan written (config `operatorAccess(userType)`, unconfigured fails closed, guard receives the caller,
   operator = super-user of the configured type, 6-pair matrix with a small b2b2c demo endpoint); sent to the coordinator.
+- 2026-12-10, maintainer: 1 "A: fail closed (Rec.)"; 2 "A: pass the User (Rec.)"; 3 "A: super-user + type (Rec.)".
+- 2026-12-10: implemented (routes track); mutants AA1 to AA6d RED; sent to the coordinator for the strict gate.

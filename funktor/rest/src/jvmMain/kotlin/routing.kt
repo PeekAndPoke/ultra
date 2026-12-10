@@ -23,7 +23,7 @@ import io.peekandpoke.funktor.rest.auth.HideFailureAsNotFound
 import io.peekandpoke.ultra.common.TypedAttributes
 import io.peekandpoke.ultra.common.TypedKey
 import io.peekandpoke.ultra.remote.ApiResponse
-import io.peekandpoke.ultra.security.user.UserPermissions
+import io.peekandpoke.ultra.security.user.User
 
 /**
  * Two-phase authorization (part 3 of the auth-hardening quartet).
@@ -174,10 +174,10 @@ private suspend fun ApplicationCall.passesContentType(): Boolean {
  * `Unit`/null params abstain. Not a [RoutingContext] extension so the SSE path (a `ServerSSESession`)
  * can reuse it — hence the explicit [call].
  */
-private fun deniedByGuards(call: ApplicationCall, params: Any?, permissions: UserPermissions): Boolean {
+private fun deniedByGuards(call: ApplicationCall, params: Any?, caller: User): Boolean {
     if (params == null || params == Unit) return false
     return call.kontainer.getAll(RouteParamsGuard::class).any {
-        it.guard(params, permissions) == GuardVerdict.DenyAsNotFound
+        it.guard(params, caller) == GuardVerdict.DenyAsNotFound
     }
 }
 
@@ -264,7 +264,7 @@ fun <PARAMS, RESPONSE> Route.handleWithParams(
             // Phase 2 — param-dependent rules
             val ctx: AuthRule.CheckCtx<PARAMS, Unit> = AuthRule.CheckCtx.paramsOnly(call = call, params = params)
             dispatchPhase2(route, uri, route.checkParamPhase(ctx).failedRules) {
-                if (deniedByGuards(call, params, ctx.permissions)) throw NotFoundException()
+                if (deniedByGuards(call, params, ctx.user)) throw NotFoundException()
                 route.handler(this, params)
             }
         }
@@ -324,7 +324,7 @@ fun <PARAMS, BODY, RESPONSE> Route.handleWithBodyAndParams(
             val ctx: AuthRule.CheckCtx<PARAMS, BODY> =
                 AuthRule.CheckCtx.paramsAndBody(call = call, params = params, body = bodyAwoken)
             dispatchPhase2(route, uri, route.checkParamPhase(ctx).failedRules) {
-                if (deniedByGuards(call, params, ctx.permissions)) throw NotFoundException()
+                if (deniedByGuards(call, params, ctx.user)) throw NotFoundException()
                 route.handler(this, params, bodyAwoken)
             }
         }
@@ -361,7 +361,7 @@ fun <PARAMS> Route.handleSse(route: ApiRoute.Sse<PARAMS>): Route {
         val ctx: AuthRule.CheckCtx<PARAMS, Unit> = AuthRule.CheckCtx.paramsOnly(call, params)
         val failed = route.checkParamPhase(ctx).failedRules
         when {
-            failed.isEmpty() && deniedByGuards(call, params, ctx.permissions) -> throw NotFoundException()
+            failed.isEmpty() && deniedByGuards(call, params, ctx.user) -> throw NotFoundException()
             failed.isEmpty() -> route.handler(session, params)
             failed.any { it is HideFailureAsNotFound } -> throw NotFoundException()
             else -> call.apiRespondUnauthorized<Unit>(route.method, uri, failed)

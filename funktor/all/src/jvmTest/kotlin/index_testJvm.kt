@@ -47,6 +47,8 @@ fun createBlueprint(config: FunktorAllTestConfig, withMailSender: Boolean = true
         saas = {
             useKarango()
             ensureOrganisation(slug = "system-default", name = "System Default")
+            // Super-users of the test realm operate the SaaS: the organisations API, cross-org access (ULTRA-00044)
+            operatorAccess(userType = TestUser.USER_TYPE)
         },
         auth = {
             useKarango()

@@ -20,7 +20,10 @@ import io.peekandpoke.ultra.reflection.TypeRef
 import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.remote.ApiResponse
 import io.peekandpoke.ultra.security.user.OrgId
+import io.peekandpoke.ultra.security.user.User
+import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.security.user.UserPermissions
+import io.peekandpoke.ultra.security.user.UserRecord
 import io.peekandpoke.ultra.slumber.Polymorphic
 import io.peekandpoke.ultra.vault.Database
 import io.peekandpoke.ultra.vault.New
@@ -329,6 +332,13 @@ class OrgIsolationSpec : StringSpec({
     //  OrgIsolationGuard  /////////////////////////////////////////////////////////////////////////
 
     val guard = OrgIsolationGuard()
+    val operatorGuard = OrgIsolationGuard(operatorAccess = SaasOperatorAccess(userType = "Operator"))
+
+    fun caller(permissions: UserPermissions, type: String? = "Tenant") =
+        User(record = UserRecord.LoggedIn(userId = UserId("u1"), type = type), permissions = permissions)
+
+    /** A caller of user type "Tenant" with [permissions]. */
+    fun OrgIsolationGuard.guard(params: Any, permissions: UserPermissions) = guard(params, caller(permissions))
 
     fun org(key: String) = Stored(value = Organisation(slug = key, name = key), _id = "organisation/$key", _key = key)
 
@@ -358,17 +368,44 @@ class OrgIsolationSpec : StringSpec({
         guard.guard(p, UserPermissions(org = selected("acme"))) shouldBe GuardVerdict.DenyAsNotFound
     }
 
-    "guard: super-user passes caller-binding for any org" {
+    "guard: an operator (super-user of the configured type) passes caller-binding for any org (ULTRA-00044)" {
         val p = OwnedParams(org = org("acme"), thing = thingIn("acme"))
-        guard.guard(p, UserPermissions(isSuperUser = true)) shouldBe GuardVerdict.Pass
+        operatorGuard.guard(p, caller(UserPermissions(isSuperUser = true), type = "Operator")) shouldBe GuardVerdict.Pass
+        operatorGuard.guard(
+            p,
+            caller(UserPermissions(isSuperUser = true, org = selected("globex")), type = "Operator"),
+        ) shouldBe GuardVerdict.Pass
     }
 
-    "guard: super-user is STILL subject to org-consistency (foreign-org entity denied)" {
-        // Only the ACCESS gate (caller-binding) has a super-user exception; the CONSISTENCY check
-        // does not. A super-user addressing org acme with an entity that belongs to globex is an
-        // inconsistent request and must be denied, exactly as for a normal caller.
+    "guard: only an operator crosses orgs; everyone else is bound to the selected org (ULTRA-00044)" {
+        val p = OwnedParams(org = org("acme"), thing = thingIn("acme"))
+
+        listOf(
+            // a super-user of another user type
+            operatorGuard to caller(UserPermissions(isSuperUser = true, org = selected("globex")), type = "Tenant"),
+            // a super-user without a user type
+            operatorGuard to caller(UserPermissions(isSuperUser = true, org = selected("globex")), type = null),
+            // the operator type without super-user rights
+            operatorGuard to caller(UserPermissions(org = selected("globex")), type = "Operator"),
+            // no operatorAccess configured: not even a super-user of the "operator" type
+            guard to caller(UserPermissions(isSuperUser = true, org = selected("globex")), type = "Operator"),
+            // no operatorAccess configured, a super-user with no selected org
+            guard to caller(UserPermissions(isSuperUser = true)),
+        ).forEach { (g, c) ->
+            g.guard(p, c) shouldBe GuardVerdict.DenyAsNotFound
+        }
+
+        // A super-user that is not an operator still works inside its selected org
+        guard.guard(p, caller(UserPermissions(isSuperUser = true, org = selected("acme")))) shouldBe GuardVerdict.Pass
+    }
+
+    "guard: an operator is STILL subject to org-consistency (foreign-org entity denied)" {
+        // Only the ACCESS gate (caller-binding) has an operator exception; the CONSISTENCY check does not.
         val p = OwnedParams(org = org("acme"), thing = thingIn("globex"))
-        guard.guard(p, UserPermissions(isSuperUser = true)) shouldBe GuardVerdict.DenyAsNotFound
+        operatorGuard.guard(
+            p,
+            caller(UserPermissions(isSuperUser = true), type = "Operator"),
+        ) shouldBe GuardVerdict.DenyAsNotFound
     }
 
     "guard: non-OrgAwareParam params abstain (Pass)" {
