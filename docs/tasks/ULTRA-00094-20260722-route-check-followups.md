@@ -1,7 +1,7 @@
 # ULTRA-00094: Route-check extension-point follow-ups (param-names, entity linter, branch isolation)
 
 > **Status (2026-12-10): IN REVIEW.** Item 2 implemented on wt/routes (round 1 fixes in, round 2 at rung 2 next);
-> items 1 and 6 (first note) are open decisions; items 3 to 5 parked. (created 2026-07-22) — spun out of ULTRA-00090 (two phase auth consistent params)
+> items 1 and 6 (first note) are open decisions; items 3 to 5 parked. (created 2026-07-22) Spun out of ULTRA-00090 (two phase auth consistent params)
 >
 > **Part of:** ULTRA-00250 (Route auth and error disclosure epic)
 
