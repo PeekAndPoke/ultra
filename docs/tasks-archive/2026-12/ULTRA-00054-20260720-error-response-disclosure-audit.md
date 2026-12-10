@@ -151,7 +151,30 @@ on `authRules.isEmpty()` would be cheap and non-breaking for intentionally publi
 Finding 3 first — it is a two-line change that closes 3, 4 and 5 at once (and requires inverting
 the two test assertions noted above). Then 1, then 2. Findings 6 and 7 are independent hardening.
 
+## Triage against master (2026-12-10, routes track)
+
+Read-only check of every finding against master e551ec134.
+
+| Finding | Child | State | Evidence |
+|---|---|---|---|
+| umbrella, exception design | ULTRA-00055 | DONE (archived) | `ApiStatusPages.kt:48` `clientMessageOf`: `HasClientMessage` or the generic text |
+| 1 + 2a, `cause.message` and AQL in production answers | ULTRA-00053 | DONE (archived) | `ApiStatusPages.kt:88,113` answer `clientMessageOf(cause)`; the Karango message stays in the log only |
+| 2b, Insights GUI without auth | ULTRA-00225 (archived, plan ULTRA-00221) | DONE | `InsightsGui` is gone; `InsightsApi.kt:34` `authFloor = { isSuperUser() }`; `InsightsEnvironment.kt:36` and `routing.kt:48` refuse an enabled switch outside development; `detailsUri`/`detailsUrl` no longer exist |
+| 2c, hostname and URL in every insights head | ULTRA-00390 | OPEN (DESIGNED) | `respond.kt:89-101` still sends `server` and `url` to every caller |
+| 3, unknown environment fails open | ULTRA-00052 | DONE (archived) | `KtorConfig.kt:42,45`: `isDevelopment` is the allow-list, `isProduction = !isDevelopment`; `:50` refuses a blank or `${...}` environment |
+| 4, fixtures on unknown environments | ULTRA-00056 | DONE (archived) | `fixtures_module.kt:18` installs only when `isDevelopment` |
+| 5, auth-rule descriptions in 401s | folded into ULTRA-00052, then ULTRA-00053 | DONE | `respond.kt:74` shows failed rules to a superuser only (`exposesDiagnostics`) |
+| 6, routes default to public | ULTRA-00059 | PAUSED, see its triage | mechanism done (mandatory `authFloor`, `AuthChainBootCheck`); small leftovers |
+| 7, auth errors echo `e.message` | ULTRA-00051 | DONE (archived) | `AuthLoginApi.kt:112,132` send no `e.message`; sign-up answers the notice |
+| attack scenarios | ULTRA-00058 | COLLECTED | red team, run in a pen-test session |
+
+Result: every finding is closed in code except 6 (ULTRA-00059, leftovers only) and the insights head (ULTRA-00390).
+This index has no work of its own. Recommendation: move it to DONE now; ULTRA-00059, ULTRA-00390 and ULTRA-00058
+carry what is left.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00054 (was `docs/tasks/20260720-error-response-disclosure-audit.md`).
+- 2026-12-10: triage against master: findings 1 to 5 and 7 done in code; 6 in ULTRA-00059 (leftovers), insights head in
+  ULTRA-00390; recommendation: close this index.
 - 2026-12-10: DONE. findings index: 1-5 and 7 done in code (triage 2026-12-10, file:line in the ticket); 6 in ULTRA-00059, insights head in ULTRA-00390, red team ULTRA-00058
