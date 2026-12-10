@@ -207,6 +207,22 @@ Never store raw card/IBAN data (PCI/PSD2) — only Stripe tokens/ids + display m
 - Auth completeness (2FA, audit trail, impersonation, GDPR) discussed in-session — overlaps §Operator
   and §Org-lifecycle here; capture into a dedicated auth-features plan when scheduled.
 
+## Carried over from the phase tickets (triage of 2026-12-10)
+
+Archived on 2026-12-10 as done; their open leftovers live here now (details: the triage report quoted in
+ULTRA-00249's history).
+
+- From ULTRA-00038: an archived default org locks its users out (`accessibleActiveOrgs` drops non-Active orgs;
+  `ensureBySlug` returns an Archived org without reactivating it); branch-id minting and immutability (parked with
+  branches).
+- From ULTRA-00042: the org login path is e2e-tested on Karango only; a Monko run is missing (both backends required).
+  Self-service sign-up creating an org: maintainer decision D1. `Session.org`: parked.
+- From ULTRA-00045: users-by-org for operators (cross-realm); removing `funktor-demo/adminapp`; the member and org
+  CRUD as a framework API (maintainer decision D2).
+- Found by the triage: the e2e test realm `SessionE2eApps.kt` `getAccessibleOrgs` lists suspended orgs (no
+  "active only" filter, unlike the demo hooks); `sendPasswordRecoveryEmil` typo in `AuthRealm.Messaging` (breaking
+  rename, before the first app implements it); `generateJwt` reads the memberships a second time after sign-in.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00043 (was `docs/tasks/20260719-saas-full-feature-backlog.md`).

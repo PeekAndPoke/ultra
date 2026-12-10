@@ -12,6 +12,10 @@ testbed) + ULTRA-00043 (saas full feature backlog) §2 (ownership) / §3-§4.
 what role, and who may manage that). Red-team follow-up required at review (extend
 ULTRA-00039 (redteam saas orgs)).
 
+> **Update (2026-12-10, triage):** done for the demo; moving it into the framework waits on decision D2 (ULTRA-00249).
+> The "~1h stale token" gap is obsolete: since ULTRA-00136 every membership write makes the member's tokens
+> stale at once. The tests named in the evidence boxes exist.
+
 ## Why this is the "core" starting point (user directive 2026-07-23)
 
 User: *"start from core functions and work yourself towards the leaves."* In the org-lifecycle tree,

@@ -1,8 +1,6 @@
 # ULTRA-00045: Demo restructure: three realms, three apps (ops / b2b / b2b2c)
 
-> **Status (2026-07-19): DESIGNED.** PLANNED 2026-07-19. The current `funktor-demo` was built to *market the framework*; that
-> goal is dropped — the framework is now internal. Replace the demo with three real SaaS apps that
-> also serve as the reference/testbed for the org+billing features.
+> **Status (2026-12-10): DONE.** triage 2026-12-10: done in code; leftovers carried to ULTRA-00043
 >
 > **Part of:** ULTRA-00249 (SaaS organisations epic)
 
@@ -114,3 +112,4 @@ Consequences:
 ## History
 
 - 2026-10-21: numbered ULTRA-00045 (was `docs/tasks/20260719-demo-restructure-three-apps.md`).
+- 2026-12-10: DONE. triage 2026-12-10: done in code; leftovers carried to ULTRA-00043

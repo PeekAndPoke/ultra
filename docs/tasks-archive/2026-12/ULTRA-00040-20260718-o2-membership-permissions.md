@@ -1,6 +1,6 @@
 # ULTRA-00040: O2 — Membership + permissions plumbing
 
-> **Status (2026-07-18): PAUSED.** IN REVIEW — implementation complete + green (2026-07-18); review batched with O3
+> **Status (2026-12-10): DONE.** triage 2026-12-10: done in code; leftovers carried to ULTRA-00043
 >
 > **Part of:** ULTRA-00249 (SaaS organisations epic)
 
@@ -42,3 +42,4 @@ Batched with O3 `/feature-review` (the permission-building + login-flow form one
 ## History
 
 - 2026-10-21: numbered ULTRA-00040 (was `docs/tasks/20260718-o2-membership-permissions.md`).
+- 2026-12-10: DONE. triage 2026-12-10: done in code; leftovers carried to ULTRA-00043

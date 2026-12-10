@@ -1,7 +1,6 @@
 # ULTRA-00042: O3 — Org-aware sign-in (0/1/n)
 
-> **Status (2026-07-18): PAUSED.** IN PROGRESS — backend + frontend-compat done + green (2026-07-18); org-flow tests +
-> picker UI + demo realm/fixtures pending
+> **Status (2026-12-10): DONE.** triage 2026-12-10: done in code; leftovers carried to ULTRA-00043
 >
 > **Part of:** ULTRA-00249 (SaaS organisations epic)
 
@@ -47,3 +46,4 @@ demo login flow is complete
 ## History
 
 - 2026-10-21: numbered ULTRA-00042 (was `docs/tasks/20260718-o3-org-signin.md`).
+- 2026-12-10: DONE. triage 2026-12-10: done in code; leftovers carried to ULTRA-00043

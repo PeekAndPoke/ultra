@@ -1,6 +1,6 @@
 # ULTRA-00038: funktor/saas module + Organisation storage (Phase O1)
 
-> **Status (2026-07-18): PAUSED.** IN REVIEW — implementation complete + green (2026-07-18); pending `/feature-review` gate
+> **Status (2026-12-10): DONE.** triage 2026-12-10: done in code; leftovers carried to ULTRA-00043
 >
 > **Part of:** ULTRA-00249 (SaaS organisations epic)
 
@@ -76,3 +76,4 @@ persisted to both ArangoDB (karango) and MongoDB (monko), with a unique slug.
 ## History
 
 - 2026-10-21: numbered ULTRA-00038 (was `docs/tasks/20260717-saas-organisation-storage.md`).
+- 2026-12-10: DONE. triage 2026-12-10: done in code; leftovers carried to ULTRA-00043

@@ -8,6 +8,10 @@
 **Scope:** `funktor/saas` — `Organisation`/`Branch` entity, `OrgsStorage`, `OrgsApiFeature`,
 `ensureOrganisation` startup hook.
 
+> **Update (2026-12-10, triage):** ULTRA-00136 (session revocation) is merged; lines that wait on it are stale. Real
+> today: an org with no owner (created in the ops app, nothing in the product adds one), and a super-user of
+> another realm passing `OrgsApi` (floor `isSuperUser()`) and any org route that does not pin the user type.
+
 ## Attack scenarios to attempt
 
 ### Access control on the CRUD API (`OrgsApi`, all `isSuperUser()`)
