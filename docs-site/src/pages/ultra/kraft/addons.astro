@@ -546,6 +546,30 @@ val AddonRegistry.fuse: Addon<FuseAddon>
         reference into a local val first.
     </Aside>
 
+    <h2>Script Loader</h2>
+
+    <p>Need a JS library that has no Kraft addon? <code>ScriptLoader</code> injects a <code>&lt;script&gt;</code> tag
+        and returns a <code>Deferred</code> that completes once it has loaded:</p>
+
+    <Code code={`ui.button {
+    onClick {
+        launch {
+            ScriptLoader.loadJavascript("https://js.stripe.com/v3/").await()
+
+            val stripe = window.asDynamic().Stripe("pk_test_...")
+        }
+    }
+    +"Load Stripe"
+}
+
+// An ES module, with its exports typed as T
+val module = ScriptLoader.load(
+    ScriptLoader.Javascript.Module<MyModuleType>(src = "https://esm.sh/my-library@1.0")
+).await()`} lang="kotlin" theme="vitesse-dark"/>
+
+    <p><code>hasLoaded(script)</code> tells whether a script is already there; <code>unloadJavascript(src)</code>
+        removes its tag again.</p>
+
     <h2>See it in action</h2>
 
     <p>The <code>kraft/examples/addons</code> project demos ten of the addons, including the PixiJS Breakout game:</p>

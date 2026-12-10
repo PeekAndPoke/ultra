@@ -7,6 +7,24 @@
 KSP-generated code for mutating deeply nested immutable Kotlin data classes. No `copy()` chains.
 Changes propagate automatically from any depth back to the root.
 
+**Status: experimental.** Not yet proven in production; the generated API may change between releases.
+
+## Setup
+
+```kotlin
+plugins {
+    id("com.google.devtools.ksp") version "<ksp-version>"
+}
+
+dependencies {
+    implementation("io.peekandpoke.mutator:core:<version>")
+    ksp("io.peekandpoke.mutator:ksp:<version>")
+}
+```
+
+In a multiplatform module, add the processor per target that compiles `@Mutable` classes, e.g.
+`add("kspJvm", "io.peekandpoke.mutator:ksp:<version>")`.
+
 ## The problem Mutator solves
 
 Kotlin's immutable data classes are great, but updating nested fields is painful:
@@ -176,6 +194,13 @@ sealed interface Shape {
 // Filter mutators by subtype
 val circles = shapes.mutator().filterMutatorsOf<Shape.Circle>()
 ```
+
+## Usage patterns
+
+The docs page "Examples" walks through: a nested form bound to one mutator, save / discard with
+`isModified()` / `commit()` / `reset()`, before/after comparison, editing a list of items, structural identity
+for cheap re-rendering (an unchanged value keeps its instance), and polymorphic list editing with
+`filterMutatorsOf<T>()`.
 
 ## Plugin system
 

@@ -76,16 +76,16 @@ Status per item: DONE (already fixed), FIXED (fixed now), STALE (moot), OPEN (wi
 | 1 Monko value classes scalar-only | DONE | `monko/query-dsl.astro:87`, `llms/monko.md:333` state the scalar-only rule and the error |
 | 2 Funktor REST `ConsistentParam`, `AuthPhase`, `RouteBootCheck`, `RouteParamsGuard` | OPEN | funktor-rest auth and error answers change on unmerged branches now |
 | 2 Funktor auth endpoint table (`select-org`, `activate/resend`) | OPEN | auth changes on unmerged branches now |
-| 2 Kraft form-validation i18n, `I18nController` / `Translations`, `urlParam` | TODO | next batch |
+| 2 Kraft form-validation i18n, `I18nController` / `Translations`, `urlParam` | FIXED | controller, `by Translations` and language switch were already in `i18n/kraft.astro` and `llms/i18n.md`; `kraft/forms.astro` and `llms/kraft.md` now say messages translate (call-site ones do not), rules are `suspend`, `GenericRule(i18nFn)`, and link there; new "Query parameters as state" (`urlParam`, `urlParams`) in `kraft/routing.astro` and `llms/kraft.md` |
 | 2 Slumber value classes, kotlinx JSON interop codecs | OPEN | Slumber decoding changes on unmerged branches now |
 | 2 Kontainer `KontainerTracker` | STALE | tracking cannot be switched on from outside `ultra:kontainer` (`KontainerBuilder.build(config)` is internal; see `KontainerCollector` KDoc); nothing a user can use |
 | 2 Kontainer `KontainerAware` | FIXED | one paragraph in `kontainer/advanced.astro` and `llms/kontainer.md` (Injecting the container) |
-| 2 Vault `BatchInsertRepository`, `QueryProfiler`, `vault*` CLI | TODO | next batch |
-| 2 funktor/inspect | TODO | next batch |
-| 3 Mutator mirror collapsed | TODO | next batch |
+| 2 Vault `BatchInsertRepository`, `QueryProfiler`, `vault*` CLI | FIXED | new "Batch insert, profiling and CLI" in `vault/repository.astro` and `llms/vault.md`: the three batch methods, `VaultConfig(profile, explain)`, `driver.withholdingQueryValues()`, the four `vault:*` commands |
+| 2 funktor/inspect | OPEN | needs a page of its own (`FunktorInspectUi` with logging, cluster, introspection, insights); its cluster and insights screens sit on cluster-lock and insights-auth work on unmerged branches, so it waits for those |
+| 3 Mutator mirror collapsed | FIXED | `llms/mutator.md` gained Setup (Gradle/KSP, multiplatform `kspJvm`) and a pointer to the Examples page patterns; `mutator/index.astro` and the mirror now say "Status: experimental" (not proven in production) |
 | 3 Kontainer mirror lacks introspection | FIXED | the mirror's Debug tools already had types/kinds, debug info and override chains; the `tools.factory` example added |
 | 3 Streams mirror lacks `permanent()` | DONE | `llms/streams.md:692` |
-| 3 Kraft page/mirror drift (threejs, ScriptLoader, FormController detail) | TODO | next batch |
+| 3 Kraft page/mirror drift (threejs, ScriptLoader, FormController detail) | FIXED | threejs was already on the page (STALE); "Script Loader" added to `kraft/addons.astro`; `llms/kraft.md` gained `formObserver`, `isNotValid`, `numErrors`, `fields`, `resetAllFields`, `statusStream` and the field messages. `ifValidate` does not exist in the code (STALE) |
 | 3 Kraft addons table lacks `datetime` | FIXED | row in `kraft/addons.astro` and `llms/kraft.md`; the addon count ("13") dropped from the mirror and `llms.txt` |
 | 3 `llms.txt` sub-pages for Karango and Monko | FIXED | Karango `aql-functions`, `kontainer-integration`; Monko `kontainer-integration` added (Monko has no `aql-functions` page) |
 | 4 Karango "131 test files" | DONE | no count left in `karango/index.astro` or `llms/karango.md` |
@@ -106,3 +106,6 @@ Status per item: DONE (already fixed), FIXED (fixed now), STALE (moot), OPEN (wi
 - 2026-11-25: the ULTRA-00356 truth audit (merged 9636ac3a) fixed the false spots this ticket lists where the code is
   settled; the new documentation it asks for is still open.
 - 2026-12-10: re-audit against master, first batch (see the table); docs-site build green.
+- 2026-12-10: second batch: Kraft i18n and `urlParam`, Kraft drift, Vault batch insert / profiling / CLI, Mutator
+  mirror (marked experimental) FIXED; funktor/inspect OPEN. Left OPEN: REST, auth, Slumber, inspect (unmerged work).
+  docs-site build green.

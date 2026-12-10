@@ -311,6 +311,18 @@ kontainer {
 }
 ```
 
+## Batch insert, profiling and CLI
+
+`BatchInsertRepository` (Karango; Monko through `insertMany`): `batchInsertValues(values)`, `batchInsert(news)`,
+`batchInsertPairs(key to value)`, one query, results in input order.
+
+`VaultConfig(profile = true)` (funktor: `funktor.vault.profile`) records every query of a request, with timing and
+values, in the request's `QueryProfiler`; `explain = true` adds the query plan. Off by default.
+A credentials repository is built with `driver.withholdingQueryValues()` (Karango, Monko): timings and text, no values.
+
+CLI commands (funktor: `--cli`): `vault:repositories:ensure`, `vault:indexes:ensure`, `vault:indexes:validate`,
+`vault:indexes:re-create`.
+
 ## Soft delete
 
 A `SoftDeletable` entity is deleted by setting its `softDelete` marker (`SoftDelete(deletedAt)`), not by removing the

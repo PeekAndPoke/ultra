@@ -601,6 +601,12 @@ UiInputField(age, { age = it }) {
     minLength(3) { "Must be at least 3 characters, got ${'$'}{it.length}" },
 )`} lang="kotlin" theme="vitesse-dark" />
 
+    <p>The built-in messages are translated through the app's <code>I18nController</code> and follow a language
+        switch; a custom message given at the call site is not. See <a href="/ultra/i18n/kraft">i18n in Kraft</a>.
+        <code>Rule.check</code> and <code>Rule.getMessage</code> are <code>suspend</code>, so a rule may ask the
+        server. For your own translated rule, give <code>GenericRule</code> an <code>i18nFn = {'{'} value, t -&gt; ... {'}'}</code>
+        next to its plain <code>messageFn</code>.</p>
+
     <h3>Composing rules</h3>
 
     <Code code={`// OR — passes if either rule passes

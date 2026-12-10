@@ -175,6 +175,27 @@ fun A.href(route: Route.Bound) {
   <li><code>RouterMiddlewareResult.Redirect(uri)</code> — redirect to another route</li>
 </ul>
 
+<h2>Query parameters as state</h2>
+
+<p><code>urlParam</code> keeps a component property in the query string, so a filter or a page number survives a
+    reload and can be shared as a link:</p>
+
+<Code code={`class ProductList(ctx: NoProps) : PureComponent(ctx) {
+    // ?page=2&q=shoes&tags=red,blue
+    private var page by urlParam("page", 1)
+    private var query by urlParam("q", "") { page = 1 }
+
+    private var tags by urlParams(
+        fromParams = { p -> p["tags"]?.split(",")?.filter { it.isNotBlank() } ?: emptyList() },
+        toParams = { mapOf("tags" to it) },
+    )
+}`} lang="kotlin" theme="vitesse-dark" />
+
+<p>Reading gives the value from the address when the component was created, and follows later query changes while
+    the router stays on the same route. Writing replaces the address (no new history entry), keeps the other query
+    parameters, drops blank ones (an empty list included) and redraws. <code>onChange</code> runs on both. A
+    <code>urlParams</code> value may map to a list, which is joined with commas.</p>
+
 <h2>Reacting to route changes</h2>
 
 <p>Subscribe to the router's <code>current</code> stream from any component:</p>

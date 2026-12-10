@@ -287,6 +287,23 @@ find { r -> filter(and(r.org eq org._id, notDeleted(r.softDelete))) }`} lang="ko
         </li>
     </ul>
 
+    <h2>Batch insert, profiling and CLI</h2>
+
+    <p>A repository that implements <code>BatchInsertRepository</code> (Karango; Monko through
+        <code>insertMany</code>) inserts many values in one query: <code>batchInsertValues(values)</code>,
+        <code>batchInsert(news)</code>, or <code>batchInsertPairs(key to value)</code>. Results come back in the order
+        of the input.</p>
+
+    <p>With <code>VaultConfig(profile = true)</code> (in funktor <code>funktor.vault.profile</code>) every query of a
+        request is recorded with its timing and values in the request's <code>QueryProfiler</code>;
+        <code>explain = true</code> adds the database's query plan. Off by default. For a repository holding credentials,
+        build it with <code>driver.withholdingQueryValues()</code> (Karango and Monko): its queries are recorded with
+        timings and text, no values.</p>
+
+    <p>The vault module registers four CLI commands (in funktor, run with <code>--cli</code>):
+        <code>vault:repositories:ensure</code>, <code>vault:indexes:ensure</code>, <code>vault:indexes:validate</code>
+        and <code>vault:indexes:re-create</code>.</p>
+
     <h2>Repository setup</h2>
 
     <p>Repositories can ensure their own infrastructure (collections, indexes) exists:</p>

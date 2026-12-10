@@ -1218,6 +1218,27 @@ Middleware returns one of:
 - `RouterMiddlewareResult.Proceed` — allow navigation
 - `RouterMiddlewareResult.Redirect(uri)` — redirect to another route
 
+## Query parameters as state
+
+`urlParam` keeps a component property in the query string (`Int` and `String` overloads); `urlParams` maps any type:
+
+```kotlin
+class ProductList(ctx: NoProps) : PureComponent(ctx) {
+    // ?page=2&q=shoes&tags=red,blue
+    private var page by urlParam("page", 1)
+    private var query by urlParam("q", "") { page = 1 }
+
+    private var tags by urlParams(
+        fromParams = { p -> p["tags"]?.split(",")?.filter { it.isNotBlank() } ?: emptyList() },
+        toParams = { mapOf("tags" to it) },
+    )
+}
+```
+
+Reading gives the value from the address when the component was created, and follows later query changes while the
+router stays on the same route. Writing replaces the address (no new history entry), keeps the other query parameters,
+drops blank ones (an empty list included) and redraws. `onChange` runs on both. A list value is joined with commas.
+
 ## Reacting to route changes
 
 Subscribe to the router's `current` stream from any component:
@@ -1499,6 +1520,11 @@ accepts(
 
 Validation errors render automatically below the field as red labels, once the field is touched.
 
+The built-in messages are translated through the app's `I18nController` and follow a language switch; a custom message
+given at the call site is not translated. `Rule.check` and `Rule.getMessage` are `suspend`, so a rule may ask the
+server. For your own translated rule: `GenericRule(checkFn = { ... }, messageFn = { "..." }, i18nFn = { value, t -> ... })`.
+Registering the controller, `by Translations` and switching language: see the i18n docs (Kraft integration).
+
 ## The form controller
 
 Use `formController()` to track the overall form validity:
@@ -1538,6 +1564,31 @@ untouched invalid field does not count yet.
 runs, `formCtrl.isBusy` is true (`status`: `VALIDATING`, then `PROCESSING`) and further calls are ignored, so a double
 click submits once. Inside a coroutine, `if (formCtrl.validate())` awaits the same check as a `Boolean` without touching
 `status`; it is `suspend`, so it does not compile in a plain `onClick`.
+
+More on the controller: `isNotValid`, `numErrors` (fields with errors), `fields` (the tracked `FormField`s, for
+programmatic access), `resetAllFields()` (clear errors, mark untouched). `statusStream` to subscribe to `status`.
+
+`formObserver()` is a controller that lets the field messages bubble on, so a parent tracks the fields of its
+sub-forms (a `formController()` stops them):
+
+```kotlin
+class FormPage(ctx: NoProps) : PureComponent(ctx) {
+    private val pageFormCtrl = formObserver()
+
+    override fun VDom.render() {
+        AddressForm()   // its fields must not sit under a formController()
+        PaymentForm()
+
+        ui.green.button.given(!pageFormCtrl.isValid) { disabled }.then {
+            onClick { pageFormCtrl.validate { submitAll() } }
+            +"Submit order"
+        }
+    }
+}
+```
+
+Fields find their controller by component messages: `FormFieldMountedMessage`, `FormFieldInputChanged` and
+`FormFieldUnmountedMessage` bubble up the tree, so there is no manual registration.
 
 ## The draft/commit pattern
 
