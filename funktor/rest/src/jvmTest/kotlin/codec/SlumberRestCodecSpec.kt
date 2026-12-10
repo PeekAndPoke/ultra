@@ -3,8 +3,10 @@ package io.peekandpoke.funktor.rest.codec
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldMatch
 import io.kotest.matchers.string.shouldNotContain
 import io.peekandpoke.funktor.core.broker.CouldNotConvertException
 import io.peekandpoke.ultra.datetime.MpZonedDateTime
@@ -96,6 +98,10 @@ class SlumberRestCodecSpec : StringSpec({
 
         thrown.message shouldBe
                 "Could not convert request body to '${kType<Attrs>().type}': a value inside a map is missing or of the wrong type"
+
+        withClue("nor does the cause: the 400 log and a superuser's trace show it (ULTRA-00053 round 3)") {
+            thrown.stackTraceToString() shouldNotContain secret
+        }
     }
 
     "a body that is NOT JSON is a client error, whose message does not quote it" {
@@ -107,6 +113,10 @@ class SlumberRestCodecSpec : StringSpec({
 
         withClue("nor does the cause: the 400 logs it with its trace, and kotlinx's message quotes the body") {
             thrown.stackTraceToString() shouldNotContain secret
+        }
+
+        withClue("the cause keeps none of kotlinx's text, only the offset it names (round 3: fail closed)") {
+            thrown.cause.shouldNotBeNull().message shouldMatch Regex("Malformed JSON( at offset \\d+)?")
         }
     }
 

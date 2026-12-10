@@ -436,14 +436,19 @@ SUPERSEDED, and so is the error id through `withInfo` (decision: typed field).
   500). Neither do the 415 (`funktor/rest/src/jvmMain/kotlin/routing.kt:160`), the "Endpoint not implemented"
   500s (`ApiRoute.kt:145, 290, 369, 443`) or handler-built answers (`ApiResponse.badRequest()` in a handler).
   Should they carry one?
-- QUESTION (answered provisionally by the coordinator, round 1): a body 400 named the Kotlin type as
+- ANSWERED (maintainer, 2026-12-10: "Simple name, fixed"). QUESTION (answered provisionally by the coordinator,
+  round 1): a body 400 named the Kotlin type as
   `KType.toString()`, an FQCN. Now every body 400 client text uses the simple name; the FQCN stays in the message
   (log, superuser trace). Keep?
-- QUESTION (coordinator decision, round 1, reversible): a body refused by a constructor's `require`/`check` answers
+- ANSWERED (maintainer, 2026-12-10: "Simple name, fixed"). QUESTION (coordinator decision, round 1, reversible): a
+  body refused by a constructor's `require`/`check` answers
   "Could not convert request body to '<SimpleName>': a value does not satisfy its type's constraints" for every
   caller; the app's own `require` text is in the log and the superuser's trace only. This reverses ULTRA-00292's
   "input only if NOT prod", whose environment gate model C removed. An app wanting a specific text throws a
   `HasClientMessage` exception from its handler instead. Keep?
+- QUESTION (round 3): an app's `require` text that quotes a body value goes to the INFO log and the superuser's
+  trace, by decision. Is the log side meant too (the log is persisted and read by operators, not only superusers)?
+- QUESTION (round 3, still open): does a superuser's 404 answer get a trace? Today no 404 has one (first QUESTION).
 - QUESTION: the superuser's stack trace rides as an `info` message (the ticket's sketch), not a typed field.
 - QUESTION: the superuser's trace of a URL-parameter 400 includes the java.time parser's message, which quotes the
   caller's own value. Acceptable for a superuser?
@@ -529,6 +534,15 @@ SUPERSEDED, and so is the error id through `withInfo` (decision: typed field).
   `:funktor:core:jvmTest` 805 / 0 / 0 (2 skipped); `:ultra:remote:jvmTest` 171 / 0 / 0; `:ultra:codegen:test`
   331 / 0 / 0; `:ultra:codegen:tsVerify` passed.
 
+Round 3 fixes (2026-12-10): `parseBody` chains a fresh `SerializationException("Malformed JSON at offset N")`
+(the offset only when kotlinx names one, digits only), never kotlinx's text; a body failure whose path goes
+through a map (`[KEY]`/`[VAL]` anywhere in Slumber's message) chains a fresh `IllegalArgumentException` with the
+fixed map text instead of the `AwakerException`. `SlumberRestCodecSpec`: the map case asserts the trace holds no
+key; the not-JSON case asserts the cause's text is the fixed one. Mutants, all RED and restored (cmp): M16 cause is
+kotlinx's exception (rest 1 of 145), M16e the same (e2e 2 of 56), M17 the cause keeps kotlinx's full message (rest 1
+of 145), M18 the map failure chains the `AwakerException` (rest 1 of 145). Green (XML counts): `:funktor:rest:jvmTest`
+145 / 0 / 0; under the heavy-build lock `ErrorDisclosureProdE2eSpec` and `ErrorDisclosureTestE2eSpec` 56 / 0 / 0.
+
 ### Proposed CHANGELOG
 
 - Breaking: funktor-rest: a 500 shows "An internal error occurred. Please quote the error id when reporting it."
@@ -538,24 +552,26 @@ SUPERSEDED, and so is the error id through `withInfo` (decision: typed field).
   environment. (ULTRA-00053)
 - Breaking: funktor-rest: `ApiStatusPages.exposesStackTraces` and `ApiStatusPages.errorDetail` are removed; use
   `exposesDiagnostics(call)` and `clientMessageOf(cause)`. (ULTRA-00053)
-- Breaking, binary: JVM signatures changed for `logNotFound`, `logBadRequest`, `logInternalError` (new `errorId`
-  parameter) and the `ApiResponse` constructor (new `errorId`); recompile against this version. (ULTRA-00053)
+- Breaking, binary: JVM signatures changed for `logNotFound`, `logBadRequest`, `logInternalError`,
+  `ApiStatusPages.logNotFoundWithHint` (new `errorId` parameter), the `ApiResponse` constructor (new `errorId`) and
+  the `CouldNotConvertException` constructor; recompile against this version. (ULTRA-00053)
 - Breaking: funktor-core: a 400 for a URL parameter names the parameter and, where the converter declares one, the
   expected format ("Parameter 'at' must be a time like '13:45' or '13:45:00'"), never the value. A `CouldNotConvertException` shows its
   `clientMessage` (default "A request parameter could not be parsed"), not its message. (ULTRA-00053)
 - Breaking: funktor-rest: a request body refused by a type's `require`/`check` answers "Could not convert request
-  body to '<SimpleName>': a value does not satisfy its type's constraints"; the `require` text is logged, not
-  shown. Every body 400 names the simple type name, not the fully qualified one. (ULTRA-00053)
+  body to '<SimpleName>': a value does not satisfy its type's constraints"; the `require` text is shown only in a
+  superuser's trace and logged. Every body 400 names the simple type name, not the fully qualified one. (ULTRA-00053)
 - Breaking: ultra-remote, wire: every answer, 200s included, carries `"errorId"` (null unless a status-page error
   answer). A Kotlin
   client on an older ultra whose `Json` does not ignore unknown keys fails to decode every call: deploy clients
   first. `ApiResponse.errorId`, `withErrorId`, `EmptyApiResponse.errorId`; the TS runtime's `ApiResponse` has
   `errorId`. (ULTRA-00053)
 - Features: funktor-rest: every 400, 404 and 500 of the status pages carries `errorId` and logs it as
-  `Error-Id: <id>` with the full trace; search for it in the logging UI. (ULTRA-00053)
+  `Error-Id: <id>`: the 400 and the 500 with the full trace, the 404 with its message only; search for it in the
+  logging UI. (ULTRA-00053)
 - Features: ultra-common: `HasClientMessage`, the one way an exception's own text reaches a client through the
-  funktor-rest status pages (400, 500). Answers a handler builds are not covered; the auth endpoints still echo
-  messages until ULTRA-00051. (ULTRA-00053)
+  funktor-rest status pages (400, 500). Answers a handler builds itself are its own business (the auth endpoints
+  answer fixed texts). (ULTRA-00053)
 
 Proposed amendment of master's unreleased ULTRA-00052 bullet (the coordinator applies it at merge): in "every other
 name (...) is production: no stack traces in error answers, no failed auth rules in 401s, no fixtures", replace
@@ -607,6 +623,10 @@ Written before the round-1 fixes. Verified against the code before acting (adver
 | 2 | MINOR | DOCS follow-up note | An app exception must not take `clientMessage` as its only String constructor parameter: coroutine stack-trace recovery copies the message into it in debug JVMs. | FIXED (note in Docs statements) | |
 | 2 | NIT | `ApiStatusPagesFailClosedSpec.kt:82`; `exception.kt` (`forParameter`); CHANGELOG | `"$name"` template; `forParameter` copies `expected` (remove if unread); wire bullet "null unless a status-page error answer"; Breaking half line on changed JVM signatures; pin "A request parameter could not be parsed" as a literal; 400 line "and, where the converter declares one, the expected format". | FIXED | |
 
+| 3 | MINOR (all three) | `funktor/rest/src/jvmMain/kotlin/codec/SlumberRestCodec.kt:171` (`parseBody`) | `substringBefore("\nJSON input:")` fails open: if kotlinx rewords its message, the whole body is back in the 400 log. | FIXED | Confirmed: the cut depends on kotlinx's wording. The chained exception now carries fixed text only (and the offset number, when kotlinx names one). |
+| 3 | MINOR (security) | `ultra/slumber/src/jvmMain/kotlin/builtin/collections/MapAwaker.kt:64-65`, `SlumberRestCodec.kt:140` | A body map KEY reaches the persisted 400 log and the superuser trace through the chained `AwakerException`, whose path holds the raw key. | FIXED | Confirmed: only the answer's text drops a map path; the cause is chained as is. A failure through a map now chains a fresh exception without the path. |
+| 3 | NIT | ticket, CHANGELOG and QUESTIONs | Features bullet (the 404 logs its message only), body-400 bullet (the `require` text in the superuser trace too), Breaking-binary bullet (`CouldNotConvertException` constructor, `logNotFoundWithHint`), QUESTIONs 3 and 4 answered, the stale "until ULTRA-00051". | FIXED | |
+
 Round 2 ran on reviewer-opus-high standing in for rung 2 (Fable unavailable until Dec 11 12:00); round 3 will be rung 2 on Fable. Two rounds without a clean one: the maintainer was asked and decided "Fix, round 3" (2026-12-10).
 
 **Red-team follow-up**: ULTRA-00058 (redteam error disclosure)
@@ -634,3 +654,5 @@ Round 2 ran on reviewer-opus-high standing in for rung 2 (Fable unavailable unti
 - 2026-12-10: IN PROGRESS. IN REVIEW: implemented on wt/routes, waiting for the review gate
 - 2026-12-10: round 1 not clean (2 MAJOR, 9 MINOR); ledger written, all fixed on wt/routes; IN REVIEW for round 2.
 - 2026-12-10: round 2 not clean (1 MAJOR: the not-JSON body in the 400 log); maintainer decisions recorded; fixed on wt/routes; IN REVIEW for round 3.
+- 2026-12-10: round 3 (rung 2, Fable) CLEAN in all three charters; its MINORs and NITs fixed on wt/routes (the
+  coordinator checks the diff, no new gate).

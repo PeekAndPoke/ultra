@@ -26,6 +26,12 @@ class SlumberRestCodec(
         /** What a body 400 says when a constructor's `require`/`check` refused a value; its own text is not shown. */
         const val REJECTED_VALUE_REASON = "a value does not satisfy its type's constraints"
 
+        /** What a body 400 says, and its cause, when the failing path went through a map: the path holds a raw key. */
+        private const val MAP_FAILURE = "a value inside a map is missing or of the wrong type"
+
+        /** The offset kotlinx names in a parse error: digits only, the one part of its message kept. */
+        private val OFFSET = Regex("""at offset (\d+)""")
+
         /**
          * Text layer only. Slumber does every bit of the mapping; this turns its plain tree into JSON
          * and back, which is all the Jackson `ObjectMapper` here ever did.
@@ -135,9 +141,12 @@ class SlumberRestCodec(
             return awake(asType, data)
         } catch (e: AwakerException) {
             // Only the failing path goes into the message, which every answer shows. The cause keeps the
-            // diagnostics (root type, tracking log), for the stack trace that only a superuser's answer shows.
-            // Neither quotes the input since ULTRA-00300; it stays on `AwakerException.input`.
-            throw bodyRejected(asType, e.safeAwakerMessage(), e)
+            // diagnostics (root type, tracking log), for the log and a superuser's trace. Neither quotes the input
+            // since ULTRA-00300; it stays on `AwakerException.input`. A path through a map holds a raw key, so then
+            // the cause is a fresh exception without it.
+            val cause = if (e.isThroughMap()) IllegalArgumentException(MAP_FAILURE) else e
+
+            throw bodyRejected(asType, e.safeAwakerMessage(), cause)
         } catch (e: Throwable) {
             val rejected = e.rejectedValueCause() ?: throw e
 
@@ -156,21 +165,26 @@ class SlumberRestCodec(
         val first = message.orEmpty().lineSequence().first()
 
         return when {
-            "[KEY]" in first || "[VAL]" in first -> "a value inside a map is missing or of the wrong type"
+            "[KEY]" in first || "[VAL]" in first -> MAP_FAILURE
             else -> first.take(300)
         }
     }
 
+    /** True when any path in the message (the failing one, or a tracked step) went through a map's raw key. */
+    private fun AwakerException.isThroughMap(): Boolean = message.orEmpty().let { "[KEY]" in it || "[VAL]" in it }
+
     /**
-     * The body as a plain tree; text that is not JSON is a client error. kotlinx's message quotes the whole body
-     * ("JSON input: ..."), a password with it, so its exception is NOT chained: the 400 logs its cause with the trace.
+     * The body as a plain tree; text that is not JSON is a client error. kotlinx's message quotes the body ("JSON
+     * input: ..."), a password with it, so none of its text is kept: the chained cause, which the 400 logs with its
+     * trace, says fixed words and at most the offset kotlinx names.
      */
     private fun parseBody(asType: KType, content: String): Any? = try {
         json.parseToJsonElement(content).unwrap()
     } catch (e: SerializationException) {
-        val withoutInput = SerializationException(e.message.orEmpty().substringBefore("\nJSON input:"))
+        val offset = OFFSET.find(e.message.orEmpty())?.groupValues?.get(1)
+        val fixed = SerializationException("Malformed JSON" + (offset?.let { " at offset $it" } ?: ""))
 
-        throw bodyRejected(asType, "the body is not valid JSON", withoutInput)
+        throw bodyRejected(asType, "the body is not valid JSON", fixed)
     }
 
     /**
