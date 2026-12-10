@@ -38,8 +38,29 @@ the server stops or `funktor:cluster:release-locks` frees it.
   anything is registered: a bad setting fails while the blueprint is built, not at the first lock.
 - `useKarango`/`useMonko` gained `ttl = 60.seconds`, `heartbeatInterval = ttl / 3` and `maxHold = null` (the provider's
   defaults) and pass them to the provider.
-- The cap is checked at beat time, so the last beat lies within one heartbeatInterval before `maxHold`: the lock dies
-  between `maxHold + ttl - heartbeatInterval` and `maxHold + ttl`, never later; earlier when that last beat failed.
+- The cap is checked at beat time, so the lock dies about one heartbeatInterval (plus the last beat's duration)
+  before `maxHold + ttl`, never later; earlier when that last beat failed.
+
+## Round-2 fix batch (2026-12-10)
+
+- r2-1 (coordinator decision, reversible): after a beat that TIMED OUT, the next attempt goes at once instead of
+  after another interval; a beat that failed at once still waits one interval. Cancellation (`ensureActive`) and the
+  maxHold check before each beat are unchanged. So one failed or hung beat leaves the lock silent for about two
+  intervals, not three. Provider KDoc ("ttl must exceed two heartbeatIntervals plus the worst stall plus the skew")
+  and both builder KDocs say so. Test: "A hung beat is retried at once, without waiting another interval" (the
+  retry starts less than 1.5 intervals after the hung attempt; with the old delay it is two).
+- r2-2: the SpecBase maxHold test records the `heartbeatAt` of every beat that landed and asserts no beat later than
+  maxHold (+ one interval) after the acquisition and a takeover no earlier than ttl after the last beat; `waited`
+  stays `> maxHold`, plus an upper bound `< maxHold + ttl + 600 ms`. The e2e cannot intercept the app's repository:
+  `waited > maxHold` and `< maxHold + ttl + 1.5 s` there.
+- r2-3: the window text above. NITs: MH5 re-run against the moved builder spec; the 1 ms note in the QUESTION.
+- Mutants (all restored, `cmp` clean): MH8 the delay back after a hung beat: KILLED (1 per backend, 3); MH9 early
+  cap `maxHold / 2`: KILLED (3); MH10 late cap `maxHold * 3`: KILLED (3), and on funktor/all (MH10A) by the e2e
+  upper bound on Karango and Monko (2); MH11 takeover after `ttl / 4`: KILLED (7); MH5 re-run, the builders' validate
+  call removed: KILLED by `GlobalLocksBuilderValidationSpec` (2 of 2).
+- Suites (XML counts): `:funktor:cluster:jvmTest` 188/0, `:funktor:all:jvmTest` 713/0 (heavy-build lock). A crash at
+  10:20 killed the first run of this batch; the backup directory was empty and every original line was in place, so
+  no mutant was left; everything above is from the rerun.
 
 ## Round-1 fix batch (2026-12-10)
 
@@ -106,12 +127,21 @@ the server stops or `funktor:cluster:release-locks` frees it.
 | 1 | NIT | `VaultGlobalLocksProvider.kt` keepAlive | Take the maxHold mark right after the insert | OPTIONAL | See round-1 fix batch |
 | 1 | NIT | `GlobalLocksMaxHoldE2eSpec.kt` | The builder refusal runs twice from the abstract base | FIX | Moved to one spec |
 
-Impl and domain charters: clean apart from the shared MINORs.
+| 2 (rung 2) | MINOR (all three) | `VaultGlobalLocksProvider.kt` keepAlive | A hung beat costs the timeout plus another interval: the lock is silent for three intervals, and at the default `ttl / 3` one stall just over an interval lets a contender take a live lock | FIX (r2-1) | Coordinator decision (reversible): after a beat that timed out, retry at once |
+| 2 | MINOR (all three) | `VaultGlobalLocksProviderSpecBase.kt:195`, `GlobalLocksMaxHoldE2eSpec.kt:129` | The lower bounds flake when the last beat before the cap is slow or times out; no upper bound, so a `maxHold * 3` mutant survives | FIX (r2-2) | Coordinator-approved |
+| 2 | MINOR | ticket | The window text | FIX (r2-3) | "about one heartbeatInterval (plus the last beat's duration) before maxHold + ttl, never later" |
+| 2 | NIT | `GlobalLocksMaxHoldE2eSpec.kt` | MH5 not re-run against the moved builder spec; `validate` accepts an interval of 1 ms | FIX, RECORD | MH5 re-run; noted in the QUESTION |
+
+Round 1: impl and domain charters clean apart from the shared MINORs. Round 2: clean in all three charters.
 
 ## QUESTIONs
 
 - (Round 1, coordinator asks the maintainer:) should `validate` require `heartbeatInterval <= ttl / 2` (or `/ 3`)?
-  Above `ttl / 2` one failed beat loses a live lock. Today only the KDoc advises it.
+  Today only the KDoc advises it. Round 2: with the old loop a hung beat left the lock silent for three intervals,
+  so the real safe bound was below `ttl / 3` (the default sat exactly on it: one stall just over an interval lost a
+  live lock). Since r2-1 one failed or hung beat costs about two intervals plus the beat's duration, so the bound is
+  below `ttl / 2`, and the default `ttl / 3` keeps one interval of margin. Also: `validate` accepts an interval of
+  1 ms (about 1000 writes per second per lock); a floor could come with the answer.
 
 - The parameters on `useKarango`/`useMonko` are named `ttl`, `heartbeatInterval` and `maxHold`, as the decision words
   them, although those builders configure every cluster subsystem, not only the locks. `lockTtl` and so on would read
@@ -125,14 +155,15 @@ Impl and domain charters: clean apart from the shared MINORs.
   after `ttl`, so a stuck handler no longer blocks its key forever (the handler is not cancelled, so its work may run
   twice). `useKarango`/`useMonko` in `funktorCluster` take `ttl`, `heartbeatInterval` and `maxHold`, checked while the
   kontainer blueprint is built (ULTRA-00224). Handlers past `maxHold` keep running and can pile up (one more every
-  `maxHold + ttl`): give them their own timeouts. Keep `heartbeatInterval` at `ttl / 3` or below.
+  `maxHold + ttl`): give them their own timeouts. Keep `heartbeatInterval` at `ttl / 3` or below. A heartbeat that
+  hangs is cut off after one interval and retried at once, so one stall no longer costs three intervals.
 
 ## Docs
 
 - No statement in `docs-site/src` becomes false (the cluster page shows `lock`/`tryToLock` only). The new parameters
   are undocumented there: DOCS follow-up, the API looks settled.
 - For the DOCS follow-up: `maxHold` applies to every lock of the provider, including `tryToLockReloadAndSave`; the
-  window of death is `maxHold + ttl - heartbeatInterval` to `maxHold + ttl`; handlers past it pile up without their
+  lock dies about one heartbeatInterval (plus the last beat's duration) before `maxHold + ttl`, never later; handlers past it pile up without their
   own timeouts.
 
 ## History
@@ -141,3 +172,4 @@ Impl and domain charters: clean apart from the shared MINORs.
 - 2026-12-10: IN PROGRESS. IN REVIEW: maxHold, plus ttl, heartbeatInterval and maxHold on useKarango/useMonko
 - 2026-12-10: implementation, tests and mutants MH1 to MH5 done; suites green; waiting for the review gate.
 - 2026-12-10: review round 1 (rung 1) not clean, 1 MAJOR (heartbeatInterval rule untested); fix batch done with MINORs (1) to (5) and NITs; waiting for round 2.
+- 2026-12-10: review round 2 (rung 2) clean; MINOR batch r2-1 to r2-3 and NITs done.

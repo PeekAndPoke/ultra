@@ -11,6 +11,7 @@ import io.peekandpoke.ultra.vault.Repository
 import io.peekandpoke.ultra.vault.map
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -35,8 +36,9 @@ import kotlin.time.TimeSource
  * a version without heartbeats (empty [GlobalLockEntry.token]) is dead once its [GlobalLockEntry.expires] has passed.
  *
  * Operating constraints:
- * - [ttl] must exceed the worst database stall plus the clock skew between servers plus one [heartbeatInterval];
- *   otherwise a live lock can be taken over.
+ * - [ttl] must exceed two [heartbeatInterval]s plus the worst database stall plus the clock skew between servers;
+ *   otherwise a live lock can be taken over. A failed beat waits one interval before the next; a hung one is cut
+ *   off after one interval and retried at once, so either leaves the lock silent for about two intervals.
  * - [ttl] and [heartbeatInterval] must be the same on every server, so changing them takes two deploys: a server
  *   judges other servers' locks by its own [ttl].
  * - A lock makes concurrent work unlikely, not impossible: a write that protects an invariant also needs a
@@ -198,9 +200,12 @@ open class VaultGlobalLocksProvider(
     /** Beats until cancelled. Gives up, with a warning, once the lock is no longer ours or was held past [maxHold]. */
     private suspend fun keepAlive(key: String, token: String) {
         val acquired = TimeSource.Monotonic.markNow()
+        // A hung beat has already used up an interval: the next attempt goes at once
+        var retryAtOnce = false
 
         while (true) {
-            delay(heartbeatInterval)
+            if (!retryAtOnce) delay(heartbeatInterval)
+            retryAtOnce = false
 
             if (maxHold != null && acquired.elapsedNow() > maxHold) {
                 log.warning(
@@ -220,7 +225,9 @@ open class VaultGlobalLocksProvider(
             } catch (e: Throwable) {
                 // Only our own cancellation ends the beating; any other failure is retried with the next beat.
                 currentCoroutineContext().ensureActive()
-                log.log(LogLevel.WARNING, "Global lock '$key': heartbeat failed, retrying in $heartbeatInterval", e)
+                retryAtOnce = e is TimeoutCancellationException
+                val next = if (retryAtOnce) "at once" else "in $heartbeatInterval"
+                log.log(LogLevel.WARNING, "Global lock '$key': heartbeat failed, retrying $next", e)
                 continue
             }
 

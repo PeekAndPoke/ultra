@@ -182,7 +182,8 @@ class FunktorClusterBuilder internal constructor(private val kontainer: Kontaine
      * Configures all cluster subsystems to use ArangoDB via Karango.
      *
      * [ttl], [heartbeatInterval] and [maxHold] configure the global locks, see [VaultGlobalLocksProvider]. Keep
-     * [heartbeatInterval] at `ttl / 3` or below: above `ttl / 2` one failed beat loses a live lock.
+     * [heartbeatInterval] at `ttl / 3` or below: one failed or hung beat leaves a lock silent for about two intervals,
+     * so above `ttl / 2` it loses a live lock.
      */
     fun useKarango(
         globalLockRepoName: String = "system_global_locks",
@@ -320,7 +321,8 @@ class FunktorClusterBuilder internal constructor(private val kontainer: Kontaine
      * Configures all cluster subsystems to use MongoDB via Monko.
      *
      * [ttl], [heartbeatInterval] and [maxHold] configure the global locks, see [VaultGlobalLocksProvider]. Keep
-     * [heartbeatInterval] at `ttl / 3` or below: above `ttl / 2` one failed beat loses a live lock.
+     * [heartbeatInterval] at `ttl / 3` or below: one failed or hung beat leaves a lock silent for about two intervals,
+     * so above `ttl / 2` it loses a live lock.
      */
     fun useMonko(
         globalLockRepoName: String = "system_global_locks",

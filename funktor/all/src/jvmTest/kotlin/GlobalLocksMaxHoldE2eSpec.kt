@@ -3,6 +3,7 @@ package io.peekandpoke.funktor
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.comparables.shouldBeGreaterThan
+import io.kotest.matchers.comparables.shouldBeLessThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.peekandpoke.funktor.cluster.FunktorClusterBuilder
@@ -125,8 +126,11 @@ abstract class GlobalLocksMaxHoldE2eSpec(
                 // Without maxHold the beating holder would keep the lock for good and this would time out
                 locks.lock(key, timeout = 10.seconds) { "acquired" } shouldBe "acquired"
 
-                // Dies from maxHold + ttl - heartbeatInterval on (the last beat before the cap); one interval of slack
-                start.elapsedNow() shouldBeGreaterThan e2eMaxHold + e2eTtl - e2eHeartbeat * 2
+                // A slow last beat moves the death earlier, so the lower bound is maxHold itself (the beat-by-beat
+                // window is pinned in the provider specs); the upper bound fails a late cap
+                val waited = start.elapsedNow()
+                waited shouldBeGreaterThan e2eMaxHold
+                waited shouldBeLessThan e2eMaxHold + e2eTtl + 1500.milliseconds
                 holder.isActive shouldBe true
 
                 done.complete(Unit)
