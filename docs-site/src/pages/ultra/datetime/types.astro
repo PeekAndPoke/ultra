@@ -394,6 +394,23 @@ data class Event(
 
 val json = Json.encodeToString(Event.serializer(), event)`} lang="kotlin" theme="vitesse-dark"/>
 
+    <h3>Stored shape and database queries</h3>
+
+    <p><code>MpInstant</code>, <code>MpZonedDateTime</code>, <code>MpLocalDateTime</code> and <code>MpLocalDate</code>
+        are stored as <code>{'{'}ts, timezone, human{'}'}</code> (<code>MpDateTimeRawData</code>);
+        <code>MpLocalTime</code> as a number of milliseconds, <code>MpTimezone</code> as its id. Karango and Monko
+        generate query paths for that shape: filter, sort and index on <code>ts</code> (epoch milliseconds), imported
+        as <code>io.peekandpoke.ultra.datetime.ts</code>.</p>
+
+    <Code code={`import io.peekandpoke.ultra.datetime.ts
+
+FILTER(job.dueAt.ts LTE now.toEpochMillis())
+SORT(job.dueAt.ts.ASC)`} lang="kotlin" theme="vitesse-dark"/>
+
+    <p>Only <code>ts</code> is a query contract. <code>timezone</code> is the literal <code>"UTC"</code> for every
+        type but <code>MpZonedDateTime</code>, so a filter on it compiles and matches nothing. <code>human</code> is a
+        debug rendering with no stable format; never filter, sort or index on it.</p>
+
     <div class="not-prose mt-8 flex gap-4">
         <a href="/ultra/datetime/mp-instant"
            class="inline-flex items-center px-6 py-3 bg-brand-600 text-white font-semibold rounded-lg hover:bg-brand-500 transition-colors">

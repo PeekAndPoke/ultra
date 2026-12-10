@@ -383,6 +383,12 @@ The formatter never throws: unknown or malformed tokens pass through as literals
 
 All types are `@Serializable` with kotlinx.serialization. Slumber codec support via `MpDateTimeModule`.
 
+`MpInstant`, `MpZonedDateTime`, `MpLocalDateTime` and `MpLocalDate` are stored as `{ts, timezone, human}`
+(`MpDateTimeRawData`); `MpLocalTime` as milliseconds, `MpTimezone` as its id. Karango and Monko generate query paths
+for that shape: query on `ts` (epoch millis), `import io.peekandpoke.ultra.datetime.ts`, e.g.
+`FILTER(job.dueAt.ts LTE now.toEpochMillis())`. Only `ts` is a contract: `timezone` is a literal `"UTC"` for all but
+`MpZonedDateTime` (a filter on it compiles and matches nothing), and `human` is a debug rendering with no stable format.
+
 A null end of a `Partial`: kotlinx `Json` (default settings) writes no key (`forever` is `{}`) and reads a missing key as
 null; slumber (karango, monko) writes `"to": null`. A slot is stored as `{"from", "duration", "to"}` in milliseconds;
 `duration` decides, `to` is derived for queries (86400000 for an end at midnight, `to < from` overnight).
