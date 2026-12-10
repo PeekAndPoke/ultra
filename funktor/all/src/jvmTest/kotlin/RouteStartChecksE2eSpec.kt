@@ -65,6 +65,27 @@ class Rsc6OrgFeature : ApiFeature {
     })
 }
 
+//  ULTRA-00094 item 6 (S-M5): a body implementing a marker does not start, even with its guard installed  ///////
+
+data class Rsc7OrgBody(override val org: Stored<Organisation>, val name: String) : OrgAwareParam
+
+class Rsc7OrgBodyFeature : ApiFeature {
+    override val name = "rsc7-org-body"
+    override val description = "A route whose BODY implements OrgAwareParam"
+    override fun getRouteGroups() = listOf(object : ApiRoutes("rsc7-org-body", authFloor = { authenticated() }) {
+        val post = route {
+            post<Rsc7OrgBody, ApiResponse<String>>("/e2e/rsc7/items").handle { ApiResponse.ok("x") }
+        }
+    })
+}
+
+/** The full blueprint, saas included. */
+private val rsc7App = funktorApp<FunktorAllTestConfig>(
+    kontainers = { config ->
+        AppKontainers(createBlueprint(config).extend { singleton(Rsc7OrgBodyFeature::class) })
+    },
+)
+
 /** The modules of `funktor(...)` composed by hand, saas only when [withSaas]. */
 private fun rsc6App(withSaas: Boolean) = funktorApp<FunktorAllTestConfig>(
     kontainers = { config ->
@@ -134,6 +155,15 @@ class OrgAwareParamWithSaasStartsE2eSpec : AppSpec<FunktorAllTestConfig>(rsc6App
             start()
 
             kontainer.get(AppStartFindings::class).errors.shouldBeEmpty()
+        }
+    }
+}
+
+class OrgAwareBodyRefusedE2eSpec : AppSpec<FunktorAllTestConfig>(rsc7App) {
+    init {
+        "a body implementing OrgAwareParam refuses the start even with funktorSaas" {
+            startError() shouldContain "Route 'POST /e2e/rsc7/items': body 'Rsc7OrgBody' implements 'OrgAwareParam' " +
+                    "(@RequiresRouteGuard), but markers on a body are never guarded; move it to the params."
         }
     }
 }

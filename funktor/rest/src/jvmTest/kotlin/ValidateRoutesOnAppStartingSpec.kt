@@ -211,15 +211,12 @@ class ValidateRoutesOnAppStartingSpec : StringSpec({
         )
     }
 
-    fun uncovered(marker: String, vararg routes: String): String {
-        val count = if (routes.size == 1) "1 route" else "${routes.size} routes"
-        val which = if (routes.size == 1) "this route" else "these routes"
-
-        return "Marker '$marker' (@RequiresRouteGuard) is implemented by the params of $count " +
-                "(${routes.joinToString()}), but no registered RouteParamsGuard covers it, so $which would go " +
-                "unchecked. Fix: install the module that registers its guard (see the marker's KDoc; for " +
-                "OrgAwareParam: funktorSaas), or declare the marker in your own guard's RouteParamsGuard.covers."
-    }
+    /** The error for one route; the two-route wording is pinned as a literal below. */
+    fun uncovered(marker: String, route: String): String =
+        "Marker '$marker' (@RequiresRouteGuard) is implemented by the params of 1 route ($route), but no registered " +
+                "RouteParamsGuard covers it, so this route would go unchecked. Fix: install the module that registers " +
+                "its guard (see the marker's KDoc; for OrgAwareParam: funktorSaas), or declare the marker in your own " +
+                "guard's RouteParamsGuard.covers."
 
     "params implementing a marker that needs a guard fail the start when no registered guard covers it" {
         val route = paramsRoute(kType<VrGuardedParams>(), "/g/{id}")
@@ -264,11 +261,11 @@ class ValidateRoutesOnAppStartingSpec : StringSpec({
         val viaBase = paramsRoute(kType<VrViaBaseParams>(), "/b/{id}")
 
         runnerWith(emptyList(), viaInterface, viaBase).validate() shouldBe listOf(
-            uncovered(
-                "VrNeedsGuard",
-                "'GET /i/{id}' (params 'VrViaInterfaceParams')",
-                "'GET /b/{id}' (params 'VrViaBaseParams')",
-            )
+            "Marker 'VrNeedsGuard' (@RequiresRouteGuard) is implemented by the params of 2 routes ('GET /i/{id}' " +
+                    "(params 'VrViaInterfaceParams'), 'GET /b/{id}' (params 'VrViaBaseParams')), but no registered " +
+                    "RouteParamsGuard covers it, so these routes would go unchecked. Fix: install the module that " +
+                    "registers its guard (see the marker's KDoc; for OrgAwareParam: funktorSaas), or declare the " +
+                    "marker in your own guard's RouteParamsGuard.covers."
         )
 
         runnerWith(listOf(VrGuard(covers = setOf(VrNeedsGuard::class))), viaInterface, viaBase)

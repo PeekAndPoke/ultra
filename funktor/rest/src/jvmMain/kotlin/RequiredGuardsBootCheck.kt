@@ -11,11 +11,11 @@ import kotlin.reflect.jvm.jvmErasure
  *
  * Refuses the start when a route's params implement a marker that no registered guard lists in
  * [RouteParamsGuard.covers] (exact class: covering a supertype does not count), and when a route's body implements
- * a marker at all: guards see the params only, never the body.
+ * a marker at all: guards see the params only, never the body. For the body, the declared body type or one of its
+ * type arguments counts; subtypes and properties are not inspected.
  */
 class RequiredGuardsBootCheck(
-    /** The registered guards; none by default, so a marker needing one fails closed. */
-    private val guards: Lazy<List<RouteParamsGuard>> = lazy { emptyList() },
+    private val guards: Lazy<List<RouteParamsGuard>>,
 ) : RouteBootCheck {
 
     override fun validate(route: ApiRoute<*>): List<String> = validateAll(listOf(route))

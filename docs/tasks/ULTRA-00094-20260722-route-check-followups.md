@@ -53,6 +53,8 @@ Who builds a `TypedRoute` without an app boot, and would lose the check if it mo
   `TypedRouteRenderer`). `RouteBootCheck.validate(route: ApiRoute<*>)` only sees `ApiRoute`s, so such routes would
   never be checked.
 - Unit tests that construct `ApiRoutes` without booting.
+- Web routes built with the framework's own `Routes` DSL (`funktor/core` `broker/Routes.kt`, `route(...)` builds a
+  `TypedRoute`): a `Routes` subclass outside the REST `ApiFeature`s is no longer checked at all (added in round 2).
 
 Example of the change for an app (a non-optional `id` missing from the pattern):
 
@@ -125,7 +127,8 @@ expensive to reverse.
 - CHANGELOG line (Breaking, behaviour): "funktor: a route whose non-optional params are neither in its URI pattern
   nor optional no longer fails when the `ApiRoutes` are constructed; the app start refuses it (`UriParamsBootCheck`,
   one message naming every bad route and the fix), and funktor codegen refuses to generate for it.
-  `TypedRoute.missingUriParams()` exposes the rule."
+  `TypedRoute.missingUriParams()` exposes the rule. Routes built with the `Routes` DSL (`funktor/core`
+  `broker/Routes.kt`) outside the REST `ApiFeature`s are no longer checked at all." (Round 2 added the last sentence.)
 
 ## 2. Entity `OrgAware` linter
 
@@ -443,12 +446,15 @@ As first committed (9b921589e); round 1 changed the coverage rule, its home and 
   (W1e); W2 `isSubclassOf` replaced by equality: rest 1 of 151 (the supertype case); W3e `OrgIsolationGuard.covers`
   empty: e2e with saas 1 of 2; W4e `@RequiresRouteGuard` removed from `OrgAwareParam`: e2e without saas 1 of 2.
 - CHANGELOG lines. Breaking (behaviour): "funktor: an app composed by hand without `funktorSaas` no longer starts
-  when a route's params implement `OrgAwareParam`; before, the route ran without the org check. `funktor(...)`
-  always installs saas and is unaffected." Added: "funktor rest: `@RequiresRouteGuard` for marker interfaces of route
+  when a route's params implement `OrgAwareParam`; before, the route ran without the org check. An app with its own
+  guard for `OrgAwareParam` is refused too until that guard declares the marker in `RouteParamsGuard.covers` (the
+  start message says how). `funktor(...)` always installs saas and is unaffected." Breaking (behaviour): "funktor
+  rest: a route whose body type (or a type argument of it) implements a `@RequiresRouteGuard` marker no longer
+  starts, whatever the guards: guards never see bodies; move the marker to the params." Added: "funktor rest: `@RequiresRouteGuard` for marker interfaces of route
   params, `RouteParamsGuard.covers` (default: nothing) and `RequiredGuardsBootCheck`: the start fails when a route's
   params implement a marked interface that no registered guard lists in `covers` (exact class), and when a route's
   body implements one (guards never see bodies). `RouteBootCheck.validateAll` (default: `validate` per route) lets a
-  check report one error over several routes." (Round 1 changed these lines.)
+  check report one error over several routes." (Rounds 1 and 2 changed these lines.)
 
 ### Items 1 and 6, round 1 fixes (2026-12-10)
 
@@ -468,7 +474,8 @@ The ledger is under Review record. Each finding was checked against the code bef
   so these routes would go unchecked. Fix: install the module that registers its guard (see the marker's KDoc; for
   OrgAwareParam: funktorSaas), or declare the marker in your own guard's RouteParamsGuard.covers." The
   `OrgAwareParam` KDoc names `funktorSaas` and its `OrgIsolationGuard`.
-- S-M5: a route whose body type (or a type argument of it, e.g. `List<X>`) implements a marker refuses the start,
+- S-M5 (added by the gate, not by a maintainer decision; the coordinator pools it for the maintainer's
+  confirmation): a route whose body type (or a type argument of it, e.g. `List<X>`) implements a marker refuses the start,
   whatever the guards: "Route 'POST /x': body 'B' implements 'M' (@RequiresRouteGuard), but markers on a body are
   never guarded; move it to the params."
 - S-M2: tests for a marker reached through an unannotated intermediate interface and through an abstract base class,
@@ -588,6 +595,16 @@ Verdict: UNCLEAN (implementation charter: 1 MAJOR). Domain and security: clean.
 | S-M4 | MINOR | routes mounted outside ApiFeatures are not checked (pre-existing) | CONFIRMED (routing.kt Route.handle public) | record for red team; request-time fail-closed check is a maintainer question |
 | S-X1 | MINOR | SSE checked for the first time | NOT CONFIRMED: Sse had validateUriPattern at parent :85 | none |
 
+### Items 1 and 6, round 2 ledger (2026-12-10; rung 2; CLEAN in all three charters)
+
+0 CRITICAL, 0 MAJOR on 063ef5af9. MINOR batch from the coordinator, done without a further gate (the coordinator
+checks the diff): CHANGELOG lines for the body refusal, the `Routes` DSL and own `OrgAwareParam` guards; the
+`Routes` DSL in the "who loses the check" list; S-M5 marked as a gate addition; KDocs say only the declared body type
+and its type arguments are inspected; an e2e for a body implementing `OrgAwareParam` with saas; the two-route
+message pinned as a literal; the unused default of `RequiredGuardsBootCheck.guards` dropped.
+Evidence: mutant Y1e (the body check dropped): the new e2e `OrgAwareBodyRefusedE2eSpec` fails 1 of 1 (RED,
+restored, cmp-identical). Suites (XML counts, result files in brackets): rest 156/0/0 (19), saas 84/0/0 (9), all
+816/0/0 (78).
 
 ## Maintainer decisions (2026-12-10)
 
@@ -639,3 +656,6 @@ Verdict: UNCLEAN (implementation charter: 1 MAJOR). Domain and security: clean.
 - 2026-12-10: items 1 and 6 round 1 (rung 1) NOT clean (MAJOR: coverage by supertype); ledger copied; fixed on
   wt/routes (exact coverage, `RequiredGuardsBootCheck`, body refusal, message per marker, tests, KDocs, residuals).
   Round 2 next. IN REVIEW.
+- 2026-12-10: round 2 (rung 2) CLEAN in all three charters; the coordinator's MINOR batch done on wt/routes (CHANGELOG
+  lines, `Routes` DSL note, body KDocs, body e2e with saas, literal two-route message). The coordinator checks the
+  diff and merges.
