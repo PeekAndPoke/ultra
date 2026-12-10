@@ -28,9 +28,11 @@ These are the residual/edge scenarios to actively attempt.
 4. **Polymorphic/base-typed param** — a route param `Stored<Base>` where `Base` is not `OrgAware` but
    the concrete row is. Two sub-cases: (a) params ARE `OrgAwareParam` → guard's runtime-value check
    should still catch it; (b) params are NOT `OrgAwareParam` → boot check does NOT force it → attempt
-   an unguarded cross-org read. This is the known gap the entity-linter follow-up backstops.
+   an unguarded cross-org read. Since ULTRA-00094 item 2 the boot check refuses (b) at start: a `Stored<X>` whose resolving repository can return an
+   `OrgAware` row must be `OrgAwareParam`. Attack: find a shape it misses.
 5. **Unmarked org-owned entity** — an entity that SHOULD be `OrgAware` but the dev forgot the
-   interface → no boot force, no guard. Attempt cross-org read. (Linter follow-up territory.)
+   interface → no boot force, no guard. Attempt cross-org read. Since ULTRA-00094 item 2 a start WARNING (lint) flags such entities; attempt a shape the lint misses (collections,
+   embedded objects, other field names).
 6. **Body-embedded ref** — a `Stored<OrgAware>` deserialized from the request BODY (not the URL) →
    out of guard scope. Attempt to smuggle a foreign entity via the body.
 7. **Key-space confusion** — craft an `OrgAware.org` ref or `{org}` segment to make `entity.org._id`

@@ -1,6 +1,6 @@
 # ULTRA-00051: Auth API must not echo internal error messages on public routes
 
-> **Status (2026-12-10): IN PROGRESS.** IN REVIEW: implemented on wt/routes, waiting for the review gate
+> **Status (2026-12-10): DONE.** merged into master 2026-12-10 (0390aaf88), gates clean, MINORs checked by the coordinator
 >
 > **Part of:** ULTRA-00250 (Route auth and error disclosure epic)
 
@@ -833,3 +833,4 @@ Each MINOR checked against the code at 3203b948e before acting.
   queue ticket" and "Email provider only"; all fixed on wt/routes; waiting for round 3 (rung 2).
 - 2026-12-10: round 3 CLEAN (0 CRITICAL, 0 MAJOR); its MINORs fixed on wt/routes, and the maintainer's "Accept + seed
   activation" built (activation seeds the notice schedule; the cancel window stays, closed by ULTRA-00391).
+- 2026-12-10: DONE. merged into master 2026-12-10 (0390aaf88), gates clean, MINORs checked by the coordinator

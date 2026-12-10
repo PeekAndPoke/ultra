@@ -1,6 +1,6 @@
 # ULTRA-00055: Exception architecture: separate client-safe message from diagnostic detail
 
-> **Status (2026-12-10): IN PROGRESS.** IN REVIEW: implemented on wt/routes, waiting for the review gate
+> **Status (2026-12-10): DONE.** merged into master 2026-12-10 (0390aaf88), gates clean, MINORs checked by the coordinator
 >
 > **Part of:** ULTRA-00250 (Route auth and error disclosure epic)
 
@@ -242,3 +242,4 @@ Fixes applied: ...
 - 2026-10-21: numbered ULTRA-00055 (was `docs/tasks/20260720-exception-disclosure-architecture.md`).
 - 2026-12-10: channel A and the demo leak implemented on wt/routes with ULTRA-00053; IN REVIEW.
 - 2026-12-10: IN PROGRESS. IN REVIEW: implemented on wt/routes, waiting for the review gate
+- 2026-12-10: DONE. merged into master 2026-12-10 (0390aaf88), gates clean, MINORs checked by the coordinator

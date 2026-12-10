@@ -180,7 +180,8 @@
 
 - `funktor/core`, behaviour change (no compile signal): environment classification fails closed. Only `dev`,
   `test`, `qa`, `qa-<name>` and `qa<digits>` are development; every other name (`staging`, `prd`, `local`, `ci`, a
-  typo) is production: no stack traces in error answers, no failed auth rules in 401s, no fixtures. `KtorConfig.isProduction`
+  typo) is production: no fixtures. (Error answers no longer depend on the environment: stack traces and failed auth
+  rules go to superuser callers only, ULTRA-00053.) `KtorConfig.isProduction`
   is now `!isDevelopment` and `isNotProduction` equals `isDevelopment`: app code that turns on real side effects
   (payments, mail, push, webhooks) with `isProduction`, or sandboxes them with `isNotProduction`, now does the
   production thing on `staging`, `local`, `ci` and any unknown name. Audit those reads. A blank
@@ -231,6 +232,45 @@
   third-party implementation must sort with `DepotItem.nameOrder`. S3 `listItems(path, limit)` reads the whole folder
   (about n/1000 LIST calls, all in memory) before taking the first by name; S3-compatible stores must support
   ListObjectsV2 (ULTRA-00164).
+- `funktor/auth`: public auth routes no longer echo error messages. Sign-in and org selection answer "Sign-in
+  failed", sign-up "Sign-up failed", the password reset routes "Password reset failed", whatever the reason; no realm
+  or provider name appears. A refused `setPassword` or `refreshToken` answers the code's text as an info message and
+  its wire name (e.g. `invalid_credentials`) as an error message (ULTRA-00051).
+- `funktor/auth`: `AuthError(message, cause)` is gone; `AuthError(code: AuthError.Code, message, cause)` takes a fixed
+  code and implements `HasClientMessage`. Subclasses and direct constructions must pick a code; the factories are
+  unchanged (plus `realmNotFound`, `userAlreadyExists`) (ULTRA-00051).
+- `funktor/auth`, behaviour change: email sign-up with the address of an ACTIVE account answers 200 like a fresh
+  sign-up (was 400 "User already exists") and mails the owner a notice, at most once per `activationResendDelays`
+  step per account, the cycle restarting after `pendingAccountLifetime` as a pending account's does; an activation (by
+  link, reset or SSO) continues the pending account's schedule (stored in the new auth record
+  `sign-up-attempt-notice`). `AuthRealm.Messaging` gains `sendSignUpAttemptEmail(user)` with no default: an app's own
+  `Messaging` must implement it. `AuthEmailTemplates` gains `signUpAttempt` (default en/de) (ULTRA-00051).
+- `funktor/auth`: `EmailAndPasswordAuth.Services` gains `dummyPasswordHash()` (no default) and three methods for the
+  notice record; `AuthRecordStorage.Adapter` gains `insertRecordUnderKey`, `Adapter.Vault.Repo` `insertUnderKey`
+  (ULTRA-00051).
+- `funktor/rest`: a 500 shows "An internal error occurred. Please quote the error id when reporting it." (or the
+  cause's `HasClientMessage.clientMessage`), never the exception's message. The stack trace, and the 401's "Failed auth
+  rules" line, are in an error answer only for a superuser caller, in every environment (dev and test callers no
+  longer see them). `ApiStatusPages.exposesStackTraces` and `ApiStatusPages.errorDetail` are removed; use
+  `exposesDiagnostics(call)` and `clientMessageOf(cause)` (ULTRA-00053).
+- `funktor/rest`, binary: JVM signatures changed for `logNotFound`, `logBadRequest`, `logInternalError`,
+  `ApiStatusPages.logNotFoundWithHint` (new `errorId`), the `ApiResponse` constructor (new `errorId`) and the
+  `CouldNotConvertException` constructor; recompile (ULTRA-00053).
+- `funktor/core`: a 400 for a URL parameter names the parameter and, where the converter declares one, the expected
+  format ("Parameter 'at' must be a time like '13:45' or '13:45:00'"), never the value. A `CouldNotConvertException`
+  shows its `clientMessage` (default "A request parameter could not be parsed"), not its message (ULTRA-00053).
+- `funktor/rest`: a request body refused by a type's `require`/`check` answers "Could not convert request body to
+  '<SimpleName>': a value does not satisfy its type's constraints"; the `require` text is shown only in a superuser's
+  trace and logged. Every body 400 names the simple type name, not the fully qualified one (ULTRA-00053).
+- `ultra/remote`, wire: every answer, 200s included, carries `"errorId"` (null unless a status-page error answer). A
+  Kotlin client on an older ultra whose `Json` does not ignore unknown keys fails to decode every call: deploy clients
+  first. New: `ApiResponse.errorId`, `withErrorId`, `EmptyApiResponse.errorId`; the TS runtime's `ApiResponse` has
+  `errorId` (ULTRA-00053).
+- `funktor/saas`, behaviour change: `OrgIsolationBootCheck` refuses the start when a route's `Stored<X>` or
+  `Storable<X>` param is not `OrgAwareParam` and the repository resolving X (without a repository: X's polymorphic
+  hierarchy, default types included) can return an `OrgAware` row. Before, only an `OrgAware` X was forced. Mixed
+  hierarchies (`Doc` over `Invoice : OrgAware` and a global `Memo`) now need `{org}` on every such route, `Memo`
+  routes included: lay routes out from biggest to finest (`/org/{org}/invoice/{invoice}`) (ULTRA-00094).
 
 ### New
 
@@ -291,6 +331,14 @@
   blanks given secrets in the stored subject and body (ULTRA-00124).
 - `funktor/messaging`: start warnings for a dev config that neither disables nor redirects mail (with a provider; its
   own text outside dev), and for a dev config outside dev, test and qa (ULTRA-00124).
+- `funktor/rest`: every 400, 404 and 500 of the status pages carries `errorId` and logs it as `Error-Id: <id>` (the 400
+  and the 500 with the full trace, the 404 with its message only) (ULTRA-00053).
+- `ultra/common`: `HasClientMessage`, the one way an exception's own text reaches a client through the funktor-rest
+  status pages (400, 500) (ULTRA-00053).
+- `funktor/saas`: a start warning for stored entity types that look org-owned (a field typed `Organisation` or
+  `OrgId`, a `Ref` or `Storable` of one, or named `org`, `orgId`, `orgRef`, `organisation`, `organisationId`,
+  `organization`, `organizationId`) but are not `OrgAware`. A warning only; collections of org references do not
+  count (ULTRA-00094).
 
 ### Changed
 
@@ -338,6 +386,9 @@
 - `kraft/core`: `BackNavigationTrap` with stacked traps: a lower trap ignores Back or Forward onto the entry of a later
   trap of the same page load and bundle that is still active. Markers carry a page-load id, so markers left by an
   earlier load or another bundle are no longer misread (ULTRA-00203).
+- `funktor/auth`: `AuthUserAdapter.createForSignup` should refuse with `AuthError.notSupported()` or not at all: any
+  other refusal that depends on the address answers that sign-up unlike every other. A refused auth call is logged
+  with its cause, control characters escaped (ULTRA-00051).
 
 ### Fixes
 
@@ -449,6 +500,13 @@
   (ULTRA-00124).
 - `ultra/depot`: `listItems` is ordered by name on every backend. The S3 `listItems(path)` reads every page (it stopped
   at 1000 entries), and S3 `listItems("docs")` lists the folder `docs/`, as the file system does (ULTRA-00164).
+- `funktor/auth`: sign-in with an unknown address, or for an account without a password, runs one check against a
+  dummy hash made once by the configured hasher, so the timing is closer (not equal) to a wrong password. The losers
+  of concurrent sign-ups of one fresh address answer 200 like the winner (were 400). Through the email-and-password
+  provider, a realm whose user adapter refuses sign-up answers 200 with no session (was 400), logged as an error; SSO
+  keeps the 400. The mails of sign-up, recovery, a reset and `setPassword` never fail the request: a failing or
+  throwing send is logged (a `NotImplementedError` at ERROR); only a `VirtualMachineError` or an `AssertionError`
+  escapes (ULTRA-00051).
 
 ### Docs
 

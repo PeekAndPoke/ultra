@@ -1,6 +1,6 @@
 # ULTRA-00389: funktor-auth: password recovery answers in constant time (queue the recovery mail)
 
-> **Status (2026-12-10): DESIGNED.** 
+> **Status (2026-12-10): DONE.** merged into ULTRA-00391 (maintainer, 2026-12-10)
 >
 > **Part of:** ULTRA-00250 (Epic: Route auth and error disclosure)
 
@@ -20,3 +20,4 @@ answer in the same time.
 ## History
 
 - 2026-12-10: created.
+- 2026-12-10: DONE. merged into ULTRA-00391 (maintainer, 2026-12-10)

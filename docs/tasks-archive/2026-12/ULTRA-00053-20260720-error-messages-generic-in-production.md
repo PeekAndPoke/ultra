@@ -1,6 +1,6 @@
 # ULTRA-00053: Error responses must not return `cause.message` in production
 
-> **Status (2026-12-10): IN PROGRESS.** IN REVIEW: implemented on wt/routes, waiting for the review gate
+> **Status (2026-12-10): DONE.** merged into master 2026-12-10 (0390aaf88), gates clean, MINORs checked by the coordinator
 >
 > **Part of:** ULTRA-00250 (Route auth and error disclosure epic)
 
@@ -656,3 +656,4 @@ Round 2 ran on reviewer-opus-high standing in for rung 2 (Fable unavailable unti
 - 2026-12-10: round 2 not clean (1 MAJOR: the not-JSON body in the 400 log); maintainer decisions recorded; fixed on wt/routes; IN REVIEW for round 3.
 - 2026-12-10: round 3 (rung 2, Fable) CLEAN in all three charters; its MINORs and NITs fixed on wt/routes (the
   coordinator checks the diff, no new gate).
+- 2026-12-10: DONE. merged into master 2026-12-10 (0390aaf88), gates clean, MINORs checked by the coordinator
