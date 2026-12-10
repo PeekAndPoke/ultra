@@ -956,7 +956,7 @@ but another type or other options is kept, with a warning; `validateIndexes()` r
 missing (an error is logged, nothing is put back). For a single index, drop it by hand and let `ensureIndexes()`
 create it. Before tightening an index, check the data for duplicates; `validateIndexes()` afterwards shows what is
 missing. Indexes that are not defined are kept by `ensureIndexes()`; they show in `excessIndexes`, and only
-`recreateIndexes()` removes them.
+`recreateIndexes()` removes them. `database.recreateIndexes()` returns the same report as `ensureIndexes()`.
 
 `ensureRepositories()`, `ensureIndexes()` and `recreateIndexes()` go through every repository even when one fails,
 then throw a `VaultException` that names those that failed, with their errors attached. At app start (`EnsureRepositoriesOnAppStarting`) each failure is logged as it happens, and then the app does not start.

@@ -141,7 +141,8 @@ database.validateIndexes()`} lang="kotlin" theme="vitesse-dark"/>
         logged, nothing is put back). For a single index, drop it by hand and let <code>ensureIndexes()</code>
         create it. Before tightening an index, check the data for duplicates; <code>validateIndexes()</code>
         afterwards shows what is missing. Indexes that are not defined are kept by <code>ensureIndexes()</code>;
-        they show in <code>excessIndexes</code>, and only <code>recreateIndexes()</code> removes them.</p>
+        they show in <code>excessIndexes</code>, and only <code>recreateIndexes()</code> removes them.
+        <code>database.recreateIndexes()</code> returns the same report as <code>ensureIndexes()</code>.</p>
 
     <p><code>ensureRepositories()</code>, <code>ensureIndexes()</code> and <code>recreateIndexes()</code> go through
         every repository even when one fails, then throw a <code>VaultException</code> that names those that failed,

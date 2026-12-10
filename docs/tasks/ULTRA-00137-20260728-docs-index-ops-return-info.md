@@ -17,13 +17,13 @@ paying for the validation pass twice.
 
 Pages to update (docs page and its LLM mirror must move together):
 
-- [ ] `docs-site/src/pages/ultra/karango/kontainer-integration.astro:119-122` — the
+- [x] `docs-site/src/pages/ultra/karango/kontainer-integration.astro:119-122` — the
       `database.ensureIndexes()` / `// Or validate without creating` / `database.validateIndexes()`
       snippet, and line 150
-- [ ] `docs-site/src/data/llms/karango.md:900-903` and `:933` — same snippet in the mirror
-- [ ] `docs-site/src/pages/ultra/vault/repository.astro:193-202` — repository-level index section;
+- [x] `docs-site/src/data/llms/karango.md:900-903` and `:933` — same snippet in the mirror
+- [x] `docs-site/src/pages/ultra/vault/repository.astro:193-202` — repository-level index section;
       check it does not imply the `Database`-level methods return `Unit`
-- [ ] `docs-site/src/pages/ultra/monko/indexes-and-hooks.astro:96-102` +
+- [x] `docs-site/src/pages/ultra/monko/indexes-and-hooks.astro:96-102` +
       `docs-site/src/data/llms/monko.md:545-551` — these are `repo.`-level, which did NOT change.
       Verify only that nothing there contradicts the new `Database`-level behaviour.
 
@@ -40,12 +40,25 @@ Two things worth stating once, in the reference rather than in prose:
 
 Keep it compact per the docs rules: this is one signature change plus two gotchas, not a new page.
 
+## Premise check (2026-12-10, against master)
+
+- `ultra/vault/src/commonMain/kotlin/Database.kt`: `ensureIndexes()` and `recreateIndexes()` return
+  `List<VaultModels.IndexesInfo>`; the KDoc says what the ticket asked (fields changed: dropped and re-created; type or
+  options changed: kept with a warning, since ULTRA-00141/00142; undefined indexes untouched, `excessIndexes`
+  informational).
+- Already in the docs (the ULTRA-00356 truth audit and the index work since): `karango/kontainer-integration.astro`
+  and `llms/karango.md` show `val report: List<VaultModels.IndexesInfo> = database.ensureIndexes()`, "Or only report"
+  for `validateIndexes()`, the drop-and-recreate gotcha and `excessIndexes` left by ensure. `vault/repository.astro`
+  and the Monko pages are repository-level and say nothing that contradicts this.
+- Missing, added: `database.recreateIndexes()` returns the same report (one sentence on the page and in the mirror).
+
 ## Test evidence
 
-n/a — docs only. Verify the docs site builds.
+Docs only: `pnpm run build` in `docs-site/` passes (see History).
 
 ## History
 
 - 2026-10-21: numbered ULTRA-00137 (was `docs/tasks/20260728-docs-index-ops-return-info.md`).
 - 2026-11-25: the ULTRA-00356 truth audit (merged 9636ac3a) fixed the false spots this ticket lists where the code is
   settled; the new documentation it asks for is still open.
+- 2026-12-10: premise checked against master: mostly done already; the one missing sentence (`recreateIndexes()` returns the report) added to the page and the mirror. Build green. DONE-ready, for the coordinator to move.
