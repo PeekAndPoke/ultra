@@ -99,9 +99,8 @@ interface Awaker {
         }
 
         /** Throws an [AwakerException] for a null where a value was required; see [reject]. */
-        // TODO(scan): the `context` parameter is never read; the body uses the receiver throughout (B9, F8).
         @Throws(AwakerException::class)
-        fun reportNullError(input: Any?, context: Context): Nothing = reject(input = input, expectedType = null)
+        fun reportNullError(input: Any?): Nothing = reject(input = input, expectedType = null)
     }
 
     /** Deserializes [data] using [context]. Returns null when the data cannot be handled. */

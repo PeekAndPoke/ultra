@@ -50,7 +50,8 @@ open class Codec(
          * Only an approximation: any call site that has the real type arguments should pass a [KType].
          */
         // `Nothing::class.java` is `Void`, whose KClass equals `Nothing::class`, so `Nothing` needs no special case.
-        internal fun KClass<*>.createType(): KType = class2type.get(this.java)
+        // Not named `createType`, which would shadow `kotlin.reflect.full.createType` (P1A-16).
+        internal fun KClass<*>.approximatedType(): KType = class2type.get(this.java)
     }
 
     /** Attributes handed to every [Awaker.Context] / [Slumberer.Context] this codec creates. */
@@ -96,6 +97,7 @@ open class Codec(
      */
     @OptIn(ExperimentalContracts::class, ExperimentalExtendedContracts::class)
     fun awake(type: KType, data: Any?): Any? {
+        // Sound since decision 1: a present value never awakes to null (B2).
         contract {
             (data != null) implies (returnsNotNull())
         }
@@ -106,10 +108,10 @@ open class Codec(
     /** Returns the [Slumberer] registered for the given [type]. Throws if no slumberer is found. */
     fun getSlumberer(type: KType): Slumberer = config.getSlumberer(type)
 
-    /** Nested awake against an approximated type; see `Codec.Companion.createType` for the approximation. */
+    /** Nested awake against an approximated type; see `Codec.Companion.approximatedType` for the approximation. */
     internal fun <T : Any> awake(type: KClass<T>, data: Any?, context: Awaker.Context): T? {
         @Suppress("UNCHECKED_CAST")
-        return awake(type.createType(), data, context) as T?
+        return awake(type.approximatedType(), data, context) as T?
     }
 
     /**
@@ -134,51 +136,39 @@ open class Codec(
         }
     }
 
-    // TODO(scan): `as? T?` is erased and never checks anything (B6, F8).
-    private fun <T> awakeInternal(type: KType, data: Any?): T? {
+    private fun awakeInternal(type: KType, data: Any?): Any? {
 
         val awaker = getAwaker(type)
 
-        @Suppress("UNCHECKED_CAST")
         return try {
             val context = createAwakerContext(type)
             awaker.awake(data, context).also { checkPresent(type, data, it, context) }
         } catch (e: SlumberException) {
             e.recordStackTraceOnce()
             throw e
-        } as? T?
+        }
     }
 
     /**
      * Serializes [data] as the given [targetType], throwing [SlumbererException] on failure.
      *
-     * Slumbers the value once; the reported error names the failing path.
+     * Slumbers the value once; the reported error names the failing path. A non-null value may slumber to null
+     * (`Unit`, `JsonNull`), so the result is nullable without a contract (B2).
      */
-    // TODO(scan): the contract below is unsound - `slumber(typeOf<Unit>(), 1)` and
-    //  `slumber(typeOf<Int?>(), "abc")` both return null for non-null data.
-    @OptIn(ExperimentalContracts::class, ExperimentalExtendedContracts::class)
     fun slumber(targetType: KType, data: Any?): Any? {
-        contract {
-            (data != null) implies (returnsNotNull())
-        }
-
         return slumberInternal(targetType, data)
     }
 
     /** Nested slumber that picks the slumberer from the RUNTIME class of [data]; a null is written as null (P1A-11). */
-    // TODO(scan): the `T` here is the SOURCE type, but the returned value is raw data (Map/List/scalar),
-    //  and the cast is unchecked - a caller that names T gets a silently mistyped reference.
-    internal fun <T : Any> slumber(data: Any?, context: Slumberer.Context): T? {
+    internal fun slumber(data: Any?, context: Slumberer.Context): Any? {
         if (data == null) return null
 
-        @Suppress("UNCHECKED_CAST")
-        return slumber(data::class, data, context) as T?
+        return slumber(data::class, data, context)
     }
 
-    /** Nested slumber against an approximated type; see `Codec.Companion.createType` for the approximation. */
-    internal fun <T : Any> slumber(type: KClass<T>, data: Any?, context: Slumberer.Context): T? {
-        @Suppress("UNCHECKED_CAST")
-        return slumber(type.createType(), data, context) as T?
+    /** Nested slumber against an approximated type; see `Codec.Companion.approximatedType` for the approximation. */
+    internal fun slumber(type: KClass<*>, data: Any?, context: Slumberer.Context): Any? {
+        return slumber(type.approximatedType(), data, context)
     }
 
     /** Nested slumber that reuses the caller's [context], so path tracking keeps accumulating. */
@@ -186,16 +176,15 @@ open class Codec(
         return getSlumberer(type).slumber(data, context)
     }
 
-    private fun <T> slumberInternal(type: KType, data: Any?): T? {
+    private fun slumberInternal(type: KType, data: Any?): Any? {
 
         val slumberer = getSlumberer(type)
 
-        @Suppress("UNCHECKED_CAST")
         return try {
             slumberer.slumber(data, createSlumbererContext())
         } catch (e: SlumberException) {
             e.recordStackTraceOnce()
             throw e
-        } as? T?
+        }
     }
 }

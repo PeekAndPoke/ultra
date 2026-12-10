@@ -2,8 +2,9 @@ package io.peekandpoke.ultra.slumber
 
 import io.peekandpoke.ultra.reflection.TypeRef
 import io.peekandpoke.ultra.reflection.kType
-import io.peekandpoke.ultra.slumber.Codec.Companion.createType
+import io.peekandpoke.ultra.slumber.Codec.Companion.approximatedType
 import kotlin.reflect.KClass
+import kotlin.reflect.KType
 
 /** Returns the [Awaker] for the type represented by [type]. */
 fun <T> Codec.getAwaker(type: TypeRef<T>): Awaker {
@@ -16,30 +17,40 @@ inline fun <reified T> Codec.getAwaker(): Awaker {
 }
 
 /**
- * Deserializes [data] into an instance of [cls].
- *
- * Type arguments are approximated (`Box<T>` is awoken as `Box<Any?>`); prefer the [TypeRef] or reified
- * overload for generic classes.
+ * [value] checked against the class of [type]: a value of another class (a module that returned the wrong thing) is a
+ * [ClassCastException], in every `awake` overload alike (B11). Type arguments are erased and not checked.
  */
-fun <T : Any> Codec.awake(cls: KClass<T>, data: Any?): T? {
-    @Suppress("UNCHECKED_CAST")
-    return awake(cls.createType(), data) as T?
-}
+@PublishedApi
+internal fun checkedAwoken(type: KType, value: Any?): Any? {
+    val cls = type.classifier as? KClass<*> ?: return value
 
-/** Deserializes [data] into an instance of the type represented by [type]. */
-fun <T> Codec.awake(type: TypeRef<T>, data: Any?): T? {
-    @Suppress("UNCHECKED_CAST")
-    return awake(type.type, data) as T?
+    return cls.javaObjectType.cast(value)
 }
 
 /**
- * Deserializes [data] into an instance of the reified type [T].
+ * Deserializes [data] into an instance of [cls].
  *
- * Being reified, the cast is checked here — a mismatch throws `ClassCastException`, whereas the
- * unchecked overloads above hand back a silently mistyped reference.
+ * Type arguments are approximated (`Box<T>` is awoken as `Box<Any?>`); prefer the [TypeRef] or reified
+ * overload for generic classes. The result is checked against [cls] (see [checkedAwoken]).
  */
+fun <T : Any> Codec.awake(cls: KClass<T>, data: Any?): T? {
+    val type = cls.approximatedType()
+
+    @Suppress("UNCHECKED_CAST")
+    return checkedAwoken(type, awake(type, data)) as T?
+}
+
+/** Deserializes [data] into an instance of the type represented by [type], checked as [checkedAwoken] says. */
+fun <T> Codec.awake(type: TypeRef<T>, data: Any?): T? {
+    @Suppress("UNCHECKED_CAST")
+    return checkedAwoken(type.type, awake(type.type, data)) as T?
+}
+
+/** Deserializes [data] into an instance of the reified type [T], checked as [checkedAwoken] says. */
 inline fun <reified T> Codec.awake(data: Any?): T? {
-    return awake(kType<T>().type, data) as T?
+    val type = kType<T>().type
+
+    return checkedAwoken(type, awake(type, data)) as T?
 }
 
 /** Returns the [Slumberer] for the type represented by [type]. */
@@ -62,10 +73,7 @@ fun Codec.slumber(data: Any?): Any? {
     return slumber(cls, data)
 }
 
-/** Serializes [data] as the given [targetType]. */
-// TODO(scan): the declared return type is the SOURCE type `T?`, but slumbering yields raw data
-//  (Map/List/scalar). `codec.slumber(Person::class, person)` types a Map as a Person via an unchecked cast.
-fun <T : Any> Codec.slumber(targetType: KClass<T>, data: Any?): T? {
-    @Suppress("UNCHECKED_CAST")
-    return slumber(targetType.createType(), data) as T?
+/** Serializes [data] as the given [targetType]; the result is raw data (a Map, a List or a scalar), not a [targetType] (B3). */
+fun Codec.slumber(targetType: KClass<*>, data: Any?): Any? {
+    return slumber(targetType.approximatedType(), data)
 }

@@ -118,13 +118,10 @@ class C13KotlinxInteropSpec : StringSpec({
         )
         val plain: Set<KClass<out C13Base>> = setOf(C13ChildA::class)
 
-        knownDefect("P6A-9") {
-            (c2s == plain) shouldEqualStrictly (plain == c2s)
-            c2s.hashCode() shouldEqualStrictly plain.hashCode()
-        }
-
-        // Today: the Set says equal, the data class says not.
+        // Fixed in F8 (was: the Set said equal, the data class said not).
+        (c2s == plain) shouldEqualStrictly true
         (plain == c2s) shouldEqualStrictly true
-        (c2s == plain) shouldEqualStrictly false
+        c2s.hashCode() shouldEqualStrictly plain.hashCode()
+        (c2s == setOf<KClass<*>>()) shouldEqualStrictly false
     }
 })

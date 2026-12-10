@@ -264,12 +264,9 @@ class C9HostileInputSpec : StringSpec({
     "B1 P1A-8 P1C-4: a SlumberException is an Exception, so catch (e: Exception) handles it" {
         val error: Throwable = awakeError(typeOf<C9Person>(), emptyMap<String, Any?>())
 
-        knownDefect("B1") {
-            (error is Exception) shouldEqualStrictly true
-        }
-
-        // Today:
-        (error is Exception) shouldEqualStrictly false
+        // Fixed in F8 (decision 18): a RuntimeException.
+        (error is Exception) shouldEqualStrictly true
+        (error is RuntimeException) shouldEqualStrictly true
     }
 
     "B8 P1A-8: a SlumberException can carry a cause" {
@@ -298,21 +295,21 @@ class C9HostileInputSpec : StringSpec({
 
     // Pinned today /////////////////////////////////////////////////////////////////////////////////////////////
 
-    "P1A-9 P1B-8 B2 pin: the contract lets a null pass as non-null on slumber" {
-        // Compiles because of `(data != null) implies (returnsNotNull())`; removing the contract breaks this line.
-        val slumbered: Any = codec.slumber(typeOf<Unit>(), 1)
+    "P1A-9 P1B-8 B2: slumber has no contract, as a non-null value may slumber to null" {
+        // Fixed in F8: the result is Any?, so `val v: Any = codec.slumber(typeOf<Unit>(), 1)` no longer compiles.
+        val slumbered: Any? = codec.slumber(typeOf<Unit>(), 1)
 
-        listOf<Any?>(slumbered) shouldEqualStrictly listOf(null)
+        slumbered shouldEqualStrictly null
 
         // On awake the contract holds since F3 (decision 1): a present value never awakes to null.
         shouldThrow<AwakerException> { codec.awake(typeOf<Int?>(), "abc") }
     }
 
-    "B3 P1A-15 P1B-8 pin: slumber(KClass<T>) types raw data as T" {
-        shouldThrow<ClassCastException> {
-            val person: C9Person? = codec.slumber(C9Person::class, C9Person("a"))
-            person?.name
-        }
+    "B3 P1A-15 P1B-8: slumber(KClass) returns raw data, typed as such" {
+        // Fixed in F8: `slumber(KClass<*>, Any?): Any?` (was `T?`, a Map typed as a C9Person).
+        val slumbered: Any? = codec.slumber(C9Person::class, C9Person("a"))
+
+        (slumbered is Map<*, *>) shouldEqualStrictly true
     }
 
     "B4 P1A-10d: a slumber runs once, whatever SlumberException a slumberer throws" {

@@ -3,7 +3,8 @@ package io.peekandpoke.ultra.slumber
 import kotlin.reflect.KType
 
 /**
- * Base exception for all Slumber serialization/deserialization errors.
+ * Base exception for all Slumber serialization/deserialization errors; a [RuntimeException], so a `catch (e: Exception)`
+ * around a codec call handles it (decision 18, B1).
  *
  * Never thrown directly; only [AwakerException] and [SlumbererException] are raised. The cause carries the
  * failure underneath, e.g. what a constructor threw.
@@ -11,9 +12,7 @@ import kotlin.reflect.KType
  * Creating one does not walk the stack, as an optional parameter may catch it as control flow (P1C-4); [Codec]
  * records the stack trace once, when the exception leaves it.
  */
-// TODO(scan): extends Throwable, not Exception -- `catch (e: Exception)` around a codec call does not
-//  catch it (see funktor/cluster/.../BackgroundJobQueued.kt:36). Decision 18, batch F8.
-open class SlumberException(message: String, cause: Throwable? = null) : Throwable(message, cause) {
+open class SlumberException(message: String, cause: Throwable? = null) : RuntimeException(message, cause) {
 
     /** Does nothing: the trace is recorded once by [Codec], not on every creation. */
     override fun fillInStackTrace(): Throwable = this

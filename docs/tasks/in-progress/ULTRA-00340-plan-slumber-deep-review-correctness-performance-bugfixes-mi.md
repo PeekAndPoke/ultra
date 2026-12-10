@@ -1859,6 +1859,12 @@ Mutants (same protocol): duration read with a truncating `toLong()` RED (4); the
 45. Polymorphism (harvest D12 to D14): `defaultType` still applies, but must be a concrete subclass of the
     parent, checked when the codec is built; a property named like its parent's discriminator is an error when the
     codec is built; a separate codegen ticket after F4 and the features mirrors the wire rules.
+    Codegen note (F5, coordinator 2026-12-10, for that ticket): `ultra/codegen` `model/reflect_helpers.kt`
+    `isArrayLike` / `isMapLike` still type any `Iterable` as an array and any `Map` as a record. Since F5 a data class
+    that is a Collection or Map is an object on the wire, only a `Collection` or an array is a list (a range or `Path`
+    has no wire shape), scalar map keys are text and a key that writes as an object, a list or null is refused.
+    `sdk/TsModelValidator.matches` still names `ObjectInstanceCodec`, unused for writing since F3 (objects go through
+    `DataClassSlumberer`).
 46. Collections (harvest D15 to D17): a data class that implements Iterable or Map is written and read as a data
     class; ranges, `Path` and other codec-less types are a clear error naming the type (ranges and `Path` join the
     value-codec feature list); `java.sql.Timestamp`/`Date` go through the `java.util.Date` codec; a null map key is
@@ -2629,6 +2635,65 @@ text). Consumers, one at a time under `flock /tmp/ultra-heavy-build.lock`: `:ult
   `SortedSet`, `HashMap`, `SortedMap`; enum entries with a body; `Unit` fields; `java.sql` dates; a bare `Any()`;
   `awake(Array<String>::class, ...)`; `NaN` and infinite `Double`/`Float` keys; fewer allocations per collection.
 
+## Fix batch F8 (2026-12-10)
+
+API (row F8 of the Step D ledger), gate STANDARD, on `wt/slumber-fixes`; hard breaks without a deprecation cycle
+(decision 43). Not yet through the review gate. Files: `exceptions.kt`, `Codec.kt`, `codec_helpers.kt`, `Awaker.kt`,
+`builtin/polymorphism/Polymorphic.kt` (import), `commonMain/kotlin/slumber_helpers.kt`, `README.MD`.
+
+**Fixed** (markers removed):
+
+- B1 (P1A-8, P1C-4), decision 18 completed: `SlumberException` extends `RuntimeException` (the `cause` came in F2), so
+  `catch (e: Exception)` handles it (live: `BackgroundJobQueued.calcHash`).
+- P1A-9 (B2): `Codec.slumber(KType, Any?)` has no contract any more (a non-null `Unit` or `JsonNull` slumbers to null).
+  `Codec.awake(KType, Any?)` keeps `(data != null) implies returnsNotNull()`, sound since decision 1.
+- P1A-15 (B3): `Codec.slumber(KClass<*>, Any?): Any?` (was `<T> ... : T?`, raw data typed as the source class). The
+  internal nested `slumber` overloads lost their `T` too.
+- B6: no erased `as? T?` in `awakeInternal` / `slumberInternal`.
+- B9: `Awaker.Context.reportNullError(input)`; the unread `context` parameter is gone.
+- B11: the three typed `awake` overloads (`KClass`, `TypeRef`, reified) check the result against the type's class
+  alike (`checkedAwoken`): a module that returns another class is a `ClassCastException` in each (was only in the
+  reified one). The `KType` overload returns what the awaker made.
+- P6A-9: `PolymorphicChildrenToSerializers` (still a data class) takes the `Set`'s `equals` and `hashCode`, so it equals
+  a Set of the same types both ways.
+- I3 DS2, decision 32: `ultra/slumber/README.MD` says JVM with a small common part; its "graceful degradation" bullet
+  now states the strict errors (decision 1).
+- P1A-16: the companion `KClass<*>.createType()` is `approximatedType()` (no shadowing of
+  `kotlin.reflect.full.createType`); `SlumberConfigSpec` imports `KType` instead of 8 qualified names.
+- Already done: B8 (F2), A5 and the `attributes` deprecation (F1).
+
+**Not done here:** `AwakerException.recoverable` (F3 QUESTION 3, with the maintainer); the deprecated pass contexts in
+`Codec` (kept for ULTRA-00382's vault tests) and the `SlumberCache` shims (removed with ULTRA-00381, decision 50).
+
+**Mutants** (backups in `.build-claude/f8-mut/`, full `:ultra:slumber:jvmTest`, restore, `cmp` identical): N1
+`SlumberException` back to `Throwable` (first try did not compile: the new test's `is` check was rejected by the
+compiler, not by the test; rewritten as a runtime class-name check, then RED 2: C9 B1, `ApiContractSpec` B1), N2 the
+class check off (1), N3 the Set equality off (1). N4, a compile experiment for the type-level fixes:
+`val a: Any = codec.slumber(typeOf<Unit>(), 1)` and `val b: F8Probe? = codec.slumber(F8Probe::class, ...)` are both
+rejected ("expected 'Any', actual 'Any?'", "expected 'F8Probe?', actual 'Any?'"); the probe file was removed. B6, B9 and
+P1A-16 change no behaviour (no mutant).
+
+**Tests** (XML): `:ultra:slumber:jvmTest` 106 files, 3,112 tests, 0 failures (before F8: 105 files, 3,108). New:
+`ApiContractSpec` (4). Changed: C9 (B1 marker removed; the B2 and B3 pins state the new signatures), C13 (P6A-9),
+`SlumberConfigSpec`, `AdjudicationProbeSpec` (rename). Consumers under the flock: `:ultra:codegen:test` 331/0,
+`:ultra:vault:jvmTest` 398 with the same 3 `StoredAwakerSpec` failures (ULTRA-00382), `:karango:core:test` 1,717/0,
+`:monko:core:test` 443/0, `:funktor:rest:jvmTest` 134 with the same 4 failures (ULTRA-00381), `:funktor:core:jvmTest`
+789/0 (2 skipped). Compile sweep (main and test) clean: `:ultra:security`, `:funktor:insights`, `:funktor:cluster`,
+`:funktor:auth`, `:funktor:all`.
+
+**Docs** (for the docs track): `error-handling.astro:85-99`, `slumber.md:858-872` show `SlumberException : Throwable`
+and one-argument constructors; it is a `RuntimeException` with a `cause`, the subclasses carry `path`, `reason`,
+`expectedType`.
+
+**Proposed CHANGELOG entries:**
+
+- Breaking: `SlumberException` is a `RuntimeException`; `catch (e: Exception)` now catches Slumber errors.
+- Breaking: `Codec.slumber(KType, data)` has no contract (the result may be null for non-null data);
+  `Codec.slumber(KClass, data)` returns `Any?`; `Awaker.Context.reportNullError(input)` takes no context.
+- Breaking: the `KClass` and `TypeRef` `awake` overloads throw `ClassCastException` when a module returns another
+  class, as the reified one did.
+- Fixes: `PolymorphicChildrenToSerializers` equals a Set of the same types both ways.
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
@@ -2720,3 +2785,7 @@ text). Consumers, one at a time under `flock /tmp/ultra-heavy-build.lock`: `:ult
   F5 row fixed but P4C-8 (QUESTION), plus D7 (added to the row); decisions 2 (d), 20, 40 (a) and 46 applied; 19
   mutants RED (one survivor closed by a new test); five QUESTIONs; codegen mirror for the codegen ticket; decision 52
   recorded; standard gate pending.
+- 2026-12-10: codegen note for the decision 45 ticket recorded under decision 45 (F5 wire changes).
+- 2026-12-10: fix batch F8 (API) on `wt/slumber-fixes` (section "Fix batch F8"): B1, P1A-9 (B2), P1A-15 (B3), B6, B9,
+  B11, P6A-9, I3 DS2 and P1A-16 fixed (B8 was F2); decisions 18, 32 and 43 applied; 3 mutants RED plus a compile
+  experiment; no consumer change needed; standard gate pending.

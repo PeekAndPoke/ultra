@@ -35,7 +35,8 @@ fun <T : Any> PolymorphicModuleBuilder<T>.addChildren(items: PolymorphicChildren
 /**
  * Maps a polymorphic [base] class to its child types and their serializers.
  *
- * Implements [Set] over the child [KClass] types for easy membership checks.
+ * Implements [Set] over the child [KClass] types for easy membership checks. Equality and hash code are the [Set]'s,
+ * so it equals any Set of the same types, both ways (P6A-9).
  */
 data class PolymorphicChildrenToSerializers<T : Any>(
     val base: KClass<T>,
@@ -93,4 +94,8 @@ data class PolymorphicChildrenToSerializers<T : Any>(
     override fun iterator(): Iterator<KClass<out T>> {
         return typeSet.iterator()
     }
+
+    override fun equals(other: Any?): Boolean = other is Set<*> && typeSet == other
+
+    override fun hashCode(): Int = typeSet.hashCode()
 }

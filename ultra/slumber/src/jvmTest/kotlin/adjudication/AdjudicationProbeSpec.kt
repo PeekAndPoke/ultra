@@ -7,7 +7,7 @@ import io.peekandpoke.ultra.common.TypedAttributes
 import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
-import io.peekandpoke.ultra.slumber.Codec.Companion.createType
+import io.peekandpoke.ultra.slumber.Codec.Companion.approximatedType
 import io.peekandpoke.ultra.slumber.JsonUtil.unwrap
 import io.peekandpoke.ultra.slumber.SlumberConfig
 import io.peekandpoke.ultra.slumber.SlumberException
@@ -233,7 +233,7 @@ class AdjudicationProbeSpec : StringSpec({
                 start.await()
                 classes.shuffled(Random(t.toLong())).forEach { cls ->
                     try {
-                        val type = cls.createType()
+                        val type = cls.approximatedType()
                         if (results.putIfAbsent(cls, type).let { it != null && it != type }) conflicts.incrementAndGet()
                     } catch (e: Throwable) {
                         errors.add(e)

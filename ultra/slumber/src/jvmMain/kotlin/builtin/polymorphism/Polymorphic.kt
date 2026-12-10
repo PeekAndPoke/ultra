@@ -19,7 +19,7 @@ import kotlin.reflect.full.isSubclassOf
 import kotlin.reflect.full.primaryConstructor
 import kotlin.reflect.full.withNullability
 import kotlin.reflect.jvm.jvmName
-import io.peekandpoke.ultra.slumber.Codec.Companion.createType as approximatedType
+import io.peekandpoke.ultra.slumber.Codec.Companion.approximatedType
 
 /**
  * Reflection helpers for the CHILD side of a polymorphic hierarchy: recognition and type identifiers.
