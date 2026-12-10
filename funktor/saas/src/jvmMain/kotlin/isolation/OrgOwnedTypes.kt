@@ -39,6 +39,14 @@ internal class OrgOwnedTypes(private val database: Database?) {
     }
 
     /**
+     * The repositories that can return an [OrgAware] row (their stored classes, closed over default types); null
+     * without a [Database]. A `Ref` id names its own collection, so any of these can answer a `Ref` of any type.
+     */
+    fun orgAwareRepositoryNames(): List<String>? = database?.getRepositories()
+        ?.filter { repo -> withDefaults(repo.getAllStoredClasses().toList()).any { isOrgAware(it) } }
+        ?.map { it.name }
+
+    /**
      * [classes] plus each default type, its children and their default types, to a fixpoint: a default is
      * awoken as any row's type. Each class once, so a cycle of defaults ends.
      */

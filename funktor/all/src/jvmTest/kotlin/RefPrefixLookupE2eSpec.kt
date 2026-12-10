@@ -10,8 +10,11 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.peekandpoke.funktor.core.AppKontainers
 import io.peekandpoke.funktor.core.funktorApp
+import io.peekandpoke.funktor.core.kontainer
 import io.peekandpoke.funktor.rest.ApiFeature
 import io.peekandpoke.funktor.rest.ApiRoutes
+import io.peekandpoke.funktor.rest.codec.RestCodec
+import io.peekandpoke.funktor.rest.codec.SlumberRestCodec
 import io.peekandpoke.funktor.testing.AppSpec
 import io.peekandpoke.funktor.testing.matrixTest2d
 import io.peekandpoke.karango.config.ArangoDbConfig
@@ -29,6 +32,7 @@ import io.peekandpoke.ultra.security.jwt.JwtUserData
 import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.security.user.UserPermissions
+import io.peekandpoke.ultra.slumber.awake
 import io.peekandpoke.ultra.vault.Database
 import io.peekandpoke.ultra.vault.New
 import io.peekandpoke.ultra.vault.Ref
@@ -56,15 +60,22 @@ enum class RplBackend { KARANGO, MONKO }
 /** Whether the known ref is resolved before or after the flood of unknown prefixes. */
 enum class RplOrder { KNOWN_FIRST, UNKNOWN_FIRST }
 
-/** A request body of refs, as a client sends it. */
-data class RplBody(val refs: List<Ref<Any>>)
+/**
+ * A request body of ref ids, as a client sends them. Ids, not `Ref`s: a body `Ref` refuses the start once an app has
+ * org-owned repositories (ULTRA-00386); the handler awakes them with the same rest codec a body `Ref` goes through.
+ */
+data class RplBody(val refs: List<String>)
 
 class RplApi : ApiRoutes("ref-prefix-lookup-e2e", authFloor = { isSuperUser() }) {
     /** Resolves every ref of the body and answers, per ref, what it found or the resolve error. */
     val resolve = route {
         post<RplBody, ApiResponse<List<String>>>("/_/e2e/ref-prefix-lookup").handle { body ->
+            val codec = kontainer.get(RestCodec::class) as SlumberRestCodec
+
             ApiResponse.ok(
-                body.refs.map { ref ->
+                body.refs.map { id ->
+                    val ref = codec.awake<Ref<Any>>(id) ?: return@map "error: not a ref"
+
                     try {
                         "found: ${ref.resolve()}"
                     } catch (e: VaultException) {

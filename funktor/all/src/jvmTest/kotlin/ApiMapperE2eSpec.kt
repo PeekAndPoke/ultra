@@ -1,7 +1,9 @@
 package io.peekandpoke.funktor
 
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.client.request.setBody
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
@@ -12,13 +14,17 @@ import io.peekandpoke.funktor.rest.ApiFeature
 import io.peekandpoke.funktor.rest.ApiRoutes
 import io.peekandpoke.funktor.saas.apiMapper
 import io.peekandpoke.funktor.saas.domain.Organisation
+import io.peekandpoke.funktor.saas.isolation.OrgAware
 import io.peekandpoke.funktor.saas.isolation.OrgAwareParam
 import io.peekandpoke.funktor.saas.storage.OrgsStorage
 import io.peekandpoke.funktor.testing.AppSpec
 import io.peekandpoke.funktor.testing.matrixTest2d
+import io.peekandpoke.karango.vault.KarangoDriver
+import io.peekandpoke.monko.MonkoDriver
 import io.peekandpoke.ultra.remote.ApiResponse
 import io.peekandpoke.ultra.security.user.OrgId
 import io.peekandpoke.ultra.security.user.UserPermissions
+import io.peekandpoke.ultra.slumber.awake
 import io.peekandpoke.ultra.vault.Ref
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.value
@@ -29,6 +35,11 @@ import kotlinx.coroutines.runBlocking
 data class ApmIdBody(val id: String)
 
 data class ApmOrgParams(override val org: Stored<Organisation>) : OrgAwareParam
+
+/** A type no repository stores: a Ref of it still loads the row its id names (ULTRA-00386 M2). */
+data class ApmPlain(val text: String)
+
+data class ApmPlainRefHolder(val r: Ref<ApmPlain>)
 
 /** A body that carries an org-owned entity instead of its id: refused at start. */
 data class ApmRefBody(val widget: Ref<KaWidget>)
@@ -52,6 +63,20 @@ class ApiMapperE2eApi : ApiRoutes("api-mapper-e2e", authFloor = { authenticated(
     val kaOperatorLoad = route {
         post<ApmOrgParams, ApmIdBody, ApiResponse<String>>("/e2e/apm/ka/orgs/{org}/load").handle { params, body ->
             apiMapper.operatorIn(params.org)?.load(kontainer.get(KaWidgetsRepo::class), body.id)
+                ?.let { ApiResponse.ok(it.value.name) } ?: ApiResponse.notFound()
+        }
+    }
+
+    val kaPlainOrgLoad = route {
+        post<ApmOrgParams, ApmIdBody, ApiResponse<String>>("/e2e/apm/ka/orgs/{org}/plain-load").handle { _, body ->
+            apiMapper.load(kontainer.get(KaWidgetsRepo::class), body.id)
+                ?.let { ApiResponse.ok(it.value.name) } ?: ApiResponse.notFound()
+        }
+    }
+
+    val moPlainOrgLoad = route {
+        post<ApmOrgParams, ApmIdBody, ApiResponse<String>>("/e2e/apm/mo/orgs/{org}/plain-load").handle { _, body ->
+            apiMapper.load(kontainer.get(MoWidgetsRepo::class), body.id)
                 ?.let { ApiResponse.ok(it.value.name) } ?: ApiResponse.notFound()
         }
     }
@@ -110,6 +135,9 @@ enum class ApmCase(val status: HttpStatusCode) {
     NO_SELECTED_ORG(HttpStatusCode.NotFound),
     SUPER_USER_FOREIGN_ROW(HttpStatusCode.NotFound),
     OPERATOR_FOREIGN_ROW(HttpStatusCode.NotFound),
+
+    /** A row whose org id is a bare key ("acme", not "organisation/acme"), asked for by a caller with no org. */
+    BARE_KEY_ROW_NO_ORG(HttpStatusCode.NotFound),
 }
 
 /**
@@ -122,6 +150,8 @@ class ApiMapperE2eSpec : AppSpec<FunktorAllTestConfig>(apiMapperTestApp) {
     private val orgs by service(OrgsStorage::class)
     private val kaRepo by service(KaWidgetsRepo::class)
     private val moRepo by service(MoWidgetsRepo::class)
+    private val kaDriver by service(KarangoDriver::class)
+    private val moDriver by service(MonkoDriver::class)
 
     private val orgPair by lazy {
         runBlocking {
@@ -134,6 +164,11 @@ class ApiMapperE2eSpec : AppSpec<FunktorAllTestConfig>(apiMapperTestApp) {
     private suspend fun seed(backend: ApmBackend, org: Stored<Organisation>, name: String): String = when (backend) {
         ApmBackend.KARANGO -> kaRepo.insert(KaWidget(orgId = org._id, name = name))._key
         ApmBackend.MONKO -> moRepo.insert(MoWidget(orgId = org._id, name = name))._key
+    }
+
+    private suspend fun seedRaw(backend: ApmBackend, orgId: String): String = when (backend) {
+        ApmBackend.KARANGO -> kaRepo.insert(KaWidget(orgId = orgId, name = "raw"))._key
+        ApmBackend.MONKO -> moRepo.insert(MoWidget(orgId = orgId, name = "raw"))._key
     }
 
     private fun body(id: String) = """{"id":"$id"}"""
@@ -160,6 +195,8 @@ class ApiMapperE2eSpec : AppSpec<FunktorAllTestConfig>(apiMapperTestApp) {
                             ApmCase.NO_SELECTED_ORG -> Triple(UserPermissions(), TestUser.USER_TYPE, own)
                             ApmCase.SUPER_USER_FOREIGN_ROW -> Triple(superInAcme, TestUser.USER_TYPE, foreign)
                             ApmCase.OPERATOR_FOREIGN_ROW -> Triple(superInAcme, OPERATOR_TYPE, foreign)
+                            ApmCase.BARE_KEY_ROW_NO_ORG ->
+                                Triple(UserPermissions(), TestUser.USER_TYPE, seedRaw(backend, orgId = "acme"))
                         }
 
                         apiApp {
@@ -175,6 +212,20 @@ class ApiMapperE2eSpec : AppSpec<FunktorAllTestConfig>(apiMapperTestApp) {
         }
 
         ApmBackend.entries.forEach { backend ->
+            "$backend: a Ref of a type no repository stores loads the row its id names: an org-owned one (M2)" {
+                val (acme, _) = orgPair
+                val widget = seed(backend, acme, "via-plain-ref")
+                val (codec, collection) = when (backend) {
+                    ApmBackend.KARANGO -> kaDriver.codec to kaRepo.name
+                    ApmBackend.MONKO -> moDriver.codec to moRepo.name
+                }
+
+                val holder = codec.awake<ApmPlainRefHolder>(mapOf("r" to "$collection/$widget")).shouldNotBeNull()
+                val loaded: Any? = holder.r.resolve()
+
+                loaded.shouldBeInstanceOf<OrgAware>()
+            }
+
             "$backend: operatorIn loads a row of the route's org for an operator only (ULTRA-00386)" {
                 val (acme, globex) = orgPair
                 val acmeRow = seed(backend, acme, "acme-row")
@@ -188,6 +239,15 @@ class ApiMapperE2eSpec : AppSpec<FunktorAllTestConfig>(apiMapperTestApp) {
                             status shouldBe HttpStatusCode.OK
                         }
                         request(HttpMethod.Post, url, { setBody(body(acmeRow)) }) {
+                            status shouldBe HttpStatusCode.NotFound
+                        }
+                    }
+
+                    // The same operator with the plain mapper: the guard lets it in, the mapper stays in its own org
+                    authenticate(isoToken(UserPermissions(isSuperUser = true, org = OrgId(acme._id)), OPERATOR_TYPE)) {
+                        request(HttpMethod.Post, "${backend.prefix}/orgs/${globex._key}/plain-load", {
+                            setBody(body(globexRow))
+                        }) {
                             status shouldBe HttpStatusCode.NotFound
                         }
                     }

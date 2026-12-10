@@ -58,7 +58,7 @@ class RequiredGuardsBootCheck(
     private fun bodyTypeOf(route: ApiRoute<*>): KType? = when (route) {
         is ApiRoute.WithBody<*, *> -> route.bodyType.type
         is ApiRoute.WithBodyAndParams<*, *, *> -> route.bodyType.type
-        else -> null
+        is ApiRoute.Plain<*>, is ApiRoute.WithParams<*, *>, is ApiRoute.Sse<*> -> null
     }
 
     /** The class of this type and of every type argument, recursively (a `List<X>` body carries X). */

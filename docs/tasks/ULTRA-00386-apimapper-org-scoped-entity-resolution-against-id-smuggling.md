@@ -144,12 +144,21 @@ null. One code path for both backends; list queries are not part of this ticket.
 Handlers can still call `repo.findById`: convention plus the D1 check. A CHANGELOG line and the saas KDoc name
 ApiMapper as the way to load body ids.
 
-### What breaks (CHANGELOG Breaking line)
+### What breaks (CHANGELOG Breaking lines)
 
-- funktor saas: a route whose request body holds `Ref`, `Stored` or `New` of an org-owned (`OrgAware`) type refuses
-  the start. Fix: carry the id and load it with `ApiMapper.load(repo, id)`.
+- funktor saas: a route whose request body holds `Ref`, `Stored`, `New` or `Storable` of an org-owned type refuses
+  the start: X is `OrgAware`, or the repository storing X, or X's polymorphic hierarchy, can return an `OrgAware` row.
+  The value of a `Stored`, `New` or `Storable` is walked too. Fix: carry the id and load it with
+  `ApiMapper.load(repo, id)`.
+- funktor saas: EVERY `Ref` (and `Storable`) in a request body refuses the start once any repository of the app can
+  return an `OrgAware` row (with saas: always, `OrgMember` is `OrgAware`), and without a `Database`: a `Ref` id names
+  its own collection, whatever its declared type.
+- funktor saas: a body whose types cannot be listed refuses the start: `Ref<*>` or another star projection, a
+  `Polymorphic.Parent` childTypes cycle, a generic `Stored<T>`.
 
-Added: funktor saas `ApiMapper` (per-call, org-scoped loading of ids from request bodies; `operatorIn` for operators).
+Added: funktor saas `ApiMapper` (per-call, org-scoped loading of ids from request bodies, also for a base-type
+repository; `operatorIn` for operators) with the `apiMapper` accessors on `KontainerAware`, `ApplicationCall` and
+`RoutingContext`; `OrgAwareBodyBootCheck` (registered by the saas module).
 
 ### Tests
 
@@ -172,10 +181,11 @@ Added: funktor saas `ApiMapper` (per-call, org-scoped loading of ids from reques
   `dynamic(ApiMapper::class)` in the saas module; accessors `apiMapper` on `KontainerAware`, `ApplicationCall`,
   `RoutingContext`. The `UserProvider` parameter is nullable: a kontainer without one (the saas storage specs) gets
   the anonymous user, who loads nothing.
-- Changed from the plan: `load` takes `Repository<X>` with `X : OrgAware`, so every row is `OrgAware` by type; the
-  planned runtime `is OrgAware` check, its test (a non-OrgAware row) and its mutant fell away.
-- Equivalent mutant noted: dropping `org == null` from the early return changes nothing (no row has a null org id,
-  so the comparison already fails).
+- `load` has two overloads: `X : OrgAware`, and (`@JvmName("loadOfAnyType")`) any `X` for a base-type repository,
+  where only a row whose runtime value is `OrgAware` and in the org loads (gate round 1, D-m4).
+- Round 1 corrected an earlier claim here: dropping `org == null` from the early return is NOT equivalent. A row whose
+  org id is a bare key ("acme") parses to null, equal to a caller's missing org; the mutant then serves it (AE8, AE8e
+  RED on both backends).
 - Test visibility: `createOrgIsolationBlueprint`, `OPERATOR_TYPE`, `isoToken` (OrgIsolationE2eSpec) and `startError`
   (RouteStartChecksE2eSpec) are now `internal`, shared with the new specs.
 
@@ -191,7 +201,8 @@ Added: funktor saas `ApiMapper` (per-call, org-scoped loading of ids from reques
   404. Per backend: `operatorIn` gives an operator the route org's row (200) and not another org's (404); a
   super-user of another type in that very org gets 404 (`operatorIn` is null).
 - funktor/all `ApmRefBodyRefusedE2eSpec`: a full app with a `Ref<KaWidget>` body refuses the start with the message.
-- Mutants (all RED, every restore cmp-identical; script `.build-claude/tools/u386-mutants.sh`):
+- Mutants of the first implementation (all RED, every restore cmp-identical; script
+  `.build-claude/tools/u386-mutants.sh`):
 
 | Mutant | Change | RED in |
 |---|---|---|
@@ -207,6 +218,39 @@ Added: funktor saas `ApiMapper` (per-call, org-scoped loading of ids from reques
 - Suites (one run under the heavy lock, XML counts): rest 157/0/0 (19 files), saas 96/0/0 (11; +8), funktor/all
   837/0/0 (81; +15), demo 68/0/0 (15), codegen 105/0/0 (9). The demo and funktor/all apps start: no existing body
   carries an org-owned entity.
+
+### Gate
+
+| Round | Rung | Verdict | Fixes |
+|---|---|---|---|
+| 1 | 2 (strict) | NOT clean: 2 MAJOR, MINORs | see below |
+
+Round 1 fixes (one commit):
+- M1: the value type of a `Stored`, `New` or `Storable` is walked (not of a `Ref`, not when the entity is refused
+  itself). Specs `New<BbRefHolder>` and `Stored<BbStoredListHolder>`.
+- M2 (decision (a)): a `Ref` or `Storable` counts as org-owned when any repository of the `Database` can return an
+  `OrgAware` row (`OrgOwnedTypes.orgAwareRepositoryNames`), and without a `Database` (fail closed); the message says a
+  Ref id names its own collection. `BbPlainRef` is refused without a Database and with an OrgAware repository, and
+  starts with only plain repositories. E2e on both backends: a body-style `Ref<ApmPlain>` awoken with a widget id
+  resolves to the OrgAware widget. Option (b), a typed RefCodec, is pooled.
+- `RefPrefixLookupE2eSpec` (ULTRA-00377) posted `List<Ref<Any>>`; M2 refuses that body, so it now posts ids and
+  awakes them with the same rest codec in the handler (the RefCodec path it tests is unchanged).
+- D-m1: type parameters are walked through their upper bounds; a star projection on any class is "cannot be listed".
+- D-m2: spec for the default-type arm (`BbDefaulted`).
+- D-m3: ApiMapper KDoc says what an operator gets; e2e: an operator with the plain mapper on a foreign org's
+  `OrgAwareParam` route gets 404 (both backends). `forRoute(params)` is pooled.
+- D-m4: the base-type overload (above) with `ApiMapperSpec` (unit, fake repositories).
+- `UserProvider` is non-null again; the saas storage specs install `ultraSecurity(UltraSecurityConfig.testOnly)`.
+- NITs: exhaustive `when` in both `bodyTypeOf` (also `RequiredGuardsBootCheck`), the five delegates in
+  `OrgIsolationBootCheck` dropped, `operatorIn` without the Boolean `when`.
+- Side effect to know: a raw `OrgAware` value in a body whose `org` is a constructor `Ref` is now refused through M2
+  (its `org` Ref counts); raw `OrgAware` values in general stay pooled.
+- Mutants (all RED, restores cmp-identical; `.build-claude/tools/u386r1-mutants.sh`): AE1 value walk off (M1); AE2
+  Ref rule off (M2); AE3 no-Database arm off; AE4 upper bounds not walked; AE5 star projection ignored; AE6 default
+  type arm dropped; AE7 runtime `OrgAware` check inverted (2 unit tests); AE8 / AE8e `org == null` dropped (unit, and
+  e2e BARE_KEY_ROW_NO_ORG on both backends).
+- Suites (flock, XML): rest 157/0/0 (19 files), saas 105/0/0 (12; +9), funktor/all 841/0/0 (81; +4), demo 68/0/0
+  (15), codegen 105/0/0 (9).
 
 ## The work
 
@@ -228,3 +272,4 @@ Added: funktor saas `ApiMapper` (per-call, org-scoped loading of ids from reques
 - 2026-12-10: plan written (OrgAwareBodyBootCheck, ApiMapper with `load` and `operatorIn`, in-memory org check,
   tests on both backends); implementation follows in its own commit.
 - 2026-12-10: implemented (OrgAwareBodyBootCheck, ApiMapper, OrgOwnedTypes); mutants RED; sent for the strict gate.
+- 2026-12-10: gate round 1 (rung 2) NOT clean, 2 MAJOR (M1 value walk, M2 any Ref); all "to fix" rows done in one commit.

@@ -40,7 +40,7 @@ class OrgIsolationBootCheck(
     @Suppress("TooGenericExceptionCaught")
     override fun validate(route: ApiRoute<*>): List<String> {
         val paramsType = route.typedRoute.reifiedParamsType
-        val name = nameOf(paramsType.cls)
+        val name = types.nameOf(paramsType.cls)
         val at = "Route '${route.method.value} ${route.pattern.pattern}'"
 
         if (OrgAwareParam::class.java.isAssignableFrom(paramsType.cls.java)) return emptyList()
@@ -53,18 +53,18 @@ class OrgIsolationBootCheck(
             val field = param.name ?: "?"
 
             when {
-                isOrgAware(inner) -> owned += field
+                types.isOrgAware(inner) -> owned += field
 
                 else -> try {
-                    val (source, returned) = returnable(inner)
+                    val (source, returned) = types.returnable(inner)
 
-                    returned.filter { isOrgAware(it) }.distinct()
+                    returned.filter { types.isOrgAware(it) }.distinct()
                         .takeIf { it.isNotEmpty() }
-                        ?.let { owned += "$field ($source ${names(it)})" }
+                        ?.let { owned += "$field ($source ${types.names(it)})" }
                 } catch (e: Throwable) {
                     if (e is OutOfMemoryError) throw e
 
-                    unknown += "$field: ${explain(e, inner)}"
+                    unknown += "$field: ${types.explain(e, inner)}"
                 }
             }
         }
@@ -83,14 +83,4 @@ class OrgIsolationBootCheck(
             },
         )
     }
-
-    private fun returnable(x: KClass<*>) = types.returnable(x)
-
-    private fun explain(e: Throwable, x: KClass<*>) = types.explain(e, x)
-
-    private fun isOrgAware(cls: KClass<*>) = types.isOrgAware(cls)
-
-    private fun nameOf(cls: KClass<*>) = types.nameOf(cls)
-
-    private fun names(classes: List<KClass<*>>) = types.names(classes)
 }
