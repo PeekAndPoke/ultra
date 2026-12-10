@@ -350,6 +350,34 @@ Fixes applied: ...
 
 **Red-team follow-up**: ULTRA-00058 (redteam error disclosure)
 
+## Triage against master (2026-12-10, routes track)
+
+Read-only check against master e551ec134. The finding is closed in code; three small leftovers and one stale text.
+
+| Item | State | Evidence |
+|---|---|---|
+| A group cannot be written without a floor | DONE | `ApiRoutes.kt:50` (`authFloor` without default), `:63` builds it; `FloorAuthRuleBuilderSpec.kt:88` |
+| `addRoute` refuses an empty combined chain | DONE | `ApiRoutes.kt:224-230` (`check(withAuto.authRules.isNotEmpty())`) |
+| The start re-checks every route | DONE | `AuthChainBootCheck.kt:19` (empty chain is an error), run by `ValidateRoutesOnAppStarting` |
+| A direct test of the empty-chain branch | OPEN | no test feeds a rule-less route to `AuthChainBootCheck`: `ValidateRoutesOnAppStartingSpec.kt:74-82` builds through `groupWith`, which prepends the floor. One unit test with a hand-built `ApiRoute.Plain(authRules = emptyList())` plus a mutant (drop the `isEmpty` branch) closes it. |
+| `estimateAccess` folds an empty list to `Granted` | NEEDS DECISION | `ApiRoute.kt:94-97`; pinned by `ApiRouteEstimateAccessSpec.kt:96`. See below. |
+| Raw Ktor handlers outside `ApiRoutes` | NEEDS DECISION (same as ULTRA-00094 residual S-M4) | demo `ApiApp.kt:52` (`/_/ping`), `:70` (`/_/appinfo`); any `Route.handle` outside an `ApiFeature` is invisible to every start check |
+| Acceptance boxes and Test evidence describe the never-built `ValidateRouteAuthOnAppStarting` | STALE | rewrite them for the built mechanism (floor, `addRoute`, `AuthChainBootCheck`) when closing |
+
+**The `estimateAccess` question.** A route with no rules cannot start (`AuthChainBootCheck.kt:19`), so the fold only
+matters for a hand-built route in a test or a tool. Example: the access matrix of the inspect module would show such a
+route as "granted" to everyone.
+- Option A, keep `Granted`: matches the runtime decision (`AuthResult.kt:7`, no failed rule is success), so
+  `estimate` and `check` keep agreeing, which phase 1 relies on (`ApiRoute.kt:107`). Rename the test to say why.
+- Option B, fold an empty list to `Denied`: the matrix flags the route, but `estimate` and `check` disagree for it.
+- Recommendation: A. The start already refuses the route; agreement of estimate and check is the stronger invariant.
+
+**Can it close?** Yes, after the one test (OPEN above), the decision on `estimateAccess`, and the rewrite of the stale
+boxes. The raw-handler point moves to the ULTRA-00095 red-team list (already noted there as S-M4 by the coordinator)
+and is not a reason to keep this ticket open.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00059 (was `docs/tasks/20260720-route-auth-default-deny.md`).
+- 2026-12-10: triage against master: mechanism done; leftovers: one empty-chain unit test, the `estimateAccess`
+  decision (recommendation: keep `Granted`), stale acceptance text; then it can close.
