@@ -1,6 +1,6 @@
 # ULTRA-00393: DOCS: routes merge (auth enumeration answers and notice, error ids and HasClientMessage, org isolation boot check and lint)
 
-> **Status (2026-12-10): DESIGNED.**
+> **Status (2026-12-10): DONE.** docs in a70991c98, spot-checked by the coordinator
 
 ## Why this exists
 
@@ -48,3 +48,4 @@ docs-site build green; no em or en dashes added.
 
 - 2026-12-10: created at the routes merge (maintainer: one DOCS ticket per merge).
 - 2026-12-10: written; DONE-ready.
+- 2026-12-10: DONE. docs in a70991c98, spot-checked by the coordinator
