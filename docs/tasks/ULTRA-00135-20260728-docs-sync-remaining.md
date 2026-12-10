@@ -74,10 +74,10 @@ Status per item: DONE (already fixed), FIXED (fixed now), STALE (moot), OPEN (wi
 | Item | Status | Where / why |
 |---|---|---|
 | 1 Monko value classes scalar-only | DONE | `monko/query-dsl.astro:87`, `llms/monko.md:333` state the scalar-only rule and the error |
-| 2 Funktor REST `ConsistentParam`, `AuthPhase`, `RouteBootCheck`, `RouteParamsGuard` | OPEN | funktor-rest auth and error answers change on unmerged branches now |
-| 2 Funktor auth endpoint table (`select-org`, `activate/resend`) | OPEN | auth changes on unmerged branches now |
+| 2 Funktor REST `ConsistentParam`, `AuthPhase`, `RouteBootCheck`, `RouteParamsGuard` | DONE | written by ULTRA-00091 (`rest.astro` and mirror: "Params loaded from the URI", "Two-phase evaluation") after the routes merge; the saas side by ULTRA-00393 |
+| 2 Funktor auth endpoint table (`select-org`, `activate/resend`) | DONE / STALE | the mirror's table lists `select-org` and matches every route and verb of `AuthApiClient` on master (checked); `activate/resend` does not exist (a re-send is a repeated sign-up, as the pages say): STALE. `auth.astro` keeps its endpoint paragraph, no table (compact) |
 | 2 Kraft form-validation i18n, `I18nController` / `Translations`, `urlParam` | FIXED | controller, `by Translations` and language switch were already in `i18n/kraft.astro` and `llms/i18n.md`; `kraft/forms.astro` and `llms/kraft.md` now say messages translate (call-site ones do not), rules are `suspend`, `GenericRule(i18nFn)`, and link there; new "Query parameters as state" (`urlParam`, `urlParams`) in `kraft/routing.astro` and `llms/kraft.md` |
-| 2 Slumber value classes, kotlinx JSON interop codecs | OPEN | Slumber decoding changes on unmerged branches now |
+| 2 Slumber value classes, kotlinx JSON interop codecs | OPEN | Slumber is still in review on a worktree |
 | 2 Kontainer `KontainerTracker` | STALE | tracking cannot be switched on from outside `ultra:kontainer` (`KontainerBuilder.build(config)` is internal; see `KontainerCollector` KDoc); nothing a user can use |
 | 2 Kontainer `KontainerAware` | FIXED | one paragraph in `kontainer/advanced.astro` and `llms/kontainer.md` (Injecting the container) |
 | 2 Vault `BatchInsertRepository`, `QueryProfiler`, `vault*` CLI | FIXED | new "Batch insert, profiling and CLI" in `vault/repository.astro` and `llms/vault.md`: the three batch methods, `VaultConfig(profile, explain)`, `driver.withholdingQueryValues()`, the four `vault:*` commands |
@@ -111,3 +111,6 @@ Status per item: DONE (already fixed), FIXED (fixed now), STALE (moot), OPEN (wi
   docs-site build green.
 - 2026-12-10: inspect re-audit: funktor/inspect FIXED (see the table). Left OPEN: REST, auth, Slumber (in review on
   worktrees, ULTRA-00051/53, ULTRA-00340). docs-site build green.
+- 2026-12-10: re-audit of the auth, REST, messaging, cluster and core items after the routes and kraft-msg merges:
+  REST DONE (ULTRA-00091), auth endpoint table DONE (`activate/resend` STALE). Left OPEN: Slumber (in review).
+  No other item of the table is in these areas.
