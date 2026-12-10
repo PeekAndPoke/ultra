@@ -712,7 +712,10 @@ beat is older than `ttl` is dead and may be taken over. `useKarango`/`useMonko` 
 on every server. Past `maxHold` the heartbeat stops with one warning; the lock dies about one `heartbeatInterval` (plus
 the last beat's duration) before `maxHold + ttl`, never later. The handler is not cancelled: its work may run twice and
 stuck handlers can pile up, so give them their own timeouts. `maxHold` applies to every lock of the provider,
-`tryToLockReloadAndSave` included.
+`tryToLockReloadAndSave` included. `ttl` > two intervals + worst DB stall + clock skew (NTP required), at most 15 min;
+`ttl`/`heartbeatInterval` the same on every server (change in two deploys). A lock found taken over is logged (work may run
+twice), the handler runs on; an invariant still needs a conditional write. Without `maxHold`, bound handlers with `withTimeout`;
+`funktor:cluster:release-locks` frees every lock by hand.
 
 Depot: `listItems(path)` returns folders and files mixed, by name (`DepotItem.nameOrder`), on every backend; a
 third-party `DepotRepository` must sort the same way. On S3 it reads every page of the folder;
