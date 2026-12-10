@@ -20,6 +20,9 @@ class DoubleSlumberSpec : SlumbererSpecHelper(
  * and to Double?
  */
 private val awakeNonNull = listOf(
+    // The non-finite texts, exactly (ULTRA-00340 decision 59).
+    tuple("Infinity", Double.POSITIVE_INFINITY),
+    tuple("-Infinity", Double.NEGATIVE_INFINITY),
     tuple(0, 0.0),
     tuple(0.toByte(), 0.0),
     tuple(0.toShort(), 0.0),
@@ -47,10 +50,9 @@ private val awakeNonNull = listOf(
  * Samples that are refused. Awaking a Double must throw. Awaking a Double? must give null.
  */
 private val awakeNullable = listOf(
+    "nan",
+    "+Infinity",
     BigDecimal("1e999"),
-    "NaN",
-    "Infinity",
-    "-Infinity",
     "1e999",
     "1e-400",
     "0x1p4",

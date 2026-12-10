@@ -7,6 +7,8 @@ import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.peekandpoke.ultra.datetime.MpLocalTime
 import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.vault.Database
 import io.peekandpoke.ultra.vault.DefaultEntityCache
@@ -19,6 +21,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import org.bson.Document
 import org.bson.codecs.configuration.CodecConfigurationException
 import java.math.BigInteger
+import java.time.LocalTime
 
 /** ULTRA-00340 strict gate round 1: scalar map keys (MAJOR C) and big integers (m7) through MongoDB. */
 class MonkoScalarKeysSpec : StringSpec() {
@@ -42,7 +45,25 @@ class MonkoScalarKeysSpec : StringSpec() {
     )
 
     /** A Double beyond the Long range (strict gate round 2, decision 55). */
-    data class BigDoubleDoc(val d: Double, val any: Any?, val json: JsonObject)
+    data class BigDoubleDoc(
+        val d: Double,
+        val any: Any?,
+        val json: JsonObject,
+        val f: Float,
+        val n: Number,
+        val list: List<Double>,
+    ) {
+        companion object {
+            fun of(d: Double) =
+                BigDoubleDoc(d, d, JsonObject(mapOf("n" to JsonPrimitive(d))), d.toFloat(), d, listOf(1.0, d))
+        }
+    }
+
+    /** Time keys, written as their number's text (decision 58). */
+    data class TimeKeysDoc(val mp: Map<MpLocalTime, String>, val jt: Map<LocalTime, String>)
+
+    /** Non-finite numbers (decision 59). */
+    data class NonFiniteDoc(val d: Double, val f: Float, val any: Any?)
 
     /** An integer beyond Long in a JsonObject field and in an Any field (m7). */
     data class BigDoc(val json: JsonObject, val any: Any?)
@@ -65,6 +86,18 @@ class MonkoScalarKeysSpec : StringSpec() {
     class BigDoubleRepo(driver: MonkoDriver) :
         MonkoRepository<BigDoubleDoc>(name = "monko_big_double_spec", storedType = kType(), driver = driver)
 
+    class TimeKeysRepo(driver: MonkoDriver) :
+        MonkoRepository<TimeKeysDoc>(name = "monko_time_keys_spec", storedType = kType(), driver = driver) {
+        val raw: MongoCollection<Document> get() = driver.database.getCollection<Document>(name)
+    }
+
+    class NonFiniteRepo(driver: MonkoDriver) :
+        MonkoRepository<NonFiniteDoc>(name = "monko_non_finite_spec", storedType = kType(), driver = driver) {
+        val raw: MongoCollection<Document> get() = driver.database.getCollection<Document>(name)
+    }
+
+    private lateinit var times: TimeKeysRepo
+    private lateinit var nonFinite: NonFiniteRepo
     private lateinit var more: MoreKeysRepo
     private lateinit var doubles: BigDoubleRepo
 
@@ -88,7 +121,9 @@ class MonkoScalarKeysSpec : StringSpec() {
         val bigs = BigRepo(driver)
         more = MoreKeysRepo(driver)
         doubles = BigDoubleRepo(driver)
-        all = listOf(keys, bigs, more, doubles)
+        times = TimeKeysRepo(driver)
+        nonFinite = NonFiniteRepo(driver)
+        all = listOf(keys, bigs, more, doubles, times, nonFinite)
 
         keys to bigs
     }
@@ -153,9 +188,12 @@ class MonkoScalarKeysSpec : StringSpec() {
             check(repos.first.name.isNotEmpty())
             doubles.removeAll()
 
-            listOf(1.8446744073709552E19, 1.0E19, 9.223372036854775807E18, 1e20).forEach { d ->
+            listOf(
+                1.8446744073709552E19, 1.0E19, 9.223372036854775807E18, 1e20,
+                -1.8446744073709552E19, Double.MAX_VALUE, 1e21,
+            ).forEach { d ->
                 withClue("$d") {
-                    val expected = BigDoubleDoc(d, d, JsonObject(mapOf("n" to JsonPrimitive(d))))
+                    val expected = BigDoubleDoc.of(d)
                     val stored = doubles.insert(expected)
                     stored.value shouldBe expected
 
@@ -164,6 +202,59 @@ class MonkoScalarKeysSpec : StringSpec() {
 
                     doubles.save(found.modify { it.copy(d = d) }).value shouldBe expected
                     doubles.findById(stored._id).shouldNotBeNull().value shouldBe expected
+                }
+            }
+        }
+
+        "MpLocalTime and LocalTime keys round-trip, inserted and saved over (decision 58)" {
+            check(repos.first.name.isNotEmpty())
+            times.removeAll()
+            val first = TimeKeysDoc(
+                mp = mapOf(MpLocalTime.of(10, 20, 30, 123) to "a", MpLocalTime.of(0, 0, 0, 0) to "b"),
+                jt = mapOf(LocalTime.of(10, 20, 30) to "a"),
+            )
+            val stored = times.insert(first)
+            stored.value shouldBe first
+            times.findById(stored._id).shouldNotBeNull().value shouldBe first
+
+            val rawDoc = times.raw.find().firstOrNull().shouldNotBeNull()
+            (rawDoc["mp"] as Document).keys shouldBe setOf("37230123", "0")
+            (rawDoc["jt"] as Document).keys shouldBe setOf("37230")
+
+            val second = TimeKeysDoc(
+                mp = mapOf(MpLocalTime.of(23, 59, 59, 999) to "z"),
+                jt = mapOf(LocalTime.NOON to "n"),
+            )
+            times.save(stored.modify { second }).value shouldBe second
+            times.findById(stored._id).shouldNotBeNull().value shouldBe second
+        }
+
+        "a non-finite Double, Float or Any is stored as a BSON double and reads back as itself (decision 59)" {
+            check(repos.first.name.isNotEmpty())
+            nonFinite.removeAll()
+
+            listOf(
+                Triple(Double.NaN, Float.NaN, "NaN"),
+                Triple(Double.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, "Infinity"),
+                Triple(Double.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, "-Infinity"),
+            ).forEach { (d, f, text) ->
+                withClue(text) {
+                    nonFinite.removeAll()
+                    val expected = NonFiniteDoc(d, f, d)
+
+                    val stored = nonFinite.insert(expected)
+                    stored.value shouldBe expected
+
+                    val rawDoc = nonFinite.raw.find().firstOrNull().shouldNotBeNull()
+                    // Boxed equals: NaN equals NaN there, unlike in shouldBe.
+                    listOf("d", "f", "any").forEach { field -> (rawDoc[field] == d) shouldBe true }
+                    rawDoc.toJson() shouldContain """"any": {"${'$'}numberDouble": "$text"}"""
+
+                    val found = nonFinite.findById(stored._id).shouldNotBeNull()
+                    found.value shouldBe expected
+
+                    nonFinite.save(found).value shouldBe expected
+                    nonFinite.findById(stored._id).shouldNotBeNull().value shouldBe expected
                 }
             }
         }

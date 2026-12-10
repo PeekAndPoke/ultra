@@ -8,6 +8,7 @@ import io.peekandpoke.ultra.slumber.JsonUtil.toJsonElement
 import io.peekandpoke.ultra.slumber.awake
 import io.peekandpoke.ultra.slumber.matrix.shouldEqualStrictly
 import io.peekandpoke.ultra.slumber.slumber
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import java.math.BigDecimal
@@ -61,8 +62,6 @@ class C10NumbersSpec : StringSpec({
     // Non-finite numbers /////////////////////////////////////////////////////////////////////////////////////////
 
     "P4A-13 P4B-3 P4C-2 P7C-1 G4: Double, Float and Number refuse a non-finite value made from finite input" {
-        shouldThrow<AwakerException> { codec.awake(typeOf<C10Price>(), mapOf("price" to "NaN")) }
-        shouldThrow<AwakerException> { codec.awake(typeOf<C10Price>(), mapOf("price" to "Infinity")) }
         shouldThrow<AwakerException> { codec.awake(typeOf<C10Price>(), mapOf("price" to "1e999")) }
         shouldThrow<AwakerException> { codec.awake(typeOf<C10Ratio>(), mapOf("ratio" to 1e39)) }
         shouldThrow<AwakerException> { codec.awake(typeOf<C10Ratio>(), mapOf("ratio" to "1e39")) }
@@ -84,8 +83,35 @@ class C10NumbersSpec : StringSpec({
         codec.awake(typeOf<C10Amount>(), mapOf("amount" to Double.NaN)) shouldEqualStrictly C10Amount(Double.NaN)
     }
 
+    "decision 59: Double and Float read exactly the texts NaN, Infinity and -Infinity, as master did" {
+        codec.awake(typeOf<C10Price>(), mapOf("price" to "NaN")) shouldEqualStrictly C10Price(Double.NaN)
+        codec.awake(typeOf<C10Price>(), mapOf("price" to "Infinity")) shouldEqualStrictly
+                C10Price(Double.POSITIVE_INFINITY)
+        codec.awake(typeOf<C10Price>(), mapOf("price" to "-Infinity")) shouldEqualStrictly
+                C10Price(Double.NEGATIVE_INFINITY)
+        codec.awake(typeOf<C10Ratio>(), mapOf("ratio" to "NaN")) shouldEqualStrictly C10Ratio(Float.NaN)
+        codec.awake(typeOf<C10Ratio>(), mapOf("ratio" to "-Infinity")) shouldEqualStrictly
+                C10Ratio(Float.NEGATIVE_INFINITY)
+
+        // Other text stays refused; Number does not read them; Any keeps the String.
+        listOf("nan", "NAN", " NaN", "+Infinity", "Inf", "-NaN", "infinity").forEach { text ->
+            shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), text) }
+            shouldThrow<AwakerException> { codec.awake(typeOf<Float>(), text) }
+        }
+        shouldThrow<AwakerException> { codec.awake(typeOf<Number>(), "NaN") }
+        codec.awake(typeOf<Any>(), "NaN") shouldEqualStrictly "NaN"
+    }
+
     "P4B-3 P4C-2 P7C-1: a value awoken from a body can be written back as JSON" {
-        listOf("NaN", "Infinity", "-Infinity", "1e999").forEach { text ->
+        // The non-finite texts read since decision 59; plain JSON has no such number, so encoding refuses them.
+        listOf("NaN", "Infinity", "-Infinity").forEach { text ->
+            val awoken = codec.awake(typeOf<C10Price>(), mapOf("price" to text))!!
+            shouldThrow<SerializationException> {
+                Json.encodeToString(JsonElement.serializer(), codec.slumber(awoken).toJsonElement())
+            }
+        }
+
+        listOf("1e999").forEach { text ->
             val awoken = try {
                 codec.awake(typeOf<C10Price>(), mapOf("price" to text))
             } catch (_: AwakerException) {
@@ -244,7 +270,7 @@ class C10NumbersSpec : StringSpec({
         shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), "1e-400") }
         shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), "-1e-400") }
         shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), BigDecimal("1e-400")) }
-        shouldThrow<AwakerException> { codec.awake(typeOf<Double>(), "NaN") }
+        codec.awake(typeOf<Double>(), "NaN") shouldEqualStrictly Double.NaN
         // A zero written as text is a zero, not an underflow.
         codec.awake(typeOf<Double>(), "0e-400") shouldEqualStrictly 0.0
         codec.awake(typeOf<Double>(), "0.000") shouldEqualStrictly 0.0

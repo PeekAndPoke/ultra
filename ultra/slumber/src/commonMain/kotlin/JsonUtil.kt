@@ -34,8 +34,8 @@ object JsonUtil {
 
     /**
      * Unwraps a [JsonElement] into plain Kotlin: null, Map, List, String, Boolean, Long, Double, or a `BigInteger`
-     * for an integer beyond the `Long` range (on the JVM; refused elsewhere). The codec refuses that value at its path
-     * (ULTRA-00340 decision 54); the exact value is kept so the refusal can name it.
+     * for an integer beyond the `Long` range (on the JVM; refused elsewhere). The codec reads it as the nearest double
+     * into a `Double`, `Float` or `Number` and refuses it at its path elsewhere (ULTRA-00340 decisions 54, 55).
      *
      * Only JSON is accepted: a literal that is not `true`, `false` or a JSON number (`abc`, `TRUE`, `NaN`, `1d`,
      * `0x1p3`, `007`) is refused, as is a number whose Double is infinite (`1e999`) or zero although its digits are

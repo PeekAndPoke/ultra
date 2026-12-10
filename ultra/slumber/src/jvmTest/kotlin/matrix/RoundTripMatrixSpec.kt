@@ -50,13 +50,6 @@ private val mpLocalDateTime = MpLocalDateTime.of(2026, 12, 8, 10, 20, 30, 123)
 private fun dateMap(ts: Long, human: String, timezone: String = "UTC") =
     mapOf("ts" to ts, "timezone" to timezone, "human" to human)
 
-/**
- * A time key writes as its number's text (P4A-2, F5), which the time awakers do not read: F5 QUESTION (read exact
- * integer text, decision 2, or refuse such keys on write). Before F5 the key stayed a number, which JSON refused.
- */
-private fun timeKey(text: String) =
-    pin(Dim.AsMapKey, "F5 Q", Cell(Res.Is(mapOf(text to "k")), Res.Throws(AwakerException::class)))
-
 /** A key that writes as a Map, a List or null is refused on write, as no JSON object key (decision 20, F5; was F9). */
 private val nonScalarKey = slumberThrows(Dim.AsMapKey, "decision 20", SlumbererException::class)
 
@@ -214,7 +207,7 @@ val matrixRows: List<MatrixRow> = listOf(
     // Seconds of the day, an Int; below a second is dropped silently (A-2). MpLocalTime writes millis (H2).
     mxRow<LocalTime>(
         "j.t.LocalTime", LocalTime.of(10, 20, 30, 123_456_789), rt(37230, LocalTime.of(10, 20, 30)),
-        ::MxJtLocalTimeChild, ids = "H2,A-2", pins = listOf(timeKey("37230")),
+        ::MxJtLocalTimeChild, ids = "H2,A-2",
     ),
     mxRow<Instant>(
         "j.t.Instant", Instant.parse("2026-12-08T10:20:30.123456789Z"),
@@ -258,7 +251,6 @@ val matrixRows: List<MatrixRow> = listOf(
     // Milliseconds of the day, a Long; java.time.LocalTime writes seconds (H2).
     mxRow(
         "MpLocalTime", MpLocalTime.of(10, 20, 30, 123), rt(37_230_123L), ::MxMpLocalTimeChild, ids = "H2",
-        pins = listOf(timeKey("37230123")),
     ),
     mxRow(
         "MpLocalTimeSlot", MpLocalTimeSlot.of(MpLocalTime.of(10, 0), MpLocalTime.of(11, 30)),

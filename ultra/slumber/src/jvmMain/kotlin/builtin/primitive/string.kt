@@ -2,7 +2,7 @@ package io.peekandpoke.ultra.slumber.builtin.primitive
 
 import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.Slumberer
-import io.peekandpoke.ultra.slumber.refuseBigIntegers
+import io.peekandpoke.ultra.slumber.refuseBigInteger
 import java.math.BigInteger
 
 /**
@@ -14,7 +14,7 @@ object StringAwaker : Awaker {
     override fun awake(data: Any?, context: Awaker.Context): String? = when (data) {
         is String -> data
         // An integer beyond the Long range is not read (decision 54).
-        is BigInteger -> data.also { context.refuseBigIntegers(it) }.toString()
+        is BigInteger -> data.also { context.refuseBigInteger(it) }.toString()
         is Number -> data.toString()
         is Char -> data.toString()
         is Boolean -> data.toString()

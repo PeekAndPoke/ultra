@@ -18,6 +18,9 @@ class FloatSlumberSpec : SlumbererSpecHelper(
  * and to Float?
  */
 private val awakeNonNull = listOf(
+    // The non-finite texts, exactly (ULTRA-00340 decision 59).
+    tuple("Infinity", Float.POSITIVE_INFINITY),
+    tuple("-Infinity", Float.NEGATIVE_INFINITY),
     tuple(0, 0f),
     tuple(0.toByte(), 0f),
     tuple(0.toShort(), 0f),
@@ -42,12 +45,12 @@ private val awakeNonNull = listOf(
  * Samples that are refused. Awaking a Float must throw. Awaking a Float? must give null.
  */
 private val awakeNullable = listOf(
+    "nan",
+    "+Infinity",
     Double.MAX_VALUE,
     1e39,
     1e-50,
     "1e39",
-    "NaN",
-    "Infinity",
     "1.5f",
     null,
     false,

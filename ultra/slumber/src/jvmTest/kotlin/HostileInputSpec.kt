@@ -87,6 +87,17 @@ data class HiEdge(
     val tags: List<String>? = null,
 )
 
+/** [value] as a JsonElement, built without JsonUtil, as the expectation for it. */
+fun jsonOf(value: Any?): JsonElement = when (value) {
+    null -> JsonNull
+    is Map<*, *> -> JsonObject(value.entries.associate { (k, v) -> k as String to jsonOf(v) })
+    is List<*> -> JsonArray(value.map { jsonOf(it) })
+    is String -> JsonPrimitive(value)
+    is Number -> JsonPrimitive(value)
+    is Boolean -> JsonPrimitive(value)
+    else -> error("not JSON: $value")
+}
+
 /** A map that counts how often its entries are read. */
 class CountingMap(private val inner: Map<String, Any?>) : AbstractMap<String, Any?>() {
     var entryReads = 0
@@ -287,10 +298,43 @@ class HostileInputSpec : StringSpec({
                 (bounded.awake(typeOf<HiEdge>(), written) == edge) shouldBe true
                 (bounded.awake(typeOf<Any>(), written) == written) shouldBe true
                 (bounded.awake(typeOf<Map<String, Any?>>(), written) == written) shouldBe true
-                (bounded.awake(typeOf<JsonElement>(), written) == written.toJsonElement(maxDepth)) shouldBe true
+                (bounded.awake(typeOf<JsonElement>(), written) == jsonOf(written)) shouldBe true
                 shouldThrow<SlumbererException> { bounded.slumber(typeOf<HiEdge>(), HiEdge(next = edge)) }
             }
         }
+    }
+
+    "QUESTION 7: a value read at the limit is refused on write, typed (HiTagged) and through Any" {
+        // Typed: the innermost of chain(256) is at step 256; its defaulted `tags` would be written at step 257.
+        val tagged = codec.awake(typeOf<HiTagged>(), chain(256)) as HiTagged
+        shouldThrow<SlumbererException> { codec.slumber(typeOf<HiTagged>(), tagged) }.reason shouldBe
+                "nested deeper than 256 levels (SlumberConfig.maxDepth)"
+
+        // Free-form: the innermost list is enclosed by 5 containers and read; its scalar takes step 6 on write.
+        val data = listOf(listOf(listOf(listOf(listOf(listOf("x"))))))
+        shallow.awake(typeOf<Any>(), data) shouldBe data
+        shouldThrow<SlumbererException> { shallow.slumber(typeOf<Any>(), data) }.path shouldBe "root[0][0][0][0][0][0]"
+    }
+
+    "a big integer past the depth limit gets the big-integer reason, at its full path" {
+        val data = listOf(listOf(listOf(listOf(listOf(listOf(BigInteger.TWO.pow(70)))))))
+
+        val error = shouldThrow<AwakerException> { shallow.awake(typeOf<Any>(), data) }
+        error.reason shouldBe "an integer beyond the Long range is not read"
+        error.path shouldBe "root[0][0][0][0][0][0]"
+    }
+
+    "a supplementary format character and a lone surrogate are replaced by one ?" {
+        val tag = String(Character.toChars(0xE0041))
+        val text = "a${tag}b${Char(0xD800)}c"
+
+        shouldThrow<SlumbererException> {
+            codec.createSlumbererContext().reject(input = null, reason = text)
+        }.reason shouldBe "a?b?c"
+
+        shouldThrow<AwakerException> {
+            codec.awake(typeOf<HiTags>(), mapOf("tags" to mapOf(text to null)))
+        }.path shouldBe "root.tags[\"a?b?c\"]"
     }
 
     "a reason and a log line carry no format character: bidi marks, zero-width characters, the BOM" {

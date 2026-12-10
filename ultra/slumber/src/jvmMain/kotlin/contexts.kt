@@ -68,15 +68,14 @@ internal class PathNode(val parent: PathNode?, val kind: StepKind, val step: Any
             }
 
             val sb = StringBuilder(minOf(text.length, MAX_KEY_CHARS) + 8).append('"')
-            cutAt(text, MAX_KEY_CHARS).forEach { c ->
-                when {
-                    c == '"' -> sb.append("\\\"")
-                    c == '\\' -> sb.append("\\\\")
-                    c == '\n' -> sb.append("\\n")
-                    c == '\r' -> sb.append("\\r")
-                    c == '\t' -> sb.append("\\t")
-                    isUnsafeChar(c) -> sb.append('?')
-                    else -> sb.append(c)
+            cutAt(text, MAX_KEY_CHARS).codePoints().forEach { cp ->
+                when (cp) {
+                    '"'.code -> sb.append("\\\"")
+                    '\\'.code -> sb.append("\\\\")
+                    '\n'.code -> sb.append("\\n")
+                    '\r'.code -> sb.append("\\r")
+                    '\t'.code -> sb.append("\\t")
+                    else -> if (isUnsafeCodePoint(cp)) sb.append('?') else sb.appendCodePoint(cp)
                 }
             }
             if (text.length > MAX_KEY_CHARS) sb.append("...")
@@ -149,18 +148,26 @@ internal fun oneLine(text: String?): String? = text
     ?.let { if (it.length > 200) cutAt(it, 200) + "..." else it }
 
 /**
- * True for a character a message must not carry raw: a control (C0, DEL, C1), a format character (bidi marks,
- * embeddings, overrides and isolates, zero-width characters, the BOM) and the line and paragraph separators.
+ * True for a code point a message must not carry raw: a control (C0, DEL, C1), a format character (bidi marks,
+ * embeddings, overrides and isolates, zero-width characters, the BOM, tag characters), the line and paragraph
+ * separators and a lone surrogate.
  */
-internal fun isUnsafeChar(c: Char): Boolean = when (Character.getType(c).toByte()) {
-    Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> true
+internal fun isUnsafeCodePoint(cp: Int): Boolean = when (Character.getType(cp).toByte()) {
+    Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR,
+    Character.SURROGATE,
+    -> true
+
     else -> false
 }
 
-/** [text] with every [isUnsafeChar] replaced by `?`. */
-internal fun safeText(text: String): String = when (text.any(::isUnsafeChar)) {
-    true -> text.map { if (isUnsafeChar(it)) '?' else it }.joinToString("")
-    false -> text
+/** [text] with every [isUnsafeCodePoint] replaced by one `?`. */
+internal fun safeText(text: String): String {
+    if (text.codePoints().noneMatch { isUnsafeCodePoint(it) }) return text
+
+    val sb = StringBuilder(text.length)
+    text.codePoints().forEach { cp -> if (isUnsafeCodePoint(cp)) sb.append('?') else sb.appendCodePoint(cp) }
+
+    return sb.toString()
 }
 
 /** [text] cut to at most [max] characters, never between the two halves of a surrogate pair. */
@@ -239,6 +246,17 @@ internal class AwakerContext private constructor(
             cause = cause,
         )
     }
+
+    /** A child that is not checked against the depth limit: only to name the path of a refused value. */
+    internal fun unlimitedChild(kind: StepKind, step: Any?): AwakerContext = AwakerContext(
+        codec = codec,
+        rootType = rootType,
+        attributes = attributes,
+        maxDepth = maxDepth,
+        node = PathNode(node, kind, step, depth + 1),
+        diagnostics = diagnostics,
+        quiet = quiet,
+    )
 
     private fun child(kind: StepKind, step: Any?): AwakerContext {
         val next = AwakerContext(
@@ -328,40 +346,70 @@ internal fun isBeyondLong(data: Any?): Boolean = data is BigInteger && data.bitL
 private class MapValueStep(val key: Any?)
 
 /**
+ * Refuses an integer beyond the Long range at this position: [data] itself, not what it holds (decision 54). For a
+ * scalar target that takes any value, such as `String` or `Comparable`.
+ */
+internal fun Awaker.Context.refuseBigInteger(data: Any?) {
+    if (isBeyondLong(data)) {
+        reject(input = null, expectedType = null, reason = BIG_INTEGER_REASON, recoverable = false)
+    }
+}
+
+/**
  * Refuses an integer beyond the Long range in [data] with a non-recoverable [AwakerException] at its own path
- * (decision 54). For free-form values (`Any`, `JsonElement`), which are not stepped into; call it after the depth
- * check. One depth-first search carries the path; contexts are built only for a hit.
+ * (decision 54), also past the depth limit. For free-form values (`Any`, `JsonElement`), which are not stepped
+ * into; call it after the depth check. The search allocates nothing until it finds one.
  */
 internal fun Awaker.Context.refuseBigIntegers(data: Any?) {
-    val path = ArrayList<Any>()
-
-    if (!findBeyondLong(data, path)) return
+    val reversed = pathToBeyondLong(data) ?: return
 
     var at: Awaker.Context = this
-    path.forEach { step ->
-        at = if (step is MapValueStep) at.stepIntoMapValue(step.key) else at.stepIntoIndex(step as Int)
+    for (i in reversed.indices.reversed()) {
+        val step = reversed[i]
+        val kind = if (step is MapValueStep) StepKind.MAP_VALUE else StepKind.INDEX
+        val key = if (step is MapValueStep) step.key else step
+        at = (at as? AwakerContext)?.unlimitedChild(kind, key)
+            ?: if (step is MapValueStep) at.stepIntoMapValue(step.key) else at.stepIntoIndex(step as Int)
     }
 
     at.reject(input = null, expectedType = null, reason = BIG_INTEGER_REASON, recoverable = false)
 }
 
-/** True when [data] is or holds an integer beyond the Long range; [path] then leads to the first one. */
-private fun findBeyondLong(data: Any?, path: MutableList<Any>): Boolean {
-    fun visit(step: Any, value: Any?): Boolean {
-        path.add(step)
-        if (findBeyondLong(value, path)) return true
-        path.removeAt(path.size - 1)
-        return false
+/** The steps to the first integer beyond the Long range in [data], innermost first; null when there is none. */
+private fun pathToBeyondLong(data: Any?): MutableList<Any?>? {
+    when (data) {
+        is BigInteger -> return if (isBeyondLong(data)) ArrayList() else null
+
+        is Map<*, *> -> for ((key, value) in data) {
+            if (value != null && !isLeafWithoutBigInteger(value)) {
+                pathToBeyondLong(value)?.let { return it.apply { add(MapValueStep(key)) } }
+            }
+        }
+
+        is Collection<*> -> {
+            var index = 0
+            for (value in data) {
+                if (value != null && !isLeafWithoutBigInteger(value)) {
+                    pathToBeyondLong(value)?.let { return it.apply { add(index) } }
+                }
+                index++
+            }
+        }
+
+        is Array<*> -> for (index in data.indices) {
+            val value = data[index]
+            if (value != null && !isLeafWithoutBigInteger(value)) {
+                pathToBeyondLong(value)?.let { return it.apply { add(index) } }
+            }
+        }
     }
 
-    return when (data) {
-        is BigInteger -> isBeyondLong(data)
-        is Map<*, *> -> data.entries.any { (key, value) -> visit(MapValueStep(key), value) }
-        is Collection<*> -> data.withIndex().any { (index, value) -> visit(index, value) }
-        is Array<*> -> data.withIndex().any { (index, value) -> visit(index, value) }
-        else -> false
-    }
+    return null
 }
+
+/** True for a value [pathToBeyondLong] need not descend into. */
+private fun isLeafWithoutBigInteger(value: Any): Boolean =
+    value !is BigInteger && value !is Map<*, *> && value !is Collection<*> && value !is Array<*>
 
 /** The reason of the depth limit, in both directions. */
 internal fun depthReason(maxDepth: Int) = "nested deeper than $maxDepth levels (SlumberConfig.maxDepth)"

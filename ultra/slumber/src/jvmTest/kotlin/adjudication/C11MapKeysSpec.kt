@@ -2,6 +2,7 @@ package io.peekandpoke.ultra.slumber.adjudication
 
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
+import io.peekandpoke.ultra.datetime.MpLocalTime
 import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
 import io.peekandpoke.ultra.slumber.SlumbererException
@@ -11,6 +12,7 @@ import io.peekandpoke.ultra.slumber.matrix.shouldEqualStrictly
 import io.peekandpoke.ultra.slumber.slumber
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.time.LocalTime
 import kotlin.reflect.typeOf
 
 // ULTRA-00340 step D, cluster C-11: map keys.
@@ -93,7 +95,27 @@ class C11MapKeysSpec : StringSpec({
                 doubles
         codec.awake(typeOf<Map<Float, Int>>(), codec.slumber(typeOf<Map<Float, Int>>(), floats)) shouldEqualStrictly
                 floats
-        // Values still refuse the text (decision 3).
-        shouldThrow<AwakerException> { codec.awake(typeOf<Map<String, Double>>(), mapOf("a" to "NaN")) }
+        // Values read the text too since decision 59.
+        codec.awake(typeOf<Map<String, Double>>(), mapOf("a" to "-Infinity")) shouldEqualStrictly
+                mapOf("a" to Double.NEGATIVE_INFINITY)
+    }
+
+    "decision 58: MpLocalTime and LocalTime keys read the integer text they are written as, only as keys" {
+        val mp = mapOf(MpLocalTime.of(10, 20, 30, 123) to "a", MpLocalTime.of(0, 0, 0, 0) to "b")
+        val jt = mapOf(LocalTime.of(10, 20, 30) to "a", LocalTime.MIDNIGHT to "b")
+
+        codec.slumber(typeOf<Map<MpLocalTime, String>>(), mp) shouldEqualStrictly mapOf("37230123" to "a", "0" to "b")
+        codec.slumber(typeOf<Map<LocalTime, String>>(), jt) shouldEqualStrictly mapOf("37230" to "a", "0" to "b")
+
+        codec.awake(typeOf<Map<MpLocalTime, String>>(), mapOf("37230123" to "a", "0" to "b")) shouldEqualStrictly mp
+        codec.awake(typeOf<Map<LocalTime, String>>(), mapOf("37230" to "a", "0" to "b")) shouldEqualStrictly jt
+
+        // Only the text they write: no sign, no leading zero, no padding, no fraction; and never as a value.
+        listOf("037230", "+37230", "-1", " 37230", "37230.0", "1e3", "").forEach { text ->
+            shouldThrow<AwakerException> { codec.awake(typeOf<Map<LocalTime, String>>(), mapOf(text to "a")) }
+            shouldThrow<AwakerException> { codec.awake(typeOf<Map<MpLocalTime, String>>(), mapOf(text to "a")) }
+        }
+        shouldThrow<AwakerException> { codec.awake(typeOf<LocalTime>(), "37230") }
+        shouldThrow<AwakerException> { codec.awake(typeOf<MpLocalTime>(), "37230123") }
     }
 })

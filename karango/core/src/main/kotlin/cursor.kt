@@ -63,7 +63,7 @@ class KarangoCursor<T>(
                     for (raw in cursor.result) {
                         val deserialized = profiler.measureDeserializer {
                             @Suppress("UNCHECKED_CAST")
-                            codec.awake(type, doublesBeyondLong(raw)) as T
+                            codec.awake(type, doublesBeyondLong(raw, codec.config.maxDepth)) as T
                         }
 
                         if (deserialized is Stored<*>) {
@@ -125,22 +125,20 @@ class KarangoCursor<T>(
     }
 }
 
-/** Nesting walked by [doublesBeyondLong]; a deeper document is left as it is, the codec's depth limit refuses it. */
-private const val UNTYPED_MAX_DEPTH = 1_000
-
 /**
  * [raw], as the driver's untyped read gives it, with every integer beyond the Long range as the [Double] ArangoDB
  * stores: it prints a double of 2^64 and up in plain digits, which the read turns into a [BigInteger] (ULTRA-00340
- * decision 55). [raw] itself, not a copy, when it holds none.
+ * decision 55). [raw] itself, not a copy, when it holds none. Walks the containers the codec reads, those enclosed by
+ * at most [maxDepth] containers; a deeper one is left as it is, the codec refuses it.
  */
-internal fun doublesBeyondLong(raw: Any?, depth: Int = 0): Any? = when {
+internal fun doublesBeyondLong(raw: Any?, maxDepth: Int, depth: Int = 0): Any? = when {
     raw is BigInteger -> if (raw.bitLength() > 63) raw.toDouble() else raw
-    depth >= UNTYPED_MAX_DEPTH -> raw
+    depth > maxDepth -> raw
 
     raw is Map<*, *> -> {
         var copy: LinkedHashMap<Any?, Any?>? = null
         raw.forEach { (key, value) ->
-            val converted = doublesBeyondLong(value, depth + 1)
+            val converted = doublesBeyondLong(value, maxDepth, depth + 1)
             if (converted !== value) (copy ?: LinkedHashMap<Any?, Any?>(raw).also { copy = it })[key] = converted
         }
         copy ?: raw
@@ -149,7 +147,7 @@ internal fun doublesBeyondLong(raw: Any?, depth: Int = 0): Any? = when {
     raw is List<*> -> {
         var copy: ArrayList<Any?>? = null
         raw.forEachIndexed { index, value ->
-            val converted = doublesBeyondLong(value, depth + 1)
+            val converted = doublesBeyondLong(value, maxDepth, depth + 1)
             if (converted !== value) (copy ?: ArrayList<Any?>(raw).also { copy = it })[index] = converted
         }
         copy ?: raw

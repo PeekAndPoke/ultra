@@ -2529,6 +2529,19 @@ running with `--no-build-cache` fixed it.
 
 57. Strict gate round 2, maintainer (2026-12-10): **"Fix all, round 3 (Rec.)"**.
 
+58. Strict gate round 3, D3-M1, maintainer (2026-12-10), time keys: **"Read the integer text (Rec.)"**. `MpLocalTime`
+    and `java.time.LocalTime` map keys read the exact integer text they write (key-only, as decision 2 / 40a). The
+    "F5 Q" pin goes; both scalar-key specs: insert, `findById`, save over, `findById`, plus a Karango document
+    written in the old shape reads.
+
+59. Strict gate round 3, NaN on ArangoDB, maintainer (2026-12-10): **"Double/Float read the text (Rec.)"**. `Double`
+    and `Float` targets accept exactly `"NaN"`, `"Infinity"`, `"-Infinity"` as text (master's behaviour, decision
+    3); other text stays refused; `Any` keeps the string (recorded). Both-backend specs with non-finite `Double`,
+    `Float` and `Any`, insert/`findById`/save/`findById`, raw text pinned per backend. D3-m2 (a NaN inside a
+    `JsonElement` read on MongoDB, then refused on save): recorded for the docs/upgrading note, no change.
+
+60. Strict gate round 3, maintainer (2026-12-10): **"Fix all, round 4 (Rec.)"**.
+
 ## Fix batch F5 (2026-12-10)
 
 Collections and dispatch (row F5 of the Step D ledger), gate STANDARD, on `wt/slumber-fixes`. Not yet through the
@@ -2784,6 +2797,10 @@ No new failure outside the ULTRA-00381 and ULTRA-00382 lists.
   target, and refused at its path (`AwakerException`, a 400 on REST) by any other, `Any`, `Map` values,
   `JsonElement`s and `String` included; it was a `BigInteger` (decisions 54, 55). Karango reads a double that
   ArangoDB prints as such an integer (2^64 and up) as the `Double` it is.
+- Fixed: a `Double` or `Float` reads the texts `"NaN"`, `"Infinity"` and `"-Infinity"` exactly, as before; ArangoDB's
+  driver stores a non-finite number as such text. An `Any` field reads it back as the String (decision 59). Upgrading
+  note: a NaN inside a `JsonElement` read on MongoDB is refused when written back (JSON has no NaN).
+- Fixed: `MpLocalTime` and `java.time.LocalTime` map keys read the integer text they are written as (decision 58).
 - Breaking: depth counts containers only: a null field takes no step on write, and a free-form field (`Any`, `Map`,
   `JsonElement`) reads whatever the engine wrote at the limit (decision 56).
 - Breaking: `JsonUtil.unwrap` and `toJsonElement` count depth as the codec does: a container enclosed by more than
@@ -2851,8 +2868,8 @@ Experiment before grading (domain M1, the claim that Karango awakes an INSERT re
 
 Mutants (backup, mutate, full suite, restore, `cmp`): Slumber R1 `fitsDepth` counts scalars again (RED 2), R2 a null
 field takes a step (2), R3 the search rescans each map (1), R4 a `BigInteger` stays exact in `Number`/`Double` (5),
-R5 integer text beyond `Long` gives null (5), R6 `String` takes it (1), R7 `JsonPrimitive` takes it (1), R8 `Any`
-takes it (1), R9 FORMAT dropped from `isUnsafeChar` (2), R10 log line unfiltered (1), R11 the central `Codec` check
+R5 integer text beyond `Long` gives null (5), R6 `String` takes it (1), R7 `JsonPrimitive` takes it (1), R8 `InstanceOfAwaker`
+(`Comparable`) takes it (1; relabelled in round 3, was "`Any`"), R12 `AnyAwaker` takes it (4, run in round 3), R9 FORMAT dropped from `isUnsafeChar` (2), R10 log line unfiltered (1), R11 the central `Codec` check
 back (2). All restored identical. Karango K1 (the cursor hands the driver's `BigInteger` on unchanged): first
 SURVIVED, as a `Double` field reads it itself since decision 55 (2); the spec now also holds the double in an `Any`
 and a `JsonObject` field, and K1 is RED 1 ("Cannot read root.any: an integer beyond the Long range is not read").
@@ -2860,7 +2877,52 @@ Restored identical. Karango 1,723 tests and Monko 447, 0 failures; NaN, Infinity
 round-trip on both.
 
 QUESTION 7 (S2, recorded, no code): with a null field taking no step, the remaining case is a non-null value in the
-innermost position that awake accepts and slumber refuses; the `chain(5)` pin is otherwise unchanged.
+innermost position that awake accepts and slumber refuses; the `chain(5)` pin is otherwise unchanged. The free-form
+side (round 3): a value read through `Any` at the limit cannot be written back, since a scalar in the innermost
+container takes a step on write (the `HiTagged` `chain(256)` face); pinned by a test.
+
+## Strict gate F1 to F5, round 3 (rung 3, 2026-12-10)
+
+Not clean: 2 MAJORs. Decisions 58 to 60 answer it; round 4 at rung 3 follows.
+
+Experiment (the NaN probe, scratch specs, removed): a non-finite number in a `Double`, `Float` and `Any` field, and
+a `JsonObject` holding NaN; insert, `findById`, save, `findById`.
+
+| Value | ArangoDB | MongoDB |
+|---|---|---|
+| `Double` NaN, `Double` +Infinity, `Float` -Infinity | stored as the strings `"NaN"`, `"Infinity"`, `"-Infinity"` (the driver's Jackson); insert throws `AwakerException` "expected Double, got String" AFTER the write, `findById` too | BSON doubles (`{"$numberDouble": "NaN"}`); all four steps ok |
+| `Any` NaN | stored `"NaN"`; every step ok, but it reads back as the String `"NaN"` | a BSON double; ok, reads a Double |
+| `JsonObject` NaN | refused on write (`SlumbererException` "Not JSON"), nothing stored | the same |
+
+Master's `DoubleAwaker` and `FloatAwaker` read the text (`toDoubleOrNull`/`toFloatOrNull`) and master wrote the same
+strings, so master-written ArangoDB documents with a non-finite number stop loading on this branch.
+
+| # | Charter | Finding | Verdict | Change |
+|---|---|---|---|---|
+| D3-M1 | domain | `MpLocalTime` and `java.time.LocalTime` map keys are written as integer text that the time awakers refuse (the "F5 Q" pin, `RoundTripMatrixSpec.kt:57-58`) | CONFIRMED (coordinator) | Decision 58: `MapAwaker` hands such a key's text `0` or `[1-9][0-9]{0,18}` to the awaker as a number; as a key only, a value still refuses the text. Pin removed, the matrix rows round-trip. C11 test (written forms, refused forms `037230`, `+37230`, `-1`, padded, fractional). Both-backend specs: insert, `findById`, raw keys, save over, `findById`; a Karango document written in master's shape (the same object key) reads |
+| NaN | security probe | a non-finite `Double`/`Float` on ArangoDB: insert throws after the write, master-written documents stop loading | CONFIRMED (experiment) | Decision 59: `Double` and `Float` read exactly `"NaN"`, `"Infinity"`, `"-Infinity"`; other spellings refused, `Number` refuses them, `Any` keeps the String. `MapAwaker`'s own key texts removed (redundant). Both-backend specs, raw text pinned: ArangoDB `"d":"NaN"` (text, `Any` reads the String back), MongoDB `{"$numberDouble": "NaN"}` (a Double) |
+| D3-m2 | domain | a NaN inside a `JsonElement` read on MongoDB is refused on save | recorded (decision 59) | none: docs/upgrading note |
+| m | impl | `refuseBigIntegers` walks a scalar in `KotlinXJsonPrimitiveCodec`, `InstanceOfAwaker`, `StringAwaker` | CONFIRMED | `refuseBigInteger`: the scalar check alone |
+| m | impl | the big-integer search allocates on the no-hit path | CONFIRMED | `pathToBeyondLong` returns null or the path, built innermost first only on a hit; scalars are not descended into. Map and collection iterators remain (behaviour-equivalent, no test: an allocation count is too fragile on the JIT) |
+| m | domain | QUESTION 7's free-form side, pinned by a test | CONFIRMED | QUESTION 7 extended; test pins both faces: `HiTagged` from `chain(256)` refused on write, a value read through `Any` at maxDepth 5 refused on write at `root[0][0][0][0][0][0]` |
+| m | domain | both-backend number specs: negative, `Float` and `Number` fields, nested in a list, `Double.MAX_VALUE`, 1e21 | CONFIRMED | `BigDoubleDoc` holds the value as `Double`, `Any`, `JsonObject`, `Float`, `Number` and in a `List<Double>`; values add -2^64, `Double.MAX_VALUE` (its Float is Infinity, read back by decision 59 on ArangoDB) and 1e21 |
+| NIT | security | a big integer at the limit gets the depth reason while the path is rebuilt | CONFIRMED | The path is rebuilt without the depth check (`unlimitedChild`); test |
+| NIT | security | `isUnsafeChar` by code point: supplementary FORMAT characters (tag characters), lone surrogates | CONFIRMED | `isUnsafeCodePoint` (adds SURROGATE); `safeText` and `quoteKey` walk code points, one `?` per code point; test |
+| NIT | impl | KDocs `JsonUtil.kt:37-38`, `SlumberConfig.kt:21-23`, `exceptions.kt:37-39` | CONFIRMED | Corrected for decisions 55 and 56 |
+| NIT | impl | `UNTYPED_MAX_DEPTH` in `cursor.kt`: pin it or derive it from the codec's `maxDepth` | CONFIRMED | Derived: `doublesBeyondLong(raw, codec.config.maxDepth)` walks the containers the codec reads; unit test at the boundary |
+| NIT | impl | `HostileInputSpec.kt:290` expectation computed by the code under test | CONFIRMED | Built by a test helper (`jsonOf`) without `JsonUtil` |
+| NIT | impl | ledger: R8 mislabelled, the `AnyAwaker` mutant missing | FIXED | R8 relabelled, R12 added (RED 4) |
+
+Mutants (backup, mutate, run, restore, `cmp`; all restored identical): Slumber T1 `Double` drops the non-finite texts
+(RED 8), T2 `Float` (6), T3 time keys not read as text (3), T4 any integer text for a time key (1), T5 `String`
+takes a big integer (1), T6 `InstanceOfAwaker` (1), T7 `JsonPrimitive` (1), T8 the path rebuilt with the depth check
+(1), T9 a lone surrogate kept (1), T10 `quoteKey` unfiltered (4), T11 `safeText` by UTF-16 unit (1). Karango (the
+scalar-keys spec): K2 the walk one level deeper (1), K3 one level shallower (1), K4 the cursor hands the driver's
+`BigInteger` on (1). Not mutated: skipping scalars in the search (behaviour-equivalent).
+
+For the maintainer list (notes, no change): U+200C/U+200D (ZWNJ, ZWJ) are FORMAT characters and are replaced in
+messages, which touches Persian and Indic text in a reason or key path; a Karango document written by another client
+with an exact uint64 beyond `Long` is rounded to a Double by the cursor (decision 55 (1)).
 
 ## History
 
@@ -2967,3 +3029,6 @@ innermost position that awake accepts and slumber refuses; the `chain(5)` pin is
 - 2026-12-10: strict gate F1 to F5 round 2 (rung 3) NOT clean (2 MAJORs); decisions 55 (big numbers: "Both"), 56
   (depth counts containers only) and 57 (fix all) recorded; all findings fixed, 12 mutants RED (K1 after one spec fix); QUESTION 7 added,
   QUESTION 5 still open with the experiment facts. Round 3 at rung 3 next.
+- 2026-12-10: strict gate F1 to F5 round 3 (rung 3) NOT clean (2 MAJORs: time keys, NaN on ArangoDB); decisions 58
+  (time keys read their integer text), 59 (`Double`/`Float` read the non-finite texts) and 60 (fix all) recorded;
+  all findings fixed, 14 mutants RED; R8 relabelled, R12 added. Round 4 at rung 3 next.

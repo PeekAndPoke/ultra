@@ -30,6 +30,20 @@ internal object ExactNumbers {
     /** Widest [BigInteger] read into a Double or Float: anything wider is beyond `Double.MAX_VALUE`. */
     private const val MAX_BITS = 1024
 
+    /** The texts a non-finite Double is read from, as master read and a JSON driver writes them (decision 59). */
+    val nonFiniteDoubles: Map<String, Double> = mapOf(
+        "NaN" to Double.NaN,
+        "Infinity" to Double.POSITIVE_INFINITY,
+        "-Infinity" to Double.NEGATIVE_INFINITY,
+    )
+
+    /** The texts a non-finite Float is read from (decision 59). */
+    val nonFiniteFloats: Map<String, Float> = mapOf(
+        "NaN" to Float.NaN,
+        "Infinity" to Float.POSITIVE_INFINITY,
+        "-Infinity" to Float.NEGATIVE_INFINITY,
+    )
+
     /** 2^63 as a Double: the first value above the [Long] range. */
     private const val TWO_POW_63 = 9.223372036854775808E18
 

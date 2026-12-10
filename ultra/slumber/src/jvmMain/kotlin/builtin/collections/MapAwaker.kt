@@ -1,6 +1,8 @@
 package io.peekandpoke.ultra.slumber.builtin.collections
 
+import io.peekandpoke.ultra.datetime.MpLocalTime
 import io.peekandpoke.ultra.slumber.Awaker
+import java.time.LocalTime
 import java.util.TreeMap
 import kotlin.reflect.KClass
 import kotlin.reflect.KType
@@ -10,8 +12,10 @@ import kotlin.reflect.typeOf
  * Deserializes raw Maps into typed Kotlin Maps.
  *
  * Keys and values are awoken with the map's type arguments; a star projection reads as `Any?` (F2, P4A-7). Two
- * raw keys that read as the same key are an `AwakerException` (P4C-7). A `Double` or `Float` key also reads the
- * texts `"NaN"`, `"Infinity"` and `"-Infinity"`, the form such a key is written in (decision 40 (a)).
+ * raw keys that read as the same key are an `AwakerException` (P4C-7). A `Double` or `Float` key reads the texts
+ * `"NaN"`, `"Infinity"` and `"-Infinity"` as any value does (decisions 40 (a), 59). A `MpLocalTime` or
+ * `java.time.LocalTime` key reads the integer text it is written as, `0` or digits without a leading zero
+ * (decision 58); only as a key.
  */
 class MapAwaker private constructor(
     private val keyType: KType,
@@ -23,18 +27,11 @@ class MapAwaker private constructor(
 
         private val anyNullable = typeOf<Any?>()
 
-        private val nonFinite: Map<KClass<*>, Map<String, Any>> = mapOf(
-            Double::class to mapOf(
-                "NaN" to Double.NaN,
-                "Infinity" to Double.POSITIVE_INFINITY,
-                "-Infinity" to Double.NEGATIVE_INFINITY,
-            ),
-            Float::class to mapOf(
-                "NaN" to Float.NaN,
-                "Infinity" to Float.POSITIVE_INFINITY,
-                "-Infinity" to Float.NEGATIVE_INFINITY,
-            ),
-        )
+        /** Key types written as their number's text, which their awakers read only as a number (decision 58). */
+        private val integerTextKeys: Set<KClass<*>> = setOf(MpLocalTime::class, LocalTime::class)
+
+        /** The integer text a time key is written as. */
+        private val writtenIntegerText = Regex("0|[1-9][0-9]{0,18}")
 
         /** True for a declared map type that a [LinkedHashMap] or a [TreeMap] satisfies (C3). */
         fun appliesTo(cls: KClass<*>): Boolean = Map::class.java.isAssignableFrom(cls.java) &&
@@ -53,7 +50,7 @@ class MapAwaker private constructor(
         }
     }
 
-    private val keyTexts: Map<String, Any>? = nonFinite[keyType.classifier]
+    private val integerTextKey: Boolean = keyType.classifier in integerTextKeys
 
     /** Awakes keys and values through their own types. Input that is not a `Map` awakes to `null`. */
     override fun awake(data: Any?, context: Awaker.Context): Any? {
@@ -70,7 +67,8 @@ class MapAwaker private constructor(
         data.forEach { (k, v) ->
             // The key reaches a path only quoted, escaped and cut (P1C-2, P1C-5).
             val at = context.stepIntoMapKey(k)
-            val key = keyTexts?.get(k) ?: context.codec.awake(keyAwaker, keyType, k, at)
+            val raw = if (integerTextKey && k is String && writtenIntegerText.matches(k)) k.toLongOrNull() ?: k else k
+            val key = context.codec.awake(keyAwaker, keyType, raw, at)
 
             val taken = try {
                 // put, not only containsKey: a TreeMap checks the first key's ordering only on put

@@ -7,6 +7,7 @@ import io.peekandpoke.ultra.slumber.SlumbererException
 import io.peekandpoke.ultra.slumber.depthReason
 import io.peekandpoke.ultra.slumber.fitsDepth
 import io.peekandpoke.ultra.slumber.kindOf
+import io.peekandpoke.ultra.slumber.refuseBigInteger
 import io.peekandpoke.ultra.slumber.refuseBigIntegers
 import java.math.BigDecimal
 import java.math.BigInteger
@@ -79,8 +80,8 @@ internal class InstanceOfAwaker(private val cls: KClass<*>) : Awaker {
     }
 
     override fun awake(data: Any?, context: Awaker.Context): Any? {
-        // A free-form target: an integer beyond the Long range is not read (decision 54).
-        context.refuseBigIntegers(data)
+        // A free-form scalar target: an integer beyond the Long range is not read (decision 54).
+        context.refuseBigInteger(data)
 
         if (data == null || cls.isInstance(data)) return data
 

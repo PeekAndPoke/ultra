@@ -2,7 +2,7 @@ package io.peekandpoke.ultra.slumber.builtin.kotlinx
 
 import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.Slumberer
-import io.peekandpoke.ultra.slumber.refuseBigIntegers
+import io.peekandpoke.ultra.slumber.refuseBigInteger
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.reflect.KClass
 
@@ -19,8 +19,8 @@ object KotlinXJsonPrimitiveCodec : Awaker, Slumberer {
     }
 
     override fun awake(data: Any?, context: Awaker.Context): Any? {
-        // A free-form target: an integer beyond the Long range is not read (decision 54).
-        context.refuseBigIntegers(data)
+        // A free-form scalar target: an integer beyond the Long range is not read (decision 54).
+        context.refuseBigInteger(data)
 
         return when (data) {
             is JsonPrimitive -> data
