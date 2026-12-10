@@ -33,6 +33,7 @@ import io.peekandpoke.ultra.model.Message
 import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.vault.value
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -125,8 +126,24 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
         return answer.shouldNotBeNull()
     }
 
-    /** An active account at [email], with [password]: signed up and activated through the link. */
-    private suspend fun activeAccount(email: String): String {
+    /**
+     * An active account at [email], with [password]: signed up and activated through the link, [ago] in the past.
+     *
+     * Activation seeds the owner notices with the pending schedule (ULTRA-00051 round 3), so an account activated
+     * just now is inside its first delay. Activated more than `pendingAccountLifetime` ago, its first notice starts a
+     * new cycle at once, as a fresh address mails at once.
+     */
+    private suspend fun activeAccount(email: String, ago: Duration = tokenConfig.pendingAccountLifetime + 1.minutes): String {
+        kronos.mutate { advanceBy(-ago) }
+
+        try {
+            return activeAccountNow(email)
+        } finally {
+            kronos.set(Kronos.systemUtc)
+        }
+    }
+
+    private suspend fun activeAccountNow(email: String): String {
         emails.clear()
         signUp(email).status shouldBe HttpStatusCode.OK
 
@@ -202,17 +219,17 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
 
                 val record = withClue("the slot is stored per owner, as written") {
                     records.findSignUpAttemptNotice(ActivationHardeningRealm.REALM, UserId(id)).shouldNotBeNull()
-                        .also { it.value.resends shouldBe 0 }
+                        .also { it.value.resends shouldBe it.value.cycleFirst }
                 }
 
                 withClue("past the first delay the next notice goes out, and the slot moves on") {
                     try {
-                        kronos.mutate { advanceBy(tokenConfig.activationResendDelay(record.value.resends) + 1.minutes) }
+                        kronos.mutate { advanceBy(tokenConfig.activationResendDelay(0) + 1.minutes) }
 
                         signUp(active) shouldBe fresh
                         emails.capturedTo(active) shouldHaveSize 2
                         records.findSignUpAttemptNotice(ActivationHardeningRealm.REALM, UserId(id)).shouldNotBeNull()
-                            .value.resends shouldBe 1
+                            .value.resends shouldBe record.value.resends + 1
                     } finally {
                         kronos.set(Kronos.systemUtc)
                     }
@@ -230,8 +247,9 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
             val lifetime = tokenConfig.pendingAccountLifetime
             emails.clear()
 
+            // The sixth step, one minute after the fifth, is inside the new cycle's second delay on both sides
             val steps = listOf(
-                0.minutes, 6.minutes, 16.minutes, lifetime - 22.minutes + 1.minutes, 6.minutes,
+                0.minutes, 6.minutes, 16.minutes, lifetime - 22.minutes + 1.minutes, 6.minutes, 1.minutes,
             )
             val mailed = mutableListOf<Pair<Boolean, Boolean>>()
 
@@ -252,7 +270,55 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
 
             withClue("per call: (no account mailed, active mailed)") {
                 mailed.map { it.second } shouldBe mailed.map { it.first }
-                mailed.map { it.first } shouldBe listOf(true, true, true, true, true)
+                mailed.map { it.first } shouldBe listOf(true, true, true, true, true, false)
+            }
+        }
+
+        "An address ACTIVATED inside a re-send delay stays silent like a pending one (maintainer, Accept + seed activation)" {
+            // Activation seeds the owner notices from the pending marker, so the schedule goes on where it was.
+            val activated = freshEmail("activated")
+            val pending = freshEmail("pending")
+            emails.clear()
+            val mailed = mutableListOf<Pair<Boolean, Boolean>>()
+
+            suspend fun probe() {
+                val before = emails.capturedTo(pending).size to emails.capturedTo(activated).size
+                signUp(pending).status shouldBe HttpStatusCode.OK
+                signUp(activated).status shouldBe HttpStatusCode.OK
+                mailed += (emails.capturedTo(pending).size > before.first) to
+                        (emails.capturedTo(activated).size > before.second)
+            }
+
+            try {
+                probe() // both sign up: one mail each
+                kronos.mutate { advanceBy(6.minutes) }
+                probe() // past the first delay: one re-send each
+
+                // Activated through the newest link, inside the second delay (15 minutes)
+                kronos.mutate { advanceBy(2.minutes) }
+                val token = emails.lastTo(activated).shouldNotBeNull().hrefs().first()
+                    .removePrefix(activationLinkPrefix).decodeUriComponent()
+                apiApp {
+                    anonymous {
+                        api.authLogin.activateAccount(
+                            realmParam,
+                            body = AuthActivateAccountRequest(
+                                provider = provider, token = token, password = password, displayName = "Test User",
+                            ),
+                        ) { status shouldBe HttpStatusCode.OK }
+                    }
+                }
+
+                kronos.mutate { advanceBy(2.minutes) }
+                probe() // inside the delay: silent on both sides
+                kronos.mutate { advanceBy(12.minutes) }
+                probe() // past it: one mail each, a re-send and a notice
+            } finally {
+                kronos.set(Kronos.systemUtc)
+            }
+
+            withClue("per probe: (pending mailed, activated mailed)") {
+                mailed shouldBe listOf(true to true, true to true, false to false, true to true)
             }
         }
 

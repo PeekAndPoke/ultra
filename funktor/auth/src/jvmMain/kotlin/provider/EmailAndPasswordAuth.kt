@@ -552,9 +552,23 @@ class EmailAndPasswordAuth(
             // Still pending: signing up again is how a new link is asked for. Active: the address is taken, and its
             // owner gets a notice. Both answer exactly like a fresh sign-up, so the answer tells nobody whether an
             // account exists (ULTRA-00051). Both mails wait out the same growing delay per account.
-            if (!reSendIfPending(realm = realm, user = existing)) noticeSignUpAttempt(realm = realm, user = existing)
+            if (reSendIfPending(realm = realm, user = existing)) {
+                return AuthProvider.SignUpResult(user = existing, requiresActivation = true)
+            }
 
-            return AuthProvider.SignUpResult(user = existing, requiresActivation = true)
+            // No marker: active, or retired a moment ago. A retire renames the row BEFORE it removes its marker, so
+            // the row read now tells which; [existing] may be stale (as in `AuthRealm.resolveSsoAccount`). Retired or
+            // renamed meanwhile, the address is free: on to the create.
+            val active = realm.users.loadById(UserId(existing._id))?.takeIf {
+                it._id == existing._id && it.value.email == existing.value.email &&
+                        !AccountRetirement.isRetired(it.value.email)
+            }
+
+            if (active != null) {
+                noticeSignUpAttempt(realm = realm, user = active)
+
+                return AuthProvider.SignUpResult(user = active, requiresActivation = true)
+            }
         }
         // Create user via realm hook. The check above is best-effort: a unique index on email in the user repository
         // refuses the losers of concurrent sign-ups of one address.
@@ -621,20 +635,18 @@ class EmailAndPasswordAuth(
 
     /**
      * Mails the owner of the active account [user] that someone signed up with its address, once the account's
-     * growing delay allows (the delays of re-sent activation mails), else silently nothing. Never fails the sign-up:
-     * a failing store or mail is logged.
+     * growing delay allows (the delays of re-sent activation mails), else silently nothing. A failing store or mail
+     * is logged and fails nothing; only what [escapes] lets through ends the sign-up.
      */
     private suspend fun <USER : AuthUser> noticeSignUpAttempt(realm: AuthRealm<USER>, user: Stored<USER>) {
         try {
             if (reserveSignUpAttemptNotice(realm = realm, owner = UserId(user._id))) {
                 sendLogged(what = "Sign-up attempt", user = user) { realm.messaging.sendSignUpAttemptEmail(user) }
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Error) {
-            throw e
         } catch (e: Throwable) {
-            log.log(LogLevel.WARNING, "The 'Sign-up attempt' notice for user ${user._id} failed", e)
+            if (escapes(e)) throw e
+
+            log.log(levelOf(e), "The 'Sign-up attempt' notice for user ${user._id} failed", e)
         }
     }
 
@@ -658,7 +670,8 @@ class EmailAndPasswordAuth(
         val cycleStart = notice.cycleStartedAt ?: notice.createdAt
 
         val next = when {
-            now > cycleStart.plus(realm.tokenConfig.pendingAccountLifetime) -> notice.copy(
+            // As `AuthRealm.isExpired`: expired AT the boundary
+            now >= cycleStart.plus(realm.tokenConfig.pendingAccountLifetime) -> notice.copy(
                 resends = notice.resends + 1, lastSentAt = now, cycleStartedAt = now, cycleFirst = notice.resends + 1,
             )
 
@@ -671,16 +684,17 @@ class EmailAndPasswordAuth(
         return services.replaceSignUpAttemptNotice(read = read, next = read.withValue(next)) != null
     }
 
-    /** Sends one auth mail for [user]; a failed or throwing [send] is logged and answered as a failure, never thrown. */
+    /**
+     * Sends one auth mail for [user]; a failed or throwing [send] is logged and answered as a failure. Only what
+     * [escapes] is thrown on.
+     */
     private suspend fun sendLogged(what: String, user: Stored<*>, send: suspend () -> EmailResult): EmailResult {
         val result = try {
             send()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Error) {
-            throw e
         } catch (e: Throwable) {
-            log.log(LogLevel.WARNING, "Sending the '$what' email threw for user ${user._id}", e)
+            if (escapes(e)) throw e
+
+            log.log(levelOf(e), "Sending the '$what' email threw for user ${user._id}", e)
 
             return EmailResult.ofError(e)
         }
@@ -691,6 +705,31 @@ class EmailAndPasswordAuth(
 
         return result
     }
+
+    /**
+     * After an activation out of [marker]: the owner notices continue the pending account's re-send schedule
+     * (maintainer, 2026-12-10, "Accept + seed activation"). Insert only: a record there already (a stray notice)
+     * stays. Best effort: the activation has won.
+     */
+    private suspend fun seedSignUpAttemptNotice(marker: AuthRecord.PendingActivation) {
+        try {
+            services.insertSignUpAttemptNotice(AuthRecord.SignUpAttemptNotice.continuing(marker))
+        } catch (e: Throwable) {
+            if (escapes(e)) throw e
+
+            log.log(LogLevel.WARNING, "Seeding the sign-up-attempt notice of ${marker.ownerId} failed", e)
+        }
+    }
+
+    /**
+     * What a mail must not swallow: a cancellation, a JVM in trouble, a test's assertion. Any other `Error` (a `TODO()`
+     * stub's `NotImplementedError`, say) is answered like an exception, or one kind of address would get a 500.
+     */
+    private fun escapes(e: Throwable): Boolean =
+        e is CancellationException || e is VirtualMachineError || e is AssertionError
+
+    /** A stub that is not implemented is an operator's job: ERROR; a failing mail: WARNING. */
+    private fun levelOf(e: Throwable): LogLevel = if (e is NotImplementedError) LogLevel.ERROR else LogLevel.WARNING
 
     /** When the next re-sent activation mail becomes possible for this marker's account. */
     private fun AuthRecord.PendingActivation.nextResendAt(realm: AuthRealm<*>): MpInstant =
@@ -871,6 +910,7 @@ class EmailAndPasswordAuth(
         // The sign-up's other links are dead weight now.
         services.removeEmailVerificationTokens(realm = realm.id, owner = owner)
         services.removeSignUpCancelTokens(realm = realm.id, owner = owner)
+        seedSignUpAttemptNotice(marker.value)
 
         val user = realm.users.loadById(owner)?.takeIf { it._id == owner.value } ?: return null
 
@@ -1075,6 +1115,7 @@ class EmailAndPasswordAuth(
             // The sign-up's links are dead weight now, as after an activation.
             services.removeEmailVerificationTokens(realm = realm.id, owner = owner)
             services.removeSignUpCancelTokens(realm = realm.id, owner = owner)
+            seedSignUpAttemptNotice(marker.value)
         }
 
         // Send email to the user to notify them that their password has been changed

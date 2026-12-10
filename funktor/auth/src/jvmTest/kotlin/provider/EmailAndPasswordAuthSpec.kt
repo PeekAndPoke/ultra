@@ -5,6 +5,7 @@ import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FreeSpec
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
@@ -27,6 +28,7 @@ import io.peekandpoke.funktor.auth.model.AuthCancelSignUpRequest
 import io.peekandpoke.funktor.auth.model.AuthDisplayName
 import io.peekandpoke.funktor.auth.model.AuthProviderModel
 import io.peekandpoke.funktor.auth.model.AuthRecoverAccountRequest
+import io.peekandpoke.funktor.auth.model.AuthRecoverAccountResponse
 import io.peekandpoke.funktor.auth.model.AuthSetPasswordRequest
 import io.peekandpoke.funktor.auth.model.AuthSetPasswordResponse
 import io.peekandpoke.funktor.auth.model.AuthSignInRequest
@@ -92,14 +94,15 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
         val onRemoveAuthRecord: suspend (String) -> Boolean = { error("removeAuthRecord not implemented") },
         /** Null: a hash of a fixed dummy password through [onHashPassword]. */
         val onDummyPasswordHash: (() -> String)? = null,
+        // AssertionError, not error(): the notice swallows an exception, so an unexpected call would go unseen
         val onFindSignUpAttemptNotice: suspend (RealmId, UserId) -> Stored<AuthRecord.SignUpAttemptNotice>? =
-            { _, _ -> error("findSignUpAttemptNotice not implemented") },
+            { _, _ -> throw AssertionError("findSignUpAttemptNotice not implemented") },
         val onInsertSignUpAttemptNotice: suspend (AuthRecord.SignUpAttemptNotice) -> Boolean =
-            { error("insertSignUpAttemptNotice not implemented") },
+            { throw AssertionError("insertSignUpAttemptNotice not implemented") },
         val onReplaceSignUpAttemptNotice: suspend (
             read: Stored<AuthRecord.SignUpAttemptNotice>, next: Stored<AuthRecord.SignUpAttemptNotice>,
         ) -> Stored<AuthRecord.SignUpAttemptNotice>? =
-            { _, _ -> error("replaceSignUpAttemptNotice not implemented") },
+            { _, _ -> throw AssertionError("replaceSignUpAttemptNotice not implemented") },
     ) : EmailAndPasswordAuth.Services {
         override fun hashPassword(password: String): String = onHashPassword(password)
         override fun dummyPasswordHash(): String = onDummyPasswordHash?.invoke() ?: onHashPassword("the-dummy-password")
@@ -776,6 +779,8 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                         it shouldBe EmailAddress("test@example.com")
                         existing
                     },
+                    // The re-read before the notice: still the same active account
+                    onLoadUserById = { existing },
                     getMessaging = {
                         TestMessaging(onSendSignUpAttemptEmail = { noticed.add(it); EmailResult.ofMessageId("id") })
                     },
@@ -818,6 +823,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 )
                 val realm = MinimalTestRealm(
                     onLoadUserByEmail = { existing },
+                    onLoadUserById = { existing },
                     getMessaging = {
                         TestMessaging(onSendSignUpAttemptEmail = { noticed.add(it); EmailResult.ofMessageId("id") })
                     },
@@ -862,6 +868,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 )
                 val realm = MinimalTestRealm(
                     onLoadUserByEmail = { existing },
+                    onLoadUserById = { existing },
                     getMessaging = {
                         TestMessaging(onSendSignUpAttemptEmail = { noticed.add(it); EmailResult.ofMessageId("id") })
                     },
@@ -905,6 +912,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 val realm = MinimalTestRealm(
                     tokenConfig = config,
                     onLoadUserByEmail = { existing },
+                    onLoadUserById = { existing },
                     getMessaging = {
                         TestMessaging(onSendSignUpAttemptEmail = { noticed.add(it); EmailResult.ofMessageId("id") })
                     },
@@ -941,6 +949,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 )
                 val realm = MinimalTestRealm(
                     onLoadUserByEmail = { existing },
+                    onLoadUserById = { existing },
                     getMessaging = {
                         TestMessaging(onSendSignUpAttemptEmail = { noticed.add(it); EmailResult.ofMessageId("id") })
                     },
@@ -951,10 +960,172 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 noticed shouldBe emptyList()
             }
 
+            // Round 3, MINOR 4: only a JVM failure or a test's assertion escapes a mail
+            "a notice mail whose stub is TODO() answers like any sign-up; an AssertionError from it escapes" {
+                val existing = Stored(_id = "existing-user", value = MinimalTestUser())
+
+                fun subjectFor() = EmailAndPasswordAuth(
+                    capabilities = setOf(AuthProviderModel.Capability.SignUp),
+                    frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c"),
+                    log = NullLog,
+                    services = lazy {
+                        TestServices(
+                            onFindPendingActivation = { _, _ -> null },
+                            onInstantNow = { MpInstant.parse("2026-12-10T10:00:00Z") },
+                            onFindSignUpAttemptNotice = { _, _ -> null },
+                            onInsertSignUpAttemptNotice = { true },
+                        )
+                    },
+                )
+
+                fun realmMailing(send: () -> EmailResult) = MinimalTestRealm(
+                    onLoadUserByEmail = { existing },
+                    onLoadUserById = { existing },
+                    getMessaging = { TestMessaging(onSendSignUpAttemptEmail = { send() }) },
+                )
+
+                val request = AuthSignUpRequest.EmailAndPassword(provider = "email-password", email = "test@example.com")
+
+                subjectFor().signUp(realmMailing { TODO("an app's unfinished Messaging") }, request) shouldBe
+                        AuthProvider.SignUpResult(user = existing, requiresActivation = true)
+
+                shouldThrow<AssertionError> {
+                    subjectFor().signUp(realmMailing { throw AssertionError("a test's assertion") }, request)
+                }.message shouldBe "a test's assertion"
+            }
+
+            // Round 3, MINOR 1: the existing row may be stale; a retire renames it before it removes the marker
+            "an address whose account was retired or renamed meanwhile is signed up anew: no notice to the old row" {
+                val now = MpInstant.parse("2026-12-10T10:00:00Z")
+                val stale = Stored(_id = "users/old", value = MinimalTestUser(email = EmailAddress("test@example.com")))
+                val created = Stored(_id = "users/new", value = MinimalTestUser(email = EmailAddress("test@example.com")))
+                val records = mutableListOf<AuthRecord>()
+
+                listOf(
+                    // retired: the row now holds the retired key
+                    stale.modify { it.copy(email = AccountRetirement.of(UserId(stale._id)).rename(it.email)) },
+                    // gone
+                    null,
+                ).forEach { reread ->
+                    val mailed = mutableListOf<String>()
+                    val subject = EmailAndPasswordAuth(
+                        capabilities = setOf(AuthProviderModel.Capability.SignUp),
+                        frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c"),
+                        log = NullLog,
+                        services = lazy {
+                            TestServices(
+                                onFindPendingActivation = { _, _ -> null },
+                                onInstantNow = { now },
+                                onCreateAuthRecord = { create ->
+                                    val record = create()
+                                    records.add(record)
+                                    Stored(_id = "record-${records.size}", value = record)
+                                },
+                                onGenerateToken = { "token-$it" },
+                                onCapEmailVerificationTokens = { _, _, _, _ -> },
+                                onTrimSignUpCancelTokens = { _, _, _, _ -> },
+                            )
+                        },
+                    )
+                    val realm = MinimalTestRealm(
+                        onLoadUserByEmail = { stale },
+                        onLoadUserById = { reread },
+                        onCreateUserForSignup = { created },
+                        getMessaging = {
+                            TestMessaging(
+                                onSendAccountActivationEmail = { user, _, _ ->
+                                    mailed.add("activation to ${user._id}"); EmailResult.ofMessageId("id")
+                                },
+                                onSendSignUpAttemptEmail = { mailed.add("notice"); EmailResult.ofMessageId("id") },
+                            )
+                        },
+                    )
+
+                    withClue("re-read: $reread") {
+                        subject.signUp(realm, AuthSignUpRequest.EmailAndPassword(provider = subject.id, email = "test@example.com")) shouldBe
+                                AuthProvider.SignUpResult(user = created, requiresActivation = true)
+                        mailed shouldBe listOf("activation to users/new")
+                    }
+                }
+            }
+
+            // Round 3, MINORs 2 and 3: the cycle boundary as `isExpired` has it, and a cycle's own start
+            "the notice cycle: expired AT the boundary, and a second cycle counts from its own start" {
+                val config = RealmTokenConfig()
+                val t0 = MpInstant.parse("2026-11-01T10:00:00Z")
+                val existing = Stored(_id = "existing-user", value = MinimalTestUser())
+
+                suspend fun signUpAt(
+                    now: MpInstant, notice: AuthRecord.SignUpAttemptNotice,
+                ): Pair<Boolean, AuthRecord.SignUpAttemptNotice?> {
+                    var replaced: AuthRecord.SignUpAttemptNotice? = null
+                    var mailed = false
+                    val subject = EmailAndPasswordAuth(
+                        capabilities = setOf(AuthProviderModel.Capability.SignUp),
+                        frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c"),
+                        log = NullLog,
+                        services = lazy {
+                            TestServices(
+                                onFindPendingActivation = { _, _ -> null },
+                                onInstantNow = { now },
+                                onFindSignUpAttemptNotice = { _, _ ->
+                                    Stored(_id = "system_auth_records/sun-x", value = notice)
+                                },
+                                onReplaceSignUpAttemptNotice = { _, next -> replaced = next.value; next },
+                            )
+                        },
+                    )
+                    val realm = MinimalTestRealm(
+                        tokenConfig = config,
+                        onLoadUserByEmail = { existing },
+                        onLoadUserById = { existing },
+                        getMessaging = {
+                            TestMessaging(onSendSignUpAttemptEmail = { mailed = true; EmailResult.ofMessageId("id") })
+                        },
+                    )
+
+                    subject.signUp(realm, AuthSignUpRequest.EmailAndPassword(provider = subject.id, email = "test@example.com"))
+
+                    return mailed to replaced
+                }
+
+                withClue("exactly at createdAt + lifetime the cycle restarts, as a pending account is expired then") {
+                    val grown = AuthRecord.SignUpAttemptNotice(
+                        realm = RealmId("test"), ownerId = UserId("existing-user"), createdAt = t0,
+                        resends = 9, lastSentAt = t0.plus(config.pendingAccountLifetime).minus(1.hours),
+                    )
+                    val (mailed, next) = signUpAt(t0.plus(config.pendingAccountLifetime), grown)
+                    mailed shouldBe true
+                    next.shouldNotBeNull().cycleFirst shouldBe 10
+                }
+
+                // A second cycle: started 1 hour ago (long after createdAt), its first notice then, one more since
+                val cycleAt = t0.plus(30.days)
+                val second = AuthRecord.SignUpAttemptNotice(
+                    realm = RealmId("test"), ownerId = UserId("existing-user"), createdAt = t0,
+                    resends = 6, cycleFirst = 5, cycleStartedAt = cycleAt, lastSentAt = cycleAt.plus(1.minutes),
+                )
+
+                withClue("inside the cycle's second delay: nothing") {
+                    signUpAt(cycleAt.plus(10.minutes), second) shouldBe (false to null)
+                }
+
+                withClue("past it: one notice, the cycle unchanged") {
+                    val (mailed, next) = signUpAt(cycleAt.plus(17.minutes), second)
+                    mailed shouldBe true
+                    next.shouldNotBeNull().let {
+                        it.resends shouldBe 7
+                        it.cycleFirst shouldBe 5
+                        it.cycleStartedAt shouldBe cycleAt
+                    }
+                }
+            }
+
             "a throwing notice mail or store never fails the sign-up" {
                 val existing = Stored(_id = "existing-user", value = MinimalTestUser())
                 val realm = MinimalTestRealm(
                     onLoadUserByEmail = { existing },
+                    onLoadUserById = { existing },
                     getMessaging = { TestMessaging(onSendSignUpAttemptEmail = { throw IllegalStateException("smtp down") }) },
                 )
 
@@ -966,10 +1137,11 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                         onFindSignUpAttemptNotice = { _, _ -> null },
                         onInsertSignUpAttemptNotice = { true },
                     ),
-                    // the store throws (the exploding default of onFindSignUpAttemptNotice)
+                    // the store throws
                     TestServices(
                         onFindPendingActivation = { _, _ -> null },
                         onInstantNow = { MpInstant.parse("2026-12-10T10:00:00Z") },
+                        onFindSignUpAttemptNotice = { _, _ -> throw IllegalStateException("store down") },
                     ),
                 ).forEach { services ->
                     val subject = EmailAndPasswordAuth(
@@ -1079,8 +1251,8 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 )
                 val unknown = MinimalTestRealm(onLoadUserByEmail = { null })
 
-                subject.recoverAccountInitPasswordReset(known, request) shouldBe
-                        subject.recoverAccountInitPasswordReset(unknown, request)
+                subject.recoverAccountInitPasswordReset(known, request) shouldBe AuthRecoverAccountResponse.InitPasswordReset
+                subject.recoverAccountInitPasswordReset(unknown, request) shouldBe AuthRecoverAccountResponse.InitPasswordReset
             }
 
             // ULTRA-00051 round 1: a throwing activation mail failed only the fresh sign-up (a 500 next to the others' 200)
@@ -1344,6 +1516,8 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 val events = mutableListOf<String>()
                 var markerLookedUpFor: Pair<RealmId, UserId>? = null
                 val created = mutableListOf<AuthRecord>()
+                val seeded = mutableListOf<AuthRecord.SignUpAttemptNotice>()
+                var handedOut: AuthRecord.PendingActivation? = null
 
                 val services = lazy {
                     TestServices(
@@ -1353,7 +1527,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                         },
                         onFindPendingActivation = { realm, owner ->
                             markerLookedUpFor = realm to owner
-                            pendingMarker(realm)
+                            pendingMarker(realm).also { handedOut = it.value }
                         },
                         onRemoveAuthRecord = { events += "remove:$it"; true },
                         onRemovePasswordRecords = { _, owner, ids -> events += "remove-passwords:${owner.value}-among:$ids" },
@@ -1367,6 +1541,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                         onRemovePendingActivationIfUnclaimed = { events += "activate:$it"; true },
                         onRemoveEmailVerificationTokens = { _, _, _ -> events += "remove-links" },
                         onRemoveSignUpCancelTokens = { _, owner -> events += "remove-cancel-links:${owner.value}" },
+                        onInsertSignUpAttemptNotice = { seeded += it; events += "seed-notice"; true },
                     )
                 }
 
@@ -1391,7 +1566,12 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                     "remove-passwords:${ownerId.value}-among:earlier-password",
                     "remove-links",
                     "remove-cancel-links:${ownerId.value}",
+                    "seed-notice",
                 )
+
+                withClue("the owner notices continue the pending account's re-send schedule (round 3, item 8)") {
+                    seeded shouldBe listOf(AuthRecord.SignUpAttemptNotice.continuing(handedOut.shouldNotBeNull()))
+                }
 
                 val password = created.filterIsInstance<AuthRecord.Password>().single()
                 password.ownerId shouldBe ownerId
@@ -1420,6 +1600,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                         onRemovePendingActivationIfUnclaimed = { true },
                         onRemoveEmailVerificationTokens = { _, _, _ -> events += "remove-links" },
                         onRemoveSignUpCancelTokens = { _, _ -> events += "remove-cancel-links" },
+                        onInsertSignUpAttemptNotice = { true },
                     )
                 }
                 val realm = MinimalTestRealm(
@@ -1853,6 +2034,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                         onRemovePasswordRecords = { _, owner, ids -> removedIds += "passwords-of:${owner.value}-among:$ids" },
                         onRemoveEmailVerificationTokens = { _, owner, _ -> removedIds += "links-of:${owner.value}" },
                         onRemoveSignUpCancelTokens = { _, owner -> removedIds += "cancel-links-of:${owner.value}" },
+                        onInsertSignUpAttemptNotice = { removedIds += "seed-notice-of:${it.ownerId.value}"; true },
                     )
                 }
 
@@ -1890,6 +2072,8 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                     "recovery-record", "pending-activation", "passwords-of:${ownerId.value}-among:earlier-password",
                     // ... and the sign-up's links, as after an activation (ULTRA-00291).
                     "links-of:${ownerId.value}", "cancel-links-of:${ownerId.value}",
+                    // ... and the owner notices continue the pending account's schedule (round 3, item 8)
+                    "seed-notice-of:${ownerId.value}",
                 )
             }
 

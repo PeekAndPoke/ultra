@@ -488,8 +488,16 @@ superseded. Password-recovery timing is ULTRA-00389.
   (the first mails, the second does not); what is left is the first call of each: the inline mail dominates, the
   write pattern differs (a fresh address writes four rows, an active one one). The inline mail as such is
   ULTRA-00391 (every auth mail off the request path; maintainer, 2026-12-10). Since round 2 the notice cycle
-  restarts after `pendingAccountLifetime`, as an expired pending address does, so which calls mail no longer tells
-  either.
+  restarts after `pendingAccountLifetime`, as an expired pending address does, and since round 3 an activation
+  continues the pending account's schedule; so which calls mail no longer tells either. That holds only while the
+  owner does nothing: an owner who CANCELS a pending sign-up frees the address, and the next sign-up mails at once
+  where a still-pending address would wait (known window below).
+- Known window (maintainer, 2026-12-10, "Accept + seed activation"): an owner who cancels a pending sign-up splits
+  the schedule (the address is free, so the next sign-up mails at once, where a pending one inside its delay would
+  not). Accepted; ULTRA-00391's queued mail closes it. The activation half is built: activation (by link, by a
+  reset, by SSO) seeds the `SignUpAttemptNotice` from the pending marker (`SignUpAttemptNotice.continuing`), so an
+  address activated inside a delay stays silent like a pending one.
+- The recovery mail (`recoverAccountInitPasswordReset`) is not throttled per address; that is ULTRA-00389.
 - QUESTION: the owner notice waits out the same growing delay per account as re-sent activation mails
   (`activationResendDelays`), stored per owner in a new `AuthRecord.SignUpAttemptNotice` (fixed key, inserted by the
   first notice, then replaced only while unchanged; a throttled notice sends nothing and answers the same). This is
@@ -646,6 +654,37 @@ superseded. Password-recovery timing is ULTRA-00389.
 - Green (XML counts), one run under the heavy-build lock after the last change: `:funktor:auth:jvmTest` 464 / 0 / 0,
   `:funktor:all:jvmTest` 780 / 0 / 0, `:funktor-demo:server:test` 58 / 0 / 0.
 
+### Round 3 fixes and test evidence (2026-12-10)
+
+- MINOR 1: before the notice, `signUp` re-reads the row by id and mails only if it is the same id, the same address
+  and not retired (as `AuthRealm.resolveSsoAccount`); otherwise the address is free and the sign-up goes on to the
+  create.
+- MINOR 2: the cycle restarts at `now >= cycleStart + pendingAccountLifetime`, as `AuthRealm.isExpired`.
+- MINOR 4: `escapes(e)` (CancellationException, VirtualMachineError, AssertionError) is all `sendLogged`,
+  `noticeSignUpAttempt` and the seeding throw on; any other `Error` is logged (`NotImplementedError` at ERROR).
+- MINOR 6: `AuthUserAdapter.createForSignup` KDoc and the CHANGELOG say a conditional refusal is an oracle.
+- Item 8, "Accept + seed activation": `SignUpAttemptNotice.continuing(marker)` (createdAt, resends, lastSentAt of
+  the marker; the first cycle: `cycleStartedAt` null, `cycleFirst` 0) is inserted after an activation by link, by a
+  reset that activates, and by SSO (`AuthRealm.resolveSsoAccount`, after the claim is removed). Insert only, best
+  effort. My lines in `AuthRealm.kt`: that block (one try/catch).
+- Tests: `EmailAndPasswordAuthSpec`: a retired or vanished re-read signs up anew with no notice; the boundary
+  instant restarts the cycle; a second-cycle record waits its own first delay (nothing at +10 min, one notice at +17,
+  `cycleFirst` and `cycleStartedAt` unchanged); a `TODO()` notice mail answers like any sign-up, an `AssertionError`
+  escapes; the store-throws case has its own throwing handler (defaults now `AssertionError`); the recovery test
+  compares against the literal `InitPasswordReset`; the link activation and the activating reset seed the notice.
+  `SignUpAttemptNoticeSpec`: `continuing`. `SsoPendingAccountBaseSpec` (both backends): the SSO activation seeds it.
+  `AuthRecordStorageBaseSpec` (both backends): non-default `cycleStartedAt` and `cycleFirst` round-trip.
+  `AuthEnumerationE2eSpec` (both backends): a sixth step one minute after the fifth (silent on both sides); an
+  address activated inside a delay and a pending one probed alike (both, both, silent, both). The active-account
+  fixture now signs up and activates more than `pendingAccountLifetime` in the past: activated just now it would
+  sit inside its seeded first delay.
+- Mutants, all RED, restored (cmp): P1 re-read check `true`: auth 1 of 468; P2 `>` for `>=`: auth 1; P3
+  `cycleStart = createdAt`: auth 1, e2e 4 of 20 (both backends); P4a AssertionError swallowed: auth 1; P4b every
+  `Error` rethrown: auth 1; P5 no seeding on link activation: auth 1, e2e 2 of 20 (both backends); P6 none on the
+  activating reset: auth 1; P7 none on SSO: auth 2 (both backends); P8 `continuing` drops `resends`: auth 1.
+- Recovery mail per address: unthrottled; ULTRA-00389.
+- Green (XML counts): `:funktor:auth:jvmTest` 468 / 0 / 0, enumeration e2e 20 / 0 / 0, `:funktor:all:jvmTest` 782 / 0 / 0, `:funktor-demo:server:test` 58 / 0 / 0.
+
 ### Proposed CHANGELOG
 
 - Breaking: funktor-auth: `AuthError(message, cause)` is gone; `AuthError(code: AuthError.Code, message, cause)`
@@ -658,8 +697,9 @@ superseded. Password-recovery timing is ULTRA-00389.
   its wire name (e.g. `invalid_credentials`, `password_changed_meanwhile`) as an error message. (ULTRA-00051)
 - Breaking: funktor-auth: email sign-up with the address of an ACTIVE account answers 200 like a fresh sign-up
   (was 400 "User already exists") and mails the owner a notice, at most once per `activationResendDelays` step per
-  account, the cycle restarting after `pendingAccountLifetime` as a pending account's does (stored in the new auth
-  record `sign-up-attempt-notice`). `AuthRealm.Messaging` gains
+  account, the cycle restarting after `pendingAccountLifetime` as a pending account's does, and an activation
+  (by link, reset or SSO) continuing the pending account's schedule (stored in the new auth record
+  `sign-up-attempt-notice`). `AuthRealm.Messaging` gains
   `sendSignUpAttemptEmail(user)` (no default: an app's own `Messaging` must implement it; it should not throw, a throw
   is logged and the sign-up answers as always); `AuthEmailTemplates` gains `signUpAttempt`
   (`SignUpAttemptEmailTemplate`, default en/de). (ULTRA-00051)
@@ -669,8 +709,12 @@ superseded. Password-recovery timing is ULTRA-00389.
   to find the current password), so the timing is closer, not equal. (ULTRA-00051)
 - Fixes: funktor-auth: the losers of concurrent sign-ups of one fresh address answer 200 like the winner (were 400),
   and, through the email-and-password provider, a realm whose user adapter refuses sign-up answers 200 with no
-  session (was 400), logged as an error; SSO sign-up keeps the 400. Mails on the sign-up and recovery paths never
-  fail the request: a failing or throwing send is logged. (ULTRA-00051)
+  session (was 400), logged as an error; SSO sign-up keeps the 400. The mails of sign-up, recovery, a reset and
+  `setPassword` never fail the request: a failing or throwing send is logged (a `NotImplementedError` at ERROR);
+  only a `VirtualMachineError` or an `AssertionError` escapes. (ULTRA-00051)
+- Changed: funktor-auth: `AuthUserAdapter.createForSignup` should refuse with `AuthError.notSupported()` or not at
+  all: any other refusal that depends on the address answers that sign-up unlike every other, which tells a caller
+  something about the address. (ULTRA-00051)
 - Breaking: funktor-auth: `EmailAndPasswordAuth.Services` gains `dummyPasswordHash()` (no default) and three methods
   for the notice record; `AuthRecordStorage.Adapter` gains `insertRecordUnderKey`, `Adapter.Vault.Repo`
   `insertUnderKey`. (ULTRA-00051)
@@ -743,7 +787,27 @@ Each finding checked against the code before acting (paths at 400ff97c2).
 | 2 | NIT | `ActivationHardeningE2eApps.kt`, `Services.dummyPasswordHash` | `SignUpGate` sits between `ResendGate`'s KDoc and its object; the KDoc should say a per-request hasher defeats the cache. | CONFIRMED, fix | |
 | 2 | not verified (domain) | sign-up | Does sign-up accept a retired-format address? | CHECKED: no | A retired key fails `isValidFormat` (pinned by `AccountRetirementSpec:55`, `ActivationHardeningE2eSpec:786`), so sign-up answers the generic 400 "Sign-up failed" of any malformed address; the retired key is no deliverable address, so that tells nothing. |
 
+### Round 3 ledger (2026-12-10; rung 2; CLEAN: 0 CRITICAL, 0 MAJOR)
+
+Each MINOR checked against the code at 3203b948e before acting.
+
+| Round | Sev | path:line | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 3 | MINOR 1 (all three) | `provider/EmailAndPasswordAuth.kt` (`signUp`, before `noticeSignUpAttempt`) | `existing` may be stale: a pending account retired meanwhile (its marker gone) reads as active and gets the notice, while its address is free. | CONFIRMED, fix | `existing` is used as loaded; `resolveSsoAccount` (`AuthRealm.kt` ~1016) re-reads by id for the same reason (ULTRA-00288). |
+| 3 | MINOR 2 | `EmailAndPasswordAuth.kt:661` | The restart uses `>`, `AuthRealm.isExpired` uses `<=` (expired AT the boundary): one instant where they differ. | CONFIRMED, fix | |
+| 3 | MINOR 3 | `EmailAndPasswordAuth.kt` (`cycleStart`), e2e, storage spec | The `cycleStartedAt` read is untested: a mutant reading `createdAt` survives; the new fields never round-trip. | CONFIRMED, fix | |
+| 3 | MINOR 4 | `sendLogged`, `noticeSignUpAttempt` | Rethrowing every `Error` lets a `TODO()` stub (`NotImplementedError`) answer one kind of address with a 500. | CONFIRMED, fix | Only `VirtualMachineError` and `AssertionError` should escape. |
+| 3 | MINOR 5 | `EmailAndPasswordAuthSpec` (`TestServices`) | The notice defaults throw `IllegalStateException`, which the notice swallows: an unexpected call goes unseen. | CONFIRMED, fix | |
+| 3 | MINOR 6 | `AuthUserAdapter.createForSignup` KDoc, CHANGELOG | A conditional `AuthError` refusal there (other than `NOT_SUPPORTED`) is an existence oracle; nothing says so. | CONFIRMED, fix (KDoc and CHANGELOG) | |
+| 3 | NIT 7 | recovery test | Compare against the literal `InitPasswordReset`. | CONFIRMED, fix | |
+| 3 | MINOR 8 | ticket QUESTION | An owner who cancels or activates splits the schedules (M1): the "which calls mail no longer tells" claim holds only while the owner does nothing. | CONFIRMED; maintainer "Accept + seed activation": cancel half a known window (ULTRA-00391), activation half built | The address-keyed throttle is not built. |
+| 3 | NIT 9 | ticket | The recovery mail is unthrottled. | CONFIRMED, one line (ULTRA-00389) | |
+
 ## Maintainer decisions (2026-12-10)
+
+- Item 8 of round 3: "Accept + seed activation". The cancel half is a known window (closed by ULTRA-00391's queued
+  mail); on activation the `SignUpAttemptNotice` is seeded from the pending marker (createdAt, resends, lastSentAt;
+  cycle fields consistent), so an activated address continues the same schedule.
 
 - "Reset + queue ticket": the notice cycle restarts once the current one is older than `pendingAccountLifetime`,
   as a pending account's does; the timing of inline mail as such goes to ULTRA-00391 (every auth mail off the
@@ -767,3 +831,5 @@ Each finding checked against the code before acting (paths at 400ff97c2).
   fixes above); waiting for round 2.
 - 2026-12-10: round 2 NOT clean (security MAJOR: the notice cycle never restarted); maintainer decisions "Reset +
   queue ticket" and "Email provider only"; all fixed on wt/routes; waiting for round 3 (rung 2).
+- 2026-12-10: round 3 CLEAN (0 CRITICAL, 0 MAJOR); its MINORs fixed on wt/routes, and the maintainer's "Accept + seed
+  activation" built (activation seeds the notice schedule; the cancel window stays, closed by ULTRA-00391).

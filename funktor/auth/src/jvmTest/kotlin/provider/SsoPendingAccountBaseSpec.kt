@@ -196,11 +196,20 @@ abstract class SsoPendingAccountBaseSpec : FreeSpec() {
             "email_verified = true on an email-first PENDING account (no password) activates it" {
                 val deps = realDeps()
                 deps.storage.authRecords.preRegister(pending = true, withPassword = false)
+                val marker = deps.storage.authRecords.findLatestRecordBy(AuthRecord.PendingActivation, realmId, owner)
+                    .shouldNotBeNull().value
                 val subject = google(verified = true)
 
                 subject.signIn(realmWith(deps), ssoRequest(subject)) shouldBe user
 
                 deps.storage.authRecords.state() shouldBe activated
+
+                withClue("the owner notices continue the pending account's schedule (ULTRA-00051 round 3)") {
+                    val expected = AuthRecord.SignUpAttemptNotice.continuing(marker)
+                    // updatedAt is the storage's write stamp
+                    deps.storage.authRecords.findSignUpAttemptNotice(realmId, owner).shouldNotBeNull()
+                        .value.copy(updatedAt = expected.updatedAt) shouldBe expected
+                }
             }
 
             "email_verified = false or absent on a PENDING account is refused, and changes nothing" {

@@ -764,6 +764,23 @@ abstract class AuthRecordStorageBaseSpec : FreeSpec() {
                 reloaded.value.resends shouldBe 1
                 reloaded.value.lastSentAt shouldBe sentAt
             }
+
+            withClue("a restarted cycle's fields survive save and reload (round 3)") {
+                val read = authRecords.findSignUpAttemptNotice(realm, owner).shouldNotBeNull()
+                val cycleAt = MpInstant.parse("2026-12-17T10:01:00Z")
+
+                authRecords.replaceSignUpAttemptNoticeIfUnchanged(
+                    read = read,
+                    next = read.modify { it.copy(resends = 2, lastSentAt = cycleAt, cycleStartedAt = cycleAt, cycleFirst = 2) },
+                ).shouldNotBeNull()
+
+                authRecords.findSignUpAttemptNotice(realm, owner).shouldNotBeNull().value.let {
+                    it.resends shouldBe 2
+                    it.cycleStartedAt shouldBe cycleAt
+                    it.cycleFirst shouldBe 2
+                    it.lastSentAt shouldBe cycleAt
+                }
+            }
         }
 
         "removeIfUnclaimed under a real burst: exactly one of 50 parallel removers removes it, none throws" {

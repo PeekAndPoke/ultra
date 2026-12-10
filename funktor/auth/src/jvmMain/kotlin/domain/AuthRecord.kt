@@ -152,6 +152,18 @@ sealed interface AuthRecord : Timestamped {
         companion object : Polymorphic.TypedChild<SignUpAttemptNotice> {
             override val identifier = "sign-up-attempt-notice"
 
+            /**
+             * The notice record an account activated out of [marker] starts with: the pending account's re-send
+             * schedule, continued, so activating inside a delay does not change which sign-ups mail (ULTRA-00051).
+             */
+            fun continuing(marker: PendingActivation) = SignUpAttemptNotice(
+                realm = marker.realm,
+                ownerId = marker.ownerId,
+                createdAt = marker.createdAt,
+                resends = marker.resends,
+                lastSentAt = marker.lastSentAt,
+            )
+
             /** The fixed `_key` of the record of [owner] in [realm]: a valid Arango key and Mongo `_id`. */
             fun keyOf(realm: RealmId, owner: UserId): String =
                 "sun-" + Base64.getUrlEncoder().withoutPadding().encodeToString(

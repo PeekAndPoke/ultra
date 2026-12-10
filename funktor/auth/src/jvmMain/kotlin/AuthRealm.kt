@@ -1056,6 +1056,18 @@ interface AuthRealm<USER : AuthUser> {
             throw AuthError.invalidCredentials()
         }
 
+        // Owner notices continue the pending account's re-send schedule (ULTRA-00051); best effort, insert only
+        try {
+            records.insertSignUpAttemptNotice(AuthRecord.SignUpAttemptNotice.continuing(claimed.value))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Error) {
+            throw e
+        } catch (e: Throwable) {
+            // Throwable: Karango's failures are no Exceptions
+            deps.log.warning("Seeding the sign-up-attempt notice of $owner failed: ${e.message}")
+        }
+
         deps.log.warning(
             "SECURITY: pending account $owner in realm $id activated by '$provider' with a verified address; " +
                     "any password it held was removed"
