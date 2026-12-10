@@ -33,6 +33,58 @@ one runner (the user's "push all the other checks into the same structure").
 NOTE: this is a behavior shift (construction-time failure → boot-time failure) — verify nothing
 relies on the earlier failure point, and keep the message actionable.
 
+### Item 1: OPEN DECISION (2026-12-10, routes track; not implemented)
+
+Checked before implementing: moving the check is a behaviour change for existing apps and removes the check for
+callers outside the boot runner. Nobody has decided that yet.
+
+What the code does today: `TypedRoute.Plain`, `WithParams` and `WithParamsAndBody` call `validateUriPattern()` in
+`init` (`funktor/core/src/jvmMain/kotlin/broker/TypedRoute.kt:84-131`, check at `:170`). It throws
+`IllegalStateException("Route '...': misses route parameters [...] for route object '...'")` the moment a route is
+built.
+
+Who builds a `TypedRoute` without an app boot, and would lose the check if it moved to a `RouteBootCheck`:
+
+- `funktor/codegen` (`RestApiTsContributor`) reads `feature.getRouteGroups()` without starting the app. Its fixture
+  `funktor/codegen/src/test/kotlin/rest_fixtures.kt:85-91` documents that it relies on this rule: "that rule is also
+  why every QUERY parameter is optional in the emitted signature".
+- `TypedRoute` is public in funktor/core; app code may build one directly (rendering links through
+  `TypedRouteRenderer`). `RouteBootCheck.validate(route: ApiRoute<*>)` only sees `ApiRoute`s, so such routes would
+  never be checked.
+- Unit tests that construct `ApiRoutes` without booting.
+
+Example of the change for an app (a non-optional `id` missing from the pattern):
+
+```kotlin
+data class ItemParams(val id: String)               // not optional
+val item = route { get<ItemParams, ApiResponse<Item>>("/items").handle { ... } }
+```
+
+Today: the `ApiRoutes` constructor throws while the kontainer builds it (a wrapped `IllegalStateException`), and
+codegen refuses too. Moved (option A): the app gets as far as `ValidateRoutesOnAppStarting`, which lists every bad
+route in one message; codegen, which does not boot the app, would no longer refuse the route and would treat
+`id` as a query parameter without a default, against the fixture's stated assumption (not run, read from the
+code).
+
+Options:
+
+- A. Move: delete the `init` calls, add `UriParamsBootCheck : RouteBootCheck`. All route checks run in one place
+  with one aggregated message. Cost: a behaviour change (failure point moves from construction to boot); codegen
+  and direct `TypedRoute` users lose the check unless codegen calls the check itself; tests that relied on the
+  constructor throwing must change.
+- B. Both: keep the constructor check, and register a `UriParamsBootCheck` that runs the same rule. Since a bad
+  route already throws at construction, the boot check never sees one: dead code that only lists the rule in the
+  runner.
+- C. Keep it at construction, close item 1 with this reasoning, and improve the message only (it prints the full
+  `KClass` of the params object; name the missing parameters and say "add {id} to the pattern or give it a
+  default").
+
+Recommendation: C. The rule is an invariant of the `TypedRoute` value itself, like a `require` in a constructor; it
+needs no app context, unlike the boot checks that do (auth chain, outgoing converter, org isolation). Construction
+is the earliest possible failure and covers every consumer, codegen included. A and B buy a single place to list
+checks at the price of a later failure (A) or dead code (B). C changes nothing for existing apps and nothing is
+expensive to reverse.
+
 ## 2. Entity `OrgAware` linter
 
 Marking a domain entity `OrgAware` (funktor/saas) is the developer's opt-in; the boot check only
@@ -116,3 +168,4 @@ Documented inline in the code KDoc; tracked here for hardening + red-team follow
 ## History
 
 - 2026-10-21: numbered ULTRA-00094 (was `docs/tasks/20260722-route-check-followups.md`).
+- 2026-12-10: item 1 checked on wt/routes; open decision written (move vs keep at construction), recommendation C; not implemented.
