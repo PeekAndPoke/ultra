@@ -1,6 +1,6 @@
 # ULTRA-00137: DOCS: Database.ensureIndexes / recreateIndexes now return the index report
 
-> **Status (2026-07-29): NOT STARTED.**
+> **Status (2026-12-10): DONE.**
 >
 > **Part of:** ULTRA-00260 (Docs backlog epic)
 
@@ -62,3 +62,4 @@ Docs only: `pnpm run build` in `docs-site/` passes (see History).
 - 2026-11-25: the ULTRA-00356 truth audit (merged 9636ac3a) fixed the false spots this ticket lists where the code is
   settled; the new documentation it asks for is still open.
 - 2026-12-10: premise checked against master: mostly done already; the one missing sentence (`recreateIndexes()` returns the report) added to the page and the mirror. Build green. DONE-ready, for the coordinator to move.
+- 2026-12-10: DONE.
