@@ -23,12 +23,129 @@ Throttle tweaks only narrow the channel; taking the send off the request path cl
 
 ## Decide before implementing
 
-- Mechanism: a background job per mail (funktor-cluster background jobs) or an in-process queue; what survives a
-  restart, and the delivery guarantee (at least once, at most once).
-- Relation to ULTRA-00389: one design for both, or 00389 first.
-- How a failed send is reported (EmailResult today goes back to the caller; with a queue only to logs and storage).
+Read against wt/routes at 3203b948e (ULTRA-00051 round 2, not merged) and master at 8eb38ca43. Facts the options
+rest on:
+
+- Five auth mails leave `EmailAndPasswordAuth` through `sendLogged` / `issueAndSendActivationToken`: activation
+  (sign-up, `reSendIfPending`), sign-up attempt notice (`noticeSignUpAttempt`), password recovery
+  (`recoverAccountInitPasswordReset`), password changed (set password, reset with token). All go through
+  `AuthRealm.Messaging`, which returns `EmailResult`; no HTTP response carries it, callers only log it.
+- Three of them carry a raw single-use token in a URL (activation, cancel, reset); the auth store keeps only hashes.
+- funktor-cluster background jobs: `Handler.queue(data)` stores `data` in the queue; the worker polls every 500 ms,
+  claims a job (WAITING to PROCESSING), runs it, and on a thrown failure reschedules by `BackgroundJobRetryPolicy`;
+  the job, `data` included, is archived for 7 days. A job left PROCESSING by a crash is never reclaimed.
+- funktor/auth does not depend on funktor/cluster today (cluster does not depend on auth either: no cycle).
+
+### 1. Mechanism, and what survives a restart
+
+- **A. Cluster background job per mail.** Example: `recoverAccountInitPasswordReset` calls
+  `AuthMailJob.queue(PasswordRecovery(realm, address))` and returns; the worker on any server sends within about
+  500 ms. Survives a restart: everything queued and not yet claimed. Costs: funktor/auth depends on funktor/cluster;
+  job data is stored and archived, so it must carry no secret.
+- **B. In-process queue** (a `Channel` drained by one coroutine per realm). Example: the route puts
+  `PasswordRecovery(user, resetUrl)` into the channel and returns. Survives a restart: nothing; a deploy drops every
+  queued mail without a trace (no log, no record), which the second acceptance line forbids. Tokens stay in memory.
+- **Recommendation: A**, with the token issued BY THE JOB, not the request: job data holds only ids (realm, user
+  id, marker id and its `resends` for a re-send) or, for recovery, the address. The worker creates the token record,
+  builds the URL, sends. So no raw token is ever at rest in the queue or the archive, and the request path does less
+  work that depends on the kind of address. Recovery queues one job for EVERY well-formed address, known or not; the
+  worker resolves the user and drops unknown, retired, claimed or expired ones. Its request path is then identical
+  for all addresses (parse, one insert). Reason: B loses mail silently on every deploy, and A is what the project
+  already runs for durable background work. Cost to accept: the recovery job keeps the typed address for 7 days in
+  the archive (the sent-messages storage already keeps it longer).
+
+### 2. Delivery guarantee and duplicates
+
+- **At most once**: `BackgroundJobRetryPolicy.None`; a failed send is archived as failed. Example: SES throttles for
+  2 s, the recovery mail is lost, the user asks again.
+- **At least once on a reported failure**: `LinearDelay(delayInMs = 30_000, maxTries = 3)`; the handler throws when
+  `EmailResult.success` is false. Example: SES throttles, the second try 30 s later delivers. A duplicate needs a
+  send that succeeded but reported failure; each try issues its own token, and the older link stays valid within
+  `activationLinkOverlap` (activation) or until it expires (recovery), so a duplicate is harmless.
+- A crash between claim and archive leaves the job PROCESSING forever (no reclaim in funktor-cluster): at most once
+  for crashes either way; recorded, not fixed here.
+- **Recommendation: at least once on reported failure, 3 tries, 30 s apart.** Reason: a lost activation or recovery
+  mail costs the user a support contact; a duplicate costs nothing but a second mail. Only the notice and the
+  password-changed mail could go without retry, but one policy is simpler to reason about.
+
+### 3. Relation to ULTRA-00389
+
+- **One design (this ticket), recovery first**: ULTRA-00389's recovery mail is the first slice of step 2 below, and
+  ULTRA-00389 is closed as merged into this ticket.
+- **ULTRA-00389 first, on its own**: a recovery-only queue now, the rest later. Example: two handlers, two token
+  issuers, written twice.
+- **Recommendation: one design, recovery as the first slice.** Reason: the same handler, token-in-the-worker rule and
+  tests cover all five mails; doing recovery alone would design the same things twice.
+
+### 4. How a failed send is reported
+
+- Today `EmailResult` goes back to `sendLogged`, which logs a WARNING; `StoringEmailHook` stores a sent message for
+  every send that reached `mailing.send` (success or not); a refused retired account or a render failure stores
+  nothing.
+- **Options:** (a) log only; (b) log plus the archived job (state, every try's error, 7 days); (c) (b) plus a
+  `SentMessage` with a failed result for failures before `mailing.send` too.
+- **Recommendation: (c)**: the handler logs each failed try at WARNING (user id, never the address), the job
+  archive keeps every try, and a send that never reached the provider stores a failed `SentMessage` (tag, refs), so
+  "no auth mail is lost without a log entry and a stored failed record" holds on every path. Example: an app
+  template that throws for one locale gives a WARNING per try, an archived failed job, and a failed record under the
+  user's refs in the sent-messages inspector.
+
+### 5. Measuring "same answer time" on both backends without flaky tests
+
+- **Wall-clock comparison in CI** (median of N calls per kind of address): `letTheBotsWait` adds 250 to 500 ms of
+  jitter, the databases add their own; a stable threshold is either too wide to mean anything or flaky.
+- **Structural test (gate):** a test sender that parks every send until the test opens it. Every public auth route,
+  for every kind of address (fresh, pending, active, unknown, retired), must answer while all sends are parked; then
+  the test opens the gate, drains the job queue, and asserts exactly the expected mails. A send on the request path
+  cannot pass: the route would hang (bounded by a timeout that fails the test).
+- **Measured evidence (record, not a CI assertion):** one run per backend with `letTheBotsWait` stubbed, 50 calls per
+  kind, medians and spread recorded in this ticket; the residual is the database work that differs by kind on
+  sign-up (creating a user and marker vs replacing a marker vs a notice record).
+- **Recommendation: the structural test as the gate, the measurement as evidence.** Reason: the channel was the mail
+  round trip; the parked sender proves it is gone, deterministically, on both backends.
+
+### 6. Public API breaks
+
+- `AuthRealm.Messaging` keeps its signatures (the worker calls it), and no response model changes (`EmailResult`
+  was never in one).
+- Break: funktor/auth depends on funktor/cluster, and an app needs the background jobs worker running (funktor/all
+  wires it). A start check refuses an auth realm without a jobs queue, so a missing worker is not silent mail loss.
+- Break (behaviour): a mail is no longer sent when the call returns. App tests that read `CapturedEmails` right after
+  a sign-up or reset must drain the queue first; funktor/testing gains a helper (`runQueuedJobs()` on
+  `AppUnderTest`). CHANGELOG under Breaking.
+- **Recommendation:** accept both; there is no way to take the send off the request path and keep "mail is out
+  when the call returns".
 
 ## The work
+
+1. funktor/auth gains `implementation(project(":funktor:cluster"))`; an `AuthMailJob` handler (one job type, a
+   sealed data type per mail: `Activation(realm, user, marker, resends)`, `SignUpAttemptNotice(realm, user)`,
+   `PasswordRecovery(realm, address)`, `PasswordChanged(realm, user)`), registered by the auth module.
+2. Recovery first (the ULTRA-00389 slice): `recoverAccountInitPasswordReset` validates the address format and
+   queues; the handler does the lookup, retired, claimed and expired checks, token, URL and send.
+3. Activation: `signUp` and `reSendIfPending` keep the account bookkeeping and the slot reservation in the request,
+   and queue `Activation`; the handler re-reads the marker, skips when it is gone, claimed, or moved past the queued
+   `resends`, then issues the activation and cancel tokens (the current `issueAndSendActivationToken` body) and sends.
+4. Notice and password changed: queued after their reservation or the password write.
+5. Failure reporting per decision 4; retry policy per decision 2; start check per decision 6.
+6. funktor/testing: `runQueuedJobs()`; existing auth e2e tests that read captured mail drain first.
+7. CHANGELOG (Breaking: the dependency, the worker requirement, mail after the call; Fixes: the timing channel),
+   docs statements made false listed, ULTRA-00389 closed as merged.
+
+### Test plan
+
+- e2e (AppSpec, `MatrixTest2d` on Karango and Monko): parked-sender test per public route and per kind of address
+  (decision 5); after the drain, exactly the expected mails with working links (activation, cancel, reset end to
+  end); unknown and retired addresses produce no mail and no token record.
+- e2e: a failing sender gives 3 tries, a WARNING per try, an archived failed job and a failed `SentMessage`; a
+  throwing template likewise.
+- e2e: a re-send queued, then the account activated before the worker runs: no mail, no token.
+- e2e: no raw token in any stored job or archived job (scan the stored documents for the mailed token).
+- Unit: the handler per mail type with a fake queue; the start check.
+- Mutants: the send back on the request path (parked-sender test RED); the marker re-check in the handler removed
+  (activated-before-run test RED); the retry throw removed (failing-sender test RED); the token put into job data
+  (token-scan test RED); unknown addresses not queued (recovery request path differs, its unit test RED).
+- Measured evidence per decision 5, both backends, recorded here.
 
 ## Acceptance
 
@@ -38,3 +155,4 @@ Throttle tweaks only narrow the channel; taking the send off the request path cl
 ## History
 
 - 2026-12-10: created after the ULTRA-00051 gate round 2 and the maintainer decision "Reset + queue ticket".
+- 2026-12-10: design written (kraft-msg track): decisions 1 to 6 with options and recommendations, the work, the test plan; waiting for the maintainer.
