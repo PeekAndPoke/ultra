@@ -126,6 +126,30 @@ SDK and `AppUnderTest` send it; hand-written clients must. Regenerate an older T
 with the server (old bundles get 415 on bodiless requests, sign-out included, silently). A cross-origin server needs
 `allowHeader(HttpHeaders.ContentType)` in CORS.
 
+### Error answers
+
+A 400, 404 or 500 from the status pages carries `errorId` (12 hex), logged as `Error-Id: <id>`. A 500 says "An
+internal error occurred. Please quote the error id when reporting it.", never the exception's message. An exception's
+own text reaches a client only through `HasClientMessage.clientMessage` (`ultra/common`), shown to anonymous callers
+too: no internals, no echo of input. Do not make `clientMessage` its only `String` constructor parameter (coroutine
+stack-trace recovery re-creates exceptions through it with the internal message).
+
+```kotlin
+class QuotaExceeded(
+    val quota: Int,
+    message: String,   // internal: logged, never shown
+) : RuntimeException(message), HasClientMessage {
+    override val clientMessage get() = "Your plan allows $quota projects"
+}
+```
+
+A bad URL parameter: 400 naming the parameter and the converter's format if declared ("Parameter 'at' must be a time
+like '13:45' or '13:45:00'"), never the value. A body refused by a type's `require`: "Could not convert request body
+to 'Order': a value does not satisfy its type's constraints". Stack traces and a 401's "Failed auth rules" only for a
+superuser caller, in every environment (`ApiStatusPages.exposesDiagnostics(call)`, `clientMessageOf(cause)`).
+`ApiResponse.errorId` is on every answer (null unless an error): Kotlin clients on an older ultra with a strict `Json`
+fail to decode, so deploy clients first.
+
 ### Authentication pipeline
 
 Three Ktor auth providers chain into a sealed `Caller` principal. Install them on
@@ -317,12 +341,16 @@ The life of a pending account:
 | "Didn't sign up? Cancel" | every mail has its OWN cancel link, valid as long as the account; retires it. The activation page's cancel button does the same with the activation token |
 | password reset completes | activates too (proves the mailbox) |
 | SSO with the address | provider-verified (Google `email_verified`, GitHub's verified public address): activates and deletes any earlier password; else `invalidCredentials`. No password until a reset |
-| sign-in attempt | plain "invalid credentials", no hint to activate |
+| sign-in attempt | "Sign-in failed", like a wrong password, no hint to activate |
 | `pendingAccountLifetime` passed | retired at next use (sign-up, activation, reset, SSO) or by `funktor/all`'s `PendingAccountsExpiryWorker` (every 15 min, registered by the `Funktor` module); address free again |
 
 - Activation, cancel, retire, SSO and an activating reset remove ALL the sign-up's links.
 - Activated by reset or SSO: never asked for a name, keeps the default (the address's local part).
-- A pending address and a new one answer alike; an ACTIVE address answers "User already exists" (400).
+- New, pending and ACTIVE addresses answer sign-up alike (200). The owner of an active account gets a notice
+  (`AuthEmailTemplates.signUpAttempt`, via `AuthRealm.Messaging.sendSignUpAttemptEmail`: an app's own `Messaging` must
+  implement it), spaced by `activationResendDelays` per account, the cycle restarting after `pendingAccountLifetime`;
+  an activation continues the pending account's schedule. Known window: an owner's cancel frees the address, so the
+  next sign-up mails at once where a pending one would wait. The first call of each still sends its mail inline.
 - "Not activated" is the PRESENCE of a marker record — not a boolean on the user (the only safe default would
   lock out every existing account) and not "an unexpired token exists" (that test erases itself on expiry).
 - SSO reaches an account (active, pending or new) only through an address the provider verified.
@@ -333,7 +361,7 @@ The life of a pending account:
 |---|---|---|
 | `pendingAccountLifetime` | 7 days | life of a never-activated account; no link outlives it |
 | `emailVerificationTokenLifetime` | 24 h | life of an activation link — a credential (sets the password, signs in) |
-| `activationResendDelays` | 5m, 15m, 1h, 4h, 12h, 24h | wait before each re-send, per account; last entry repeats; not empty |
+| `activationResendDelays` | 5m, 15m, 1h, 4h, 12h, 24h | wait before each re-send, and before each owner notice of an active account, per account; last entry repeats; not empty |
 | `activationLinkOverlap` | 30 min | older links stay usable this long after a re-send; 0 = only the newest |
 | `maxSignUpCancelTokens` | 12 | cancel links kept per account, oldest dropped; default delays = sign-up mail + 11 re-sends in 7 days, so every mailed link lives as long as the account; >= 2 |
 | `randomTokenByteLength` | 256 | bytes per one-shot token; >= 32 |
@@ -444,6 +472,14 @@ All endpoints use the `{realm}` path parameter:
 | POST   | `/auth/{realm}/sessions/end`                        | authenticated | End one own session by its `id`               |
 | GET    | `/auth/my-api-access`                               | authenticated | Get user's API access matrix                  |
 
+Refusals never echo the reason (it is logged). Public routes answer fixed texts: sign-in and select-org "Sign-in
+failed" (403), sign-up "Sign-up failed" (400), the reset routes "Password reset failed"; no realm or provider name.
+`update` and `refresh-token` answer the code's text as info and its wire name (`invalid_credentials`, `weak_password`,
+`session_ended`, `password_changed_meanwhile`, ...) as error message. `AuthError(code: AuthError.Code, message, cause)`
+or its factories. `createForSignup` should refuse only with `AuthError.notSupported()`; any other address-dependent
+refusal makes that sign-up answer differently. Sign-up, recovery, reset and set-password mails never fail the request
+(a failed send is logged).
+
 ### Sessions and revocation
 
 Every sign-in creates a session row; the JWT carries `funktor:sid` (the id, stored only hashed), `funktor:sv`
@@ -465,7 +501,7 @@ The code is the first error message text in the `ApiResponse` envelope and the `
   user's auth generation (a counter in the database): sessions of an older generation end, and a sign-in (select-org
   too) that read the generation before its credential check and was overtaken creates no session. SSO and sign-up
   read it after the provider; an activation's session carries the generation its own step reached. Password change and reset are conditional writes: a reset always wins; a
-  losing change answers 400 "Password changed meanwhile, try again".
+  losing change answers 400 "Password changed meanwhile, try again" with the code `password_changed_meanwhile`.
 - **Current password:** the record the user's auth generation names, not the newest. Set one from code with
   `realm.setPasswordOf(userId, password)` (ends the user's sessions, like a reset); never create an
   `AuthRecord.Password`: once the user has a generation record naming a password, it stays inert. A custom password provider overrides `signInChecked` (reads
@@ -611,6 +647,7 @@ App's own providers and hooks:
 - SSO provider: route every existing account through `AuthRealm.resolveSsoAccount` (asks `isEmailVerified` for
   ACTIVE accounts too); check verification before `createForSignup`;
 - a `displayName` passed to `CreateUserForSignupParams.of` that the rule refuses becomes the local part;
+- `createForSignup` refusing with anything but `AuthError.notSupported()` (answers that sign-up unlike others);
 - own `AuthRealm.Messaging` lacks `DefaultMessaging`'s retired-recipient guard;
 - `AuthRecordStorage.OnAfterSave` listeners do not see the conditional writes (claims, re-send schedules,
   activations).
@@ -679,7 +716,8 @@ refused; auth mails use the realm's `senderName`.
 
 ### Auth email templates
 
-The three transactional auth mails — account activation, password changed, password recovery — are
+The four transactional auth mails (account activation, password changed, password recovery, the sign-up attempt
+notice to an active account's owner) are
 rendered IN KOTLIN via the kotlinx.html DSL, one template class each, selected per locale.
 
 ```kotlin
@@ -704,8 +742,8 @@ abstract class AccountActivationEmailTemplate :
   `de-CH -> de -> en`.
 - The renderer is HANDED the locale it matched, so the map key and the rendering cannot drift into a
   mixed-language mail.
-- `AuthEmailTemplates` holds the three by NAME (`.accountActivation`, `.passwordChanged`,
-  `.passwordRecovery`) — no lookup by string key. It validates at wiring time that each template can
+- `AuthEmailTemplates` holds the four by NAME (`.accountActivation`, `.passwordChanged`,
+  `.passwordRecovery`, `.signUpAttempt`), no lookup by string key. It validates at wiring time that each template can
   render its own guaranteed locale.
 
 ### Branding via EmailLayout
@@ -721,7 +759,7 @@ val branded = EmailLayout { locale, content ->
     }
 }
 
-AuthEmailTemplates.default(branded)   // all three mails share it
+AuthEmailTemplates.default(branded)   // all four mails share it
 ```
 
 The layout takes the LOCALE because a footer carries the imprint and unsubscribe line, which have to
@@ -815,9 +853,19 @@ data class InvoiceParams(
 ```
 
 - **At boot:** any route resolving an `OrgAware` entity is FORCED to be `OrgAwareParam`. A route that
-  loads org-owned data without knowing which org the request addresses fails app start.
+  loads org-owned data without knowing which org the request addresses fails app start. A `Stored<X>` /
+  `Storable<X>` counts as org-owned also when the repository resolving X can return an `OrgAware` row (without a
+  repository: X's polymorphic hierarchy, default types included): in a mixed hierarchy (`Doc` over
+  `Invoice : OrgAware` and a global `Memo`) `Memo` routes need `{org}` too. Lay routes out from biggest to finest
+  (`/org/{org}/invoice/{invoice}`).
 - **At request time:** the guard compares each loaded entity's `org` ref against the request's org and
-  refuses a mismatch.
+  refuses a mismatch. An own-org row of ANOTHER type (an `Invoice` id in a `Stored<Memo>` slot of the same
+  repository) passes the guard: the route's `ConsistentParam.isConsistent()` must check the params fit (404 if not).
+- **Start warning:** a stored entity type that looks org-owned (a field typed `Organisation`/`OrgId`, a single `Ref`
+  or `Storable` of one, or named `org`, `orgId`, `orgRef`, `organisation`, `organisationId`, `organization`,
+  `organizationId`) but is not `OrgAware`. Warning only; collections of org refs do not count.
+- Enforcement lives in the saas module (`funktorSaas`, which `funktor(...)` always installs): a blueprint without it
+  gets the interfaces and no checks.
 
 **Contract:** `OrgAware.org` must carry the org's CANONICAL `_id` (collection-qualified, e.g.
 `organisation/acme`), because the guard compares on `_id`. A persisted `Ref<Organisation>` satisfies

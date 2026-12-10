@@ -96,12 +96,26 @@ data class InvoiceParams(
     <ul>
         <li><strong>At boot</strong>, any route resolving that entity is forced to be
             <code>OrgAwareParam</code> &mdash; a route that loads an org-owned entity without knowing which
-            organisation the request addresses fails app start, not review.
+            organisation the request addresses fails app start, not review. A <code>Stored&lt;X&gt;</code> param
+            counts as org-owned also when the repository resolving X can return an <code>OrgAware</code> row (without
+            a repository: X's polymorphic hierarchy, default types included). So in a mixed hierarchy
+            (<code>Doc</code> over <code>Invoice : OrgAware</code> and a global <code>Memo</code>) every such route
+            needs the org, <code>Memo</code> routes included.
         </li>
         <li><strong>At request time</strong>, the guard compares each loaded entity's <code>org</code>
             reference against the request's organisation. A mismatch is refused.
         </li>
     </ul>
+
+    <p>Lay routes out from the biggest to the finest scope, <code>/org/{'{org}'}/invoice/{'{invoice}'}</code>. The guard
+        refuses a foreign org's row in any slot, but an own-org row of another type (an <code>Invoice</code> id in a
+        <code>Stored&lt;Memo&gt;</code> slot of the same repository) passes it: where that matters, the params'
+        <code>ConsistentParam.isConsistent()</code> checks they fit together (a failure answers 404).</p>
+
+    <p>At start, a stored entity type that looks org-owned but is not <code>OrgAware</code> (a field typed
+        <code>Organisation</code> or <code>OrgId</code>, a single reference to one, or named <code>org</code>,
+        <code>orgId</code>, <code>orgRef</code>, <code>organisation</code>, <code>organization</code>, ...) gets a
+        warning naming it. A warning only; collections of org references do not count.</p>
 
     <Aside>The boot check is the interesting half. A runtime guard only protects the routes someone
         remembered to route through it; a boot check protects the ones they forgot, which are the ones

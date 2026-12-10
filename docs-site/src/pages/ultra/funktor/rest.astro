@@ -85,6 +85,34 @@ val getUsers = GetUsers.mount {
         needs <code>allowHeader(HttpHeaders.ContentType)</code> in its CORS setup.
     </Aside>
 
+    <h2>Error answers</h2>
+
+    <p>A 400, 404 or 500 from the status pages carries an <code>errorId</code> (12 hex characters), logged as
+        <code>Error-Id: &lt;id&gt;</code>: search for it in the logs. A 500 says &ldquo;An internal error occurred.
+        Please quote the error id when reporting it.&rdquo;, never the exception's message. An exception's own text
+        reaches a client only through <code>HasClientMessage</code> (<code>ultra/common</code>), anonymous callers
+        included, so it must hold no internals and no echo of the input:</p>
+
+    <Code code={`class QuotaExceeded(
+    val quota: Int,
+    message: String,   // internal: logged, never shown
+) : RuntimeException(message), HasClientMessage {
+    override val clientMessage get() = "Your plan allows ${'$'}quota projects"
+}`} lang="kotlin" theme="vitesse-dark"/>
+
+    <Aside>Do not make <code>clientMessage</code> the exception's only <code>String</code> constructor parameter:
+        coroutine stack-trace recovery (debug JVMs) re-creates exceptions through such a constructor and passes the
+        internal message into it.
+    </Aside>
+
+    <p>A bad URL parameter answers 400 naming the parameter and, where its converter declares one, the format
+        (&ldquo;Parameter 'at' must be a time like '13:45' or '13:45:00'&rdquo;), never the value. A body refused by a
+        type's <code>require</code> answers &ldquo;Could not convert request body to 'Order': a value does not satisfy
+        its type's constraints&rdquo;. The stack trace, and a 401's &ldquo;Failed auth rules&rdquo; line, are in the
+        answer for a superuser caller only, in every environment. <code>ApiResponse.errorId</code> is on every answer
+        (null unless an error answer): a Kotlin client on an older ultra whose <code>Json</code> does not ignore unknown
+        keys fails to decode it, so deploy clients first.</p>
+
     <h2>Authentication pipeline</h2>
 
     <p>Funktor ships three Ktor auth providers that together produce a typed

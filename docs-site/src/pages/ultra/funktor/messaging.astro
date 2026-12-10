@@ -138,8 +138,8 @@ if (result.success) {
 
     <h2>Auth email templates</h2>
 
-    <p>The auth module's three transactional mails &mdash; account activation, password changed, password
-        recovery &mdash; are rendered <strong>in Kotlin</strong>, one template class each, selected per
+    <p>The auth module's four transactional mails &mdash; account activation, password changed, password
+        recovery, and the sign-up attempt notice to an active account's owner &mdash; are rendered <strong>in Kotlin</strong>, one template class each, selected per
         locale.</p>
 
     <Code code={`abstract class AccountActivationEmailTemplate :
@@ -171,7 +171,7 @@ if (result.success) {
     <h3>Branding</h3>
 
     <p><code>EmailLayout</code> is the chrome around a template's content &mdash; colours, header, frame,
-        footer. Supply one and all three mails use it:</p>
+        footer. Supply one and all four mails use it:</p>
 
     <Code code={`val branded = EmailLayout { locale, content ->
     EmailBody.Html {

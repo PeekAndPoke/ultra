@@ -182,7 +182,7 @@ val problem = when {
             <tr class="border-b border-white/5"><td class="py-2 pr-4">&ldquo;Didn't sign up? Cancel&rdquo;</td><td class="py-2 pr-4">Every mail carries its own cancel link, valid as long as the account. It retires the account. The activation page's cancel button does the same with the activation link.</td></tr>
             <tr class="border-b border-white/5"><td class="py-2 pr-4">A password reset completes</td><td class="py-2 pr-4">It proves the mailbox too, so it activates the account.</td></tr>
             <tr class="border-b border-white/5"><td class="py-2 pr-4">SSO with the address</td><td class="py-2 pr-4">Activates the account if the provider verified the address (Google's <code>email_verified</code>, GitHub's verified public address), and deletes any earlier password; otherwise refused. The account has no password until a reset.</td></tr>
-            <tr class="border-b border-white/5"><td class="py-2 pr-4">Someone signs in</td><td class="py-2 pr-4">&ldquo;Invalid credentials&rdquo;, like a wrong password, with no hint to activate.</td></tr>
+            <tr class="border-b border-white/5"><td class="py-2 pr-4">Someone signs in</td><td class="py-2 pr-4">&ldquo;Sign-in failed&rdquo;, like a wrong password, with no hint to activate.</td></tr>
             <tr class="border-b border-white/5"><td class="py-2 pr-4"><code>pendingAccountLifetime</code> passes</td><td class="py-2 pr-4">The account is retired at its next use (sign-up, activation, reset, SSO), or by <code>funktor/all</code>'s <code>PendingAccountsExpiryWorker</code>, which every app wired through <code>funktor(...)</code> runs every 15 minutes. The address is free again.</td></tr>
             </tbody>
         </table>
@@ -192,9 +192,15 @@ val problem = when {
         activated by reset or SSO is never asked for a name and keeps the default one, the address's local
         part.</p>
 
-    <Aside>A pending address and a new one look the same to a caller. An active one does not: signing it up
-        answers &ldquo;User already exists&rdquo;. So the sign-up form still tells whether an address has an
-        account &mdash; only no longer whether that account is finished.
+    <p>Signing up the address of an <strong>active</strong> account answers 200 like a fresh sign-up, and mails its
+        owner a notice instead (<code>AuthEmailTemplates.signUpAttempt</code>, sent through
+        <code>AuthRealm.Messaging.sendSignUpAttemptEmail</code>, which an app's own <code>Messaging</code> must
+        implement). The notices are spaced by <code>activationResendDelays</code> per account, and the cycle restarts
+        after <code>pendingAccountLifetime</code>, as a pending account's does. Known window: an owner who cancels a
+        pending sign-up frees the address, so the next sign-up mails at once where a pending one would wait.</p>
+
+    <Aside>New, pending and active addresses now answer the sign-up form alike. What is left is timing: the
+        first call of each sends its mail inline.
     </Aside>
 
     <p>&ldquo;Not activated&rdquo; is the <em>presence</em> of a marker record, not a flag on the user and not
@@ -217,7 +223,7 @@ val problem = when {
             <tbody class="text-gray-400">
             <tr class="border-b border-white/5"><td class="py-2 pr-4"><code>pendingAccountLifetime</code></td><td class="py-2 pr-4">7 days</td><td class="py-2 pr-4">How long a never-activated account lives; no link outlives it.</td></tr>
             <tr class="border-b border-white/5"><td class="py-2 pr-4"><code>emailVerificationTokenLifetime</code></td><td class="py-2 pr-4">24 h</td><td class="py-2 pr-4">How long an activation link works. It chooses the password and signs in, so it is a credential: shorten it where mail is forwarded or scanned.</td></tr>
-            <tr class="border-b border-white/5"><td class="py-2 pr-4"><code>activationResendDelays</code></td><td class="py-2 pr-4">5 min, 15 min, 1 h, 4 h, 12 h, 24 h</td><td class="py-2 pr-4">The wait before each re-sent mail, per account; the last entry repeats. It bounds the mail anyone who knows the address can cause.</td></tr>
+            <tr class="border-b border-white/5"><td class="py-2 pr-4"><code>activationResendDelays</code></td><td class="py-2 pr-4">5 min, 15 min, 1 h, 4 h, 12 h, 24 h</td><td class="py-2 pr-4">The wait before each re-sent mail, and before each notice to an active account's owner, per account; the last entry repeats. It bounds the mail anyone who knows the address can cause.</td></tr>
             <tr class="border-b border-white/5"><td class="py-2 pr-4"><code>activationLinkOverlap</code></td><td class="py-2 pr-4">30 min</td><td class="py-2 pr-4">How long the older links stay usable after a re-send, so a re-send cannot kill the link a user is typing into. 0: only the newest lives.</td></tr>
             <tr class="border-b border-white/5"><td class="py-2 pr-4"><code>maxSignUpCancelTokens</code></td><td class="py-2 pr-4">12</td><td class="py-2 pr-4">Cancel links kept per account; past it the oldest goes. The default delays fit the sign-up mail and 11 re-sends into 7 days, so every mailed link works until the account ends. At least 2.</td></tr>
             <tr class="border-b border-white/5"><td class="py-2 pr-4"><code>randomTokenByteLength</code></td><td class="py-2 pr-4">256</td><td class="py-2 pr-4">Random bytes per one-shot token. At least 32.</td></tr>
@@ -350,6 +356,16 @@ val blueprint = kontainer {
         the user's own sessions (below), and user-specific API access queries.
         A matching client library (<code>AuthApiClient</code>) is available for Kotlin/JS frontends.</p>
 
+    <p>A refused call never echoes the reason. Public routes answer one fixed text per flow: sign-in and org selection
+        &ldquo;Sign-in failed&rdquo; (403), sign-up &ldquo;Sign-up failed&rdquo; (400), the reset routes &ldquo;Password
+        reset failed&rdquo;; no realm or provider name. Set password and token refresh answer the code's text as an
+        info message and its wire name (<code>invalid_credentials</code>, <code>weak_password</code>,
+        <code>session_ended</code>, ...) as an error message. The full reason is logged. An <code>AuthError</code> is
+        built with a fixed <code>AuthError.Code</code>, or through its factories. A user adapter's
+        <code>createForSignup</code> should refuse only with <code>AuthError.notSupported()</code>: any other refusal
+        that depends on the address makes that sign-up answer unlike every other. The mails of sign-up, recovery, reset
+        and set password never fail the request: a failed send is logged.</p>
+
     <h2 id="sessions">Sessions and revocation</h2>
 
     <p>Every sign-in creates a session row. The JWT carries its id (<code>funktor:sid</code>), its permission
@@ -390,8 +406,8 @@ val blueprint = kontainer {
             which check no password, read it after the provider; an activation's session carries the generation its
             own step reached.</li>
         <li>A password change and a reset are one conditional write each, so they cannot interleave: a reset always
-            wins (it re-reads and writes again), and a password change that lost to another one answers
-            <code>400 "Password changed meanwhile, try again"</code>.</li>
+            wins (it re-reads and writes again), and a password change that lost to another one answers 400 with
+            &ldquo;Password changed meanwhile, try again&rdquo; and the code <code>password_changed_meanwhile</code>.</li>
         <li>The <strong>current password</strong> is the record the user's auth generation names, not the newest one.
             Set a password from code (fixtures, admin tools) with <code>realm.setPasswordOf(userId, password)</code>,
             which also ends the user's sessions, as a reset does; never by creating an <code>AuthRecord.Password</code>:
