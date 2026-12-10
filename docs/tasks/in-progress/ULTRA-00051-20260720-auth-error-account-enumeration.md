@@ -1,6 +1,6 @@
 # ULTRA-00051: Auth API must not echo internal error messages on public routes
 
-> **Status (2026-10-20): NOT STARTED.**
+> **Status (2026-12-10): IN PROGRESS.** IN REVIEW: implemented on wt/routes, waiting for the review gate
 >
 > **Part of:** ULTRA-00250 (Route auth and error disclosure epic)
 
@@ -430,6 +430,126 @@ Not verified — do not treat as established.
   existence oracle by construction. Presumably intentional (the frontend needs it pre-auth), but not
   confirmed.
 
+## Implementation (2026-12-10, wt/routes)
+
+Per the maintainer decisions (2026-12-09); option A for sign-up (decided), so the option-B items of the Spec are
+superseded. Password-recovery timing is ULTRA-00389.
+
+- `funktor/auth/src/jvmMain/kotlin/AuthError.kt`: `AuthError(code: Code, message = code.clientMessage, cause)`
+  implements `HasClientMessage`; the free-text constructor is gone. `Code` is a closed enum with a `wire` name and a
+  fixed `clientMessage`: `INVALID_REQUEST`, `INVALID_CREDENTIALS`, `WEAK_PASSWORD`, `NO_ORGANISATION_ACCESS`,
+  `NOT_SUPPORTED`, `SESSION_ENDED`, `SESSION_NOT_ESTABLISHED`, `PASSWORD_CHANGED_MEANWHILE`. The factories keep their
+  names; the ones that interpolate (`providerNotFound`, `providerDoesNotSupportAction`, `userNotFound`, new
+  `realmNotFound` and `userAlreadyExists`) put the detail into `message`, which only the log sees.
+- The ad-hoc sites: `AuthRealm` "User not found" (`userNotFound`, `INVALID_CREDENTIALS`), "Token refresh denied"
+  (`INVALID_CREDENTIALS`), "Could not establish a session" x2 (`SESSION_NOT_ESTABLISHED`); `AuthSystem` duplicated
+  realms (startup only, `INVALID_REQUEST`) and "Realm not found" (`realmNotFound`); the SSO "Invalid sign-up request"
+  (`INVALID_REQUEST`, message kept); `SignUpUser` race branch (`userAlreadyExists`).
+- `funktor/auth/src/jvmMain/kotlin/api/authAnswers.kt` (new, internal): `refusedPublicly` answers one fixed text per
+  flow ("Sign-in failed", "Sign-up failed", "Password reset failed") as the info message; `refusedWithCode` answers
+  the code's `clientMessage` as info and its `wire` name as an error message. Both log the refusal at INFO with the
+  code and the full `message`.
+- `AuthLoginApi` (public): sign-in and org selection, sign-up, the three recovery routes use `refusedPublicly`; no
+  `e.message` is rendered anywhere, so no realm or provider name is echoed. `AuthUserApi` (authenticated):
+  `setPassword` and `refreshToken` use `refusedWithCode`. The info message stays first, so the Kotlin client's
+  `requestSetPasswordResult` (first message's text) shows the same text as before.
+- Sign-up with an ACTIVE address (`EmailAndPasswordAuth.signUp`): no throw; `noticeSignUpAttempt` mails the owner and
+  the call returns `SignUpResult(existing, requiresActivation = true)`, the answer of a fresh sign-up. A failed
+  notice is logged, never fails the sign-up.
+- New mail: `emails/SignUpAttemptEmailTemplate.kt` (abstract + `DefaultSignUpAttemptEmailTemplate`, en/de, no link);
+  `AuthEmailTemplates` gains `signUpAttempt` (one property and its `validate()` line; the kraft-msg track edits this
+  file too); `AuthRealm.Messaging.sendSignUpAttemptEmail(user)` (abstract: a custom `Messaging` gets a compile
+  signal) and its `DefaultMessaging` implementation through `sendAuthEmail` (tag `sign-up-attempt`). I did not touch
+  `sendAuthEmail` itself; my lines in `AuthRealm.kt` are the interface method, the new override placed just above
+  `sendAccountActivationEmail`, one import, and the four `AuthError` sites.
+- Sign-in timing: an unknown address runs `checkAgainstDummy(password)`, one `services.checkPassword` against
+  `services.dummyPasswordHash()`; so does a known account without a password record (`validateCurrentPassword`).
+  `Services.dummyPasswordHash()` defaults to `hashPassword(DUMMY_PASSWORD)`; `DefaultServices` makes it once per
+  hasher instance (weak map), with the configured hasher, so the `hash.id` guard of `CompoundPasswordHasher` cannot
+  skip the KDF. `DUMMY_PASSWORD` is random per process.
+
+### QUESTIONs
+
+- QUESTION: the public sign-in answer is "Sign-in failed" for every refusal, also for the late-sign-in race that
+  used to say "Session ended" (`PasswordRaceE2eSpec`) and for "No organisation access". Read "answer generically"
+  as one text per flow. The kraft login page now shows "Sign-in failed" where it showed "Invalid credentials".
+- QUESTION: the authenticated answers carry the code twice: the readable text as info (first, what the clients
+  show) and the wire name as an error message, mirroring `session_ended` on a 401. A typed field instead?
+- QUESTION: sign-up timing. A fresh sign-up writes the user, two records and sends the activation mail; an active
+  address sends the notice only. Both send one mail inline, which dominates; not padded further. Moving mails off
+  the request path is ULTRA-00389's design.
+- QUESTION: the refusals are logged at INFO with the code and the detail, without an error id (ULTRA-00053's id is
+  for status-page answers). Enough?
+- QUESTION: `Messaging.sendSignUpAttemptEmail` has no default, so an app with its own `AuthRealm.Messaging` must add
+  it (breaking, compile signal). A no-op default would silently drop the notice.
+- QUESTION: the insights head of every answer echoes the request url, the realm id in the path with it
+  (ULTRA-00390 decides that); the bodies' messages name no realm or provider.
+- Not done here: rate limiting (section 6), the `getRealm` existence oracle (Open questions), SSO sign-up refusals
+  (unverified address and the like) stay 400 "Sign-up failed": the decision names the email sign-up.
+
+### Test evidence (2026-12-10)
+
+- `AuthEnumerationE2eSpec` (funktor/all, new), as `AuthEnumerationKarangoE2eSpec` and `AuthEnumerationMonkoE2eSpec`
+  (the activation-hardening apps: users AND auth records on Karango in one, on Monko in the other), 6 cases each:
+  - sign-up with an ACTIVE address answers exactly like a fresh one (status, data, messages equal);
+  - it mails the owner one notice ("Someone tried to sign up with your address"), with no link, and the account
+    stays active with its password;
+  - public sign-in: an unknown address and a wrong password give the same answer, 403 with only "Sign-in failed";
+  - an unknown realm and an unknown provider (both carrying a marker) answer "Sign-in failed" and no message names
+    them; a password reset with an unknown provider answers only "Password reset failed";
+  - an authenticated `setPassword` with a wrong current password answers info "Invalid credentials" and error
+    `invalid_credentials`.
+- `AccountActivationEmailE2eSpec`: "Signing up again with an ACTIVATED address" now expects 200 and exactly the
+  notice (was 400 and no mail). `PasswordRaceE2eSpec`: the late sign-in says "Sign-in failed" (was "Session
+  ended"); the losing password change says the info text and `password_changed_meanwhile`.
+- Unit (funktor/auth): `AuthErrorSpec` (new, 3): every code's wire name and client text; the interpolating factories
+  keep the name in `message` only; `userAlreadyExists` says "Invalid request". `EmailAndPasswordAuthSpec`: an
+  unknown address and a known account without a password record each run exactly one `checkPassword` against a
+  hash the configured hasher made (call counts on the `Services` double, no wall clock); an ACTIVE address signs up
+  with `SignUpResult(existing, requiresActivation = true)` and one notice. The provider specs' message assertions
+  still hold: every factory keeps its text as the default message.
+- RED before: against the old code the e2e sign-up cases get a 400, the sign-in cases see "Invalid credentials" or
+  the realm/provider names, the setPassword case has no code; pinned by the mutants below.
+- Mutation check (backup under `.build-claude/tools/`, mutate, run, restore, cmp), all RED, all restored:
+  - U1 active address throws `userAlreadyExists` again: e2e 4 of 12
+  - U2 no notice mailed: e2e 2 of 12
+  - U3 `refusedPublicly` renders `error.message`: e2e 6 of 12
+  - U4 `refusedWithCode` without the code: e2e 2 of 12
+  - U5 no dummy check for an unknown address: `:funktor:auth:jvmTest` 1 of 444
+  - U6 no dummy check for an account without a password record: `:funktor:auth:jvmTest` 1 of 448
+- Green (XML counts): `:funktor:auth:jvmTest` 448 / 0 / 0; under the heavy-build lock, after the last mutant was restored:
+  `:funktor:all:jvmTest` 773 / 0 / 0; `:funktor-demo:server:test` 58 / 0 / 0. After that run only line wrapping and two KDoc lines changed;
+  re-checked with `:funktor:auth:jvmTest` 448 / 0 / 0 and a compile of the funktor/all tests and the demo server.
+
+### Proposed CHANGELOG
+
+- Breaking: funktor-auth: `AuthError(message, cause)` is gone; `AuthError(code: AuthError.Code, message, cause)`
+  takes a fixed code, and `AuthError` implements `HasClientMessage`. Subclasses and direct constructions must pick a
+  code; the factories are unchanged (plus `realmNotFound`, `userAlreadyExists`). (ULTRA-00051)
+- Breaking: funktor-auth: public auth routes no longer echo error messages. Sign-in and org selection answer
+  "Sign-in failed", sign-up "Sign-up failed", the password reset routes "Password reset failed", whatever the
+  reason; no realm or provider name appears. (ULTRA-00051)
+- Breaking: funktor-auth: a refused `setPassword` or `refreshToken` answers the code's text as an info message and
+  its wire name (e.g. `invalid_credentials`, `password_changed_meanwhile`) as an error message. (ULTRA-00051)
+- Breaking: funktor-auth: email sign-up with the address of an ACTIVE account answers 200 like a fresh sign-up
+  (was 400 "User already exists") and mails the owner a notice. `AuthRealm.Messaging` gains
+  `sendSignUpAttemptEmail(user)` (no default: an app's own `Messaging` must implement it); `AuthEmailTemplates` gains
+  `signUpAttempt` (`SignUpAttemptEmailTemplate`, default en/de). (ULTRA-00051)
+- Fixes: funktor-auth: sign-in with an unknown address, or for an account without a password, runs one password
+  check against a dummy hash from the configured hasher, so its timing no longer tells. (ULTRA-00051)
+
+### Docs statements made false (not edited; for the DOCS follow-up)
+
+- `docs-site/src/data/llms/funktor.md:267`: "an ACTIVE address answers "User already exists" (400)".
+- `docs-site/src/pages/ultra/funktor/auth.astro:195-198` (Aside): an active address answers "User already exists",
+  "the sign-up form still tells whether an address has an account".
+- `docs-site/src/pages/ultra/funktor/auth.astro:185`: "Someone signs in: "Invalid credentials"" (now "Sign-in
+  failed").
+- `docs-site/src/data/llms/funktor.md:410`, `auth.astro:394`: a losing password change "answers 400 "Password
+  changed meanwhile, try again"": still the first message, now followed by the code.
+- `docs-site/src/data/llms/funktor.md:628` ("`AuthEmailTemplates` holds the three"), `messaging.astro:131, 164`
+  ("the auth module's three transactional mails", "all three mails"): now four.
+
 ## Review record (filled by /feature-review)
 
 | Reviewer | Verdict | Confirmed findings |
@@ -452,3 +572,5 @@ Fixes applied: ...
 ## History
 
 - 2026-10-21: numbered ULTRA-00051 (was `docs/tasks/20260720-auth-error-account-enumeration.md`).
+- 2026-12-10: implemented on wt/routes (codes, generic public answers, active-address sign-up with an owner notice, dummy hash); IN REVIEW.
+- 2026-12-10: IN PROGRESS. IN REVIEW: implemented on wt/routes, waiting for the review gate

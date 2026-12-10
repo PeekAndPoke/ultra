@@ -241,7 +241,7 @@ class GithubSsoAuth(
     ): AuthProvider.SignUpResult<USER> {
 
         val typed = (request as? AuthSignUpRequest.OAuth)
-            ?: throw AuthError("Invalid sign-up request for GitHub")
+            ?: throw AuthError(AuthError.Code.INVALID_REQUEST, "Invalid sign-up request for GitHub")
 
         val ghAccessToken = remoteClient.getAccessToken(typed.token)
             ?: throw AuthError.invalidCredentials()

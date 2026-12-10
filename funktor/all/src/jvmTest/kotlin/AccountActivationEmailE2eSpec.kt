@@ -347,7 +347,7 @@ class AccountActivationEmailE2eSpec : FunktorApiSpec() {
             }
         }
 
-        "Signing up again with an ACTIVATED address sends nothing" {
+        "Signing up again with an ACTIVATED address answers like a fresh sign-up and sends only the owner's notice" {
             apiApp {
                 anonymous {
                     val activated = "already-active-${System.currentTimeMillis()}@test.com"
@@ -367,12 +367,16 @@ class AccountActivationEmailE2eSpec : FunktorApiSpec() {
                         realmParam,
                         body = AuthSignUpRequest.EmailAndPassword(provider = provider, email = activated),
                     ) {
-                        // The address is taken. (That this answer differs from a pending one is the enumeration
-                        // asymmetry of ULTRA-00128 (signup mail throttle), unchanged here.)
-                        status shouldBe HttpStatusCode.BadRequest
+                        // The address is taken, and the answer does not tell (ULTRA-00051)
+                        status shouldBe HttpStatusCode.OK
                     }
 
-                    emails.capturedTo(activated) shouldBe emptyList()
+                    val sent = emails.capturedTo(activated)
+                    withClue("one notice, no activation link") {
+                        sent.size shouldBe 1
+                        sent.single().subject shouldContain "Someone tried to sign up with your address"
+                        sent.single().hrefs() shouldBe emptyList()
+                    }
                 }
             }
         }

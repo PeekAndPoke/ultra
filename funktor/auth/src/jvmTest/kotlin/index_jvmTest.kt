@@ -130,6 +130,9 @@ class TestMessaging(
     val onSendAccountActivationEmail: suspend (Stored<MinimalTestUser>, String, String) -> EmailResult = { _, _, _ ->
         error("sendAccountActivationEmail was not expected to be called")
     },
+    val onSendSignUpAttemptEmail: suspend (Stored<MinimalTestUser>) -> EmailResult = {
+        error("sendSignUpAttemptEmail was not expected to be called")
+    },
 ) : AuthRealm.Messaging<MinimalTestUser> {
     override suspend fun sendPasswordChangedEmail(user: Stored<MinimalTestUser>): EmailResult =
         onSendPasswordChangedEmail(user)
@@ -142,6 +145,9 @@ class TestMessaging(
         activationUrl: String,
         cancelUrl: String,
     ): EmailResult = onSendAccountActivationEmail(user, activationUrl, cancelUrl)
+
+    override suspend fun sendSignUpAttemptEmail(user: Stored<MinimalTestUser>): EmailResult =
+        onSendSignUpAttemptEmail(user)
 }
 
 class MinimalTestDeps : AuthSystem.Deps {

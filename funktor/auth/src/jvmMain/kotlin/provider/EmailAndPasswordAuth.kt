@@ -40,6 +40,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
+import java.util.UUID
+import java.util.WeakHashMap
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -61,6 +63,12 @@ class EmailAndPasswordAuth(
 
         /** The `SECURITY:` log ending when a password may be written but the user's sessions may still be alive. */
         private const val SESSIONS_NOT_ENDED = "may NOT have been ended (operator action: end them)"
+
+        /** What the dummy hash of an unknown address hashes: random per process, so nobody can know it. */
+        private val DUMMY_PASSWORD: String = UUID.randomUUID().toString()
+
+        /** One dummy hash per hasher instance; weak, so a test's short-lived hasher does not stay. */
+        private val dummyHashes = WeakHashMap<PasswordHasher, String>()
     }
 
     /**
@@ -113,6 +121,12 @@ class EmailAndPasswordAuth(
 
         /** True when [hash] is not what the hasher makes today, so a proven password should be hashed again */
         fun passwordNeedsRehash(hash: String): Boolean
+
+        /**
+         * A hash of a random password, made by the configured hasher: a check against it costs what a real check
+         * costs, which is what an unknown address must cost at sign-in. The default hashes anew on every call.
+         */
+        fun dummyPasswordHash(): String = hashPassword(DUMMY_PASSWORD)
 
         /** Replace the password record [record] in place while it still exists; false when it is gone */
         suspend fun replacePasswordRecord(record: Stored<AuthRecord.Password>): Boolean
@@ -220,6 +234,11 @@ class EmailAndPasswordAuth(
         /** @{inheritDoc} */
         override fun passwordNeedsRehash(hash: String): Boolean {
             return passwordHasher.needsRehash(hash)
+        }
+
+        /** Made once per hasher instance: services and realms are built per request, the hasher is not. */
+        override fun dummyPasswordHash(): String = synchronized(dummyHashes) {
+            dummyHashes.getOrPut(passwordHasher) { passwordHasher.hashAsString(DUMMY_PASSWORD) }
         }
 
         /** @{inheritDoc} */
@@ -410,9 +429,9 @@ class EmailAndPasswordAuth(
         // the same for every address and no megabyte "password" is ever hashed (ULTRA-00296).
         val password = typed.password.takeIf { !PasswordPolicy.isTooLong(it) && it.isNotBlank() }
             ?: throw AuthError.invalidCredentials()
-        // Load user
+        // Load user. An unknown address costs the same hash check as a known one, or the timing tells (ULTRA-00051).
         val user = realm.users.loadByEmail(email)
-            ?: throw AuthError.invalidCredentials()
+            ?: throw AuthError.invalidCredentials().also { checkAgainstDummy(password) }
         // BEFORE the check: the session stores it, so a password change or reset after this read ends the session
         val generation = realm.authGenerationOf(UserId(user._id))
         // Validate password — and keep WHICH password record was proven, see below.
@@ -494,9 +513,10 @@ class EmailAndPasswordAuth(
         val existing = realm.users.loadByEmail(createParams.email)
 
         if (existing != null && !realm.retirePendingAccount(UserId(existing._id), expiredOnly = true)) {
-            // Still pending: signing up again is how a new link is asked for, answered exactly like a fresh
-            // sign-up. An active account's address is taken.
-            if (!reSendIfPending(realm = realm, user = existing)) throw AuthError("User already exists")
+            // Still pending: signing up again is how a new link is asked for. Active: the address is taken, and its
+            // owner gets a notice. Both answer exactly like a fresh sign-up, so the answer tells nobody whether an
+            // account exists (ULTRA-00051).
+            if (!reSendIfPending(realm = realm, user = existing)) noticeSignUpAttempt(realm = realm, user = existing)
 
             return AuthProvider.SignUpResult(user = existing, requiresActivation = true)
         }
@@ -553,6 +573,15 @@ class EmailAndPasswordAuth(
         issueAndSendActivationToken(realm = realm, user = user, marker = advanced.value)
 
         return true
+    }
+
+    /** Mails the owner of the active account [user] that someone signed up with its address. Never fails. */
+    private suspend fun <USER : AuthUser> noticeSignUpAttempt(realm: AuthRealm<USER>, user: Stored<USER>) {
+        val emailResult = realm.messaging.sendSignUpAttemptEmail(user)
+
+        if (emailResult.success.not()) {
+            log.warning("Sending the 'Sign-up attempt' email failed for user ${user._id}")
+        }
     }
 
     /** When the next re-sent activation mail becomes possible for this marker's account. */
@@ -1140,9 +1169,15 @@ class EmailAndPasswordAuth(
 
         val record = services
             .findLatestPasswordRecord(realm = realm.id, owner = UserId(user._id))
-            ?: return null
+            // An account without a password (email first, SSO only) costs the same hash check as one with one
+            ?: return null.also { checkAgainstDummy(password) }
 
         return record.takeIf { services.checkPassword(plaintext = password, hash = record.resolve().token) }
+    }
+
+    /** One failing hash check, as costly as a real one: [Services.dummyPasswordHash] uses the configured hasher. */
+    private fun checkAgainstDummy(password: String) {
+        services.checkPassword(plaintext = password, hash = services.dummyPasswordHash())
     }
 
     /**

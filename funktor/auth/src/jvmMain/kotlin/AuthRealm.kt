@@ -6,6 +6,7 @@ import io.peekandpoke.funktor.auth.emails.AccountActivationEmailTemplate
 import io.peekandpoke.funktor.auth.emails.AuthEmailTemplates
 import io.peekandpoke.funktor.auth.emails.PasswordChangedEmailTemplate
 import io.peekandpoke.funktor.auth.emails.PasswordRecoveryEmailTemplate
+import io.peekandpoke.funktor.auth.emails.SignUpAttemptEmailTemplate
 import io.peekandpoke.funktor.auth.emails.authEmailLocales
 import io.peekandpoke.funktor.auth.emails.requireAuthEmailEnvelope
 import io.peekandpoke.funktor.auth.model.AuthActivateAccountRequest
@@ -79,6 +80,9 @@ interface AuthRealm<USER : AuthUser> {
          * password", which activates the account; [cancelUrl] lets someone who did not sign up retire it instead.
          */
         suspend fun sendAccountActivationEmail(user: Stored<USER>, activationUrl: String, cancelUrl: String): EmailResult
+
+        /** To the owner of the ACTIVE account [user] when someone signs up with its address; carries no link. */
+        suspend fun sendSignUpAttemptEmail(user: Stored<USER>): EmailResult
     }
 
     /**
@@ -162,6 +166,19 @@ interface AuthRealm<USER : AuthUser> {
             sendAuthEmail(user, tag = "password-changed") { recipient ->
                 templates.passwordChanged.render(
                     params = PasswordChangedEmailTemplate.Params(
+                        recipient = recipient,
+                        senderEmail = senderEmail,
+                        senderName = senderName,
+                        applicationName = applicationName,
+                    ),
+                    preferred = preferredLocales(user.value()),
+                )
+            }
+
+        override suspend fun sendSignUpAttemptEmail(user: Stored<USER>): EmailResult =
+            sendAuthEmail(user, tag = "sign-up-attempt") { recipient ->
+                templates.signUpAttempt.render(
+                    params = SignUpAttemptEmailTemplate.Params(
                         recipient = recipient,
                         senderEmail = senderEmail,
                         senderName = senderName,
@@ -1114,7 +1131,7 @@ interface AuthRealm<USER : AuthUser> {
             // and so is one a retire has claimed but not finished.
             ?.takeUnless { AccountRetirement.isRetired(it.value.email) }
             ?.takeUnless { isBeingRetired(UserId(it._id)) }
-            ?: throw AuthError("User not found: $userId")
+            ?: throw AuthError.userNotFound(userId.value)
 
         // An [OrgPolicy.Required] realm has NO valid org-less session: `signIn` and `selectOrg` can
         // never produce one. So a refresh that arrives without a usable org id must force a re-login
@@ -1148,7 +1165,7 @@ interface AuthRealm<USER : AuthUser> {
             val newToken = deps.jwtGenerator.extractUserData(payload)
 
             if (newToken.type != expectedUserType) {
-                throw AuthError("Token refresh denied")
+                throw AuthError(AuthError.Code.INVALID_CREDENTIALS, "Token refresh denied")
             }
         }
 
@@ -1294,7 +1311,7 @@ interface AuthRealm<USER : AuthUser> {
             } catch (e: Throwable) {
                 // A realm whose generateJwt already sets a funktor session claim, or whose token does not verify
                 deps.log.error("Could not add the session claims to the token of realm $id", e)
-                throw AuthError("Could not establish a session")
+                throw AuthError(AuthError.Code.SESSION_NOT_ESTABLISHED)
             }
         }
 
@@ -1310,7 +1327,7 @@ interface AuthRealm<USER : AuthUser> {
             deps.jwtGenerator.verify(token)
         } catch (e: JwtVerificationException) {
             deps.log.error("The realm minted a token its own verifier rejected", e)
-            throw AuthError("Could not establish a session")
+            throw AuthError(AuthError.Code.SESSION_NOT_ESTABLISHED)
         }
 
         val success = AuthSignInResponse.Success(

@@ -34,6 +34,8 @@ class AuthEmailTemplates(
     val accountActivation: AccountActivationEmailTemplate = DefaultAccountActivationEmailTemplate(layout),
     val passwordChanged: PasswordChangedEmailTemplate = DefaultPasswordChangedEmailTemplate(layout),
     val passwordRecovery: PasswordRecoveryEmailTemplate = DefaultPasswordRecoveryEmailTemplate(layout),
+    /** To the owner of an active account someone signed up with (ULTRA-00051). */
+    val signUpAttempt: SignUpAttemptEmailTemplate = DefaultSignUpAttemptEmailTemplate(layout),
 ) {
     companion object {
         /** The three framework defaults sharing one [layout]. Same as `AuthEmailTemplates(layout)`. */
@@ -51,6 +53,7 @@ class AuthEmailTemplates(
         accountActivation.validate()
         passwordChanged.validate()
         passwordRecovery.validate()
+        signUpAttempt.validate()
     }
 }
 

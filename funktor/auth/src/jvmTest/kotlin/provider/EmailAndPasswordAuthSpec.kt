@@ -258,11 +258,21 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 error.message shouldBe "Invalid credentials"
             }
 
-            "should throw InvalidCredentials when user is not found by email" {
-                val deps = lazy { MinimalTestDeps() }
-                val urls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c")
-                val factory = EmailAndPasswordAuth.Factory(deps, NullLog)
-                val subject = factory(urls, setOf(AuthProviderModel.Capability.SignIn))
+            // ULTRA-00051: an unknown address costs one hash check, like a known one, or the timing tells
+            "should throw InvalidCredentials when user is not found by email, after one check against a dummy hash" {
+                val hashed = mutableListOf<String>()
+                val checks = mutableListOf<Pair<String, String>>()
+                val subject = EmailAndPasswordAuth(
+                    capabilities = setOf(AuthProviderModel.Capability.SignIn),
+                    frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c"),
+                    log = NullLog,
+                    services = lazy {
+                        TestServices(
+                            onHashPassword = { "hash-of-$it".also { hash -> hashed.add(hash) } },
+                            onCheckPassword = { plaintext, hash -> checks.add(plaintext to hash).let { false } },
+                        )
+                    },
+                )
 
                 val request = AuthSignInRequest.EmailAndPassword(
                     provider = subject.id,
@@ -282,6 +292,12 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 }
 
                 error.message shouldBe "Invalid credentials"
+                error.code shouldBe AuthError.Code.INVALID_CREDENTIALS
+
+                withClue("one check of the given password against a hash the configured hasher made") {
+                    hashed.size shouldBe 1
+                    checks shouldBe listOf("password" to hashed.single())
+                }
             }
 
             "should throw InvalidCredentials when password is wrong" {
@@ -326,6 +342,37 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 }
 
                 error.message shouldBe "Invalid credentials"
+            }
+
+            // ULTRA-00051: an account without a password (email first, SSO only) costs the same hash check
+            "an account WITHOUT a password record is refused after one check against a dummy hash" {
+                val hashed = mutableListOf<String>()
+                val checks = mutableListOf<Pair<String, String>>()
+                val subject = EmailAndPasswordAuth(
+                    capabilities = setOf(AuthProviderModel.Capability.SignIn),
+                    log = NullLog,
+                    frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c"),
+                    services = lazy {
+                        TestServices(
+                            onHashPassword = { "hash-of-$it".also { hash -> hashed.add(hash) } },
+                            onCheckPassword = { plaintext, hash -> checks.add(plaintext to hash).let { false } },
+                            onFindLatestPasswordRecord = { _, _ -> null },
+                        )
+                    },
+                )
+
+                val error = shouldThrow<AuthError> {
+                    subject.signIn(
+                        MinimalTestRealm(onLoadUserByEmail = { Stored(_id = "user-id", value = MinimalTestUser()) }),
+                        AuthSignInRequest.EmailAndPassword(
+                            provider = subject.id, email = "user@example.com", password = "pw",
+                        ),
+                    )
+                }
+
+                error.code shouldBe AuthError.Code.INVALID_CREDENTIALS
+                hashed.size shouldBe 1
+                checks shouldBe listOf("pw" to hashed.single())
             }
 
             "a password over 256 characters is refused before the user is even loaded, so the address cannot matter" {
@@ -672,9 +719,12 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 }
             }
 
-            "should throw when an ACTIVE user already exists" {
+            // ULTRA-00051: the address of an ACTIVE account answers like a fresh sign-up; its owner gets a notice
+            "an ACTIVE user's address answers like a fresh sign-up and mails the owner a notice" {
                 // Setup
                 val services = lazy { TestServices(onFindPendingActivation = { _, _ -> null }) }
+                val existing = Stored(_id = "existing-user", value = MinimalTestUser())
+                val noticed = mutableListOf<Stored<MinimalTestUser>>()
                 val subject = EmailAndPasswordAuth(
                     capabilities = setOf(AuthProviderModel.Capability.SignUp),
                     frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c"),
@@ -685,20 +735,22 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                     provider = subject.id,
                     email = "test@example.com"
                 )
-                // An ACTIVE account: no marker. `getMessaging` keeps its exploding default: nothing is mailed.
+                // An ACTIVE account: no marker. Only the notice may be mailed: no activation mail, no link.
                 val realm = MinimalTestRealm(
                     passwordPolicy = PasswordPolicy.default,
                     onLoadUserByEmail = {
                         it shouldBe EmailAddress("test@example.com")
-                        Stored(_id = "existing-user", value = MinimalTestUser())
-                    }
+                        existing
+                    },
+                    getMessaging = {
+                        TestMessaging(onSendSignUpAttemptEmail = { noticed.add(it); EmailResult.ofMessageId("id") })
+                    },
                 )
 
                 // Execute & Verify
-                val error = shouldThrow<AuthError> {
-                    subject.signUp(realm, request)
-                }
-                error.message shouldBe "User already exists"
+                subject.signUp(realm, request) shouldBe
+                        AuthProvider.SignUpResult(user = existing, requiresActivation = true)
+                noticed shouldBe listOf(existing)
             }
 
             "should sign up user successfully" {
