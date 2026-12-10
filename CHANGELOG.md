@@ -283,9 +283,21 @@
 - `funktor/rest`, behaviour change: a route whose body type (or a type argument of it) implements a
   `@RequiresRouteGuard` marker no longer starts, whatever the guards: guards never see bodies; move the marker to the
   params (ULTRA-00094).
+- `funktor/saas`, behaviour change: the organisations API (`OrgsApi`) is served only when `operatorAccess(userType)`
+  is configured in the saas config, and then only to super-users of that user type. Fix: add
+  `operatorAccess(userType = ...)` (ULTRA-00044).
+- `funktor/saas`, behaviour change: a super-user no longer passes `OrgAwareParam` routes of other orgs unless it is a
+  super-user of the configured operator user type; others are bound to their selected org (404 elsewhere), and a
+  super-user with no selected org gets 404 on every such route (ULTRA-00044).
+- `funktor/rest`: `RouteParamsGuard.guard` receives the caller (`User`) instead of `UserPermissions`;
+  `caller.permissions` has what it had (ULTRA-00044).
+- `funktor/saas`: `OrgsApi` and `OrgsApiFeature` take a `SaasOperatorAccess`; a hand-registered `OrgsApiFeature`
+  needs `operatorAccess(userType)` or fails kontainer validation (ULTRA-00044).
 
 ### New
 
+- `funktor/saas`: `operatorAccess(userType)` in the saas config names the user type that operates the SaaS: its
+  super-users get the organisations API and cross-org access. Unconfigured, nobody crosses orgs (ULTRA-00044).
 - `kraft/addons/pixijs`: `Application.renderer` (after `init`) with `resize(width, height, resolution?)`, to size the
   canvas to a given size in place, and `background` with the live `color` (`toNumber()`, `toHex()`), `setColor(Int)` /
   `setColor(String)` and `alpha`. Set the alpha after `setColor`: a number, or a colour without alpha, resets it to

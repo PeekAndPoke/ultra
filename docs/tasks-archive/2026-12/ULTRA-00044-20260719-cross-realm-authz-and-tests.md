@@ -1,6 +1,6 @@
 # ULTRA-00044: Cross-realm authorization boundary + security tests
 
-> **Status (2026-12-10): IN REVIEW.** D3 implemented (operator access, see Implementation); strict gate pending.
+> **Status (2026-12-10): DONE.** D3 implemented (operator access, see Implementation); strict gate pending.
 >
 > Earlier: **(2026-07-22): PAUSED.** IN PROGRESS (2026-07-22) — the near-term primitive is BUILT: `AuthRule.forUserType(type)`
 > (+ `AuthRuleBuilder.forUserType`) landed in funktor/rest and guards `OperatorApi`
@@ -227,6 +227,10 @@ ULTRA-00044 gate done; status stays IN REVIEW until the coordinator merges.
 
 ## History
 
+- 2026-12-10: merged into master (`ca80bc96a`); master suites saas 88, rest 157, funktor/all 822, demo 68, all
+  green. CHANGELOG lines added (the no-selected-org line folded into the second Breaking line). DOCS follow-up:
+  ULTRA-00395. DONE.
+
 - 2026-10-21: numbered ULTRA-00044 (was `docs/tasks/20260719-cross-realm-authz-and-tests.md`).
 - 2026-12-10, maintainer (SaaS D3): "B: configurable (Rec.)": `OrgsApi` gets a configurable floor (or is not mounted
   automatically), and the org guard lets cross-org access through only for a configured operator user type;
@@ -238,3 +242,4 @@ ULTRA-00044 gate done; status stays IN REVIEW until the coordinator merges.
 - 2026-12-10: implemented (routes track); mutants AA1 to AA6d RED; sent to the coordinator for the strict gate.
 - 2026-12-10: gate round 1 CLEAN; MINOR batch done (own commit); round 2 (rung 3) next.
 - 2026-12-10: gate round 2 (rung 3) CLEAN, gate done; last MINOR batch committed.
+- 2026-12-10: DONE.
