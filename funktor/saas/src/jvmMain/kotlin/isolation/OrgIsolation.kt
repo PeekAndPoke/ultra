@@ -21,12 +21,14 @@ import io.peekandpoke.ultra.vault.Stored
  * resolve `{org}` (`NoConverterFoundException` → HTTP 500) — non-functional, never a cross-org read.
  * A proper boot-time backstop (fail start when a marker-typed param has no covering guard) is tracked
  * in the route-check follow-ups. The only genuinely silent gap is the unusual shape that loads an
- * `OrgAware` entity WITHOUT an [OrgAwareParam] `org` param — covered by the entity-`OrgAware` linter.
+ * `OrgAware` entity WITHOUT an [OrgAwareParam] `org` param: a `Stored<Base>` param whose base is not
+ * `OrgAware` while its subtypes are. `OrgAwareEntityLintOnAppStarting` warns at start about such a base.
  *
- * Marking an entity `OrgAware` is the developer's OPT-IN (a lint/boot rule to flag org-owned entities
- * that forgot it is future scope). Once marked, any route resolving the entity is boot-forced to be
- * [OrgAwareParam] (see `OrgIsolationBootCheck`), and every such entity is checked against the
- * request's org at runtime (see `OrgIsolationGuard`).
+ * Marking an entity `OrgAware` is the developer's OPT-IN; `OrgAwareEntityLintOnAppStarting` warns at
+ * start about entities that look org-owned but are not marked (a heuristic, never an error). Once
+ * marked, any route resolving the entity is boot-forced to be [OrgAwareParam] (see
+ * `OrgIsolationBootCheck`), and every such entity is checked against the request's org at runtime
+ * (see `OrgIsolationGuard`).
  */
 interface OrgAware {
     /**

@@ -17,8 +17,9 @@ import kotlin.reflect.KClass
  * (`Stored<Base>` where `Base` is not itself `OrgAware` but the concrete rows are) is NOT forced here
  * — boot has only types, not instances. The runtime `OrgIsolationGuard` still checks such an entity
  * by its runtime value IF the params are `OrgAwareParam`; but a base-typed param that also skips
- * `OrgAwareParam` would go unguarded. Base-typed entity params are unusual; the entity-`OrgAware`
- * linter (follow-up) is the intended backstop.
+ * `OrgAwareParam` would go unguarded. Base-typed entity params are unusual; the backstop is
+ * [OrgAwareEntityLintOnAppStarting], which warns at start about a stored base that is not `OrgAware`
+ * over `OrgAware` subtypes.
  */
 class OrgIsolationBootCheck : RouteBootCheck {
 

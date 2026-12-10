@@ -1,6 +1,7 @@
 # ULTRA-00094: Route-check extension-point follow-ups (param-names, entity linter, branch isolation)
 
-> **Status (2026-07-22): NOT STARTED.** (created 2026-07-22) — spun out of ULTRA-00090 (two phase auth consistent params)
+> **Status (2026-12-10): IN REVIEW.** Item 2 implemented on wt/routes (round 1 fixes in, round 2 at rung 2 next);
+> items 1 and 6 (first note) are open decisions; items 3 to 5 parked. (created 2026-07-22) — spun out of ULTRA-00090 (two phase auth consistent params)
 >
 > **Part of:** ULTRA-00250 (Route auth and error disclosure epic)
 
@@ -113,9 +114,14 @@ Per the maintainer decision (2026-12-09): a boot WARNING, never a failure.
   system's org) warns at every start. An opt-out (an annotation, or a config list) is new public API, so not added;
   cheap to add later if the warning proves noisy.
 - QUESTION: only primary-constructor fields are read, the shape of every vault entity in this repo.
-- The polymorphic note of item 6 is helped only partly: the lint flags a concrete child that looks org-owned and
-  is not `OrgAware`; a `Stored<Base>` route param over `OrgAware` children that skips `OrgAwareParam` is still
-  unguarded (the lint sees entities, not routes).
+- The polymorphic note of item 6: a stored base that is not `OrgAware` while some subtypes are is warned about
+  (round 1, MAJOR), once per repository: "Entity base 'Doc' (repository 'x') is not OrgAware but its subtypes
+  Invoice are: a route param Stored<Doc> is not forced to declare its org. ...". The precondition of the unguarded
+  `Stored<Base>` route param is visible from the entities alone; the lint warns about the base whether or not a
+  route uses it.
+- QUESTION (maintainer): the names matched are exact (`org`, `orgId`, `orgRef`, `organisation`, `organisationId`,
+  `organization`, `organizationId`). Wider matching (any name containing "org", `tenant`, `company`) finds more and
+  warns more falsely; left as it is until you decide.
 - Tests: `OrgAwareEntityLintSpec` (funktor/saas, 6): each detection path (`Ref`, `Stored`, the type itself, two
   names), no flag for an `OrgAware`, a plain or an abstract class, one warning per flagged class with its repository
   and no error, a failing lint is a warning, runs at `StartChecks`. `OrgAwareEntityLintE2eSpec` (funktor/all): a real
@@ -127,6 +133,31 @@ Per the maintainer decision (2026-12-09): a boot WARNING, never a failure.
   registration removed from `Funktor_Saas` (e2e 1 of 1).
 - Docs: nothing became false (`saas.astro:64-79`, `funktor.md:715-720` describe the marked case). For the DOCS
   follow-up: the warning and its heuristic.
+
+### Item 2, round 1 fixes (2026-12-10)
+
+- MAJOR: `orgAwareSubtypes(root, stored)`; per repository, a root stored class that is not `OrgAware` over
+  `OrgAware` subtypes is one warning naming them.
+- `OrgId` (ultra/security) is recognised as a field type and as a type argument; `orgRef` joins the names.
+- Each repository and each class is checked in its own `attempt`: a failure is one warning naming it ("could not
+  check repository 'x' (E), see the log"), its stack trace in the log, and the rest is still checked. No
+  `CancellationException` clause (`report` does not suspend); a `VirtualMachineError` is rethrown. The source is
+  no longer repeated in the message.
+- `ORG_FIELD_NAMES` and `orgOwnershipHint` are internal.
+- KDocs of `OrgAware` (`OrgIsolation.kt`) and `OrgIsolationBootCheck` name the lint and what it covers; no
+  "follow-up" or "future scope" left.
+- Tests: `OrgAwareEntityLintSpec` (funktor/saas): `OrgId` and `List<OrgId>`, `orgRef`, the base warning (exact
+  text, once), no warning for an `OrgAware` base or one without `OrgAware` subtypes, one warning for a class
+  stored by two repositories naming both, the could-not-run text, a broken repository named while the next is
+  still checked. The value-echo test of `executionOrder` is deleted. `OrgAwareEntityLintE2eSpec`: a Karango
+  repository of a sealed base with one `OrgAware` subtype; the start's lint warnings are exactly three (the
+  framework's own entities add none).
+- Mutants (all RED, restored, cmp-identical): Q1 base branch dropped (`orgAwareSubtypes` empty): saas 1 of 70, e2e
+  1 of 1; Q2 no grouping (one entry per repository): saas 1; Q3 `OrgId` not a type: saas 1; Q4 no catch per
+  repository: saas 1; Q5 `orgRef` dropped: saas 1; Q6 the source back in the message: saas 2. A first Q2
+  (`groupBy({ it }, ...)`) did not compile and was replaced; it counts for nothing.
+- Green (XML counts, under the heavy-build lock, after the last change): `:funktor:saas:jvmTest` 70 / 0 / 0,
+  `:funktor:all:jvmTest` 782 / 0 / 0.
 
 ### Items 3, 4, 5: parked
 
@@ -226,8 +257,9 @@ can reach, so failing its start breaks nothing that works safely today. B leaves
 log; C relies on reading the KDoc. Cost of A: new public API on `RouteParamsGuard`, a breaking change for any
 custom guard if the member has no default (give it a default of "covers nothing" to keep it source compatible).
 
-The other two notes of item 6 (base-typed params, body-embedded refs) stay red-team scenarios; the lint of item 2
-covers a concrete child that looks org-owned, nothing more.
+The other two notes of item 6 (base-typed params, body-embedded refs) stay red-team scenarios. For base-typed
+params the lint of item 2 is the backstop since round 1: it warns about a stored base that is not `OrgAware` over
+`OrgAware` subtypes (a warning, not a failure). Body-embedded refs it does not cover.
 
 ## Acceptance
 
@@ -239,8 +271,30 @@ covers a concrete child that looks org-owned, nothing more.
 - The OrgAware entity linter (item 2) is a boot WARNING, not a failure (detection is heuristic).
 - Branch isolation, cross-org moves (`CrossOrgParam`) and the general owner-in-URI rule: parked until an app needs them.
 
+## Review record
+
+### Item 2, round 1 ledger (2026-12-10; rung 1; NOT clean: 1 MAJOR)
+
+Commit 5e84135a2 was never gated; the coordinator ran round 1. Each finding checked against the code before acting.
+
+| Round | Sev | path:line | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 1 | MAJOR (domain M1 = security S1) | `isolation/OrgAwareEntityLintOnAppStarting.kt:40-41` | A stored base that is not `OrgAware` over `OrgAware` subtypes gets no warning, yet `OrgIsolationBootCheck.kt:20-21`, `OrgIsolation.kt:22-27` and item 6 name the lint as the backstop for exactly that shape (`Stored<Base>` param without `OrgAwareParam`: a silent cross-org read). | CONFIRMED, fix | Abstract and sealed classes return null at :41, and nothing compares a repository's root with its subtypes. "The lint sees entities, not routes" was wrong: the precondition is visible from the entities alone. |
+| 1 | MINOR | `OrgIsolation.kt:22-27`, `OrgIsolationBootCheck.kt:20-21`, ticket | The KDocs and the ticket still say "linter (follow-up)" and "future scope". | CONFIRMED, fix | |
+| 1 | MINOR | `orgOwnershipHint` | `OrgId` (ultra/security) is not recognised as a type or a type argument; `orgRef` is not among the names. | CONFIRMED, fix | Wider name matching: QUESTION for the maintainer. |
+| 1 | MINOR | `report` | One throw anywhere ends the whole lint; the failing class is not named. | CONFIRMED, fix | Caught per repository and per class. |
+| 1 | MINOR | `report` | The `CancellationException` clause is dead: `report` does not suspend. | CONFIRMED, fix | |
+| 1 | MINOR | companion | `ORG_FIELD_NAMES` and `orgOwnershipHint` are public API for no caller. | CONFIRMED, fix (internal) | |
+| 1 | MINOR | `OrgAwareEntityLintSpec` "runs with the start checks" | Echoes a value, proves no behaviour. | CONFIRMED, deleted | A behaviour test needs a start that fails another check; the e2e start already shows the warning in a real start. |
+| 1 | MINOR | `report` (`groupBy`) | One warning per class over overlapping repositories is untested. | CONFIRMED, fix (test and mutant) | |
+| 1 | MINOR | `OrgAwareEntityLintE2eSpec` | Asserts only the fixture's warnings, not the total of the start: framework noise would go unseen. | CONFIRMED, fix | |
+| 1 | MINOR | `report` | The could-not-run message names the source twice ("Org-aware entity lint: Org-aware entity lint could not run"). | CONFIRMED, fix | |
+| 1 | MINOR | ticket | The status line still says NOT STARTED. | CONFIRMED, fix | |
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00094 (was `docs/tasks/20260722-route-check-followups.md`).
 - 2026-12-10: item 1 checked on wt/routes; open decision written (move vs keep at construction), recommendation C; not implemented.
 - 2026-12-10: item 2 implemented on wt/routes (start warning); items 3 to 5 parked by decision; item 6 first note: open decision, recommendation A.
+- 2026-12-10: item 2 round 1 (rung 1) NOT clean: MAJOR, a base over `OrgAware` subtypes was not warned about; it
+  and the MINORs fixed on wt/routes; round 2 at rung 2 next. IN REVIEW.
