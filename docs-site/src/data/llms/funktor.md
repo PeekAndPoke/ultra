@@ -721,6 +721,27 @@ orgMembers.sessionMembershipsOf(UserId(user._id))   // -> Set<OrgMembership>
 An `Organisation` has a `slug`, `name` and `OrgStatus`. Only `Active` orgs should be sign-in-able —
 see the Auth module for how a realm turns memberships into a session (`OrgPolicy.Required`, 0/1/n).
 
+### Memberships
+
+An `OrgMember` row per (org, user): `userId` (realm-qualified user `_id`), `roles`, `branchIds`. Memberships live in
+this collection, not on the user record; the realm's `getMemberships()` reads them into the session. `OrgMember` is
+`OrgAware`, so `/orgs/{org}/members/{member}` routes get org isolation for free.
+
+```kotlin
+orgMembers.findByOrg(org); orgMembers.findByOrgAndUser(org, userId)
+orgMembers.add(org, userId, roles = setOf(OrgRole.OWNER))
+orgMembers.remove(member)   // soft delete
+```
+
+- `remove` soft-deletes: the row stays as a record and drops out of every read, the session and the last-owner count.
+- `add` on a removed pair reactivates the same row with the new roles; on a live member it throws
+  `AlreadyMemberException`. Not atomic: serialize adds per org.
+- Every write marks the member's sessions stale.
+
+`OrgRole.OWNER` / `OrgRole.ADMIN` are reserved; other roles are the app's. Predicates `isOrgOwner`, `isOrgAdmin`,
+`canManageOrgMembers` (role sets) and `isOwner`, `isAdmin`, `canManageMembers` (`OrgMembership`); `ownerIdsOf` and
+`wouldRemoveLastOwner` guard the last owner. Authorize with the auth rule DSL so super-users pass.
+
 `Slugs` validates for subdomain use: 2–63 chars; `normalize()` trims and lower-cases;
 `validationError(slug)` returns a reason string rather than a bare boolean.
 

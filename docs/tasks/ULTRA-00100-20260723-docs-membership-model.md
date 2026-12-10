@@ -48,6 +48,20 @@
 - Docs live in `docs-site/src/pages/ultra/*` + the LLM mirror templates `docs-site/src/data/llms/*.md`
   (never edit `docs-site/public/`).
 
+## Premise check and what was written (2026-12-10, against master)
+
+- Still holds: `OrgMember`, `OrgMembersStorage` (now also `findByOrgAndUserIncludingDeleted`, `add` reactivates a
+  removed pair and throws `AlreadyMemberException` on a live one, ULTRA-00141/00142; every write marks the member's
+  sessions stale, ULTRA-00136), `OrgRole` and its predicates, `notDeleted` in Karango and Monko.
+- Already documented: the `getMemberships` seam with `sessionMembershipsOf` (auth page and mirror; left alone, the
+  routes track is changing auth). `HasOrgMemberships` is gone from the code and no page names it, so no migration note.
+- Written: `funktor/saas.astro` and the funktor mirror, a "Memberships" section (model, storage calls, remove and add
+  semantics, `OrgRole` and the predicates, authorize with the DSL); `vault/repository.astro` and `llms/vault.md`, a
+  "Soft delete" section (`SoftDeletable`, no automatic filtering, `notDeleted` in both backends).
+- Not written: the demo's `B2bMembersApi` pattern (stays in the demo, as the ticket says).
+- `pnpm run build` in `docs-site/`: 119 pages, no errors.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00100 (was `docs/tasks/20260723-docs-membership-model.md`).
+- 2026-12-10: premise checked against master; Memberships (saas) and Soft delete (vault) written, page and mirror. DONE-ready, for the coordinator to move.

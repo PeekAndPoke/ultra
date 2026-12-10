@@ -40,6 +40,35 @@ orgMembers.sessionMembershipsOf(UserId(user._id))   // -> Set<OrgMembership>`} l
         <code>OrgStatus</code>. Only <code>Active</code> organisations should be sign-in-able &mdash; see
         <a href="/ultra/funktor/auth">Auth</a> for how a realm turns memberships into a session.</p>
 
+    <h2>Memberships</h2>
+
+    <p>A user's membership in an organisation is an <code>OrgMember</code> row, one per (org, user):
+        <code>userId</code> (the realm-qualified user <code>_id</code>), <code>roles</code> and
+        <code>branchIds</code>. Memberships live here, not on the user record; the realm's
+        <code>getMemberships()</code> reads them into the session. <code>OrgMember</code> is <code>OrgAware</code>,
+        so member routes (<code>/orgs/&#123;org&#125;/members/&#123;member&#125;</code>) get the isolation check
+        below for free.</p>
+
+    <Code code={`orgMembers.findByOrg(org)
+orgMembers.findByOrgAndUser(org, userId)
+orgMembers.add(org, userId, roles = setOf(OrgRole.OWNER))
+orgMembers.remove(member)       // soft delete`} lang="kotlin" theme="vitesse-dark"/>
+
+    <ul>
+        <li><code>remove</code> soft-deletes: the row stays as a record and drops out of every read, the session
+            and the last-owner count.</li>
+        <li><code>add</code> on a removed pair reactivates the same row with the new roles; on a live member it throws
+            <code>AlreadyMemberException</code>. It is not atomic: serialize adds per org (the demo uses a per-org
+            lock).</li>
+        <li>Every write marks the member's sessions stale, so new roles reach the token.</li>
+    </ul>
+
+    <p><code>OrgRole.OWNER</code> and <code>OrgRole.ADMIN</code> are the reserved roles; every other role is the
+        app's. Predicates: <code>isOrgOwner</code>, <code>isOrgAdmin</code>, <code>canManageOrgMembers</code> on a role
+        set (and <code>isOwner</code>, <code>isAdmin</code>, <code>canManageMembers</code> on an
+        <code>OrgMembership</code>); <code>ownerIdsOf</code> and <code>wouldRemoveLastOwner</code> guard the last
+        owner. Authorize routes with the auth rule DSL, not the raw predicates, so super-users pass.</p>
+
     <h2>Slugs are subdomain-safe</h2>
 
     <p>Slugs end up in hostnames, so <code>Slugs</code> validates them for that: 2&ndash;63 characters,

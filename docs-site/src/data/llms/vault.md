@@ -311,6 +311,13 @@ kontainer {
 }
 ```
 
+## Soft delete
+
+A `SoftDeletable` entity is deleted by setting its `softDelete` marker (`SoftDelete(deletedAt)`), not by removing the
+row. A model convention only: Vault filters nothing. `findById` returns a soft-deleted entity, the row keeps its
+unique indexes, and every query excludes deleted rows itself with `notDeleted(x.softDelete)` (Karango AQL and Monko
+DSL alike).
+
 ## EntityCache
 
 The `EntityCache` deduplicates entity lookups within a request scope. `Ref<T>` resolution goes through it, so a

@@ -223,6 +223,19 @@ kontainer {
     singleton(AuditHookMarkers::class)
 }`} lang="kotlin" theme="vitesse-dark"/>
 
+    <h2>Soft delete</h2>
+
+    <p>An entity that implements <code>SoftDeletable</code> is deleted by setting its <code>softDelete</code> marker
+        (a <code>SoftDelete(deletedAt)</code>) instead of removing the row. This is a model convention only: Vault
+        filters nothing. <code>findById</code> returns a soft-deleted entity like any other, the row still holds its
+        unique indexes, and every query must exclude deleted rows itself:</p>
+
+    <Code code={`// Karango, inside the AQL builder
+FILTER(notDeleted(member.softDelete))
+
+// Monko
+find { r -> filter(and(r.org eq org._id, notDeleted(r.softDelete))) }`} lang="kotlin" theme="vitesse-dark"/>
+
     <h2>EntityCache</h2>
 
     <p>The <code>EntityCache</code> deduplicates entity lookups during deserialization.
