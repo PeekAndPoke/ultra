@@ -161,11 +161,16 @@ class SlumberRestCodec(
         }
     }
 
-    /** The body as a plain tree; text that is not JSON is a client error, and kotlinx's message quotes it. */
+    /**
+     * The body as a plain tree; text that is not JSON is a client error. kotlinx's message quotes the whole body
+     * ("JSON input: ..."), a password with it, so its exception is NOT chained: the 400 logs its cause with the trace.
+     */
     private fun parseBody(asType: KType, content: String): Any? = try {
         json.parseToJsonElement(content).unwrap()
     } catch (e: SerializationException) {
-        throw bodyRejected(asType, "the body is not valid JSON", e)
+        val withoutInput = SerializationException(e.message.orEmpty().substringBefore("\nJSON input:"))
+
+        throw bodyRejected(asType, "the body is not valid JSON", withoutInput)
     }
 
     /**

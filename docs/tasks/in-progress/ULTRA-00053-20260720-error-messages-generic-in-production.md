@@ -403,8 +403,9 @@ SUPERSEDED, and so is the error id through `withInfo` (decision: typed field).
   `ApiStatusPages.exposesDiagnostics(this)` instead of `appConfig.ktor.isNotProduction`. No environment gate is left
   on a render boundary.
 - `funktor/core/src/jvmMain/kotlin/error_logging.kt`: `logNotFound`, `logBadRequest`, `logInternalError(message,
-  cause)` take an optional `errorId` and write an `Error-Id: <id>` line; all three log the throwable, so the entry
-  the id finds holds the full trace (round 1, m7). The inspect logging UI searches the message, so the id finds the
+  cause)` take an optional `errorId` and write an `Error-Id: <id>` line. The 400 and the 500 log the throwable, so the
+  entry the id finds holds the full trace (round 1, m7); the 404 logs the id and the message, no trace (maintainer,
+  2026-12-10). The inspect logging UI searches the message, so the id finds the
   entry (tested through `LoggingApi.list(search = id)`).
 - `funktor/core/src/jvmMain/kotlin/broker/exception.kt`: `CouldNotConvertException` implements `HasClientMessage`;
   optional constructor parameters `clientMessage` (default "A request parameter could not be parsed") and
@@ -421,7 +422,9 @@ SUPERSEDED, and so is the error id through `withInfo` (decision: typed field).
   (`(asType.classifier as? KClass<*>)?.simpleName`, fallback "the expected type") and a client-safe reason:
   Slumber's path, "the body is not valid JSON", the map text, or, when a constructor's `require`/`check` refused a
   value, the fixed `REJECTED_VALUE_REASON` "a value does not satisfy its type's constraints" (round 1, MAJOR B,
-  coordinator decision; the app's `require` text may quote the caller's value). `routing.kt` not touched.
+  coordinator decision, now the maintainer's; the app's `require` text may quote the caller's value). A body that is
+  not JSON no longer chains kotlinx's `SerializationException`, whose message quotes the whole body: the cause is a
+  new exception carrying the message up to "JSON input:", no cause (round 2 MAJOR). `routing.kt` not touched.
 - `KarangoQueryException` restructuring (section 3): BLOCKED, `karango/core` is outside this track. Its message is
   never rendered any more, and ULTRA-00300 already took the values out; worth a small karango ticket.
 
@@ -453,7 +456,7 @@ SUPERSEDED, and so is the error id through `withInfo` (decision: typed field).
 ### Test evidence
 
 - `ErrorDisclosureE2eSpec` (funktor/all, new; `ErrorDisclosureProbeApi.kt` holds its public probe routes and app):
-  run as `ErrorDisclosureProdE2eSpec` (`prod`) and `ErrorDisclosureTestE2eSpec` (`test`), 27 cases each, identical
+  run as `ErrorDisclosureProdE2eSpec` (`prod`) and `ErrorDisclosureTestE2eSpec` (`test`), 28 cases each, identical
   expectations (the regression guard against an environment gate). Anonymous and regular callers: a 500 (exact
   messages: the uri line and the generic text), a `HasClientMessage` 500 (its client message), a URL-parameter 400
   ("Parameter 'at' must be a time like '13:45' or '13:45:00'"), a 404 (its one message), a 401 (no failed rules),
@@ -464,10 +467,13 @@ SUPERSEDED, and so is the error id through `withInfo` (decision: typed field).
   of the seeded secret, `FOR d IN`, `FILTER`, `Error while querying`, `AQL query failed`,
   `/var/lib`, `java.`, `io.peekandpoke.`, `Exception`, a stack frame. Superuser: the 500, the 400 and both driver
   errors carry the trace (`IllegalStateException`, `CouldNotConvertException`, `KarangoQueryException`,
-  `MonkoQueryException`), the body 400 the app's `require` text; the 401 names "Failed auth rules: Forbidden to everyone"; the 404 keeps its one message.
+  `MonkoQueryException`), the body 400 the app's `require` text; the 401 names "Failed auth rules: Forbidden to
+  everyone"; the 404 keeps its one message. No 401 carries an `errorId` (asserted null, round 2).
   The id is fresh per failure; for a 500, a 400 and a 404 it is on exactly one app-log line and the inspect logging
-  API (`LoggingApi.list(search = id, minLevel = INFO)`) finds exactly that entry, whose stack trace names the
-  cause's class (round 1, m7). The generic text is pinned as a literal once (m4).
+  API (`LoggingApi.list(search = id, minLevel = INFO)`) finds exactly that entry. The 500's and the 400's entry
+  hold the trace naming the cause's class (round 1, m7); the 404's holds none (maintainer, "Id, no trace"). A body
+  that is not JSON and carries the seeded secret gives a 400 whose app-log line (trace inline) and persisted entry
+  (message and stack trace) hold nothing of it (round 2 MAJOR). The generic text is pinned as a literal once (m4).
 - `ApiStatusPagesFailClosedSpec` (funktor/rest, new, round 1 MAJOR A): a `testApplication` whose call kontainer
   holds a `UserProvider` that throws, or none: a 500 is the two generic messages with a 12-hex `errorId` and no
   trace, a 401 names no failed rules and stays a 401 (nothing threw). Control: a superuser provider in the same app
@@ -502,8 +508,11 @@ SUPERSEDED, and so is the error id through `withInfo` (decision: typed field).
   - M12 the refused body's client reason back to `rejected.message`: funktor/rest 2 of 145 (`SlumberRestCodecSpec`);
     M12e the same against the two ErrorDisclosure specs: 4 of 54 (the body 400, anonymous and regular, both envs)
   - M13 `logBadRequest` without the throwable: 2 of 54 (the 400's log entry has no trace)
-  - M14 `logNotFound` without the throwable: 2 of 54 (the 404's)
+  - M14 `logNotFound` without the throwable: 2 of 54 (the 404's). DROPPED in round 2: the maintainer decided the
+    404 logs no trace, so this mutation is now the code itself; the 404 case asserts the absence instead.
   - M15 `forParameter` without the client-message branch: funktor/rest 1 of 145
+- Round 2 mutant: M16 `parseBody` chains kotlinx's exception again: funktor/rest 1 of 145 (`SlumberRestCodecSpec`,
+  the not-JSON case's trace check); M16e against the two ErrorDisclosure specs: 2 of 56 (the not-JSON log case, both envs).
 - Green via `console/wt-gradle.sh` (counts from the XML): `:funktor:all:jvmTest` 751 / 0 failures / 0 errors;
   `:funktor-demo:server:test` 58 / 0 / 0; `:funktor:core:jvmTest` 805 / 0 / 0 (2 skipped); `:funktor:rest:jvmTest`
   136 / 0 / 0; `:ultra:remote:jvmTest` 170 / 0 / 0; `:ultra:codegen:test` 331 / 0 / 0; `:ultra:codegen:tsVerify`
@@ -515,6 +524,10 @@ SUPERSEDED, and so is the error id through `withInfo` (decision: typed field).
   331 / 0 / 0; `:ultra:codegen:tsVerify` passed. A first full funktor/all run failed 4 cases on an assertion of my
   own: the URL-parameter 400 body must not contain the value, but the insights head echoes the request url, the
   caller's own value with it. The assertion now checks the messages (with `shouldDiscloseNothing()` on the body).
+- After the round-2 fixes, one run under the heavy-build lock, after the last mutant was restored (XML counts):
+  `:funktor:all:jvmTest` 761 / 0 / 0; `:funktor-demo:server:test` 58 / 0 / 0; `:funktor:rest:jvmTest` 145 / 0 / 0;
+  `:funktor:core:jvmTest` 805 / 0 / 0 (2 skipped); `:ultra:remote:jvmTest` 171 / 0 / 0; `:ultra:codegen:test`
+  331 / 0 / 0; `:ultra:codegen:tsVerify` passed.
 
 ### Proposed CHANGELOG
 
@@ -525,13 +538,16 @@ SUPERSEDED, and so is the error id through `withInfo` (decision: typed field).
   environment. (ULTRA-00053)
 - Breaking: funktor-rest: `ApiStatusPages.exposesStackTraces` and `ApiStatusPages.errorDetail` are removed; use
   `exposesDiagnostics(call)` and `clientMessageOf(cause)`. (ULTRA-00053)
-- Breaking: funktor-core: a 400 for a URL parameter names the parameter and the expected format ("Parameter 'at'
-  must be a time like '13:45' or '13:45:00'"), never the value. A `CouldNotConvertException` shows its
+- Breaking, binary: JVM signatures changed for `logNotFound`, `logBadRequest`, `logInternalError` (new `errorId`
+  parameter) and the `ApiResponse` constructor (new `errorId`); recompile against this version. (ULTRA-00053)
+- Breaking: funktor-core: a 400 for a URL parameter names the parameter and, where the converter declares one, the
+  expected format ("Parameter 'at' must be a time like '13:45' or '13:45:00'"), never the value. A `CouldNotConvertException` shows its
   `clientMessage` (default "A request parameter could not be parsed"), not its message. (ULTRA-00053)
 - Breaking: funktor-rest: a request body refused by a type's `require`/`check` answers "Could not convert request
   body to '<SimpleName>': a value does not satisfy its type's constraints"; the `require` text is logged, not
   shown. Every body 400 names the simple type name, not the fully qualified one. (ULTRA-00053)
-- Breaking: ultra-remote, wire: every answer, 200s included, carries `"errorId"` (null unless an error). A Kotlin
+- Breaking: ultra-remote, wire: every answer, 200s included, carries `"errorId"` (null unless a status-page error
+  answer). A Kotlin
   client on an older ultra whose `Json` does not ignore unknown keys fails to decode every call: deploy clients
   first. `ApiResponse.errorId`, `withErrorId`, `EmptyApiResponse.errorId`; the TS runtime's `ApiResponse` has
   `errorId`. (ULTRA-00053)
@@ -551,6 +567,10 @@ failed auth rules go to superuser callers only, ULTRA-00053.)"
 - No docs page or LLM mirror says error answers carry stack traces, names `exposesStackTraces`/`errorDetail` or
   lists the envelope fields (grep of `docs-site/src`): nothing became false. Missing, for the docs follow-up:
   `errorId` and finding it in the logging UI, `HasClientMessage` for app exceptions, the superuser-only trace.
+- DOCS follow-up note (round 2): an app exception implementing `HasClientMessage` must not take `clientMessage` as
+  its only String constructor parameter: coroutine stack-trace recovery (debug JVMs) re-creates exceptions through
+  such a constructor and passes the MESSAGE into it, so the internal message would become the client message.
+  Also: kraft showing the `errorId` to users (round 1, m8).
 
 ## Review record (filled by /feature-review)
 
@@ -580,6 +600,14 @@ Written before the round-1 fixes. Verified against the code before acting (adver
 | 1 | MINOR m8 | `ultra/remote` `EmptyApiResponse` | Lacks `errorId`. | FIXED | Kraft showing the id goes to the DOCS follow-up note. |
 | 1 | MINOR m9 | `ApiStatusPages.withDiagnostics` | Should be private. | FIXED | |
 | 1 | out of scope | karango, hostname | `KarangoQueryException` follow-up ticket; the hostname in every answer (S5). | NOT THIS TRACK | Coordinator takes both to the maintainer. |
+| 2 | MAJOR | `funktor/rest/src/jvmMain/kotlin/codec/SlumberRestCodec.kt:165-169` (`parseBody`) | Impl MAJOR 1, domain D1, security S1 agree: the not-JSON 400 chains kotlinx's `SerializationException`, whose message quotes the raw body ("JSON input: ..."); since m7 the 400 log stores the cause chain, so a malformed sign-in body puts the password into the persisted log. | FIXED | Confirmed: `bodyRejected(asType, "the body is not valid JSON", e)` passes `e` as cause, and `logBadRequest` now logs the throwable. Round 1's m7 made a latent chain reach the log. |
+| 2 | MINOR | `funktor/core/src/jvmMain/kotlin/error_logging.kt` (`logNotFound`) | Maintainer decision 2026-12-10 "Id, no trace": a 404 logs the id and the message, no throwable. | FIXED | The e2e 404 triple checks the id and no trace; mutant M14 dropped (it pinned the trace the decision removes). The 400 keeps its trace, now clean of the body. |
+| 2 | MINOR | `ultra/common/src/commonMain/kotlin/HasClientMessage.kt` | KDoc should say "no fully qualified class names". | FIXED | |
+| 2 | MINOR | `ErrorDisclosureE2eSpec`, `ApiStatusPagesFailClosedSpec` | The 401 evidence should assert `errorId` is null. | FIXED | |
+| 2 | MINOR | DOCS follow-up note | An app exception must not take `clientMessage` as its only String constructor parameter: coroutine stack-trace recovery copies the message into it in debug JVMs. | FIXED (note in Docs statements) | |
+| 2 | NIT | `ApiStatusPagesFailClosedSpec.kt:82`; `exception.kt` (`forParameter`); CHANGELOG | `"$name"` template; `forParameter` copies `expected` (remove if unread); wire bullet "null unless a status-page error answer"; Breaking half line on changed JVM signatures; pin "A request parameter could not be parsed" as a literal; 400 line "and, where the converter declares one, the expected format". | FIXED | |
+
+Round 2 ran on reviewer-opus-high standing in for rung 2 (Fable unavailable until Dec 11 12:00); round 3 will be rung 2 on Fable. Two rounds without a clean one: the maintainer was asked and decided "Fix, round 3" (2026-12-10).
 
 **Red-team follow-up**: ULTRA-00058 (redteam error disclosure)
 
@@ -591,9 +619,18 @@ Written before the round-1 fixes. Verified against the code before acting (adver
 - A 400 for a bad URL parameter names the parameter and the expected format, never the caller's value.
 - `HasClientMessage` lives in `ultra/common`.
 
+## Maintainer decisions (2026-12-10)
+
+- After two unclean rounds: "Fix, round 3".
+- A 404 logs "Id, no trace": the error id and the message, no throwable.
+- A body 400 names the "Simple name, fixed": the simple type name, and fixed words when a constructor's `require`
+  refused a value (was the coordinator's round-1 decision and QUESTION 3; now settled).
+- The hostname and url in the insights head of every answer: ULTRA-00390 on master (superuser only), not this batch.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00053 (was `docs/tasks/20260720-error-messages-generic-in-production.md`).
 - 2026-12-10: implemented on wt/routes with ULTRA-00055 (model C, typed `errorId`, enforced directly); IN REVIEW.
 - 2026-12-10: IN PROGRESS. IN REVIEW: implemented on wt/routes, waiting for the review gate
 - 2026-12-10: round 1 not clean (2 MAJOR, 9 MINOR); ledger written, all fixed on wt/routes; IN REVIEW for round 2.
+- 2026-12-10: round 2 not clean (1 MAJOR: the not-JSON body in the 400 log); maintainer decisions recorded; fixed on wt/routes; IN REVIEW for round 3.

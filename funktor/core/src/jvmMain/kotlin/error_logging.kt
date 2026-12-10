@@ -6,7 +6,7 @@ import io.ktor.server.plugins.origin
 import io.peekandpoke.ultra.log.Log
 import io.peekandpoke.ultra.log.LogLevel
 
-/** Logs a 404 not-found event: request details, optional hint, the [cause] with its trace, the [errorId]. */
+/** Logs a 404 not-found event: request details, optional hint, the [cause]'s message, the [errorId]. */
 fun ApplicationCall.logNotFound(cause: Throwable? = null, hint: String? = null, errorId: String? = null) {
     val content = listOfNotNull(
         "Not found '${request.methodAndUrl()}'",
@@ -18,14 +18,14 @@ fun ApplicationCall.logNotFound(cause: Throwable? = null, hint: String? = null, 
         cause?.let { "Cause: ${it.message}" }
     ).joinToString("\n")
 
-    // With the throwable, so the entry the error id finds holds the full trace
+    // The id and the message, no trace: a 404 is no failure to diagnose (maintainer, 2026-12-10)
     when (val log = kontainerOrNull?.getOrNull(Log::class)) {
         null -> {
-            application.log.info(content, cause)
+            application.log.info(content)
         }
 
         else -> {
-            log.log(LogLevel.INFO, content, cause)
+            log.info(content)
         }
     }
 }

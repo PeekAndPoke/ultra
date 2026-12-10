@@ -104,6 +104,10 @@ class SlumberRestCodecSpec : StringSpec({
         }
 
         thrown.message shouldBe "Could not convert request body to '${kType<Login>().type}': the body is not valid JSON"
+
+        withClue("nor does the cause: the 400 logs it with its trace, and kotlinx's message quotes the body") {
+            thrown.stackTraceToString() shouldNotContain secret
+        }
     }
 
     "a require() in a plain data class init is normalized the same way" {

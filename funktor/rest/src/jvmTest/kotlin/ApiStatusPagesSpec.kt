@@ -44,8 +44,9 @@ class ApiStatusPagesSpec : StringSpec({
     }
 
     "a CouldNotConvertException that names nothing shows the default text" {
+        // A literal: the constant could change unnoticed
         ApiStatusPages.clientMessageOf(CouldNotConvertException("Secret-Marker-4711")) shouldBe
-                CouldNotConvertException.DEFAULT_CLIENT_MESSAGE
+                "A request parameter could not be parsed"
     }
 
     "an error id is 12 lowercase hex characters, fresh each time" {

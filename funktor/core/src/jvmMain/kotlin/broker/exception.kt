@@ -46,7 +46,6 @@ class CouldNotConvertException(
                 cause.clientMessage != DEFAULT_CLIENT_MESSAGE -> "Parameter '$name': ${cause.clientMessage}"
                 else -> "Parameter '$name' could not be parsed"
             },
-            expected = cause.expected,
         )
     }
 }

@@ -79,7 +79,7 @@ class ApiStatusPagesFailClosedSpec : FreeSpec({
     )
 
     callers.forEach { (name, provider) ->
-        "$name" - {
+        name - {
             "a 500 is the generic answer with an error id, and no trace" {
                 val answer = probe("/fail", provider)
 
@@ -99,6 +99,7 @@ class ApiStatusPagesFailClosedSpec : FreeSpec({
                 answer.status shouldBe HttpStatusCode.Unauthorized
                 answer.texts shouldBe listOf("Access to the resource 'GET /unauthorized' is not authorized.")
                 answer.body shouldNotContain "Failed auth rules"
+                answer.errorId shouldBe null
             }
         }
     }

@@ -189,6 +189,7 @@ abstract class ErrorDisclosureE2eSpec(private val environment: String) : Funktor
                         answer.body shouldNotContain "Failed auth rules"
                         answer.body shouldNotContain "Forbidden to everyone"
                         answer.shouldDiscloseNothing()
+                        answer.response.errorId shouldBe null
                     }
 
                     "a driver error" - {
@@ -286,40 +287,69 @@ abstract class ErrorDisclosureE2eSpec(private val environment: String) : Funktor
                 for ((what, uri, exceptionClass) in listOf(
                     Triple("an internal error", Ed0Api.INTERNAL_URI, "IllegalStateException"),
                     Triple("a 400", "/_/e2e/errors/time/Ed0-Value-4711", "CouldNotConvertException"),
-                    Triple("a 404", Ed0Api.NOT_FOUND_URI, "NotFoundException"),
+                    // The id and the message, no trace (maintainer, 2026-12-10)
+                    Triple("a 404", Ed0Api.NOT_FOUND_URI, null),
                 )) {
                     "of $what names its log entry, which the inspect logging API finds by the id" {
-                        capture.lines.clear()
+                        val (lines, found) = loggedFor(fetch(Caller.ANONYMOUS, uri))
 
-                        val errorId = fetch(Caller.ANONYMOUS, uri).response.errorId.shouldNotBeNull()
-
-                        withClue("the app log") {
-                            val logged = withTimeoutOrNull(5.seconds) {
-                                var lines = emptyList<String>()
-                                while (lines.isEmpty()) {
-                                    lines = capture.lines.filter { it.contains("Error-Id: $errorId") }
-                                    if (lines.isEmpty()) delay(25.milliseconds)
-                                }
-                                lines
-                            }
-
-                            logged.orEmpty() shouldHaveSize 1
-                        }
-
-                        val found = findLogged(errorId)
+                        withClue("the app log") { lines shouldHaveSize 1 }
 
                         withClue("the persisted log, searched by the id as the inspect UI does") {
                             found shouldHaveSize 1
                             found.single().message.shouldNotBeNull() shouldContain uri
                         }
 
-                        withClue("the entry holds the full trace, which the answer shows only to a superuser") {
-                            found.single().stackTrace.shouldNotBeNull() shouldContain exceptionClass
+                        when (exceptionClass) {
+                            null -> withClue("the entry holds no trace") {
+                                found.single().stackTrace.orEmpty() shouldNotContain "\tat "
+                            }
+
+                            else -> withClue("the entry holds the full trace, which the answer shows only to a superuser") {
+                                found.single().stackTrace.shouldNotBeNull() shouldContain exceptionClass
+                            }
                         }
+                    }
+                }
+
+                // A malformed body: kotlinx's parser quotes the whole body in its message (round 2 MAJOR)
+                "of a body that is not JSON names a log entry that holds nothing of the body" {
+                    val answer = fetch(Caller.ANONYMOUS, Ed0Api.BODY_URI, postBody = """{"code":"$secret" oops""")
+
+                    answer.status shouldBe HttpStatusCode.BadRequest
+                    answer.shouldDiscloseNothing()
+
+                    val (lines, found) = loggedFor(answer)
+
+                    withClue("the app log, with its trace") {
+                        lines shouldHaveSize 1
+                        lines.single() shouldNotContain secret
+                    }
+                    withClue("the persisted entry: message and stack trace") {
+                        found shouldHaveSize 1
+                        found.single().message.orEmpty() shouldNotContain secret
+                        found.single().stackTrace.shouldNotBeNull() shouldContain "CouldNotConvertException"
+                        found.single().stackTrace.orEmpty() shouldNotContain secret
                     }
                 }
             }
         }
+    }
+
+    /** The app-log lines and the persisted entries that carry the error id of [answer]. */
+    private suspend fun loggedFor(answer: Answer): Pair<List<String>, List<LogEntryModel>> {
+        val errorId = answer.response.errorId.shouldNotBeNull()
+
+        val lines = withTimeoutOrNull(5.seconds) {
+            var lines = emptyList<String>()
+            while (lines.isEmpty()) {
+                lines = capture.lines.filter { it.contains("Error-Id: $errorId") }
+                if (lines.isEmpty()) delay(25.milliseconds)
+            }
+            lines
+        }
+
+        return lines.orEmpty() to findLogged(errorId)
     }
 
     private infix fun List<Pair<Message.Type, String>>.shouldContainInfo(text: String) {
