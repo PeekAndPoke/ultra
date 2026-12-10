@@ -38,7 +38,30 @@ the server stops or `funktor:cluster:release-locks` frees it.
   anything is registered: a bad setting fails while the blueprint is built, not at the first lock.
 - `useKarango`/`useMonko` gained `ttl = 60.seconds`, `heartbeatInterval = ttl / 3` and `maxHold = null` (the provider's
   defaults) and pass them to the provider.
-- The cap is checked at beat time, so a lock dies between `maxHold + ttl` and `maxHold + heartbeatInterval + ttl`.
+- The cap is checked at beat time, so the last beat lies within one heartbeatInterval before `maxHold`: the lock dies
+  between `maxHold + ttl - heartbeatInterval` and `maxHold + ttl`, never later; earlier when that last beat failed.
+
+## Round-1 fix batch (2026-12-10)
+
+- MAJOR: `VaultGlobalLockProviderSpec` "heartbeatInterval must be positive and shorter than the ttl": equal, longer,
+  zero, negative are each refused with their message; `ttl - 1ms` and `1ms` pass. `GlobalLocksBuilderValidationSpec`
+  (funktor/all, new): `useKarango` with heartbeatInterval == ttl and `useMonko` with zero are refused while the
+  blueprint is built. Mutants below.
+- (1) The window above corrected. (2) "within maxHold" now asserts no maxHold warning only. (3) Lower bounds widened
+  to `maxHold + ttl - 2 * heartbeatInterval` (SpecBase 800 ms, e2e 2.6 s): the earliest death is one interval before
+  `maxHold + ttl`, one more interval covers scheduling. An early cap still fails: at `maxHold / 2` the lock dies by
+  600 ms (SpecBase) and 2 s (e2e). Kept as a bound rather than only `> maxHold` because it also pins the ttl part.
+- (4) Provider KDoc: stuck handlers can pile up, one more every `maxHold + ttl`; give them their own timeouts. Builder
+  KDoc: keep heartbeatInterval at `ttl / 3` or below, since above `ttl / 2` one failed beat loses a live lock. The
+  validate rule is unchanged (QUESTION). (5) Recorded under Docs.
+- NITs: the contender's token is asserted to differ from the holder's. The builder refusals moved out of the abstract
+  e2e base into `GlobalLocksBuilderValidationSpec`, run once. Not done: taking the maxHold mark right after the insert
+  (optional); the mark is taken when the heartbeat starts, right after acquisition, which only makes the cap later by
+  the time between insert and the heartbeat's launch.
+- Mutants: MH6 `heartbeatInterval < ttl` made `<=`: KILLED (1 of 185, the new provider case); MH7 `isPositive()`
+  dropped: KILLED (1). Both restored, `cmp` clean.
+- Suites (XML counts, working tree on HEAD b99b7ae5b): `:funktor:cluster:jvmTest` 185/0, `:funktor:all:jvmTest`
+  713/0 (the two refusal runs from the abstract base became two tests in `GlobalLocksBuilderValidationSpec`).
 
 ## Evidence (2026-12-10)
 
@@ -69,7 +92,26 @@ the server stops or `funktor:cluster:release-locks` frees it.
   - A crash between sessions left a mutant in place (the maxHold `return` removed); found by the diff check after
     the reboot, restored by hand, then a clean baseline (184/0) before the mutants above.
 
+## Review ledger
+
+| Round | Sev | path:line | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 1 (rung 1) | MAJOR (security) | `funktor/cluster/src/jvmMain/kotlin/locks/VaultGlobalLocksProvider.kt:91-93` | The heartbeatInterval rule is untested and now reachable through the builders | FIX | Verified by the coordinator: no test builds a provider or calls `useKarango`/`useMonko` with an invalid heartbeatInterval |
+| 1 | MINOR (all) | ticket, Implementation notes | The window of death is stated too late; it is `maxHold + ttl - heartbeatInterval` to `maxHold + ttl`, earlier after a failed last beat | FIX (1) | Coordinator-approved |
+| 1 | MINOR (all) | `VaultGlobalLocksProviderSpecBase.kt:218` | "within maxHold" asserts no warning at all; a slow real beat logs "heartbeat failed" | FIX (2) | Coordinator-approved |
+| 1 | MINOR | `VaultGlobalLocksProviderSpecBase.kt:190`, `GlobalLocksMaxHoldE2eSpec.kt:126` | Lower bounds too tight for the window | FIX (3) | Coordinator-approved |
+| 1 | MINOR | provider KDoc, builder KDoc, CHANGELOG | Handlers past maxHold keep running and can pile up; heartbeatInterval above ttl / 2 loses a live lock on one failed beat | FIX (4), validate unchanged | Coordinator asks the maintainer, see QUESTIONs |
+| 1 | MINOR | ticket | maxHold applies to every lock of the provider, including `tryToLockReloadAndSave` | RECORD (5) | For the DOCS follow-up |
+| 1 | NIT | `VaultGlobalLocksProviderSpecBase.kt:184` | The contender assertion cannot fail | FIX | Asserts the contender's token differs from the holder's |
+| 1 | NIT | `VaultGlobalLocksProvider.kt` keepAlive | Take the maxHold mark right after the insert | OPTIONAL | See round-1 fix batch |
+| 1 | NIT | `GlobalLocksMaxHoldE2eSpec.kt` | The builder refusal runs twice from the abstract base | FIX | Moved to one spec |
+
+Impl and domain charters: clean apart from the shared MINORs.
+
 ## QUESTIONs
+
+- (Round 1, coordinator asks the maintainer:) should `validate` require `heartbeatInterval <= ttl / 2` (or `/ 3`)?
+  Above `ttl / 2` one failed beat loses a live lock. Today only the KDoc advises it.
 
 - The parameters on `useKarango`/`useMonko` are named `ttl`, `heartbeatInterval` and `maxHold`, as the decision words
   them, although those builders configure every cluster subsystem, not only the locks. `lockTtl` and so on would read
@@ -82,15 +124,20 @@ the server stops or `funktor:cluster:release-locks` frees it.
 - Features: global locks take an opt-in `maxHold`: a lock held longer stops its heartbeat with one warning and dies
   after `ttl`, so a stuck handler no longer blocks its key forever (the handler is not cancelled, so its work may run
   twice). `useKarango`/`useMonko` in `funktorCluster` take `ttl`, `heartbeatInterval` and `maxHold`, checked while the
-  kontainer blueprint is built (ULTRA-00224).
+  kontainer blueprint is built (ULTRA-00224). Handlers past `maxHold` keep running and can pile up (one more every
+  `maxHold + ttl`): give them their own timeouts. Keep `heartbeatInterval` at `ttl / 3` or below.
 
 ## Docs
 
 - No statement in `docs-site/src` becomes false (the cluster page shows `lock`/`tryToLock` only). The new parameters
   are undocumented there: DOCS follow-up, the API looks settled.
+- For the DOCS follow-up: `maxHold` applies to every lock of the provider, including `tryToLockReloadAndSave`; the
+  window of death is `maxHold + ttl - heartbeatInterval` to `maxHold + ttl`; handlers past it pile up without their
+  own timeouts.
 
 ## History
 
 - 2026-10-21: numbered ULTRA-00224 (was `docs/tasks/20261019-global-locks-max-hold.md`).
 - 2026-12-10: IN PROGRESS. IN REVIEW: maxHold, plus ttl, heartbeatInterval and maxHold on useKarango/useMonko
 - 2026-12-10: implementation, tests and mutants MH1 to MH5 done; suites green; waiting for the review gate.
+- 2026-12-10: review round 1 (rung 1) not clean, 1 MAJOR (heartbeatInterval rule untested); fix batch done with MINORs (1) to (5) and NITs; waiting for round 2.

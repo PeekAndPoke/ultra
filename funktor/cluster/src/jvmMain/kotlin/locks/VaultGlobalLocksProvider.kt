@@ -47,7 +47,9 @@ import kotlin.time.TimeSource
  *
  * [maxHold] (off by default) caps how long one acquisition keeps its lock alive: once a handler has held the lock
  * longer, its heartbeat stops with one warning naming the key, the lock dies after [ttl], and others may take it. The
- * handler is not cancelled, so the guarded work may then run twice. It must be longer than [ttl].
+ * handler is not cancelled, so the guarded work may then run twice, and stuck handlers can pile up (one more every
+ * `maxHold + ttl`): give them their own timeouts. It must be longer than [ttl]. It applies to every lock of this
+ * provider.
  */
 open class VaultGlobalLocksProvider(
     val repository: Repo,

@@ -1,6 +1,7 @@
 package io.peekandpoke.funktor
 
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.comparables.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
@@ -25,6 +26,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlin.reflect.KClass
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
@@ -123,25 +125,40 @@ abstract class GlobalLocksMaxHoldE2eSpec(
                 // Without maxHold the beating holder would keep the lock for good and this would time out
                 locks.lock(key, timeout = 10.seconds) { "acquired" } shouldBe "acquired"
 
-                start.elapsedNow() shouldBeGreaterThan e2eMaxHold + e2eTtl - 300.milliseconds
+                // Dies from maxHold + ttl - heartbeatInterval on (the last beat before the cap); one interval of slack
+                start.elapsedNow() shouldBeGreaterThan e2eMaxHold + e2eTtl - e2eHeartbeat * 2
                 holder.isActive shouldBe true
 
                 done.complete(Unit)
                 holder.await()
             }
         }
-
-        "useKarango and useMonko refuse a maxHold that is not longer than the ttl" {
-            // Only the cluster: refused while the blueprint is built, before any other module is reached
-            val config = FunktorAllTestConfig(ktor = KtorConfig())
-
-            shouldThrow<IllegalArgumentException> {
-                createClusterOnlyBlueprint(config) { useKarango(ttl = 60.seconds, maxHold = 60.seconds) }
-            }.message shouldBe "maxHold (1m) must be longer than ttl (1m)"
-
-            shouldThrow<IllegalArgumentException> {
-                createClusterOnlyBlueprint(config) { useMonko(ttl = 60.seconds, maxHold = 30.seconds) }
-            }.message shouldBe "maxHold (30s) must be longer than ttl (1m)"
-        }
     }
 }
+
+/** The builders refuse invalid lock settings while the blueprint is built; no app, no database. */
+class GlobalLocksBuilderValidationSpec : StringSpec({
+
+    // Only the cluster: refused before any other module is reached
+    val config = FunktorAllTestConfig(ktor = KtorConfig())
+
+    "useKarango and useMonko refuse a maxHold that is not longer than the ttl" {
+        shouldThrow<IllegalArgumentException> {
+            createClusterOnlyBlueprint(config) { useKarango(ttl = 60.seconds, maxHold = 60.seconds) }
+        }.message shouldBe "maxHold (1m) must be longer than ttl (1m)"
+
+        shouldThrow<IllegalArgumentException> {
+            createClusterOnlyBlueprint(config) { useMonko(ttl = 60.seconds, maxHold = 30.seconds) }
+        }.message shouldBe "maxHold (30s) must be longer than ttl (1m)"
+    }
+
+    "useKarango and useMonko refuse a heartbeatInterval that is not positive and shorter than the ttl" {
+        shouldThrow<IllegalArgumentException> {
+            createClusterOnlyBlueprint(config) { useKarango(ttl = 60.seconds, heartbeatInterval = 60.seconds) }
+        }.message shouldBe "heartbeatInterval (1m) must be positive and shorter than ttl (1m)"
+
+        shouldThrow<IllegalArgumentException> {
+            createClusterOnlyBlueprint(config) { useMonko(ttl = 60.seconds, heartbeatInterval = Duration.ZERO) }
+        }.message shouldBe "heartbeatInterval (0s) must be positive and shorter than ttl (1m)"
+    }
+})

@@ -14,6 +14,7 @@ import io.peekandpoke.ultra.vault.RemoveResult
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.keyIn
 import io.peekandpoke.ultra.vault.value
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -32,6 +33,15 @@ class VaultGlobalLockProviderSpec : VaultGlobalLocksProviderSpecBase() {
 
         "A ttl longer than 15 minutes is rejected" {
             shouldThrow<IllegalArgumentException> { createSubject(ttl = 15.minutes + 1.milliseconds) }
+        }
+
+        "heartbeatInterval must be positive and shorter than the ttl (ULTRA-00224 review)" {
+            listOf(1.minutes, 2.minutes, Duration.ZERO, (-1).seconds).forEach { heartbeatInterval ->
+                shouldThrow<IllegalArgumentException> { createSubject(ttl = 1.minutes, heartbeatInterval = heartbeatInterval) }
+                    .message shouldBe "heartbeatInterval ($heartbeatInterval) must be positive and shorter than ttl (1m)"
+            }
+            shouldNotThrowAny { createSubject(ttl = 1.minutes, heartbeatInterval = 1.minutes - 1.milliseconds) }
+            shouldNotThrowAny { createSubject(ttl = 1.minutes, heartbeatInterval = 1.milliseconds) }
         }
 
         "maxHold must be longer than the ttl (ULTRA-00224)" {

@@ -169,8 +169,9 @@ abstract class VaultGlobalLocksProviderSpecBase : GlobalLockProviderSpecBase() {
         "A handler held beyond maxHold loses its lock after the ttl, a contender acquires it, with one warning" {
             val ttl = 300.milliseconds
             val maxHold = 600.milliseconds
+            val heartbeatInterval = 50.milliseconds
             val log = CapturingLog()
-            val holder = createSubject(ttl = ttl, heartbeatInterval = 50.milliseconds, maxHold = maxHold, log = log)
+            val holder = createSubject(ttl = ttl, heartbeatInterval = heartbeatInterval, maxHold = maxHold, log = log)
             val contender = createSubject(ttl = ttl)
             val holding = CompletableDeferred<Unit>()
             val done = CompletableDeferred<Unit>()
@@ -179,15 +180,20 @@ abstract class VaultGlobalLocksProviderSpecBase : GlobalLockProviderSpecBase() {
                 val held = async { holder.lock("key") { holding.complete(Unit); done.await(); "holder" } }
                 holding.await()
                 val start = Kronos.systemUtc.instantNow()
+                val holderToken = stored("key")!!.token
 
                 // The holder is still running: the contender gets the lock only because the heartbeat stopped
-                contender.lock("key", timeout = 5.seconds) { stored("key")!!.token } shouldNotBe null
+                contender.lock("key", timeout = 5.seconds) { stored("key")!!.token } shouldNotBe holderToken
                 val waited = Kronos.systemUtc.instantNow() - start
 
                 done.complete(Unit)
                 held.await() shouldBe "holder"
 
-                withClue("not before maxHold plus the ttl: $waited") { waited shouldBeGreaterThan maxHold + ttl - 100.milliseconds }
+                // The last beat lies within one interval before maxHold, so the lock dies from maxHold + ttl - interval
+                // on; one more interval of slack for scheduling. An early cap (say at maxHold / 2) still fails this.
+                withClue("not before maxHold + ttl - 2 * heartbeatInterval: $waited") {
+                    waited shouldBeGreaterThan maxHold + ttl - heartbeatInterval * 2
+                }
             }
 
             log.warnings.filter { it.contains("maxHold") }.let {
@@ -215,7 +221,8 @@ abstract class VaultGlobalLocksProviderSpecBase : GlobalLockProviderSpecBase() {
                 held.await() shouldBe "holder"
             }
 
-            log.warnings.shouldBeEmpty()
+            // only maxHold: a slow real beat may log "heartbeat failed"
+            log.warnings.filter { it.contains("maxHold") }.shouldBeEmpty()
         }
 
         "A handler that blocks its thread keeps its lock" {
