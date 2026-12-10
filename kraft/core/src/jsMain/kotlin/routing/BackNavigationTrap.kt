@@ -5,10 +5,10 @@ import io.peekandpoke.kraft.components.getAttributeRecursiveOrNull
 import io.peekandpoke.kraft.utils.SimpleAsyncQueue
 import io.peekandpoke.ultra.streams.Unsubscribe
 import kotlinx.browser.window
-import kotlin.js.Date
-import kotlin.random.Random
 import org.w3c.dom.PopStateEvent
 import org.w3c.dom.events.Event
+import kotlin.js.Date
+import kotlin.random.Random
 
 /**
  * Intercepts browser back navigation to give the component a chance to cancel or handle it.
@@ -16,8 +16,8 @@ import org.w3c.dom.events.Event
  * Pushes a dummy history state and listens for popstate events. The [block] callback
  * decides whether to [TrapResult.Stop] the navigation or [TrapResult.Continue].
  *
- * A popstate that lands on the trap's own entry, or on the entry of a trap activated after it, is ignored: it comes
- * from a trap, route or anchor stacked above going back. So is an in-page fragment navigation (an `href="#section"`
+ * A popstate that lands on the trap's own entry, or on the entry of a later trap of the same page load and bundle that
+ * is still active, is ignored: it comes from a trap, route or anchor stacked above going back. So is an in-page fragment navigation (an `href="#section"`
  * link): the route stays, nothing navigates away.
  */
 class BackNavigationTrap(
@@ -36,6 +36,9 @@ class BackNavigationTrap(
 
         /** Activations so far: a trap's marker carries its activation's number, so later ones are recognisable. */
         private var counter = 0
+
+        /** The activations of the traps active now: the marker of a closed trap is no trap stacked above. */
+        private val activeActivations = mutableSetOf<Int>()
 
         /** The activation number in a trap's history marker of this page load, or null for any other state. */
         private fun activationOf(state: Any?): Int? = (state as? String)
@@ -95,9 +98,10 @@ class BackNavigationTrap(
         // Landed on our own entry: a trap stacked above us went back (e.g. a modal on top closed). Not a back past us.
         if (event.state == data) return@handler
 
-        // Landed on the entry of a trap activated after us in this page load (stacked above, e.g. Back from an anchor in
-        // its modal)
-        if ((activationOf(event.state) ?: -1) > activation) return@handler
+        // Landed on the entry of a trap activated after us in this page load and still active (stacked above, e.g. Back
+        // from an anchor in its modal)
+        val landedOn = activationOf(event.state)
+        if (landedOn != null && landedOn > activation && landedOn in activeActivations) return@handler
 
         // An in-page anchor: the browser pushed a fragment-only entry, the page stays
         if (isFragmentNavigation()) return@handler
@@ -135,6 +139,7 @@ class BackNavigationTrap(
         if (!isActive) {
             isActive = true
             activation = counter++
+            activeActivations.add(activation)
             data = "$MARKER_PREFIX$activation$MARKER_SUFFIX"
 
             pushState()
@@ -162,6 +167,7 @@ class BackNavigationTrap(
     private fun deactivateInternal(block: () -> Unit) {
         if (isActive) {
             isActive = false
+            activeActivations.remove(activation)
 
             unsubscribeRouter?.invoke()
             unsubscribeRouter = null

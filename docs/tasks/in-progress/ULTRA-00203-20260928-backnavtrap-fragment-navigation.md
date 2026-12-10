@@ -62,7 +62,17 @@ reaches the block as on master.
 a reactivation before the queue runs no longer changes what `doGoBack` compares with. Its logic is unchanged
 (ULTRA-00266).
 
+**Closed later traps (review round 3):** a companion set holds the activations of the traps active now (added on
+activate, removed on deactivate). A trap ignores a later trap's marker only while that trap is active: the marker
+a closed modal left behind (its page was left by a pushed navigation) no longer hides a Back from a layout trap.
+
 Known and left as is:
+
+- Review round 3, recorded: after `deactivate()` then `activate()` in one tick, the earlier entry's marker stays as
+  a dead duplicate entry below the new one (its `doGoBack` no longer acts on the new entry), so one extra Back is
+  needed after a `Continue`.
+- Review round 3, recorded: after F5 on a trap's entry the remounted trap pushes a new entry over the stale one
+  (that marker is of another load), so one extra Back is needed after F5.
 
 - An anchor back to the fragment the page had at activation (`/docs#intro`, then `#details`, then a link to
   `#intro`) lands on the address the trap pushed, so step 1 reads it as Back and runs the block.
@@ -103,7 +113,7 @@ The switch stays (coordinator decision, review round 1: all three reviewers foun
   (ULTRA-00203). This holds for an anchor on the trap's entry, also after a `replaceUri` while the trap is up; after
   a pushed `navToUri` an anchor still runs the block.
 - **Changed:** kraft `BackNavigationTrap` with stacked traps: a lower trap ignores Back/Forward onto a later
-  trap's entry of the same page load; markers now carry a page-load id, so markers left by an earlier load or
+  trap's entry, if that is a later trap of the same page load and bundle that is still active; markers now carry a page-load id, so markers left by an earlier load or
   another bundle are no longer misread (ULTRA-00203).
 
 ### Docs
@@ -144,8 +154,17 @@ The switch stays (coordinator decision, review round 1: all three reviewers foun
   |---|---|---|
   | L1 load id check removed (prefix `--navigation-trap-` again) | 1 | marker of an earlier page load |
   | L2 ignore every trap marker (`activationOf(...) != null`) | 1 | Back from the upper trap's entry |
-- [ ] The `doGoBack` capture (deactivate then activate before the queue runs) has no test: the race needs the queue
-      held between the two calls; it is a two-line change of what is read, not of the logic.
+- [x] Review round 3 tests, the spec now has 13: "deactivate and activate in one tick leaves the new entry alone"
+      (the queue dispatches on a later tick; after 100 ms the block ran 0 times and state and address are unchanged;
+      RED on a3bf4608, see mutant G1), "Back onto the marker of a closed later trap reaches a layout trap" (a layout
+      trap, a modal on a later page left by a pushed navigation, Back onto its entry runs the layout trap's block).
+- [x] Round 3 mutants, same protocol, 631 tests in the suite, both killed:
+  | Mutant | Failures | Killed by |
+  |---|---|---|
+  | S1 active-set check removed | 1 | marker of a closed later trap |
+  | G1 `doGoBack(data, pushedHref)` again (a3bf4608's behaviour) | 1 | deactivate and activate in one tick |
+- [x] Suites after round 3, counts from the XML: `:kraft:core-tests:jsTest` 631 tests, 0 failures;
+      `:kraft:semanticui:jsTest` 31 tests, 0 failures.
 - [x] Suites after round 2, counts from the XML: `:kraft:core-tests:jsTest` 629 tests, 0 failures;
       `:kraft:semanticui:jsTest` 31 tests, 0 failures.
 
@@ -163,6 +182,12 @@ The switch stays (coordinator decision, review round 1: all three reviewers foun
 | 2 | MINOR | `BackNavigationTrap.kt` step 1/2 | A multi-entry Back (long-press, `go(-2)`) to an earlier fragment position of the same page is taken for an anchor, and the trap's entry stays ahead | record (maintainer decision 2026-12-10: record gaps) | a popstate does not say how far it went |
 | 2 | MINOR | `BackNavigationTrap.kt` `doGoBack` | Deactivate then activate before the queued `doGoBack` runs: it reads the new marker and pushed address | fix if cheap | capture marker and address at deactivate time |
 | 2 | MINOR | ticket | go(-2) QUESTION wording; CHANGELOG scope of the anchor fix and the stacked-traps change | fix (text) | |
+| 3 | verdict | | CLEAN: all three charters, 0 CRITICAL, 0 MAJOR | | MINORs below, no new gate (the coordinator checks the diff) |
+| 3 | MINOR (security) | `BackNavigationTrap.kt` `onPopState` | A stale marker of a CLOSED later trap makes an earlier long-lived (layout) trap ignore a Back to another page | fix | a companion set of the active activations; only a later trap that is still active is ignored |
+| 3 | MINOR (domain) | ticket, spec | The `doGoBack` race is testable: `deactivate(); activate()` in one tick, the queue dispatches later | fix (test) | |
+| 3 | MINOR (impl, domain) | ticket | Record: a dead duplicate entry after deactivate then activate; a new entry over the stale one after F5 on a trap's entry | record | |
+| 3 | MINOR (impl) | class KDoc, CHANGELOG | "a later trap of the same page load and bundle that is still active" | fix (text) | |
+| 3 | MINOR (domain) | `BackNavigationTrap.kt` imports | `kotlin.*` imports last, as in `Router.kt` | fix | |
 
 **Verdict:**
 
@@ -179,3 +204,4 @@ The switch stays (coordinator decision, review round 1: all three reviewers foun
 - 2026-12-09: implemented on wt/kraft-msg (track kraft-msg); IN REVIEW.
 - 2026-12-09: review round 1 fixes (B1 to B4): entry address followed, activation numbers for stacked traps, steps 2 and 3 tested. Suites after round 2, counts from the XML: `:funktor:core:jvmTest` 789/0 (2 skipped), `:funktor:rest:jvmTest` 134/0, `:kraft:semanticui:jsTest` 31/0, `:kraft:core-tests:jsTest` 626/0; `:funktor:all:jvmTest` 701 tests, 34 failures, RouteEncodingE2eSpec 11/0: 31 of the failures are NoClassDefFoundError / ClassNotFoundException in funktor/auth and ultra/depot classes (another build in this worktree recompiled them during the run, twice), 2 follow from them (SessionRevocation `my-api-access` after a failed step), 1 is StartCheckInsightsEnvironmentE2eSpec failing on the uncommitted ULTRA-00124 `MessagingStartCheck` of the other implementer. A clean funktor-all run is still owed.
 - 2026-12-10: review round 2 fixes by maintainer decision "Load id + record gaps": page-load id in the marker, `doGoBack` reads the marker and address of its deactivation, two gaps recorded, QUESTION and CHANGELOG reworded. `:kraft:core-tests:jsTest` 629/0, `:kraft:semanticui:jsTest` 31/0.
+- 2026-12-10: review round 3 CLEAN; MINOR batch P1 to P5 (active-set check for later traps, one-tick test, two gaps recorded, KDoc and CHANGELOG wording, import order). `:kraft:core-tests:jsTest` 631/0, `:kraft:semanticui:jsTest` 31/0.

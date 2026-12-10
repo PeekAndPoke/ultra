@@ -1,6 +1,6 @@
 # ULTRA-00224: Global locks: an opt-in maximum hold
 
-> **Status (2026-10-19): NOT STARTED.** maintainer decision 2026-10-19 (against the coordinator's "record no max hold")
+> **Status (2026-12-10): IN PROGRESS.** IN REVIEW: maxHold, plus ttl, heartbeatInterval and maxHold on useKarango/useMonko
 >
 > **Part of:** ULTRA-00251 (Funktor framework epic)
 
@@ -30,3 +30,4 @@ the server stops or `funktor:cluster:release-locks` frees it.
 ## History
 
 - 2026-10-21: numbered ULTRA-00224 (was `docs/tasks/20261019-global-locks-max-hold.md`).
+- 2026-12-10: IN PROGRESS. IN REVIEW: maxHold, plus ttl, heartbeatInterval and maxHold on useKarango/useMonko

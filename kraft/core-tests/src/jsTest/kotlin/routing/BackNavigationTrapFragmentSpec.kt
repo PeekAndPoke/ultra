@@ -45,6 +45,9 @@ private suspend fun backTo(marker: String) {
 /** How often a trap's block ran. */
 private class TrapCalls {
     var count = 0
+
+    /** The trap of the [CountingTrap] that counts here, once mounted. */
+    var trap: BackNavigationTrap? = null
 }
 
 @Suppress("TestFunctionName")
@@ -56,7 +59,7 @@ private class CountingTrap(ctx: NoProps, calls: TrapCalls, private val css: Stri
     private val trap = trapBackNavigation {
         calls.count++
         BackNavigationTrap.TrapResult.Stop
-    }
+    }.also { calls.trap = it }
 
     override fun VDom.render() {
         div(classes = css) { }
@@ -84,6 +87,35 @@ private class AnchorPage(ctx: NoProps, private val traps: Traps) : PureComponent
             a(href = "#/other", classes = "route-link") { +"to another route (hash routing)" }
             div { id = "section" }
             if (lowerOpen) CountingTrap(traps.lowerCalls, "trapped")
+            if (upperOpen) CountingTrap(traps.upperCalls, "trapped-upper")
+        }
+    }
+}
+
+/** A layout around the router: its trap ([Traps.lower]) outlives the pages. */
+@Suppress("TestFunctionName")
+private fun Tag.TrapLayout(traps: Traps) = comp { TrapLayout(it, traps) }
+
+private class TrapLayout(ctx: NoProps, private val traps: Traps) : PureComponent(ctx) {
+    private val lowerOpen by subscribingTo(traps.lower)
+
+    override fun VDom.render() {
+        div {
+            if (lowerOpen) CountingTrap(traps.lowerCalls, "trapped")
+            RouterComponent()
+        }
+    }
+}
+
+/** A page with a modal-like trap ([Traps.upper]). */
+@Suppress("TestFunctionName")
+private fun Tag.ModalPage(traps: Traps) = comp { ModalPage(it, traps) }
+
+private class ModalPage(ctx: NoProps, private val traps: Traps) : PureComponent(ctx) {
+    private val upperOpen by subscribingTo(traps.upper)
+
+    override fun VDom.render() {
+        div(classes = "modal-page") {
             if (upperOpen) CountingTrap(traps.upperCalls, "trapped-upper")
         }
     }
@@ -205,6 +237,73 @@ class BackNavigationTrapFragmentSpec : StringSpec({
             traps.upper(false)
             eventually { (document.querySelector(".trapped-upper") == null) shouldBe true }
             delay(100)
+        }
+    }
+
+    "Path: deactivate and activate in one tick leaves the new entry alone" {
+        withTrap(FragmentTrapStrategy.Path) { traps, _ ->
+            val trap = traps.lowerCalls.trap!!
+
+            // The queued back of the deactivation runs on a later tick, after the activation
+            trap.deactivate()
+            trap.activate()
+            val state = window.history.state
+            val href = window.location.href
+            delay(100)
+
+            traps.lowerCalls.count shouldBe 0
+            window.history.state shouldBe state
+            window.location.href shouldBe href
+        }
+    }
+
+    "Path: Back onto the marker of a closed later trap reaches a layout trap" {
+        val originalHref = window.location.href
+        val traps = Traps()
+
+        try {
+            TestBed.preact(
+                appSetup = {
+                    routing {
+                        usePathStrategy()
+                        mount(Static("/list")) { div(classes = "list-page") { } }
+                        mount(Static("/other")) { ModalPage(traps) }
+                        mount(Static("/third")) { div(classes = "third-page") { } }
+                    }
+                },
+                view = { TrapLayout(traps) },
+            ) {
+                router.navToUri("/list?f=1")
+                router.awaitUri("/list?f=1")
+                window.history.replaceState(START_MARKER, "", window.location.href)
+
+                // The layout's trap, then a page change under it
+                traps.lower(true)
+                eventually { (document.querySelector(".trapped") != null) shouldBe true }
+                router.navToUri("/other")
+                router.awaitUri("/other")
+
+                // A modal on that page, left by a pushed navigation: its marker stays in the history, the trap is gone
+                traps.upper(true)
+                eventually { (document.querySelector(".trapped-upper") != null) shouldBe true }
+                router.navToUri("/third")
+                router.awaitUri("/third")
+                traps.upper(false)
+                eventually { (document.querySelector(".trapped-upper") == null) shouldBe true }
+                delay(100)
+
+                window.history.back()
+                eventually { traps.lowerCalls.count shouldBe 1 }
+                traps.upperCalls.count shouldBe 0
+
+                traps.lower(false)
+                eventually { (document.querySelector(".trapped") == null) shouldBe true }
+                delay(100)
+
+                backTo(START_MARKER)
+            }
+        } finally {
+            window.history.replaceState(null, "", originalHref.substringBefore('#'))
         }
     }
 
