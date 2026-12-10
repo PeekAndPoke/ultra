@@ -13,11 +13,9 @@ import kotlin.reflect.KType
  * type discrimination. An unknown name, or any non-`String` input, awakes to `null`, which the engine turns
  * into an `AwakerException`, also for a nullable declared type (ULTRA-00340 decision 1).
  *
- * Constructing one for a type that is not an enum class is an [IllegalArgumentException] (D13).
+ * Constructing one for a type that is not an enum class is an [IllegalArgumentException] (D13). An entry with a
+ * body has a subclass of the enum as its class; `BuiltInModule` slumbers it with the codec of the enum (C2).
  */
-// TODO(scan): BuiltInModule selects this via `cls.java.isEnum`, which is false for the anonymous
-//   subclass of an enum constant that has a class body — so slumbering such a constant by its runtime
-//   class finds no slumberer at all.
 class EnumCodec(type: KType) : Awaker, Slumberer {
 
     private val cls: KClass<*> = requireNotNull(type.classifier as? KClass<*>) { "$type is not a class" }

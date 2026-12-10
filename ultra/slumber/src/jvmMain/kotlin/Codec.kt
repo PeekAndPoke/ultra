@@ -119,7 +119,12 @@ open class Codec(
      * whatever the module and whether [type] is nullable or not; only a null input may give null.
      */
     internal fun awake(type: KType, data: Any?, context: Awaker.Context): Any? {
-        return getAwaker(type).awake(data, context).also { checkPresent(type, data, it, context) }
+        return awake(getAwaker(type), type, data, context)
+    }
+
+    /** As [awake], with the [awaker] of [type] resolved by the caller once for many values (P4A-9). */
+    internal fun awake(awaker: Awaker, type: KType, data: Any?, context: Awaker.Context): Any? {
+        return awaker.awake(data, context).also { checkPresent(type, data, it, context) }
     }
 
     /** Throws when [data] was present but awoke to null; see [awake]. */

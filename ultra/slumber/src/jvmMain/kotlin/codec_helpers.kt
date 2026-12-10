@@ -53,8 +53,6 @@ inline fun <reified T> Codec.getSlumberer(): Slumberer {
 }
 
 /** Serializes [data], inferring the type from the runtime class (`Nothing` when null). */
-// TODO(scan): `codec.slumber(Any())` recurses forever - the runtime class is Any, whose slumberer is
-//  AnySlumberer, which calls back into this same lookup. Blows the stack instead of raising SlumberException.
 fun Codec.slumber(data: Any?): Any? {
     val cls = when {
         data != null -> data::class

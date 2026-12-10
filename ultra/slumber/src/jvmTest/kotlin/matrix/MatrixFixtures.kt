@@ -285,12 +285,19 @@ class MatrixRow(
 
         Dim.InMapValue -> mapOf("k" to value) to { base.wrap({ mapOf("k" to it) }, { mapOf("k" to it) }) }
 
-        Dim.AsMapKey -> mapOf(value to "k") to { base.wrap({ mapOf(it to "k") }, { mapOf(it to "k") }) }
+        // A scalar key is written as its text (P4A-2, F5).
+        Dim.AsMapKey -> mapOf(value to "k") to { base.wrap({ mapOf(keyText(it) to "k") }, { mapOf(it to "k") }) }
 
         Dim.InDataClass -> MxBox(value) to { base.wrap({ mapOf("v" to it) }, { MxBox(it) }) }
 
         Dim.UnderSealed -> child(value) to { base.wrap({ mapOf("v" to it, "_type" to name) }, { child(it) }) }
     }
+}
+
+/** The JSON object key a slumbered scalar key is written as. */
+private fun keyText(key: Any?): Any? = when (key) {
+    is Number, is Boolean, is Char -> key.toString()
+    else -> key
 }
 
 /** Builds a [MatrixRow] for [T]; [child] is the row's concrete [MxParent] child. */

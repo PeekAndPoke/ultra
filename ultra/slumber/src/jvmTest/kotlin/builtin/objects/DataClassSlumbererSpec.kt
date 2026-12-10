@@ -109,7 +109,8 @@ class DataClassSlumbererSpec : StringSpec() {
                 DataClass(mapOf("hello" to 1, "you" to 2), mapOf(1 to null, 2 to "a", 3 to 10))
             ) shouldBe mapOf(
                 "strings" to mapOf("hello" to 1, "you" to 2),
-                "ints" to mapOf(1 to null, 2 to "a", 3 to 10)
+                // Scalar keys are written as their text (P4A-2, F5).
+                "ints" to mapOf("1" to null, "2" to "a", "3" to 10)
             )
         }
 

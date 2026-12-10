@@ -6,6 +6,7 @@ import io.peekandpoke.ultra.common.model.Redacted
 import io.peekandpoke.ultra.datetime.MpLocalTime
 import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
+import io.peekandpoke.ultra.slumber.SlumbererException
 import io.peekandpoke.ultra.slumber.slumber
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -164,8 +165,8 @@ val wrongTyped: Map<String, Map<Probe, Dev>> = mapOf(
     // Any, Serializable, Unit ///////////////////////////////////////////////////////////////////////////////
     "Any" to allProbes("") { it.value },
     "Serializable" to allProbes("") { it.value },
-    // Unit reads only a null: a present value is refused (decision 1, F3; was null, C6).
-    "Unit" to emptyMap(),
+    // Unit reads a null and a map, as kotlinx writes it (C6, F5); anything else is refused (decision 1).
+    "Unit" to listOf(Probe.MapOfText, Probe.MapWithIntKey, Probe.TsNaN).associateWith { gives(Unit) },
     // kotlinx JSON ///////////////////////////////////////////////////////////////////////////////////////////
     "JsonElement" to jsonScalars.mapValues { (_, v) -> gives(v) } + mapOf(
         Probe.ListOfText to gives(JsonArray(listOf(JsonPrimitive("abc")))),
@@ -199,7 +200,8 @@ val wrongTyped: Map<String, Map<Probe, Dev>> = mapOf(
     // Objects ////////////////////////////////////////////////////////////////////////////////////////////////
     "Enum" to emptyMap(),
     "EnumWithBody" to emptyMap(),
-    "Object" to allProbes("D7") { MxObject },
+    // Only a map, like any class (decision 2 (d), D7 fixed in F5; was any input).
+    "Object" to listOf(Probe.MapOfText, Probe.MapWithIntKey, Probe.TsNaN).associateWith { gives(MxObject) },
     "DataClass" to emptyMap(),
     // Any Map makes an instance: a no-arg class has no parameters to miss, and unknown keys are ignored.
     "NoArgClass" to listOf(Probe.MapOfText, Probe.MapWithIntKey, Probe.TsNaN).associateWith { gives(MxNoArg()) },
@@ -292,25 +294,15 @@ class WrongTypeAwakeSpec : StringSpec({
 
     // Types outside the builtin set, and shapes the matrix does not reach ////////////////////////////////////
 
-    "List<*> has no awaker: resolution throws a raw NullPointerException [F1]" {
-        attempt { codec.awake(typeOf<List<*>>(), listOf(1)) }.first shouldEqualStrictly
-                Res.Throws(NullPointerException::class)
+    "List<*>, Set<*> and Array<*> read their elements as Any? (F1 fixed in F5; was a raw NullPointerException)" {
+        codec.awake(typeOf<List<*>>(), listOf(1, null)) shouldEqualStrictly listOf(1, null)
+        codec.awake(typeOf<Set<*>>(), listOf(1)) shouldEqualStrictly setOf(1)
+        (codec.awake(typeOf<Array<*>>(), listOf(1)) as Array<*>).toList() shouldEqualStrictly listOf(1)
     }
 
-    "Array<*> has no awaker: resolution throws a raw NullPointerException [F1]" {
-        attempt { codec.awake(typeOf<Array<*>>(), listOf(1)) }.first shouldEqualStrictly
-                Res.Throws(NullPointerException::class)
-    }
-
-    "Set<*> has no awaker: resolution throws a raw NullPointerException [F1]" {
-        attempt { codec.awake(typeOf<Set<*>>(), listOf(1)) }.first shouldEqualStrictly
-                Res.Throws(NullPointerException::class)
-    }
-
-    "Collection<Int> slumbers but cannot awake [C3]" {
+    "Collection<Int> slumbers and awakes (C3 fixed in F5)" {
         codec.slumber(typeOf<Collection<Int>>(), listOf(1)) shouldEqualStrictly listOf(1)
-        attempt { codec.awake(typeOf<Collection<Int>>(), listOf(1)) }.first shouldEqualStrictly
-                Res.Throws(IllegalStateException::class)
+        codec.awake(typeOf<Collection<Int>>(), listOf(1)) shouldEqualStrictly listOf(1)
     }
 
     "Duration is refused both ways (stdlib value class, by design)" {
@@ -344,7 +336,7 @@ class WrongTypeAwakeSpec : StringSpec({
         }
     }
 
-    "A bare Any() recurses until StackOverflowError [C7]" {
-        attempt { codec.slumber(Any()) }.first shouldEqualStrictly Res.Throws(StackOverflowError::class)
+    "A bare Any() is refused on write (C7 fixed in F5; was a StackOverflowError)" {
+        attempt { codec.slumber(Any()) }.first shouldEqualStrictly Res.Throws(SlumbererException::class)
     }
 })

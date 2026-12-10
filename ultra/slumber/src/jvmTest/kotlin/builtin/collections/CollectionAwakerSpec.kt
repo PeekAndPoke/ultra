@@ -8,7 +8,9 @@ import io.peekandpoke.ultra.reflection.TypeRef
 import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
 import io.peekandpoke.ultra.slumber.awake
+import kotlin.reflect.typeOf
 
+// The Set and MutableList tests use their own declared types (P4A-14, F5).
 class CollectionAwakerSpec : StringSpec({
 
     "Awaking a List must work" {
@@ -67,7 +69,7 @@ class CollectionAwakerSpec : StringSpec({
 
     "Awaking a MutableList must work" {
 
-        val type = TypeRef.Int.list.type
+        val type = typeOf<MutableList<Int>>()
         val subject = CollectionAwaker.forList(type)
 
         val codec = Codec.default
@@ -82,7 +84,7 @@ class CollectionAwakerSpec : StringSpec({
 
     "Awaking a MutableList of nullables must work" {
 
-        val type = TypeRef.Int.nullable.list.type
+        val type = typeOf<MutableList<Int?>>()
         val subject = CollectionAwaker.forList(type)
 
         val codec = Codec.default
@@ -97,7 +99,7 @@ class CollectionAwakerSpec : StringSpec({
 
     "Awaking a MutableList of non-nullables must fail, when a null is found" {
 
-        val type = TypeRef.Int.list.type
+        val type = typeOf<MutableList<Int>>()
         val subject = CollectionAwaker.forList(type)
 
         val codec = Codec.default
@@ -163,7 +165,7 @@ class CollectionAwakerSpec : StringSpec({
 
     "Awaking a Set must work" {
 
-        val type = TypeRef.Int.list.type
+        val type = typeOf<Set<Int>>()
         val subject = CollectionAwaker.forSet(type)
 
         val codec = Codec.default
@@ -176,7 +178,7 @@ class CollectionAwakerSpec : StringSpec({
 
     "Awaking a Set of nullables must work" {
 
-        val type = TypeRef.Int.nullable.list.type
+        val type = typeOf<Set<Int?>>()
         val subject = CollectionAwaker.forSet(type)
 
         val codec = Codec.default
@@ -189,7 +191,7 @@ class CollectionAwakerSpec : StringSpec({
 
     "Awaking a Set of non-nullables must fail, when a null is found" {
 
-        val type = TypeRef.Int.list.type
+        val type = typeOf<Set<Int>>()
         val subject = CollectionAwaker.forSet(type)
 
         val codec = Codec.default
@@ -217,7 +219,7 @@ class CollectionAwakerSpec : StringSpec({
 
     "Awaking a MutableSet must work" {
 
-        val type = TypeRef.Int.list.type
+        val type = typeOf<MutableSet<Int>>()
         val subject = CollectionAwaker.forSet(type)
 
         val codec = Codec.default
@@ -232,7 +234,7 @@ class CollectionAwakerSpec : StringSpec({
 
     "Awaking a MutableSet of nullables must work" {
 
-        val type = TypeRef.Int.nullable.list.type
+        val type = typeOf<MutableSet<Int?>>()
         val subject = CollectionAwaker.forSet(type)
 
         val codec = Codec.default
@@ -247,8 +249,8 @@ class CollectionAwakerSpec : StringSpec({
 
     "Awaking a MutableSet of non-nullables must fail, when a null is found" {
 
-        val type = TypeRef.Int.list.type
-        val subject = CollectionAwaker.forList(type)
+        val type = typeOf<MutableSet<Int>>()
+        val subject = CollectionAwaker.forSet(type)
 
         val codec = Codec.default
 

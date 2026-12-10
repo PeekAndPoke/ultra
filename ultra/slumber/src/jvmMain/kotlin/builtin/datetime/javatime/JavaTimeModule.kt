@@ -57,8 +57,8 @@ object JavaTimeModule : SlumberModule {
 
         @Suppress("IntroduceWhenSubject")
         return when {
-            // Java util
-            cls == Date::class ->
+            // Java util, with its subclasses java.sql.Date, Time and Timestamp (decision 46, P5A-5)
+            cls is KClass<*> && Date::class.java.isAssignableFrom(cls.java) ->
                 type.wrapIfNonNull(DateSlumberer)
 
             // Java time

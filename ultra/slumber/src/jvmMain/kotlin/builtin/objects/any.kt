@@ -3,6 +3,7 @@ package io.peekandpoke.ultra.slumber.builtin.objects
 import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Slumberer
+import io.peekandpoke.ultra.slumber.SlumbererException
 import io.peekandpoke.ultra.slumber.depthReason
 import io.peekandpoke.ultra.slumber.fitsDepth
 import io.peekandpoke.ultra.slumber.kindOf
@@ -101,9 +102,14 @@ internal class NoCodecAwaker(private val type: KType) : Awaker {
     }
 }
 
-/** Slumberer for [Any] types. Re-dispatches through the codec on the value's runtime class. */
+/**
+ * Slumberer for [Any] types. Re-dispatches through the codec on the value's runtime class; a bare `Any()` has no
+ * written form and is a [SlumbererException] (C7; was an endless re-dispatch).
+ */
 object AnySlumberer : Slumberer {
-    // TODO(scan): a bare `Any()` value has `Any::class` as its runtime class, which resolves straight
-    //   back to this slumberer — infinite recursion, i.e. a StackOverflowError.
-    override fun slumber(data: Any?, context: Slumberer.Context) = context.slumber(data)
+    override fun slumber(data: Any?, context: Slumberer.Context): Any? = when {
+        data != null && data::class == Any::class ->
+            context.reject(input = data, reason = "a bare Any has no written form")
+        else -> context.slumber(data)
+    }
 }

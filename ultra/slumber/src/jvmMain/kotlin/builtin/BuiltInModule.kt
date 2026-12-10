@@ -25,6 +25,7 @@ import io.peekandpoke.ultra.slumber.builtin.objects.DataClassSlumberer
 import io.peekandpoke.ultra.slumber.builtin.objects.EnumCodec
 import io.peekandpoke.ultra.slumber.builtin.objects.NullCodec
 import io.peekandpoke.ultra.slumber.builtin.objects.ObjectInstanceCodec
+import io.peekandpoke.ultra.slumber.builtin.objects.UnitAwaker
 import io.peekandpoke.ultra.slumber.builtin.objects.ValueClassAwaker
 import io.peekandpoke.ultra.slumber.builtin.objects.ValueClassSlumberer
 import io.peekandpoke.ultra.slumber.builtin.polymorphism.PolymorphicChildUtil
@@ -55,6 +56,7 @@ import kotlin.reflect.KClass
 import kotlin.reflect.KType
 import kotlin.reflect.full.isSubclassOf
 import kotlin.reflect.full.primaryConstructor
+import kotlin.reflect.full.starProjectedType
 
 /**
  * A `@JvmInline value class` we serialize generically via its backing field — EXCLUDING kotlin STDLIB
@@ -96,7 +98,7 @@ object BuiltInModule : SlumberModule {
      * Branch order is load-bearing: [KotlinXJsonNullCodec] must stay ahead of
      * [KotlinXJsonPrimitiveCodec] (`JsonNull` IS a `JsonPrimitive`), and every KotlinX branch ahead of
      * the polymorphic-parent branch (`JsonElement` and `JsonPrimitive` are sealed classes). Only the
-     * [NullCodec] branch skips `wrapIfNonNull`; everything else is wrapped when the type is non-nullable.
+     * [NullCodec] and Unit branches skip `wrapIfNonNull`; everything else is wrapped when the type is non-nullable.
      */
     @Suppress("Detekt:ComplexMethod")
     override fun getAwaker(type: KType, attributes: TypedAttributes): Awaker? {
@@ -109,8 +111,11 @@ object BuiltInModule : SlumberModule {
             val primaryCtor by lazy(LazyThreadSafetyMode.NONE) { cls.primaryConstructor }
 
             return when {
-                // Null or Nothing
-                cls in listOf(Nothing::class, Unit::class) -> NullCodec
+                // Nothing
+                cls == Nothing::class -> NullCodec
+
+                // Unit: reads a null and a map; not wrapped (C6)
+                cls == Unit::class -> UnitAwaker(type.isMarkedNullable)
 
                 // Redacted<T> — FIRST within this module, ahead of the value-class, data-class and Any
                 // branches that would otherwise claim it. NOT un-shadowable: `SlumberConfig` queries
@@ -147,20 +152,14 @@ object BuiltInModule : SlumberModule {
                     KotlinXJsonElementCodec.appliesTo(cls) -> jsonNullAware(type, KotlinXJsonElementCodec as Awaker)
                     // @JvmInline value classes — awake the underlying scalar + construct via ctor.
                     cls.isUserValueClass() -> ValueClassAwaker(type)
-                    // Lists
-                    // TODO(scan): exact-class match, unlike the slumberer's isAssignableFrom -- a field
-                    //  declared `Collection<T>`, `ArrayList<T>` or `LinkedHashSet<T>` slumbers fine but
-                    //  has no awaker. Also `MutableList::class` IS `List::class` on the JVM (same for
-                    //  Set/Map below), so those operands never fire.
-                    cls == Iterable::class || cls == List::class || cls == MutableList::class ->
-                        CollectionAwaker.forList(type)
-                    // Sets
-                    cls == Set::class || cls == MutableSet::class -> CollectionAwaker.forSet(type)
+                    // Lists, Sets and Maps: any declared type a LinkedHashSet, TreeSet, ArrayList, LinkedHashMap or
+                    // TreeMap satisfies, e.g. Collection, HashSet, SortedMap (C3). Mutable* are the same classes (C8).
+                    CollectionAwaker.appliesToList(cls) -> CollectionAwaker.forList(type)
+                    CollectionAwaker.appliesToSet(cls) -> CollectionAwaker.forSet(type)
                     // Arrays — Array<T> and the eight primitive arrays. Not covered by the branches
                     // above: an Array is not an Iterable, and IntArray & co. are not Array<T> either.
                     CollectionAwaker.isArrayClass(cls) -> CollectionAwaker.forArray(type)
-                    // Maps
-                    cls == Map::class || cls == MutableMap::class -> MapAwaker.forMap(type)
+                    MapAwaker.appliesTo(cls) -> MapAwaker.forMap(type)
                     // Enum
                     cls.java.isEnum -> EnumCodec(type) as Awaker
                     // Polymorphic classes, awoken with the declared type's arguments (P1A-3)
@@ -206,7 +205,7 @@ object BuiltInModule : SlumberModule {
             val primaryCtor by lazy(LazyThreadSafetyMode.NONE) { cls.primaryConstructor }
 
             return when {
-                // Null or Nothing
+                // Null, Nothing, Unit
                 cls in listOf(Nothing::class, Unit::class) -> NullCodec
 
                 // Redacted<T> — FIRST within this module, so no later branch here can un-redact a secret.
@@ -251,25 +250,22 @@ object BuiltInModule : SlumberModule {
 
                     KotlinXJsonElementCodec.appliesTo(cls) ->
                         return jsonNullAware(type, KotlinXJsonElementCodec as Slumberer)
-                    // Iterables
-                    // TODO(scan): assignability, and ahead of the data-class and polymorphic-child
-                    //  branches -- a `data class Page<T>(...) : Iterable<T>` is emitted as a bare list,
-                    //  dropping its other fields, while its awaker (exact-class match) expects a map.
-                    Iterable::class.java.isAssignableFrom(cls.java) -> CollectionSlumberer
+                    // Collections, not every Iterable: a range or a Path has no awaker, so it gets the "no known way"
+                    // error (decision 46, P1B-3). A data class that is a Collection or Map is a data class (P1A-2).
+                    !cls.isData && (cls == Iterable::class || Collection::class.java.isAssignableFrom(cls.java)) ->
+                        CollectionSlumberer
                     // Arrays — an Array is not an Iterable, so it needs its own branch. Handled by the
                     // same slumberer, which reads any array shape element-wise.
                     cls.java.isArray -> CollectionSlumberer
                     // Maps
-                    Map::class.java.isAssignableFrom(cls.java) -> MapSlumberer
-                    // Enum
-                    // TODO(scan): `Class.isEnum()` is FALSE for a specialized enum constant (an entry
-                    //  with a body compiles to a subclass of the enum), and this side dispatches on
-                    //  `data::class` -- so `enum class E { A { ... } }` never reaches this branch.
+                    !cls.isData && Map::class.java.isAssignableFrom(cls.java) -> MapSlumberer
+                    // Enum, also an entry with a body, whose class is a subclass of the enum (C2).
                     // An enum (or an entry with a body) under a polymorphic parent is refused (decision 12).
                     cls.isSubclassOf(Enum::class) && PolymorphicChildUtil.hasPolymorphicParent(cls) ->
                         ScalarChildSlumberer(cls, "an enum")
 
                     cls.java.isEnum -> EnumCodec(type) as Slumberer
+                    cls.java.superclass?.isEnum == true -> EnumCodec(cls.java.superclass.kotlin.starProjectedType)
                     // Polymorphic classes
                     PolymorphicParentUtil.isPolymorphicParent(cls) ->
                         PolymorphicParentUtil.createParentSlumberer(cls)

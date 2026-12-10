@@ -269,13 +269,9 @@ class C5PolymorphismSpec : StringSpec({
     }
 
     "P3B-2c: a sealed child that is also an Iterable round-trips in a field" {
-        knownDefect("P3B-2", AwakerException::class) {
-            val holder = C5ThingHolder(C5Page(listOf(1, 2), 40))
-            codec.awake(C5ThingHolder::class, codec.slumber(holder)) shouldEqualStrictly holder
-        }
-
-        // Today: written as a bare list: total and the discriminator are both gone.
-        codec.slumber(C5ThingHolder(C5Page(listOf(1, 2), 40))) shouldEqualStrictly mapOf("t" to listOf(1, 2))
+        // Fixed in F5 (decision 46; was a bare list, total and the discriminator gone).
+        val holder = C5ThingHolder(C5Page(listOf(1, 2), 40))
+        codec.awake(C5ThingHolder::class, codec.slumber(holder)) shouldEqualStrictly holder
     }
 
     // The discriminator name is resolved the same way on write and read ///////////////////////////////////////

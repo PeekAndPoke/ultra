@@ -1,9 +1,9 @@
 package io.peekandpoke.ultra.slumber.adjudication
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
-import io.peekandpoke.ultra.slumber.AwakerException
+import io.kotest.matchers.string.shouldStartWith
 import io.peekandpoke.ultra.slumber.Codec
-import io.peekandpoke.ultra.slumber.SlumberException
 import io.peekandpoke.ultra.slumber.awake
 import io.peekandpoke.ultra.slumber.matrix.shouldEqualStrictly
 import io.peekandpoke.ultra.slumber.slumber
@@ -11,7 +11,9 @@ import java.nio.file.Path
 import java.sql.Timestamp
 import java.util.Date
 import java.util.SortedMap
+import java.util.SortedSet
 import java.util.TreeMap
+import kotlin.reflect.KClass
 import kotlin.reflect.KType
 import kotlin.reflect.typeOf
 
@@ -34,47 +36,31 @@ class C6DispatchSpec : StringSpec({
 
     val codec = Codec.default
 
+    // A data class that is an Iterable or a Map is written and read as a data class (decision 46, fixed in F5).
     "P1A-2 P1B-3 P4A-11 C5: a data class that is an Iterable round-trips" {
-        knownDefect("P1A-2", AwakerException::class) {
-            codec.awake(C6Page::class, codec.slumber(C6Page(listOf("a"), 7))) shouldEqualStrictly C6Page(listOf("a"), 7)
-        }
-
-        // Today: written as a bare list: total is gone.
-        codec.slumber(C6Page(listOf("a"), 7)) shouldEqualStrictly listOf("a")
+        codec.slumber(C6Page(listOf("a"), 7)) shouldEqualStrictly mapOf("items" to listOf("a"), "total" to 7)
+        codec.awake(C6Page::class, codec.slumber(C6Page(listOf("a"), 7))) shouldEqualStrictly C6Page(listOf("a"), 7)
     }
 
     "P1A-2 C5: a data class that is a Map round-trips" {
-        knownDefect("P1A-2", AwakerException::class) {
-            codec.awake(C6Bag::class, codec.slumber(C6Bag(mapOf("a" to 1), 7))) shouldEqualStrictly
-                    C6Bag(mapOf("a" to 1), 7)
-        }
-
-        // Today:
-        codec.slumber(C6Bag(mapOf("a" to 1), 7)) shouldEqualStrictly mapOf("a" to 1)
+        codec.awake(C6Bag::class, codec.slumber(C6Bag(mapOf("a" to 1), 7))) shouldEqualStrictly
+                C6Bag(mapOf("a" to 1), 7)
     }
 
-    "P1B-3 P4A-11: an IntRange field round-trips" {
-        knownDefect("P1B-3", IllegalStateException::class) {
-            codec.awake(C6Filter::class, codec.slumber(C6Filter(1..3))) shouldEqualStrictly C6Filter(1..3)
-        }
-
-        // Today: expanded element by element, and no awaker back.
-        codec.slumber(C6Filter(1..3)) shouldEqualStrictly mapOf("r" to listOf(1, 2, 3))
+    // A range or a Path has no codec: a clear error naming the type (decision 46, fixed in F5; a range was expanded
+    // element by element with no way back, a Path overflowed the stack, then hit the depth limit in F2).
+    "P1B-3 P4A-11: an IntRange field is refused, naming the type" {
+        shouldThrow<IllegalStateException> { codec.slumber(C6Filter(1..3)) }.message shouldEqualStrictly
+                "There is no known way to slumber the type 'kotlin.ranges.IntRange'"
     }
 
-    "P1B-3 P4A-11: a java.nio.file.Path field does not overflow the stack" {
-        // A one-name path iterates to itself. Fixed in F2 by the depth limit: a SlumbererException at 257 levels.
-        // The clear error naming the type (decision 46) is F5's.
-        try {
-            codec.slumber(C6PathBox(Path.of("a")))
-        } catch (_: Exception) {
-            // a clean refusal is fine
-        } catch (_: SlumberException) {
-            // a clean refusal is fine
-        }
+    "P1B-3 P4A-11: a java.nio.file.Path field is refused, naming the type" {
+        shouldThrow<IllegalStateException> { codec.slumber(C6PathBox(Path.of("a"))) }.message shouldStartWith
+                "There is no known way to slumber the type '"
     }
 
-    // Declared collection types other than List, Set, Map, Iterable and Array have no awaker.
+    // Declared collection types that an ArrayList, LinkedHashSet, TreeSet, LinkedHashMap or TreeMap satisfies (C3,
+    // fixed in F5).
     listOf<Triple<String, KType, Any>>(
         Triple("ArrayList<Int>", typeOf<ArrayList<Int>>(), arrayListOf(1)),
         Triple("Collection<Int>", typeOf<Collection<Int>>(), listOf(1)),
@@ -84,12 +70,14 @@ class C6DispatchSpec : StringSpec({
         Triple("HashMap<String, Int>", typeOf<HashMap<String, Int>>(), hashMapOf("a" to 1)),
         Triple("LinkedHashMap<String, Int>", typeOf<LinkedHashMap<String, Int>>(), linkedMapOf("a" to 1)),
         Triple("SortedMap<String, Int>", typeOf<SortedMap<String, Int>>(), TreeMap(mapOf("a" to 1))),
+        Triple("SortedSet<Int>", typeOf<SortedSet<Int>>(), sortedSetOf(2, 1)),
     ).forEach { (name, type, value) ->
         "P1A-2c P1B-6 P4A-F1 C3: a declared $name round-trips" {
-            knownDefect("P1B-6/C3", IllegalStateException::class) {
-                // slumbered by runtime class, as a field would be
-                codec.awake(type, codec.slumber(value)) shouldEqualStrictly value
-            }
+            // slumbered by runtime class, as a field would be
+            val awoken = codec.awake(type, codec.slumber(value))
+
+            awoken shouldEqualStrictly value
+            (type.classifier as KClass<*>).isInstance(awoken) shouldEqualStrictly true
         }
     }
 
@@ -99,19 +87,16 @@ class C6DispatchSpec : StringSpec({
     }
 
     "P4A-7: Map<*, Int> keeps an Int key an Int" {
-        knownDefect("P4A-7") {
-            codec.awake(typeOf<Map<*, Int>>(), mapOf(2 to 1)) shouldEqualStrictly mapOf(2 to 1)
-        }
+        codec.awake(typeOf<Map<*, Int>>(), mapOf(2 to 1)) shouldEqualStrictly mapOf(2 to 1)
     }
 
-    "P5A-5: a java.sql.Timestamp in a Date field slumbers like a Date" {
-        knownDefect("P5A-5", IllegalStateException::class) {
-            codec.slumber(C6DateBox(Timestamp(0))) shouldEqualStrictly codec.slumber(C6DateBox(Date(0)))
-        }
+    "P5A-5: a java.sql.Timestamp in a Date field slumbers like a Date (decision 46)" {
+        codec.slumber(C6DateBox(Timestamp(0))) shouldEqualStrictly codec.slumber(C6DateBox(Date(0)))
     }
 
     // Pinned today /////////////////////////////////////////////////////////////////////////////////////////////
 
+    // The awaker no longer names the Mutable* classes (C8, F5).
     "C8 pin: MutableList, MutableSet and MutableMap are the same KClass as List, Set and Map" {
         (MutableList::class == List::class) shouldEqualStrictly true
         (MutableSet::class == Set::class) shouldEqualStrictly true

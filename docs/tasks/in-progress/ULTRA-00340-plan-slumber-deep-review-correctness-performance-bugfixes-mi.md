@@ -805,7 +805,7 @@ duplicates):
 | F2 hostile input and JsonUtil | P1C-1, P1C-2, P1C-5 (P7A-4, P7C-3), P2C-4, P1C-6 (B5), P1A-10a, B4, P2A-7, P1A-12, P1C-4, P1A-F1 (cycle), P6A-2, P6A-3 (P7C-4), P6A-4, P6A-5, P6A-6, P6A-8, P6B-8, P6A-10, I3 S2/S4; F6 round 3 R3-4 (`JsonUtil.unwrap`: a decimal literal whose Double is 0 but whose mantissa has a non-zero digit, e.g. `1e-400`, is refused as decision 33 says; optionally pass decimal literals to a Float as text); the overflow rows P1C-3, P3C-2, P4C-3, P7C-2 once question 4 sets the depth |
 | F3 data-class and value-class integrity | P1A-4 (C-3), P7A-3 a/b (`ReifiedKType`, the reflection track), P2A-11 (D5, B10), D2, D9, D10, D11, D13, D14, P3B-16, C4 (smell), P2A-12/P1A-11, P2A-13, P2A-15 |
 | F4 polymorphism | P1A-3, P3C-1, B7 and the bounded parameter, E1 (P3A-4), E3 (P3A-3), P3A-3 open intermediate, E2, P3C-5, P3A-8a, P3B-14, E4, E7, P3B-5, P3A-9b, P3B-11, P3B-15, E9, E10, P3A-10b/c, E5, E11, P3A-13, P3B-18 |
-| F5 collections and dispatch | P1A-2a and P3B-2c, P1B-3 (ranges, `Path`), P1A-14 (C2), P1A-13 (C6), P1A-2c (C3), C8, F1, F2, P4A-7 (`Map<*, V>`), P2A-8 (C7), P5A-5, P4C-7 (F3), P4C-8, P4A-8, P4A-9/P4A-10, P4A-14, F5, F6, F9 C13, P4A-2 (C-11 scalar keys), P6A-1 (null key), I2; decision 40 (a): `Map<Double, *>` / `Map<Float, *>` keys read `"NaN"`, `"Infinity"`, `"-Infinity"` |
+| F5 collections and dispatch | P1A-2a and P3B-2c, P1B-3 (ranges, `Path`), P1A-14 (C2), P1A-13 (C6), P1A-2c (C3), C8, F1, F2, P4A-7 (`Map<*, V>`), P2A-8 (C7), P5A-5, P4C-7 (F3), P4C-8, P4A-8, P4A-9/P4A-10, P4A-14, F5, F6, F9 C13, P4A-2 (C-11 scalar keys), P6A-1 (null key), I2; decision 40 (a): `Map<Double, *>` / `Map<Float, *>` keys read `"NaN"`, `"Infinity"`, `"-Infinity"`; D7 / P2B-13 (an object singleton reads only a map, decision 2 (d); in no row before, added 2026-12-10) |
 | F6 primitives | P4A-3/G2 (NaN to 0, BigInteger and BigDecimal wrap), P4A-1 (Long through Double), P4A-4 (2^63), G4, G1 (2^32) |
 | F7 datetime | P5A-1, H4, P5A-4 (outside the Long range), P5A-2, P5C-3, P5A-3, P5A-7 (H6), P5A-8, P5A-9 |
 | F8 API | P1A-9 (B2), P1A-15 (B3), B8, B6, B9, B11, P6A-9, I3 DS2, P1A-16 |
@@ -2492,6 +2492,143 @@ running with `--no-build-cache` fixed it.
 51. F2 QUESTION 1, maintainer (2026-12-10): keep the `root.` prefix in error paths (vault and funktor-rest parse it;
     the root type stays on the exception as a field).
 
+52. F3 QUESTION 4, coordinator (2026-12-10): accepted; the two test-only files in karango and monko
+    (`E2E-Crud-StrictRead-Spec`, `MonkoStrictReadSpec`) stay, no other track owns those modules. D7 joins the F5 row.
+
+## Fix batch F5 (2026-12-10)
+
+Collections and dispatch (row F5 of the Step D ledger), gate STANDARD, on `wt/slumber-fixes`. Not yet through the
+review gate. Files: `Codec.kt` (one internal overload), `codec_helpers.kt` (stale TODO), `builtin/BuiltInModule.kt`,
+`builtin/collections/` (`CollectionAwaker.kt`, `MapAwaker.kt` and `MapSlumberer.kt` rewritten, `CollectionSlumberer.kt`,
+new `arrays.kt`), `builtin/objects/` (`any.kt`, `EnumCodec.kt`, `NullCodec.kt`, `ObjectInstanceCodec.kt`, new
+`UnitAwaker.kt`), `builtin/datetime/javatime/JavaTimeModule.kt`.
+
+**Design.** Awake: a declared collection type gets an awaker when a concrete class satisfies it: `ArrayList` for
+`Iterable`, `Collection`, `List` and `ArrayList`; `LinkedHashSet` or `TreeSet` for the set types; `LinkedHashMap` or
+`TreeMap` for the map types. A star projection reads as `Any?`. The element (key, value) awaker is resolved once per
+call, and the result is built directly, with no intermediate lists or maps. An element the target cannot hold (a null
+in a primitive array, a non-Comparable in a sorted set, a non-String in a `String[]`) is an `AwakerException` at its
+index. Slumber: only a `Collection` (or a declared `Iterable` root) and an array write as a list, and only if it is
+not a data class; the same holds for `Map`. A map key writes as a JSON object key: a String as is, a number, Boolean
+or Char as its text; anything else is a `SlumbererException`.
+
+**Fixed** (markers removed, assertions kept unless a decision chose otherwise):
+
+- P1A-2 (a) and P3B-2 (c), decision 46: a data class that is an `Iterable`, a `Collection` or a `Map` (also a sealed
+  child) is written and read as a data class (was a bare list or map, its other fields lost).
+- P1B-3 (ranges, `Path`), decision 46: written only if a `Collection`, so an `IntRange` or `Path` field is the "no
+  known way to slumber the type 'kotlin.ranges.IntRange'" error (was expanded with no way back, or a stack overflow).
+- P1A-14 (C2): an enum entry with a body is written by the enum's codec in every position (was refused nested).
+- P1A-13 (C6): a `Unit` field round-trips; `Unit` reads a null and a map (kotlinx writes `{}`); `Unit?` reads null.
+- P1A-2 (c) (C3), C8: declared `Collection`, `MutableCollection`, `ArrayList`, `HashSet`, `LinkedHashSet`,
+  `SortedSet`, `HashMap`, `LinkedHashMap`, `SortedMap` read back as an instance of the declared type; the dead
+  `MutableX` operands are gone.
+- F1, F2, P4A-7: `List<*>`, `Set<*>`, `Array<*>`, `Map<*, V>` and `Map<K, *>` read as `Any?` (was a raw NPE, an Int
+  key turned into "2", a refused null value).
+- P2A-8 (C7): a bare `Any()` is a `SlumbererException` with its path (was a `StackOverflowError`).
+- P5A-5, decision 46: `java.sql.Date`, `Time` and `Timestamp` values are written by the `java.util.Date` codec. A
+  DECLARED `java.sql.Timestamp` field still has no awaker (it would read a `java.util.Date`).
+- P4C-7 (F3, both sides): two raw keys that read as the same key are an `AwakerException`; two keys that write the
+  same text are a `SlumbererException` (was last one wins).
+- P4A-9, P4A-10: one awaker resolution per collection or map instead of per element, no intermediate list or map.
+  No dedicated test (an equivalent mutant: same results, only cost); the step B rerun measures it.
+- P4A-14: `CollectionAwakerSpec`'s Set tests use set types and `forSet`; the MutableList tests name their type.
+- F5: a null element of a primitive array is an `AwakerException` at its index also through a module that forgets
+  `wrapIfNonNull` (was a raw `IllegalArgumentException` from `Array.set`).
+- F6: `awake(Array<String>::class, ...)` gives a `String[]` (the array class's component type wins over the
+  approximated `Any?` argument; was a raw `ClassCastException` at the call site).
+- F9 (C13): one array view (`arrays.kt`) for both directions, no copy.
+- P4A-2 (C-11), decision 20: scalar keys are written as text (`{"2026": 1}`), so REST, Monko and `toJsonElement` can
+  write them; a key that writes as a map, a list or null is refused naming its type.
+- P6A-1, decision 46: a null map key is refused on write.
+- Decision 40 (a): `Map<Double, *>` and `Map<Float, *>` keys read `"NaN"`, `"Infinity"`, `"-Infinity"`, the text they
+  write; values still refuse it (decision 3).
+- D7 / P2B-13, decision 2 (d) (added to this row, see decision 52): an `object` singleton reads only from a map.
+- Already fixed before F5, no change: P4A-8 (F2; the spec's key is now a value class, a data-class key is refused by
+  decision 20), I2 (F2).
+
+**Not fixed:**
+
+- P4C-8 (QUESTION 1): a `Set` (or map keys) of a non-Comparable type whose hash codes collide is quadratic in the JDK's
+  `HashMap`; Slumber cannot change the elements' `hashCode`. Options: an opt-in element budget on `SlumberConfig`
+  (decision 4 chose no default), documenting that a value class used in sets from untrusted input should be
+  `Comparable`, or leave it.
+
+**Codegen (consumer, read-only here):** `TypeWalker` still types any `Iterable` as an array and any `Map` as a record
+(`reflect_helpers.kt` `isArrayLike`, `isMapLike`): a data class that is a Collection or Map is now an object on the
+wire, a range or `Path` has no wire shape, a map key that writes as a map or list is refused. Belongs to the codegen
+ticket of decision 45. `TsModelValidator.matches` still names `ObjectInstanceCodec`, unused for writing since F3.
+
+**Stored and wire data:**
+
+- Written differently: scalar map keys as text in the slumbered value (JSON writers already wrote text; Monko and REST
+  refused the typed keys before, so no stored document changes); a data class that is a Collection or Map as an
+  object (the bare list it was written as never read back); an enum entry with a body nested (was refused).
+- No longer written (`SlumbererException` or the "no known way" error): range and `Path` fields, keys that write as a
+  map, a list or null, a null key, keys that collide as text, a bare `Any()`.
+- No longer read: an `object` from anything but a map; keys that collide after reading; elements a sorted target
+  cannot order.
+- Read differently: a null `Unit` reads `Unit`; star projections keep raw keys and values; `Map<K, *>` reads null
+  values; declared `Collection`, `ArrayList`, `HashSet`, `SortedSet`, `HashMap`, `SortedMap` read.
+
+**QUESTIONs** (my reading, implemented; the maintainer may overrule):
+
+1. P4C-8, above.
+2. A `java.time.LocalTime` or `MpLocalTime` map key writes as its number's text, which their awakers do not read
+   (pinned in the matrix as "F5 Q"). Before F5 the key stayed a number, which JSON refused. Read exact integer text
+   in those awakers (decision 2 allows "42" to 42), or refuse such keys on write?
+3. `Unit` keeps writing null (codegen types it `null`); it reads null and `{}`. Write `{}` as kotlinx does instead?
+4. A runtime value that is an `Iterable` but not a `Collection` (an anonymous `Iterable { ... }`) is now refused like a
+   range; only a declared `Iterable` root still writes one. Acceptable, or keep writing any Iterable that is not a
+   range or `Path`?
+5. A `Number` key reads back as a `Long` (`ExactNumbers.toNumber("42")`), an exact but different boxed type.
+
+**Mutants** (`cp` backup, mutate, full `:ultra:slumber:jvmTest`, restore, `cmp` identical; counts from the XML): 19,
+all RED in the end. M1 numeric keys not written as text (18 failures), M2 slumber key collision unchecked (1), M3 null
+key check off (did not compile, as the key stays nullable; M3b writes "null" instead: 1), M4 awake key collision
+unchecked (2), M5 NaN key texts off (1), M6 star key back to String (2), M7 the element storage check off (1), M8
+array component ignored (1), M9 data classes not excluded from the Collection branch (SURVIVED: the specs' data
+classes were Iterables, not Collections; test added in `CollectionsDispatchSpec`, then 1), M10 every Iterable written
+as a list (2), M11 enum entries with a body not dispatched (8), M12 exact-class list match (4), M13 data classes not
+excluded from the Map branch (1), M14 `java.util.Date` exact match (1), M15 `Unit` reads null as null (8), M16
+objects from any input (13), M17 star projection NPE (1), M18 sorted sets as `LinkedHashSet` (2), M19 the bare `Any`
+guard off (2). The third machine crash hit during M19: the mutant was found in place after the reboot, restored by
+hand against the intended text (no backup survived), and M18 and M19 were run again. Backups and scripts now live in
+`.build-claude/f5-mut/` of the worktree.
+
+**Tests** (XML): `:ultra:slumber:jvmTest` 105 files, 3,108 tests, 0 failures (before F5: 104 files, 3,096). New:
+`CollectionsDispatchSpec` (10). Changed pins, each naming the fix: `RoundTripMatrixSpec` (the "as Map key" column
+writes scalar keys as text and refuses non-scalar keys, decision 20; `Unit`, `EnumWithBody`; the F2 and F3 tests
+rewritten), `MatrixFixtures` (key text), `WrongTypeAwakeSpec` (`Unit`, `Object` only from maps; F1, C3, C7),
+`C5` P3B-2c, `C6` (all markers removed), `C10` (P4C-7, F6, the P4A-8 key), `C11` (P4A-2, plus null key, decision 20
+and decision 40 (a) tests), `CollectionAwakerSpec` (P4A-14), `MapSlumbererSpec` and `DataClassSlumbererSpec` (key
+text). Consumers, one at a time under `flock /tmp/ultra-heavy-build.lock`: `:ultra:codegen:test` 331/0,
+`:ultra:vault:jvmTest` 398 with the same 3 `StoredAwakerSpec` failures as F3 (ULTRA-00382), `:karango:core:test`
+1,717/0, `:monko:core:test` 443/0, `:funktor:rest:jvmTest` 134 with the same 4 `SlumberRestCodecSpec` failures as F2
+(ULTRA-00381), `:funktor:core:jvmTest` 789/0 (2 skipped). Nothing new in any consumer.
+
+**Docs** (for the docs track; not edited here):
+
+- `collections.astro:70`, `slumber.md:592`: "Key and value types are preserved through serialization": keys are
+  written as text and read back typed; non-scalar and null keys are refused.
+- `collections.astro:33`, `slumber.md:548`: the list of supported types is short (also `Collection`, `ArrayList`,
+  `HashSet`, `SortedSet`, `HashMap`, `SortedMap`, star projections); a range or `Path` is not a collection.
+- `data-classes.astro:62-74`, `slumber.md:269-280`: missing that an object reads only from a map.
+
+**Proposed CHANGELOG entries:**
+
+- Breaking (written shape): map keys are written as JSON object keys: a number, Boolean or Char key as its text. A key
+  that writes as an object, a list or null, a null key, and two keys with the same text are a `SlumbererException`.
+- Breaking (read): two keys that read as the same key are an `AwakerException`; an `object` singleton reads only from a
+  map.
+- Breaking (dispatch): a data class that implements `Iterable`, `Collection` or `Map` is written and read as a data
+  class; only a `Collection` or an array is written as a list, so a range or a `Path` is an error naming the type.
+- Breaking (API): `CollectionAwaker` and `MapAwaker` constructors are private (use `forList`, `forSet`, `forArray`,
+  `forMap`).
+- Fixes: star projections (`List<*>`, `Map<*, V>`, `Map<K, *>`), declared `Collection`, `ArrayList`, `HashSet`,
+  `SortedSet`, `HashMap`, `SortedMap`; enum entries with a body; `Unit` fields; `java.sql` dates; a bare `Any()`;
+  `awake(Array<String>::class, ...)`; `NaN` and infinite `Double`/`Float` keys; fewer allocations per collection.
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
@@ -2579,3 +2716,7 @@ running with `--no-build-cache` fixed it.
   batch F3"): decisions 1, 9 and 41 applied in the engine and `DataClassAwaker`; P1A-4, D1, D2, D9, D10, D11, D13, D14,
   C4, P3B-16, P2A-13, P2A-15 and the awake side of P2A-12/P1A-11 fixed; 11 mutants RED; two BLOCKED (ULTRA-00383
   MINOR-3/4 in reflection, decision 11 on vault), three QUESTIONs; decision 51 recorded; standard gate pending.
+- 2026-12-10: fix batch F5 (collections and dispatch) on `wt/slumber-fixes` (section "Fix batch F5"): every ID of the
+  F5 row fixed but P4C-8 (QUESTION), plus D7 (added to the row); decisions 2 (d), 20, 40 (a) and 46 applied; 19
+  mutants RED (one survivor closed by a new test); five QUESTIONs; codegen mirror for the codegen ticket; decision 52
+  recorded; standard gate pending.

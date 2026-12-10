@@ -41,8 +41,9 @@ class C10CustomNumber(private val text: String) : Number() {
 
 val C10_KEY_RENDERS = AtomicInteger()
 
-/** A map key that counts how often it is rendered as text. */
-data class C10Key(val v: Int) {
+/** A map key that counts how often it is rendered as text; a value class, as a data-class key is refused (decision 20). */
+@JvmInline
+value class C10Key(val v: Int) {
     override fun toString(): String {
         C10_KEY_RENDERS.incrementAndGet()
         return "C10Key($v)"
@@ -347,12 +348,9 @@ class C10NumbersSpec : StringSpec({
         // Aliases that still read as 1 after batch F6 (decision 2 refuses "1.0", " 1" and "1e0").
         val aliases = linkedMapOf("1" to "a", "+1" to "b", "01" to "c", "001" to "d")
 
-        knownDefect("P4C-7") {
-            shouldThrow<AwakerException> { codec.awake(typeOf<Map<Int, String>>(), aliases) }
-        }
-
-        // Today: four entries in, one out; the input order picks the winner.
-        codec.awake(typeOf<Map<Int, String>>(), aliases) shouldEqualStrictly mapOf(1 to "d")
+        // Fixed in F5 (was four entries in, one out, the input order picking the winner).
+        shouldThrow<AwakerException> { codec.awake(typeOf<Map<Int, String>>(), aliases) }.message shouldEqualStrictly
+                "Cannot read root[key \"+1\"]: another key reads as the same key"
         // With a nullable key type an unreadable key is refused (decision 1, F3; collapsed onto null before).
         shouldThrow<AwakerException> {
             codec.awake(typeOf<Map<Int?, String>>(), linkedMapOf("x" to "a", "y" to "b"))
@@ -373,9 +371,9 @@ class C10NumbersSpec : StringSpec({
     }
 
     "F6 (ULTRA-00163) P4A cross-part note: the KClass overload awakes an Array<String> as a String array" {
-        knownDefect("F6", ClassCastException::class) {
-            val array: Array<String>? = codec.awake(Array<String>::class, listOf("a"))
-            array!![0] shouldEqualStrictly "a"
-        }
+        // Fixed in F5 (was a raw ClassCastException at the call site).
+        val array: Array<String>? = codec.awake(Array<String>::class, listOf("a"))
+        array!![0] shouldEqualStrictly "a"
+        shouldThrow<AwakerException> { codec.awake(Array<String>::class, listOf(mapOf("x" to 1))) }
     }
 })
