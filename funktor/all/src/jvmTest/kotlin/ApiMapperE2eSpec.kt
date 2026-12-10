@@ -1,0 +1,217 @@
+package io.peekandpoke.funktor
+
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.ktor.client.request.setBody
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.peekandpoke.funktor.core.AppKontainers
+import io.peekandpoke.funktor.core.funktorApp
+import io.peekandpoke.funktor.core.kontainer
+import io.peekandpoke.funktor.rest.ApiFeature
+import io.peekandpoke.funktor.rest.ApiRoutes
+import io.peekandpoke.funktor.saas.apiMapper
+import io.peekandpoke.funktor.saas.domain.Organisation
+import io.peekandpoke.funktor.saas.isolation.OrgAwareParam
+import io.peekandpoke.funktor.saas.storage.OrgsStorage
+import io.peekandpoke.funktor.testing.AppSpec
+import io.peekandpoke.funktor.testing.matrixTest2d
+import io.peekandpoke.ultra.remote.ApiResponse
+import io.peekandpoke.ultra.security.user.OrgId
+import io.peekandpoke.ultra.security.user.UserPermissions
+import io.peekandpoke.ultra.vault.Ref
+import io.peekandpoke.ultra.vault.Stored
+import io.peekandpoke.ultra.vault.value
+import kotlinx.coroutines.runBlocking
+
+//  ULTRA-00386: ids in a request body, loaded through the ApiMapper  ////////////////////////////////////////////////
+
+data class ApmIdBody(val id: String)
+
+data class ApmOrgParams(override val org: Stored<Organisation>) : OrgAwareParam
+
+/** A body that carries an org-owned entity instead of its id: refused at start. */
+data class ApmRefBody(val widget: Ref<KaWidget>)
+
+class ApiMapperE2eApi : ApiRoutes("api-mapper-e2e", authFloor = { authenticated() }) {
+
+    val kaLoad = route {
+        post<ApmIdBody, ApiResponse<String>>("/e2e/apm/ka/load").handle { body ->
+            apiMapper.load(kontainer.get(KaWidgetsRepo::class), body.id)
+                ?.let { ApiResponse.ok(it.value.name) } ?: ApiResponse.notFound()
+        }
+    }
+
+    val moLoad = route {
+        post<ApmIdBody, ApiResponse<String>>("/e2e/apm/mo/load").handle { body ->
+            apiMapper.load(kontainer.get(MoWidgetsRepo::class), body.id)
+                ?.let { ApiResponse.ok(it.value.name) } ?: ApiResponse.notFound()
+        }
+    }
+
+    val kaOperatorLoad = route {
+        post<ApmOrgParams, ApmIdBody, ApiResponse<String>>("/e2e/apm/ka/orgs/{org}/load").handle { params, body ->
+            apiMapper.operatorIn(params.org)?.load(kontainer.get(KaWidgetsRepo::class), body.id)
+                ?.let { ApiResponse.ok(it.value.name) } ?: ApiResponse.notFound()
+        }
+    }
+
+    val moOperatorLoad = route {
+        post<ApmOrgParams, ApmIdBody, ApiResponse<String>>("/e2e/apm/mo/orgs/{org}/load").handle { params, body ->
+            apiMapper.operatorIn(params.org)?.load(kontainer.get(MoWidgetsRepo::class), body.id)
+                ?.let { ApiResponse.ok(it.value.name) } ?: ApiResponse.notFound()
+        }
+    }
+}
+
+class ApiMapperE2eFeature : ApiFeature {
+    private val api = ApiMapperE2eApi()
+    override val name = "api-mapper-e2e"
+    override val description = "ULTRA-00386: ids in a body loaded through the ApiMapper"
+    override fun getRouteGroups() = listOf(api)
+}
+
+class ApmRefBodyApi : ApiRoutes("apm-ref-body", authFloor = { authenticated() }) {
+    val move = route {
+        post<ApmRefBody, ApiResponse<String>>("/e2e/apm/move").handle { ApiResponse.ok("x") }
+    }
+}
+
+class ApmRefBodyFeature : ApiFeature {
+    private val api = ApmRefBodyApi()
+    override val name = "apm-ref-body"
+    override val description = "ULTRA-00386: a body with an org-owned Ref, refused at start"
+    override fun getRouteGroups() = listOf(api)
+}
+
+private val apiMapperTestApp = funktorApp<FunktorAllTestConfig>(
+    kontainers = { config ->
+        AppKontainers(
+            createOrgIsolationBlueprint(config, operatorType = OPERATOR_TYPE).extend {
+                singleton(ApiMapperE2eFeature::class)
+            }
+        )
+    },
+)
+
+private val apmRefBodyApp = funktorApp<FunktorAllTestConfig>(
+    kontainers = { config ->
+        AppKontainers(createOrgIsolationBlueprint(config).extend { singleton(ApmRefBodyFeature::class) })
+    },
+)
+
+enum class ApmBackend(val prefix: String) { KARANGO("/e2e/apm/ka"), MONKO("/e2e/apm/mo") }
+
+/** Who sends a body id, which row it names, and what the plain mapper answers. */
+enum class ApmCase(val status: HttpStatusCode) {
+    OWN_ROW(HttpStatusCode.OK),
+    FOREIGN_ROW(HttpStatusCode.NotFound),
+    MISSING_ID(HttpStatusCode.NotFound),
+    NO_SELECTED_ORG(HttpStatusCode.NotFound),
+    SUPER_USER_FOREIGN_ROW(HttpStatusCode.NotFound),
+    OPERATOR_FOREIGN_ROW(HttpStatusCode.NotFound),
+}
+
+/**
+ * ULTRA-00386, both backends: an id in a request body loads through `ApiMapper.load` only within the caller's
+ * selected org. A foreign or missing id answers 404 alike; a super-user, even an operator, crosses no org with the
+ * plain mapper; an operator crosses only through `operatorIn`, which is null for everyone else.
+ */
+class ApiMapperE2eSpec : AppSpec<FunktorAllTestConfig>(apiMapperTestApp) {
+
+    private val orgs by service(OrgsStorage::class)
+    private val kaRepo by service(KaWidgetsRepo::class)
+    private val moRepo by service(MoWidgetsRepo::class)
+
+    private val orgPair by lazy {
+        runBlocking {
+            orgs.clear()
+            orgs.create(Organisation(slug = "acme-apm", name = "Acme")) to
+                    orgs.create(Organisation(slug = "globex-apm", name = "Globex"))
+        }
+    }
+
+    private suspend fun seed(backend: ApmBackend, org: Stored<Organisation>, name: String): String = when (backend) {
+        ApmBackend.KARANGO -> kaRepo.insert(KaWidget(orgId = org._id, name = name))._key
+        ApmBackend.MONKO -> moRepo.insert(MoWidget(orgId = org._id, name = name))._key
+    }
+
+    private fun body(id: String) = """{"id":"$id"}"""
+
+    init {
+        "a body id loads only within the caller's selected org (ULTRA-00386)" - {
+            matrixTest2d<ApmBackend, ApmCase> {
+                dim1(ApmBackend.entries)
+                dim2(ApmCase.entries)
+
+                default("plain mapper") { backend, case ->
+                    "$backend / $case: ${case.status.value}" {
+                        val (acme, globex) = orgPair
+                        val own = seed(backend, acme, "own")
+                        val foreign = seed(backend, globex, "foreign")
+
+                        val inAcme = UserPermissions(org = OrgId(acme._id))
+                        val superInAcme = UserPermissions(isSuperUser = true, org = OrgId(acme._id))
+
+                        val (permissions, type, id) = when (case) {
+                            ApmCase.OWN_ROW -> Triple(inAcme, TestUser.USER_TYPE, own)
+                            ApmCase.FOREIGN_ROW -> Triple(inAcme, TestUser.USER_TYPE, foreign)
+                            ApmCase.MISSING_ID -> Triple(inAcme, TestUser.USER_TYPE, "does-not-exist")
+                            ApmCase.NO_SELECTED_ORG -> Triple(UserPermissions(), TestUser.USER_TYPE, own)
+                            ApmCase.SUPER_USER_FOREIGN_ROW -> Triple(superInAcme, TestUser.USER_TYPE, foreign)
+                            ApmCase.OPERATOR_FOREIGN_ROW -> Triple(superInAcme, OPERATOR_TYPE, foreign)
+                        }
+
+                        apiApp {
+                            authenticate(isoToken(permissions, type)) {
+                                request(HttpMethod.Post, "${backend.prefix}/load", { setBody(body(id)) }) {
+                                    status shouldBe case.status
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        ApmBackend.entries.forEach { backend ->
+            "$backend: operatorIn loads a row of the route's org for an operator only (ULTRA-00386)" {
+                val (acme, globex) = orgPair
+                val acmeRow = seed(backend, acme, "acme-row")
+                val globexRow = seed(backend, globex, "globex-row")
+                val url = "${backend.prefix}/orgs/${globex._key}/load"
+
+                apiApp {
+                    // The operator, another org selected: the route's org, and only its rows
+                    authenticate(isoToken(UserPermissions(isSuperUser = true, org = OrgId(acme._id)), OPERATOR_TYPE)) {
+                        request(HttpMethod.Post, url, { setBody(body(globexRow)) }) {
+                            status shouldBe HttpStatusCode.OK
+                        }
+                        request(HttpMethod.Post, url, { setBody(body(acmeRow)) }) {
+                            status shouldBe HttpStatusCode.NotFound
+                        }
+                    }
+
+                    // A super-user of another type, in that very org: operatorIn is null
+                    val superInGlobex = UserPermissions(isSuperUser = true, org = OrgId(globex._id))
+
+                    authenticate(isoToken(superInGlobex, TestUser.USER_TYPE)) {
+                        request(HttpMethod.Post, url, { setBody(body(globexRow)) }) {
+                            status shouldBe HttpStatusCode.NotFound
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** ULTRA-00386: a request body holding a Ref of an OrgAware type refuses the start. */
+class ApmRefBodyRefusedE2eSpec : AppSpec<FunktorAllTestConfig>(apmRefBodyApp) {
+    init {
+        "a body with a Ref of an OrgAware type refuses the start" {
+            startError() shouldContain "Route 'POST /e2e/apm/move': body 'ApmRefBody' carries org-owned (OrgAware) " +
+                    "entities (widget: Ref<KaWidget>), but an entity in a request body is never org-checked"
+        }
+    }
+}

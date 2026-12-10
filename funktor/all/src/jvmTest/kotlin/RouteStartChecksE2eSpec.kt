@@ -116,7 +116,7 @@ private suspend fun AppSpec<FunktorAllTestConfig>.start() {
 }
 
 /** The start error of this spec's app, which must be an [AppStartException]. */
-private suspend fun AppSpec<FunktorAllTestConfig>.startError(): String {
+internal suspend fun AppSpec<FunktorAllTestConfig>.startError(): String {
     val thrown = shouldThrowAny { start() }
     val startError = generateSequence(thrown) { it.cause }.filterIsInstance<AppStartException>().firstOrNull()
 

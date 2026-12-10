@@ -1,7 +1,7 @@
 # ULTRA-00386: ApiMapper: org-scoped entity resolution against id smuggling (design)
 
-> **Status (2026-12-10): IN PROGRESS.** Decided (A, D1 to D6 as recommended); plan below, implementation on the
-> routes track.
+> **Status (2026-12-10): IN REVIEW.** Decided (A, D1 to D6 as recommended); implemented on the routes track, strict
+> gate pending.
 >
 > **Part of:** ULTRA-00250 (Epic: Route auth and error disclosure)
 
@@ -163,6 +163,51 @@ Added: funktor saas `ApiMapper` (per-call, org-scoped loading of ids from reques
 - Mutants: the org comparison dropped; the `OrgAware` runtime check dropped; `operatorIn` without the operator test;
   the walker not entering ctor params / type args / polymorphic children; the check not registered.
 
+## Implementation (2026-12-10, routes track)
+
+- `isolation/OrgOwnedTypes.kt` (internal): the "can X be an OrgAware row" rule, moved out of `OrgIsolationBootCheck`
+  unchanged; both checks use it.
+- `isolation/OrgAwareBodyBootCheck.kt`: the D1 walker as planned, registered by the saas module after the guard.
+- `isolation/ApiMapper.kt`: `load(repo, id)`, `org`, `operatorIn(org)` returning `ApiMapper.OperatorMapper?`;
+  `dynamic(ApiMapper::class)` in the saas module; accessors `apiMapper` on `KontainerAware`, `ApplicationCall`,
+  `RoutingContext`. The `UserProvider` parameter is nullable: a kontainer without one (the saas storage specs) gets
+  the anonymous user, who loads nothing.
+- Changed from the plan: `load` takes `Repository<X>` with `X : OrgAware`, so every row is `OrgAware` by type; the
+  planned runtime `is OrgAware` check, its test (a non-OrgAware row) and its mutant fell away.
+- Equivalent mutant noted: dropping `org == null` from the early return changes nothing (no row has a null org id,
+  so the comparison already fails).
+- Test visibility: `createOrgIsolationBlueprint`, `OPERATOR_TYPE`, `isoToken` (OrgIsolationE2eSpec) and `startError`
+  (RouteStartChecksE2eSpec) are now `internal`, shared with the new specs.
+
+### Tests
+
+- saas `OrgAwareBodyBootCheckSpec` (8): plain ids start; the exact message for `Ref<BbThing>`; nested property
+  (`inner.s`), property type arguments (`lines[]`, `things[]` of a Map), the body's own type arguments
+  (`List<New<BbThing>>`); a sealed body's child (`body(Move).t`); a base type whose hierarchy returns OrgAware; a
+  non-org entity and a self-referencing body start; a star projection and a childTypes cycle refuse as unknown; a
+  route without a body is skipped.
+- funktor/all `ApiMapperE2eSpec`, both backends through `matrixTest2d` (backend x case, 12): own row 200; foreign row,
+  missing id, no selected org, a super-user's foreign row and an operator's foreign row through the plain mapper all
+  404. Per backend: `operatorIn` gives an operator the route org's row (200) and not another org's (404); a
+  super-user of another type in that very org gets 404 (`operatorIn` is null).
+- funktor/all `ApmRefBodyRefusedE2eSpec`: a full app with a `Ref<KaWidget>` body refuses the start with the message.
+- Mutants (all RED, every restore cmp-identical; script `.build-claude/tools/u386-mutants.sh`):
+
+| Mutant | Change | RED in |
+|---|---|---|
+| AD1 | ctor params not entered | saas unit, 5 tests |
+| AD2 | type arguments not walked | saas unit |
+| AD3 | polymorphic variants not walked | saas unit |
+| AD4b | only `Stored` counted (Ref, New, Storable missed); AD4 did not compile and is not counted | saas unit, 3 |
+| AD5 | the direct `OrgAware` branch dropped | saas unit, 3 (message) |
+| AD7 | the cycle guard dropped | saas unit (self-referencing body) |
+| AC1 | the org comparison dropped | e2e, 8: foreign, super-user and operator foreign rows on both backends, operatorIn |
+| AC3 | `operatorIn` without the operator test | e2e, both backends |
+| AD6 | the check not registered | refused-start e2e |
+- Suites (one run under the heavy lock, XML counts): rest 157/0/0 (19 files), saas 96/0/0 (11; +8), funktor/all
+  837/0/0 (81; +15), demo 68/0/0 (15), codegen 105/0/0 (9). The demo and funktor/all apps start: no existing body
+  carries an org-owned entity.
+
 ## The work
 
 - A design section in this ticket, with an example API handler before and after, for the maintainer's review.
@@ -182,3 +227,4 @@ Added: funktor saas `ApiMapper` (per-call, org-scoped loading of ids from reques
   missing one; superusers only through an explicit operator mapper. (D1 to D6 as recommended in the plan summary.)
 - 2026-12-10: plan written (OrgAwareBodyBootCheck, ApiMapper with `load` and `operatorIn`, in-memory org check,
   tests on both backends); implementation follows in its own commit.
+- 2026-12-10: implemented (OrgAwareBodyBootCheck, ApiMapper, OrgOwnedTypes); mutants RED; sent for the strict gate.
