@@ -8,11 +8,17 @@ import io.peekandpoke.funktor.messaging.Email
 import io.peekandpoke.funktor.messaging.api.EmailBody
 import io.peekandpoke.funktor.messaging.api.EmailDestination
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlinx.html.a
 import kotlinx.html.body
 import kotlinx.html.p
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 class CapturedEmailsSpec : StringSpec({
 
@@ -26,6 +32,32 @@ class CapturedEmailsSpec : StringSpec({
         subject = subject,
         body = body,
     )
+
+    "parked sends wait, unrecorded, until released; later sends pass (ULTRA-00391)" {
+        val store = CapturedEmails()
+        val sender = CapturingEmailSender(store)
+
+        store.parkSends()
+
+        coroutineScope {
+            val sends = List(2) { i -> async { sender.send(mail(subject = "parked-$i")).success } }
+
+            withTimeout(5.seconds) { while (store.parkedSends < 2) delay(5.milliseconds) }
+            store.captured shouldBe emptyList()
+            sends.none { it.isCompleted } shouldBe true
+
+            store.releaseSends()
+
+            sends.awaitAll() shouldBe listOf(true, true)
+        }
+
+        store.parkedSends shouldBe 0
+        store.captured.map { it.subject }.sorted() shouldBe listOf("parked-0", "parked-1")
+
+        // released: no longer held
+        withTimeout(5.seconds) { sender.send(mail(subject = "after")) }
+        store.captured.last().subject shouldBe "after"
+    }
 
     "the sender records into the store, in order, and reports success" {
         val store = CapturedEmails()

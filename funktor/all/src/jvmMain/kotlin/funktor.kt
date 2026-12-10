@@ -1,6 +1,7 @@
 package io.peekandpoke.funktor
 
 import io.peekandpoke.funktor.auth.FunktorAuthBuilder
+import io.peekandpoke.funktor.auth.emails.AuthMailQueue
 import io.peekandpoke.funktor.auth.funktorAuth
 import io.peekandpoke.funktor.cluster.FunktorClusterBuilder
 import io.peekandpoke.funktor.cluster.funktorCluster
@@ -31,6 +32,10 @@ val Funktor = module { params: FunktorParams ->
     funktorCluster(params.cluster)
     // Auth's pending-account expiry runs as a cluster worker — this module is the one that sees both.
     dynamic(PendingAccountsExpiryWorker::class)
+    // Auth mails as background jobs, off the request path (ULTRA-00391); also the AuthMailQueue funktor-auth uses
+    dynamic(AuthMailJobHandler::class)
+    dynamic(AuthMailQueue::class, AuthMailJobQueue::class)
+    dynamic(AuthMailJobsStartCheck::class)
     funktorLogging(params.logging)
     funktorMessaging(params.config, params.messaging)
     funktorSaas(params.saas)

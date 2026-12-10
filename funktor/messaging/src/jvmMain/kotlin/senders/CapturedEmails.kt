@@ -1,6 +1,8 @@
 package io.peekandpoke.funktor.messaging.senders
 
 import io.peekandpoke.funktor.messaging.Email
+import kotlinx.coroutines.CompletableDeferred
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Everything the app "sent" while running in test mode — the oracle for email-driven tests.
@@ -37,6 +39,43 @@ class CapturedEmails {
     private val lock = Any()
     private val mails = ArrayDeque<Email>()
     private var counter = 0
+
+    /** Open while null; sends wait on it while set (see [parkSends]). */
+    private var gate: CompletableDeferred<Unit>? = null
+    private val waiting = AtomicInteger(0)
+
+    /** How many sends are waiting for [releaseSends] right now. */
+    val parkedSends: Int get() = waiting.get()
+
+    /**
+     * Holds every send until [releaseSends]: a request that answers while its mail is parked did not wait for the
+     * mail, which is how a test proves a send is off the request path (ULTRA-00391).
+     */
+    fun parkSends() {
+        synchronized(lock) {
+            if (gate == null) gate = CompletableDeferred()
+        }
+    }
+
+    /** Lets the parked sends, and every later one, through. */
+    fun releaseSends() {
+        synchronized(lock) {
+            gate?.complete(Unit)
+            gate = null
+        }
+    }
+
+    /** Returns at once unless sends are parked; then waits for [releaseSends]. */
+    internal suspend fun awaitRelease() {
+        val parked = synchronized(lock) { gate } ?: return
+
+        waiting.incrementAndGet()
+        try {
+            parked.await()
+        } finally {
+            waiting.decrementAndGet()
+        }
+    }
 
     /** Snapshot of the captured mails, oldest first. */
     val captured: List<Email> get() = synchronized(lock) { mails.toList() }

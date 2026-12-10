@@ -1,0 +1,101 @@
+package io.peekandpoke.funktor.auth.emails
+
+import io.ktor.server.application.Application
+import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks
+import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
+import io.peekandpoke.funktor.messaging.api.EmailResult
+import kotlinx.serialization.SerialName
+
+/**
+ * One auth mail, sent by the background jobs worker instead of inside the request (ULTRA-00391).
+ *
+ * Carries no secret: the worker issues any token itself, so no raw token is stored in the queue or the job archive.
+ * Ids are plain strings, for the job codec.
+ */
+sealed class AuthMailJob {
+    /** The realm the mail belongs to. */
+    abstract val realm: String
+
+    /** What the logs call this mail, and whom it is for; never an address. */
+    abstract fun describe(): String
+
+    /** The activation mail of a pending account; [marker] and [resends] are the slot the request reserved. */
+    @SerialName("activation")
+    data class Activation(override val realm: String, val user: String, val marker: String, val resends: Int) :
+        AuthMailJob() {
+        override fun describe() = "'Account Activation' email for user $user"
+    }
+
+    /** The notice to the owner of an active account that someone signed up with its address. */
+    @SerialName("sign-up-attempt")
+    data class SignUpAttemptNotice(override val realm: String, val user: String) : AuthMailJob() {
+        override fun describe() = "'Sign-up attempt' email for user $user"
+    }
+
+    /** A password recovery asked for [address], known or not: the worker resolves the account. */
+    @SerialName("password-recovery")
+    data class PasswordRecovery(override val realm: String, val address: String) : AuthMailJob() {
+        override fun describe() = "'Password Recovery' email in realm $realm"
+    }
+
+    /** The notice that the password of [user] changed. */
+    @SerialName("password-changed")
+    data class PasswordChanged(override val realm: String, val user: String) : AuthMailJob() {
+        override fun describe() = "'Password Changed' email for user $user"
+    }
+}
+
+/** Sends one [AuthMailJob]: resolves the account, issues any token, renders and sends. */
+fun interface AuthMailPerformer {
+
+    companion object {
+        /** Until a provider sends its mails through jobs: every job fails, and is reported. */
+        val Unwired = AuthMailPerformer {
+            EmailResult.ofError(IllegalStateException("No AuthMailPerformer is wired"))
+        }
+    }
+
+    /** Sends [job]; a failure is a failed result, and may also throw. */
+    suspend fun perform(job: AuthMailJob): EmailResult
+}
+
+/**
+ * Where auth mails are queued. funktor-all backs it with funktor-cluster background jobs; funktor-auth cannot, as
+ * funktor-cluster depends on funktor-auth through funktor-inspect.
+ */
+fun interface AuthMailQueue {
+
+    companion object {
+        /** Nothing configured: refused at start by [AuthMailQueueStartCheck]. */
+        val Unconfigured = AuthMailQueue { error("No AuthMailQueue is configured, so auth mails cannot be sent") }
+    }
+
+    /** Queues [job]; it is sent off the request path. */
+    suspend fun enqueue(job: AuthMailJob)
+}
+
+/** Refuses to start without an [AuthMailQueue] (ULTRA-00391). */
+class AuthMailQueueStartCheck(
+    private val queue: AuthMailQueue,
+    private val findings: AppStartFindings,
+) : AppLifeCycleHooks.OnAppStarting {
+
+    companion object {
+        /** The source of the findings. */
+        const val SOURCE = "Auth"
+
+        /** No queue. */
+        const val NO_QUEUE: String =
+            "funktor auth sends its mails through an AuthMailQueue, and none is configured, so no auth mail could " +
+                    "be sent. funktor-all configures one on funktor-cluster background jobs; an app that wires " +
+                    "funktorAuth by hand registers its own."
+    }
+
+    override val executionOrder = AppLifeCycleHooks.ExecutionOrder.StartChecks
+
+    override suspend fun onAppStarting(application: Application) = check()
+
+    internal fun check() {
+        if (queue === AuthMailQueue.Unconfigured) findings.error(SOURCE, NO_QUEUE)
+    }
+}

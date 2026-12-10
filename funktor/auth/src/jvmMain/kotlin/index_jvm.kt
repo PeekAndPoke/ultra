@@ -6,6 +6,9 @@ import io.peekandpoke.funktor.auth.api.AuthApiFeature
 import io.peekandpoke.funktor.auth.cli.AuthGenerateJwtSigningSecretCliCommand
 import io.peekandpoke.funktor.auth.db.karango.KarangoAuthRecordsRepo
 import io.peekandpoke.funktor.auth.db.monko.MonkoAuthRecordsRepo
+import io.peekandpoke.funktor.auth.emails.AuthMailPerformer
+import io.peekandpoke.funktor.auth.emails.AuthMailQueue
+import io.peekandpoke.funktor.auth.emails.AuthMailQueueStartCheck
 import io.peekandpoke.funktor.auth.provider.EmailAndPasswordAuth
 import io.peekandpoke.funktor.auth.provider.GithubSsoAuth
 import io.peekandpoke.funktor.auth.provider.GoogleSsoAuth
@@ -33,6 +36,11 @@ val FunktorAuth = module { builder: FunktorAuthBuilder.() -> Unit ->
     // Facade
     dynamic(AuthSystem::class)
     dynamic(AuthSystemAppHooks::class)
+
+    // Auth mails go through background jobs, off the request path (ULTRA-00391)
+    dynamic(AuthMailQueue::class) { AuthMailQueue.Unconfigured }
+    dynamic(AuthMailPerformer::class) { AuthMailPerformer.Unwired }
+    dynamic(AuthMailQueueStartCheck::class)
     dynamic(AuthSystem.Deps::class, AuthSystem.DefaultDeps::class)
     dynamic(AuthSystem.Storage::class)
     // Services

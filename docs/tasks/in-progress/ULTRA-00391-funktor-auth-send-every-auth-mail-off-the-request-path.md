@@ -1,6 +1,6 @@
 # ULTRA-00391: funktor-auth: send every auth mail off the request path
 
-> **Status (2026-12-10): DESIGNED.** 
+> **Status (2026-12-10): IN PROGRESS.** step 1 (mail jobs, worker, start check, test helpers); step 2 waits for ULTRA-00051 on master
 >
 > **Part of:** ULTRA-00250 (Epic: Route auth and error disclosure)
 
@@ -20,6 +20,13 @@ Throttle tweaks only narrow the channel; taking the send off the request path cl
 
 - "Reset + queue ticket": ULTRA-00051 makes the notice schedule restart with the pending-account lifetime, and this
   ticket queues every auth mail so the timing channel closes for good.
+
+## Maintainer decisions (2026-12-10, on the design)
+
+- "Background job per mail (Rec.)"
+- "3 tries, 30 s apart (Rec.)"
+- "Accept the breaks (Rec.)"
+- "Merge into 00391 (Rec.)"
 
 ## Decide before implementing
 
@@ -132,6 +139,52 @@ rest on:
 7. CHANGELOG (Breaking: the dependency, the worker requirement, mail after the call; Fixes: the timing channel),
    docs statements made false listed, ULTRA-00389 closed as merged.
 
+### Step 1 (2026-12-10, kraft-msg): what landed
+
+Nothing in `EmailAndPasswordAuth.kt` or `AuthRealm.kt` changed; no mail is queued yet. Step 2 wires the send paths.
+
+- **Design correction: funktor/auth does NOT depend on funktor/cluster.** The design above said "no cycle"; Gradle
+  says otherwise: funktor-cluster's ksp needs funktor-inspect, which depends on funktor-auth. So the job sits behind
+  a seam, like `PendingAccountsExpiryWorker`:
+  - funktor/auth: `AuthMailJob` (sealed: `Activation`, `SignUpAttemptNotice`, `PasswordRecovery`, `PasswordChanged`;
+    ids or the address, no token), `AuthMailQueue` (default `Unconfigured`, which throws), `AuthMailPerformer`
+    (default `Unwired`; step 2 implements it), and `AuthMailQueueStartCheck` (error "Auth" when the queue is
+    `Unconfigured`).
+  - funktor/all: `AuthMailJobHandler` (job type `funktor-auth-mail`, `LinearDelay(30 s, 3 tries)`, one WARNING per
+    failed try naming the mail kind and the try, no error detail, so no address or link in log or job results),
+    registered as itself, and `AuthMailJobQueue`, the `AuthMailQueue` that queues its jobs. Found on the way: a
+    handler registered only under another service type is not in the jobs' handler list; its jobs are archived
+    as "No handler found". `AuthMailJobsStartCheck` (error "Auth" when the jobs queue is
+    `BackgroundJobs.Queue.Null`).
+  - The break is smaller: no new auth dependency. An app wiring `funktorAuth` without funktor-all must register an
+    `AuthMailQueue`, and the start check says so.
+- funktor/testing: `runQueuedJobs()`, `makeQueuedJobsDue()`, `backgroundJobsContaining(text)` (the token scan, over
+  queued and archived jobs) on `Kontainer`; depends on funktor-cluster now.
+- funktor/messaging: `CapturedEmails.parkSends()` / `releaseSends()` / `parkedSends` (the parked test sender for
+  decision 5); `SentMessagesStorage.storeFailedBeforeSend(...)` (the failed `SentMessage` for a mail that failed
+  before any provider, decision 4).
+- QUESTION: the start check catches a missing stored queue, not a missing `launchWorkers { }`; jobs then wait
+  without being sent. Funktor has no hook to see whether workers were launched. Accept, or add a startup warning
+  when no worker has polled within N seconds?
+
+Evidence (XML counts, worktree kraft-msg): `:funktor:messaging:jvmTest` 113/0; `:funktor:auth:jvmTest` 448/0;
+`:funktor:all:jvmTest` 744/0 (AuthMailJobsE2eSpec 6 per backend, AuthMailJobHandlerSpec 2,
+StartCheckAuthMailJobsE2eSpec 1); `:funktor-demo:server:test` 66/0. Mutants (backup, mutate, run, restore, cmp; all
+restored), all killed: A1 queue start check blind (AuthMailJobsSpec), A2 recovery job names the address
+(AuthMailJobsSpec), M1 test sender ignores the park gate (CapturedEmailsSpec), M2 pre-provider failure stored as success
+(SentMessagesStorage, both backends), J1 failed try not thrown (handler spec, retry e2e both backends), J2 no retry
+policy (retry e2e both), J3 error detail in the message (handler spec, retry e2e both), J4 jobs start check blind
+(StartCheckAuthMailJobsE2eSpec), J5 queue registration removed (every app refused by the auth start check), J6 scan
+skips the archive (scan e2e both), J8 runQueuedJobs leaves fresh jobs waiting (5 e2e per backend), J9 retries run at once by runQueuedJobs (survived the first run: the retry test never called runQueuedJobs with a
+retry pending; a check that it leaves the retry to its delay was added, then killed in the retry e2e on both backends).
+
+- Found while testing: `queue()` makes a job due 200 ms later, so `runQueuedJobs()` first makes never-tried jobs
+  due (retries keep their delay; `makeQueuedJobsDue()` advances those).
+- CHANGELOG (for the coordinator, at merge), New: funktor-testing `runQueuedJobs()`, `makeQueuedJobsDue()`,
+  `backgroundJobsContaining()`; funktor-messaging `CapturedEmails.parkSends()` / `releaseSends()`,
+  `storeFailedBeforeSend()`; funktor-auth `AuthMailQueue` with its start check (funktor-all wires it). The
+  Breaking entries wait for step 2, when mail actually leaves the request path. Docs: no statement is false yet.
+
 ### Test plan
 
 - e2e (AppSpec, `MatrixTest2d` on Karango and Monko): parked-sender test per public route and per kind of address
@@ -156,3 +209,5 @@ rest on:
 
 - 2026-12-10: created after the ULTRA-00051 gate round 2 and the maintainer decision "Reset + queue ticket".
 - 2026-12-10: design written (kraft-msg track): decisions 1 to 6 with options and recommendations, the work, the test plan; waiting for the maintainer.
+- 2026-12-10: IN PROGRESS. step 1 (mail jobs, worker, start check, test helpers); step 2 waits for ULTRA-00051 on master
+- 2026-12-10: step 1 committed (kraft-msg): job types and seam in auth, handler and start check in funktor-all, test helpers; design corrected (no auth to cluster dependency, module cycle).

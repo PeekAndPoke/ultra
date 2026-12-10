@@ -20,3 +20,4 @@ answer in the same time.
 ## History
 
 - 2026-12-10: created.
+- 2026-12-10: merged into ULTRA-00391 (maintainer, 2026-12-10).
