@@ -1,7 +1,6 @@
 # ULTRA-00100: Docs follow-up: org membership model (OrgMember collection + getMemberships seam)
 
-> **Status (2026-07-24): NOT STARTED.** COLLECTOR for a later documentation pass (capture what changed + anchors; do not
-> write prose here). Created 2026-07-23 per the "framework change → doc task" standing rule.
+> **Status (2026-12-10): DONE.** COLLECTOR for a later documentation pass (capture what changed + anchors; do not write prose here). Created 2026-07-23 per the "framework change → doc task" standing rule.
 >
 > **Part of:** ULTRA-00260 (Docs backlog epic)
 
@@ -65,3 +64,4 @@
 
 - 2026-10-21: numbered ULTRA-00100 (was `docs/tasks/20260723-docs-membership-model.md`).
 - 2026-12-10: premise checked against master; Memberships (saas) and Soft delete (vault) written, page and mirror. DONE-ready, for the coordinator to move.
+- 2026-12-10: DONE.
