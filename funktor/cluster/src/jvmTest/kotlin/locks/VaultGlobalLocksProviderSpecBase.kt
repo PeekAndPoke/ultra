@@ -56,12 +56,14 @@ abstract class VaultGlobalLocksProviderSpecBase : GlobalLockProviderSpecBase() {
         heartbeatInterval: Duration = ttl / 4,
         log: Log = NullLog,
         repository: VaultGlobalLocksProvider.Repo = repo,
+        maxHold: Duration? = null,
     ) = VaultGlobalLocksProvider(
         repository = repository,
         serverId = GlobalServerId.withoutConfig(),
         retryDelayMs = 10,
         ttl = ttl,
         heartbeatInterval = heartbeatInterval,
+        maxHold = maxHold,
         log = log,
     )
 
@@ -160,6 +162,60 @@ abstract class VaultGlobalLocksProviderSpecBase : GlobalLockProviderSpecBase() {
             }
 
             contender.lock("key", timeout = 1.seconds) { "after" } shouldBe "after"
+        }
+
+        //  maxHold (ULTRA-00224)  ///////////////////////////////////////////////////////////////////////////////////
+
+        "A handler held beyond maxHold loses its lock after the ttl, a contender acquires it, with one warning" {
+            val ttl = 300.milliseconds
+            val maxHold = 600.milliseconds
+            val log = CapturingLog()
+            val holder = createSubject(ttl = ttl, heartbeatInterval = 50.milliseconds, maxHold = maxHold, log = log)
+            val contender = createSubject(ttl = ttl)
+            val holding = CompletableDeferred<Unit>()
+            val done = CompletableDeferred<Unit>()
+
+            coroutineScope {
+                val held = async { holder.lock("key") { holding.complete(Unit); done.await(); "holder" } }
+                holding.await()
+                val start = Kronos.systemUtc.instantNow()
+
+                // The holder is still running: the contender gets the lock only because the heartbeat stopped
+                contender.lock("key", timeout = 5.seconds) { stored("key")!!.token } shouldNotBe null
+                val waited = Kronos.systemUtc.instantNow() - start
+
+                done.complete(Unit)
+                held.await() shouldBe "holder"
+
+                withClue("not before maxHold plus the ttl: $waited") { waited shouldBeGreaterThan maxHold + ttl - 100.milliseconds }
+            }
+
+            log.warnings.filter { it.contains("maxHold") }.let {
+                it shouldHaveSize 1
+                it.single() shouldContain "'key'"
+            }
+            // the heartbeat stopped at maxHold: it did not go on to notice the takeover
+            log.warnings.filter { it.contains("taken over") }.shouldBeEmpty()
+        }
+
+        "A handler within maxHold keeps its lock past the ttl, without a warning" {
+            val ttl = 300.milliseconds
+            val log = CapturingLog()
+            val holder = createSubject(ttl = ttl, maxHold = 10.seconds, log = log)
+            val contender = createSubject(ttl = ttl)
+
+            coroutineScope {
+                val held = async { holder.lock("key") { delay(ttl * 4); "holder" } }
+
+                delay(ttl * 2)
+                shouldThrow<LocksException.Timeout> {
+                    contender.lock("key", timeout = ttl) { "contender" }
+                }
+
+                held.await() shouldBe "holder"
+            }
+
+            log.warnings.shouldBeEmpty()
         }
 
         "A handler that blocks its thread keeps its lock" {

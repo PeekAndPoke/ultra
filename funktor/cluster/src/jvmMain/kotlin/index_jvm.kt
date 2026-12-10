@@ -61,6 +61,8 @@ import io.peekandpoke.ultra.kontainer.module
 import io.peekandpoke.ultra.log.Log
 import io.peekandpoke.ultra.vault.Database
 import io.peekandpoke.ultra.vault.hooks.TimestampedHook
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /** Registers the Funktor cluster module in the kontainer. */
 fun KontainerBuilder.funktorCluster(
@@ -176,7 +178,11 @@ val Funktor_Cluster = module { builder: FunktorClusterBuilder.() -> Unit ->
 /** DSL builder for configuring the Funktor cluster module (database backend, repo names, etc.). */
 class FunktorClusterBuilder internal constructor(private val kontainer: KontainerBuilder) {
 
-    /** Configures all cluster subsystems to use ArangoDB via Karango. */
+    /**
+     * Configures all cluster subsystems to use ArangoDB via Karango.
+     *
+     * [ttl], [heartbeatInterval] and [maxHold] configure the global locks, see [VaultGlobalLocksProvider].
+     */
     fun useKarango(
         globalLockRepoName: String = "system_global_locks",
         serverBeaconRepoName: String = "system_server_beacons",
@@ -186,7 +192,13 @@ class FunktorClusterBuilder internal constructor(private val kontainer: Kontaine
         storageRandomDataRepoName: String = "system_random_data",
         storageRandomCacheRepoName: String = "system_random_cache",
         depotKeysRepoName: String = "system_depot_keys",
+        ttl: Duration = 60.seconds,
+        heartbeatInterval: Duration = ttl / 3,
+        maxHold: Duration? = null,
     ) {
+        // Refused here, at configuration, rather than at the first lock
+        VaultGlobalLocksProvider.validate(ttl = ttl, heartbeatInterval = heartbeatInterval, maxHold = maxHold)
+
         with(kontainer) {
 
             // ////////////////////////////////////////////////////////////////////////////////////////////////
@@ -235,6 +247,9 @@ class FunktorClusterBuilder internal constructor(private val kontainer: Kontaine
                     repository = repository,
                     serverId = serverId,
                     retryDelayMs = 100,
+                    ttl = ttl,
+                    heartbeatInterval = heartbeatInterval,
+                    maxHold = maxHold,
                     log = log,
                 )
             }
@@ -300,7 +315,11 @@ class FunktorClusterBuilder internal constructor(private val kontainer: Kontaine
         }
     }
 
-    /** Configures all cluster subsystems to use MongoDB via Monko. */
+    /**
+     * Configures all cluster subsystems to use MongoDB via Monko.
+     *
+     * [ttl], [heartbeatInterval] and [maxHold] configure the global locks, see [VaultGlobalLocksProvider].
+     */
     fun useMonko(
         globalLockRepoName: String = "system_global_locks",
         serverBeaconRepoName: String = "system_server_beacons",
@@ -310,7 +329,13 @@ class FunktorClusterBuilder internal constructor(private val kontainer: Kontaine
         storageRandomDataRepoName: String = "system_random_data",
         storageRandomCacheRepoName: String = "system_random_cache",
         depotKeysRepoName: String = "system_depot_keys",
+        ttl: Duration = 60.seconds,
+        heartbeatInterval: Duration = ttl / 3,
+        maxHold: Duration? = null,
     ) {
+        // Refused here, at configuration, rather than at the first lock
+        VaultGlobalLocksProvider.validate(ttl = ttl, heartbeatInterval = heartbeatInterval, maxHold = maxHold)
+
         with(kontainer) {
 
             // ////////////////////////////////////////////////////////////////////////////////////////////////
@@ -359,6 +384,9 @@ class FunktorClusterBuilder internal constructor(private val kontainer: Kontaine
                     repository = repository,
                     serverId = serverId,
                     retryDelayMs = 100,
+                    ttl = ttl,
+                    heartbeatInterval = heartbeatInterval,
+                    maxHold = maxHold,
                     log = log,
                 )
             }
