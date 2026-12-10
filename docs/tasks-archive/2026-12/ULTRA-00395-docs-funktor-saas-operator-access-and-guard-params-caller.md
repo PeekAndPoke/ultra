@@ -1,7 +1,6 @@
 # ULTRA-00395: DOCS: funktor saas operator access and guard(params, caller)
 
-> **Status (2026-12-10): DESIGNED.** DOCS follow-up of ULTRA-00044 (configurable operator access), merged
-> `ca80bc96a`. Settled API (maintainer decisions D3 of 2026-12-10).
+> **Status (2026-12-10): DONE.** DOCS follow-up of ULTRA-00044 (configurable operator access), merged `ca80bc96a`. Settled API (maintainer decisions D3 of 2026-12-10).
 
 **Plan:** ULTRA-00250 (routes)
 
@@ -51,3 +50,4 @@ Line numbers are as of `ca80bc96a`; re-find them.
   inert" without saas (false since ULTRA-00394: an `OrgAwareParam` route refuses to start). Checked against
   `index_jvm.kt`, `SaasOperatorAccess.kt`, `OrgIsolationGuard.kt`, `OrgsApi.kt`, `RouteParamsGuard.kt`. No page or
   mirror shows `guard(params, permissions)`. `pnpm run build` green (119 pages); no dashes added.
+- 2026-12-10: DONE.
