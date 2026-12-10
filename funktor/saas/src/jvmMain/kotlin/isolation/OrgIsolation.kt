@@ -16,7 +16,7 @@ import io.peekandpoke.ultra.vault.Stored
  * = {…})` module. Any app using these interfaces MUST install funktor saas.
  *
  * Without saas an [OrgAwareParam] route does not start: `OrgAwareParam` is `@RequiresRouteGuard`, and
- * no registered guard covers it (`ValidateRoutesOnAppStarting`, ULTRA-00094 item 6). A route that
+ * no registered guard covers it (`RequiredGuardsBootCheck`, ULTRA-00094 item 6). A route that
  * resolves an `OrgAware` entity WITHOUT declaring `OrgAwareParam` is caught only by
  * `OrgIsolationBootCheck`, which saas registers.
  *
@@ -55,11 +55,12 @@ interface OrgAware {
  * selected org's only, so a multi-org user who selected org A must not reach org B without
  * re-selecting.
  *
- * Enforced only when the saas module is installed — see [OrgAware]; without it the start is refused
- * ([RequiresRouteGuard]: no registered guard covers this marker). Covers only entities resolved as
- * `Stored`/`Storable<X>` URL params (the ones the incoming converter loads via `findById`); an
- * entity a handler loads itself from a raw `String` path param, or one carried in the request BODY,
- * is NOT covered and stays the handler's responsibility.
+ * Enforced only when the saas module (`funktorSaas`, whose `OrgIsolationGuard` covers this marker) is
+ * installed — see [OrgAware]; without it the start is refused ([RequiresRouteGuard]). Covers only
+ * entities resolved as `Stored`/`Storable<X>` URL params (the ones the incoming converter loads via
+ * `findById`); an entity a handler loads itself from a raw `String` path param, or one carried in the
+ * request BODY, is NOT covered and stays the handler's responsibility. A body that implements this
+ * marker refuses the start: guards never see bodies.
  */
 @RequiresRouteGuard
 interface OrgAwareParam {

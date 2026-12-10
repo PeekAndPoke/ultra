@@ -46,6 +46,7 @@ val Funktor_Rest = module { config: AppConfig, builder: FunktorRestBuilder.() ->
     singleton(ConverterCompatBootCheck::class)
     singleton(AuthChainBootCheck::class)
     singleton(UriParamsBootCheck::class)
+    singleton(RequiredGuardsBootCheck::class)
 
     val codecConfig = SlumberConfig.default.prependModules(VaultSlumberModule)
 

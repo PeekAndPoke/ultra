@@ -22,8 +22,9 @@ import kotlin.reflect.KClass
 
 /**
  * [ValidateRoutesOnAppStarting] is a thin runner: it feeds every route to every injected
- * [RouteBootCheck] and aggregates the errors. This spec exercises the runner plus the two REST
- * checks it ships ([ConverterCompatBootCheck], [AuthChainBootCheck]). `ApiRoutes.addRoute` still
+ * [RouteBootCheck] and aggregates the errors. This spec exercises the runner plus the REST checks it
+ * ships ([ConverterCompatBootCheck], [AuthChainBootCheck], [UriParamsBootCheck], [RequiredGuardsBootCheck]).
+ * `ApiRoutes.addRoute` still
  * rejects a fail-open chain at CONSTRUCTION, so the auth-chain check is a boot backstop.
  */
 class ValidateRoutesOnAppStartingSpec : StringSpec({
@@ -204,32 +205,113 @@ class ValidateRoutesOnAppStartingSpec : StringSpec({
         }
 
         return ValidateRoutesOnAppStarting(
-            checks = lazy { emptyList() },
+            checks = lazy { listOf(RequiredGuardsBootCheck(lazy { guards })) },
             features = lazy { listOf(feature) },
             findings = AppStartFindings(),
-            guards = lazy { guards },
         )
+    }
+
+    fun uncovered(marker: String, vararg routes: String): String {
+        val count = if (routes.size == 1) "1 route" else "${routes.size} routes"
+        val which = if (routes.size == 1) "this route" else "these routes"
+
+        return "Marker '$marker' (@RequiresRouteGuard) is implemented by the params of $count " +
+                "(${routes.joinToString()}), but no registered RouteParamsGuard covers it, so $which would go " +
+                "unchecked. Fix: install the module that registers its guard (see the marker's KDoc; for " +
+                "OrgAwareParam: funktorSaas), or declare the marker in your own guard's RouteParamsGuard.covers."
     }
 
     "params implementing a marker that needs a guard fail the start when no registered guard covers it" {
         val route = paramsRoute(kType<VrGuardedParams>(), "/g/{id}")
 
-        listOf(emptyList(), listOf(VrGuard(covers = emptySet())), listOf(VrGuard(covers = setOf(VrOther::class))))
-            .forEach { guards ->
-                runnerWith(guards, route).validate() shouldBe listOf(
-                    "Route 'GET /g/{id}': params 'VrGuardedParams' implement 'VrNeedsGuard', which needs a route " +
-                            "guard (@RequiresRouteGuard), but no registered RouteParamsGuard covers it, so the route " +
-                            "would go unchecked. Fix: install the module that registers its guard."
-                )
-            }
+        listOf(
+            emptyList(),
+            listOf(VrGuard(covers = emptySet())),
+            listOf(VrGuard(covers = setOf(VrOther::class))),
+        ).forEach { guards ->
+            runnerWith(guards, route).validate() shouldBe listOf(
+                uncovered("VrNeedsGuard", "'GET /g/{id}' (params 'VrGuardedParams')")
+            )
+        }
     }
 
-    "a guard covering the marker, or a supertype of it, lets the route start; unmarked params need none" {
+    "coverage is exact: a guard covering a supertype of the marker does not cover it" {
+        val route = paramsRoute(kType<VrGuardedParams>(), "/g/{id}")
+
+        listOf(VrNeedsGuardBase::class, Any::class).forEach { supertype ->
+            runnerWith(listOf(VrGuard(covers = setOf(supertype))), route).validate() shouldBe listOf(
+                uncovered("VrNeedsGuard", "'GET /g/{id}' (params 'VrGuardedParams')")
+            )
+        }
+    }
+
+    "a guard covering the marker lets the route start; unmarked params need none" {
         val route = paramsRoute(kType<VrGuardedParams>(), "/g/{id}")
 
         runnerWith(listOf(VrGuard(covers = setOf(VrNeedsGuard::class))), route).validate() shouldBe emptyList()
-        runnerWith(listOf(VrGuard(covers = setOf(VrNeedsGuardBase::class))), route).validate() shouldBe emptyList()
         runnerWith(emptyList(), paramsRoute(kType<VrOptional>(), "/o/{id}")).validate() shouldBe emptyList()
+    }
+
+    "any registered guard may cover the marker, not only the first" {
+        val route = paramsRoute(kType<VrGuardedParams>(), "/g/{id}")
+        val guards = listOf(VrGuard(covers = setOf(VrOther::class)), VrGuard(covers = setOf(VrNeedsGuard::class)))
+
+        runnerWith(guards, route).validate() shouldBe emptyList()
+    }
+
+    "the marker is found through an unannotated intermediate interface and through an abstract base class" {
+        val viaInterface = paramsRoute(kType<VrViaInterfaceParams>(), "/i/{id}")
+        val viaBase = paramsRoute(kType<VrViaBaseParams>(), "/b/{id}")
+
+        runnerWith(emptyList(), viaInterface, viaBase).validate() shouldBe listOf(
+            uncovered(
+                "VrNeedsGuard",
+                "'GET /i/{id}' (params 'VrViaInterfaceParams')",
+                "'GET /b/{id}' (params 'VrViaBaseParams')",
+            )
+        )
+
+        runnerWith(listOf(VrGuard(covers = setOf(VrNeedsGuard::class))), viaInterface, viaBase)
+            .validate() shouldBe emptyList()
+    }
+
+    "a params class annotated itself is a marker of its own" {
+        val route = paramsRoute(kType<VrSelfMarkedParams>(), "/s/{id}")
+
+        runnerWith(emptyList(), route).validate() shouldBe listOf(
+            uncovered("VrSelfMarkedParams", "'GET /s/{id}' (params 'VrSelfMarkedParams')")
+        )
+        runnerWith(listOf(VrGuard(covers = setOf(VrSelfMarkedParams::class))), route).validate() shouldBe emptyList()
+    }
+
+    "a body implementing a marker is refused even when a guard covers the marker: guards never see bodies" {
+        val guards = listOf(VrGuard(covers = setOf(VrNeedsGuard::class)))
+
+        val withBody = ApiRoute.WithBody(
+            method = HttpMethod.Post,
+            route = TypedRoute.Plain(pattern = UriPattern("/body")),
+            bodyType = kType<VrMarkedBody>(),
+            responseType = kType<Unit>(),
+        )
+        val withListBody = ApiRoute.WithBodyAndParams<VrOptional, List<VrMarkedBody>, Unit>(
+            method = HttpMethod.Put,
+            route = TypedRoute.WithParams(kType<VrOptional>(), UriPattern("/list/{id}")),
+            bodyType = kType<List<VrMarkedBody>>(),
+            responseType = kType<Unit>(),
+        )
+        val plainBody = ApiRoute.WithBody(
+            method = HttpMethod.Post,
+            route = TypedRoute.Plain(pattern = UriPattern("/plain-body")),
+            bodyType = kType<VrOptional>(),
+            responseType = kType<Unit>(),
+        )
+
+        runnerWith(guards, withBody, withListBody, plainBody).validate() shouldBe listOf(
+            "Route 'POST /body': body 'VrMarkedBody' implements 'VrNeedsGuard' (@RequiresRouteGuard), but markers on " +
+                    "a body are never guarded; move it to the params.",
+            "Route 'PUT /list/{id}': body 'List<VrMarkedBody>' implements 'VrNeedsGuard' (@RequiresRouteGuard), but " +
+                    "markers on a body are never guarded; move it to the params.",
+        )
     }
 
     "a guard that declares nothing covers nothing (the source compatible default)" {
@@ -251,6 +333,19 @@ interface VrNeedsGuard : VrNeedsGuardBase
 interface VrOther
 
 data class VrGuardedParams(val id: String) : VrNeedsGuard
+
+interface VrViaInterface : VrNeedsGuard
+
+data class VrViaInterfaceParams(val id: String) : VrViaInterface
+
+abstract class VrViaBase : VrNeedsGuard
+
+data class VrViaBaseParams(val id: String) : VrViaBase()
+
+@RequiresRouteGuard
+data class VrSelfMarkedParams(val id: String)
+
+data class VrMarkedBody(val name: String) : VrNeedsGuard
 
 class VrGuard(override val covers: Set<KClass<*>>) : RouteParamsGuard {
     override fun guard(params: Any, permissions: UserPermissions) = GuardVerdict.Pass

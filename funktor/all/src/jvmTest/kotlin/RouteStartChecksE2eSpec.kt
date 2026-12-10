@@ -119,9 +119,11 @@ class UriParamsStartRefusedE2eSpec : AppSpec<FunktorAllTestConfig>(rsc1App) {
 class OrgAwareParamWithoutSaasRefusedE2eSpec : AppSpec<FunktorAllTestConfig>(rsc6App(withSaas = false)) {
     init {
         "an OrgAwareParam route in a kontainer without funktorSaas refuses the start" {
-            startError() shouldContain "Route 'GET /e2e/rsc6/orgs/{org}/items/{id}': params 'Rsc6OrgParams' " +
-                    "implement 'OrgAwareParam', which needs a route guard (@RequiresRouteGuard), but no " +
-                    "registered RouteParamsGuard covers it"
+            startError() shouldContain "Marker 'OrgAwareParam' (@RequiresRouteGuard) is implemented by the params " +
+                    "of 1 route ('GET /e2e/rsc6/orgs/{org}/items/{id}' (params 'Rsc6OrgParams')), but no registered " +
+                    "RouteParamsGuard covers it, so this route would go unchecked. Fix: install the module that " +
+                    "registers its guard (see the marker's KDoc; for OrgAwareParam: funktorSaas), or declare the " +
+                    "marker in your own guard's RouteParamsGuard.covers."
         }
     }
 }

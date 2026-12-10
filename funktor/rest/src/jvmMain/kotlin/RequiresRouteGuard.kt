@@ -1,8 +1,9 @@
 package io.peekandpoke.funktor.rest
 
 /**
- * Marks a route-params marker interface whose routes are safe only with a [RouteParamsGuard] that covers it
- * ([RouteParamsGuard.covers]); without one, [ValidateRoutesOnAppStarting] refuses the start (ULTRA-00094 item 6).
+ * Marks a route-params marker interface whose routes are safe only with a [RouteParamsGuard] that lists it in
+ * [RouteParamsGuard.covers]; without one, [RequiredGuardsBootCheck] refuses the start. A route body must not implement
+ * a marker: guards never see bodies (ULTRA-00094 item 6).
  */
 @MustBeDocumented
 @Target(AnnotationTarget.CLASS)

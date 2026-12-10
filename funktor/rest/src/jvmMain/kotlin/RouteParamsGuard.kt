@@ -14,8 +14,8 @@ import kotlin.reflect.KClass
  */
 interface RouteParamsGuard {
     /**
-     * The [RequiresRouteGuard] markers this guard enforces (a marker counts as covered when it is one of these or a
-     * subtype of one). Nothing by default.
+     * Every [RequiresRouteGuard] marker this guard enforces, by exact class: covering a supertype does not cover a
+     * marker. Nothing by default.
      */
     val covers: Set<KClass<*>> get() = emptySet()
 

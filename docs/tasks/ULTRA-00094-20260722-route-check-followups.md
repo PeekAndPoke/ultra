@@ -39,7 +39,7 @@ relies on the earlier failure point, and keep the message actionable.
 Checked before implementing: moving the check is a behaviour change for existing apps and removes the check for
 callers outside the boot runner. Nobody has decided that yet.
 
-What the code does today: `TypedRoute.Plain`, `WithParams` and `WithParamsAndBody` call `validateUriPattern()` in
+What the code did (corrected in round 1: `Sse`, not `Plain`): `TypedRoute.Sse`, `WithParams` and `WithParamsAndBody` call `validateUriPattern()` in
 `init` (`funktor/core/src/jvmMain/kotlin/broker/TypedRoute.kt:84-131`, check at `:170`). It throws
 `IllegalStateException("Route '...': misses route parameters [...] for route object '...'")` the moment a route is
 built.
@@ -420,6 +420,8 @@ custom guard if the member has no default (give it a default of "covers nothing"
 
 ### Item 6, first note: implemented (2026-12-10, wt/routes)
 
+As first committed (9b921589e); round 1 changed the coverage rule, its home and the message (see the round 1 fixes).
+
 - `funktor/rest`: `RequiresRouteGuard` (runtime annotation on classes); `RouteParamsGuard.covers` defaults to
   `emptySet()`; `ValidateRoutesOnAppStarting` takes `guards: Lazy<List<RouteParamsGuard>>` and, per route, reports
   every annotated marker among the params class and its supertypes that no guard covers (`marker.isSubclassOf(c)`
@@ -443,8 +445,52 @@ custom guard if the member has no default (give it a default of "covers nothing"
 - CHANGELOG lines. Breaking (behaviour): "funktor: an app composed by hand without `funktorSaas` no longer starts
   when a route's params implement `OrgAwareParam`; before, the route ran without the org check. `funktor(...)`
   always installs saas and is unaffected." Added: "funktor rest: `@RequiresRouteGuard` for marker interfaces of route
-  params, and `RouteParamsGuard.covers` (default: nothing); the start fails when a route's params implement a marked
-  interface no registered guard covers."
+  params, `RouteParamsGuard.covers` (default: nothing) and `RequiredGuardsBootCheck`: the start fails when a route's
+  params implement a marked interface that no registered guard lists in `covers` (exact class), and when a route's
+  body implements one (guards never see bodies). `RouteBootCheck.validateAll` (default: `validate` per route) lets a
+  check report one error over several routes." (Round 1 changed these lines.)
+
+### Items 1 and 6, round 1 fixes (2026-12-10)
+
+The ledger is under Review record. Each finding was checked against the code before acting; S-X1 did not survive
+(`Sse` already called `validateUriPattern` at the parent commit, so SSE routes are not newly checked).
+
+- I1 (MAJOR): coverage is exact, `marker in covers` over all registered guards. A guard covering a supertype (`Any`,
+  a parent marker) no longer covers an annotated marker; the spec case that asserted the opposite is inverted.
+  `RouteParamsGuard.covers` KDoc: "every marker it enforces, by exact class".
+- D-M6: the rule moved out of the runner into `RequiredGuardsBootCheck(guards) : RouteBootCheck`, registered in
+  `Funktor_Rest` after `UriParamsBootCheck`; `ValidateRoutesOnAppStarting` loses its `guards` parameter and is a thin
+  runner again. To report one error over several routes, `RouteBootCheck` gets `validateAll(routes)`, by default
+  `routes.flatMap { validate(it) }` (source compatible); the runner calls it once per check with all routes, so the
+  errors are grouped by check, then by route.
+- I7: one error per uncovered marker, listing its routes with the right number: "Marker 'M' (@RequiresRouteGuard) is
+  implemented by the params of 2 routes ('GET /a' (params 'P'), ...), but no registered RouteParamsGuard covers it,
+  so these routes would go unchecked. Fix: install the module that registers its guard (see the marker's KDoc; for
+  OrgAwareParam: funktorSaas), or declare the marker in your own guard's RouteParamsGuard.covers." The
+  `OrgAwareParam` KDoc names `funktorSaas` and its `OrgIsolationGuard`.
+- S-M5: a route whose body type (or a type argument of it, e.g. `List<X>`) implements a marker refuses the start,
+  whatever the guards: "Route 'POST /x': body 'B' implements 'M' (@RequiresRouteGuard), but markers on a body are
+  never guarded; move it to the params."
+- S-M2: tests for a marker reached through an unannotated intermediate interface and through an abstract base class,
+  and for two guards of which only the second covers. Annotated params classes are kept as markers of their own (an
+  app may mark a single params class; the annotation targets classes), with a test.
+- I2, I3: `UriParamsBootCheck` KDoc gives the real reason (a param outside the pattern travels as a query param,
+  codegen emits query params as optional, so a required one is easy to leave out and the call fails); the spec KDoc
+  names all four REST checks.
+- I5: the open-decision text said `Plain`; it was `Sse` (corrected above). I6: re-read the XML: core and all both
+  have 815 tests (14 and 77 result files), a coincidence, not a copy.
+- Mutants (all RED, restored, cmp-identical): X1 coverage by supertype again: rest 1 of 156; X2 direct supertypes
+  only: rest 1; X3 the params class itself not a marker: rest 1; X4 only the first guard read: rest 1; X5 the body
+  check dropped: rest 1; X6 body type arguments ignored: rest 1; X7 the runner calls `validate` per route instead of
+  `validateAll`: rest 1; X8e `RequiredGuardsBootCheck` not registered: e2e without saas 1 of 2; W3e and W4e re-run on
+  the new check: RED as before.
+- Suites after round 1 (XML counts, result files in brackets): core 815/0/0, 2 skipped (14), rest 156/0/0 (19),
+  codegen 105/0/0 (9), saas 84/0/0 (9), all 815/0/0 (77), demo 67/0/0 (14).
+- Residuals (recorded, not fixed; for the ULTRA-00095 red-team list, which the coordinator carries on master):
+  item 6 is closed for `OrgAwareParam` routes only: a route with a `Stored<X : OrgAware>` param that is not
+  `OrgAwareParam`, in an app without saas, still starts (S-M3; `OrgIsolationBootCheck` lives in saas; extending the
+  rule is a maintainer question). Routes mounted outside `ApiFeature`s (the public `Route.handle` in `routing.kt`)
+  are not start-checked at all (S-M4, pre-existing; a request-time fail-closed check is a maintainer question).
 
 The other two notes of item 6 (base-typed params, body-embedded refs) stay red-team scenarios. Base-typed params
 are covered by `OrgIsolationBootCheck` since item 2 round 3 (an error, not a warning): a `Stored<X>` param whose
@@ -521,6 +567,28 @@ Each finding checked against the code at be8fbe709 before acting.
 | 4 | NIT | `OrgIsolationSpec.kt:207-208` | Formatting of the A/B test's pairs. | CONFIRMED, fix | |
 | 4 | MINOR | ticket | Under `OrgAwareParam` an own-org row of another type passes the guard and reaches the handler as the wrong type; not cross-org; unsaid. | CONFIRMED, one sentence for the DOCS follow-up | Follows from the maintainer's ConsistentParam answer. |
 
+### Items 1 and 6, round 1 ledger (2026-12-10; rung 1; NOT clean: 1 MAJOR)
+
+Copied from the coordinator's ledger (commit 9b921589e).
+
+Verdict: UNCLEAN (implementation charter: 1 MAJOR). Domain and security: clean.
+
+| Id | Sev | Finding | Verified | Action |
+|---|---|---|---|---|
+| I1 = S-M1 = D-M1 | MAJOR | coverage by supertype (`isSubclassOf`, ValidateRoutesOnAppStarting.kt:88): `covers = {Any}` or a parent marker's guard silences an annotated marker | CONFIRMED (read :88) | exact match; spec :231 inverted; new mutant |
+| S-M2 = D-M3 = I4 | MINOR | no test with marker via intermediate interface / abstract base; no multi-guard case | CONFIRMED by reading the fixtures | add cases, mutate `superclasses`, `listOf(params)+`, one-guard-only |
+| I2 = D-M2 | MINOR | UriParamsBootCheck KDoc "never rendered nor matched" false | CONFIRMED (renderer renders as query) | reword |
+| I3 = D-N1 | MINOR | spec KDoc "two REST checks" | CONFIRMED | fix |
+| I5 | MINOR | ticket says Plain had the init check; it was Sse | CONFIRMED (parent commit :85) | fix ticket |
+| I6 | NIT | identical 815 counts for core and all | to check | re-read XML, correct |
+| S-M6 = D-M5 = I7 | NIT/MINOR | message: no "or declare it in your guard's covers", number, once per route | CONFIRMED | add the alternative, name saas for OrgAwareParam via the marker KDoc hint, one error per marker listing its routes |
+| D-M6 | MINOR | coverage rule inside the "thin runner" | CONFIRMED | move into `RequiredGuardsBootCheck : RouteBootCheck`, registered next to UriParamsBootCheck |
+| S-M3 = D-M4 | MINOR | entity side of item 6 (Stored<X:OrgAware> without OrgAwareParam, no saas) still open | CONFIRMED | record residual in ticket and red-team list (ULTRA-00095); extension is a maintainer question |
+| S-M5 | MINOR | a body implementing a marker is never guarded | CONFIRMED (guards get params only) | refuse at start: body type implementing a @RequiresRouteGuard marker ("move it to the params") |
+| S-M4 | MINOR | routes mounted outside ApiFeatures are not checked (pre-existing) | CONFIRMED (routing.kt Route.handle public) | record for red team; request-time fail-closed check is a maintainer question |
+| S-X1 | MINOR | SSE checked for the first time | NOT CONFIRMED: Sse had validateUriPattern at parent :85 | none |
+
+
 ## Maintainer decisions (2026-12-10)
 
 - Item 1: "A: move to boot check" (against the recommendation C). Delete the init calls of validateUriPattern in
@@ -568,3 +636,6 @@ Each finding checked against the code at be8fbe709 before acting.
 - 2026-12-10: master merged into wt/routes (fast-forward to a70991c98); items 1 and 6 (first note) implemented per
   the maintainer decisions (A, A): `UriParamsBootCheck` and the codegen refusal; `@RequiresRouteGuard` and
   `RouteParamsGuard.covers`. Suites green, 10 mutants RED. Gate next. IN REVIEW.
+- 2026-12-10: items 1 and 6 round 1 (rung 1) NOT clean (MAJOR: coverage by supertype); ledger copied; fixed on
+  wt/routes (exact coverage, `RequiredGuardsBootCheck`, body refusal, message per marker, tests, KDocs, residuals).
+  Round 2 next. IN REVIEW.
