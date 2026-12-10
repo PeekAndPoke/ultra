@@ -148,6 +148,15 @@ class ValidateRoutesOnAppStartingSpec : StringSpec({
         }
     }
 
+    "AuthChainBootCheck flags a route with no auth rules at all, which would serve PUBLIC (ULTRA-00059)" {
+        // Bypass addRoute: no group, so no floor is prepended
+        AuthChainBootCheck().validate(plainRoute("/naked", emptyList())) shouldBe listOf(
+            "Route 'GET /naked' has no auth rules even though its group declares a floor — internal invariant " +
+                    "violation (the floor must be prepended to every route); a normal ApiRoutes group cannot cause " +
+                    "this. Please report it."
+        )
+    }
+
     "AuthChainBootCheck passes a healthy chain" {
         AuthChainBootCheck().validate(plainRoute("/x", listOf(AuthRule.isSuperUser()))) shouldBe emptyList()
     }
