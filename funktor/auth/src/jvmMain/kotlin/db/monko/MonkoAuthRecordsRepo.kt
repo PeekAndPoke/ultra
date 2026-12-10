@@ -347,8 +347,12 @@ class MonkoAuthRecordsRepo(
         insertGeneration(AuthRecord.AuthGeneration(realm = realm, ownerId = owner, generation = 0, password = password))
 
     /** Inserts [record] under its fixed key; false when the key is taken. */
-    private suspend fun insertGeneration(record: AuthRecord.AuthGeneration): Boolean = try {
-        insert(AuthRecord.AuthGeneration.keyOf(record.realm, record.ownerId), record)
+    private suspend fun insertGeneration(record: AuthRecord.AuthGeneration): Boolean =
+        insertUnderKey(AuthRecord.AuthGeneration.keyOf(record.realm, record.ownerId), record)
+
+    /** Inserts [record] under [key]; false when the key is taken. */
+    override suspend fun insertUnderKey(key: String, record: AuthRecord): Boolean = try {
+        insert(key, record)
         true
     } catch (e: MonkoQueryException) {
         if (e.code == DUPLICATE_KEY) false else throw e

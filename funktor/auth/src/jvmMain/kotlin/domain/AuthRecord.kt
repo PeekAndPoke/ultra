@@ -122,6 +122,49 @@ sealed interface AuthRecord : Timestamped {
     }
 
     /**
+     * When the owner of an ACTIVE account was last told that someone signed up with its address (ULTRA-00051): the
+     * same growing delay as re-sent activation mails (`RealmTokenConfig.activationResendDelays`) keeps that notice
+     * from becoming a mail faucet. One per owner and realm, under the fixed key [keyOf]: inserted by the first notice,
+     * then only replaced while unchanged, so of concurrent sign-ups one sends.
+     */
+    data class SignUpAttemptNotice(
+        override val realm: RealmId,
+        override val ownerId: UserId,
+        /** When the first notice was sent. */
+        override val createdAt: MpInstant = MpInstant.Epoch,
+        override val updatedAt: MpInstant = createdAt,
+        /**
+         * Notices sent after the first; indexes `RealmTokenConfig.activationResendDelays`. Named like
+         * [PendingActivation.resends]: the conditional replace of both checks this field.
+         */
+        val resends: Int = 0,
+        /** When the last notice was sent; null means the first, at [createdAt]. */
+        val lastSentAt: MpInstant? = null,
+    ) : AuthRecord {
+        companion object : Polymorphic.TypedChild<SignUpAttemptNotice> {
+            override val identifier = "sign-up-attempt-notice"
+
+            /** The fixed `_key` of the record of [owner] in [realm]: a valid Arango key and Mongo `_id`. */
+            fun keyOf(realm: RealmId, owner: UserId): String =
+                "sun-" + Base64.getUrlEncoder().withoutPadding().encodeToString(
+                    MessageDigest.getInstance("SHA-256")
+                        .digest((realm.value + Char(0) + owner.value).toByteArray(Charsets.UTF_8))
+                )
+        }
+
+        /** Never expires: a record that went away would reset the delay. */
+        override val expiresAt: Long? = null
+
+        /** Carries no secret. */
+        override val token: String? = null
+
+        override val tokenHash: TokenHash? = null
+
+        override fun withCreatedAt(instant: MpInstant) = copy(createdAt = instant)
+        override fun withUpdatedAt(instant: MpInstant) = copy(updatedAt = instant)
+    }
+
+    /**
      * Single-use token sent to a user's email address to verify ownership at sign-up time.
      * Consumed by `EmailAndPasswordAuth.activateAccount`, which also removes the [PendingActivation]
      * marker. The activation page's own cancel button may also present it to `cancelSignUp`; the mail's cancel

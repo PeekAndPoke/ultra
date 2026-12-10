@@ -94,7 +94,7 @@ interface AuthRealm<USER : AuthUser> {
         val applicationName: String,
         val realm: AuthRealm<USER>,
         /**
-         * The renderings behind the three auth mails. An app overrides one by supplying its own
+         * The renderings behind the four auth mails. An app overrides one by supplying its own
          * subclass of that template; see [AuthEmailTemplates].
          */
         val templates: AuthEmailTemplates = AuthEmailTemplates(),
@@ -707,11 +707,23 @@ interface AuthRealm<USER : AuthUser> {
 
     /**
      * Signs up a new user. Providers should check their SignUp capability internally.
+     *
+     * A provider with the SignUp capability whose sign-up is refused as `notSupported` (a user adapter that creates
+     * no users) answers like any sign-up, with no session: an existing address answers so, and a 400 for a fresh one
+     * would tell them apart (ULTRA-00051). Logged as an error: the realm is misconfigured.
      */
     suspend fun signUp(request: AuthSignUpRequest): AuthSignUpResponse {
         val provider = getProvider(request.provider).supporting(Capability.SignUp)
 
-        val result = provider.signUp(realm = this, request = request)
+        val result = try {
+            provider.signUp(realm = this, request = request)
+        } catch (e: AuthError) {
+            if (e.code != AuthError.Code.NOT_SUPPORTED) throw e
+
+            deps.log.error("Sign-up through '${provider.id}' in realm '${id.value}' is not supported below the provider", e)
+
+            return AuthSignUpResponse(signIn = null, requiresActivation = true)
+        }
 
         // An account that has not proved it owns its address gets NO session. The provider has already
         // issued the activation token and mailed the link — the realm's whole share of activation is

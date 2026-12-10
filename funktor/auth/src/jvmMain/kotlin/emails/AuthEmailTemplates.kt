@@ -38,7 +38,7 @@ class AuthEmailTemplates(
     val signUpAttempt: SignUpAttemptEmailTemplate = DefaultSignUpAttemptEmailTemplate(layout),
 ) {
     companion object {
-        /** The three framework defaults sharing one [layout]. Same as `AuthEmailTemplates(layout)`. */
+        /** The four framework defaults sharing one [layout]. Same as `AuthEmailTemplates(layout)`. */
         fun default(layout: EmailLayout = EmailLayout.default) = AuthEmailTemplates(layout = layout)
     }
 
@@ -58,7 +58,7 @@ class AuthEmailTemplates(
 }
 
 /**
- * The closing line shared by all three mails.
+ * The closing line shared by all four mails.
  *
  * Extracted because it was six identical copies: a footer change should be one edit, and six copies
  * are how one of them silently keeps saying something else.

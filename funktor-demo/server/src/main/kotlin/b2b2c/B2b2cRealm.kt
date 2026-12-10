@@ -90,7 +90,7 @@ class B2b2cRealm(
 
         override suspend fun createForSignup(params: AuthUserAdapter.CreateUserForSignupParams): Stored<B2b2cUser> {
             // End-users are provisioned by their organisation for now. AuthError — not error() — so
-            // if a capability change ever exposes sign-up, the API fails closed as a 403, not a 500.
+            // if a capability change ever exposes sign-up, the API fails closed (no account), not a 500.
             throw AuthError.notSupported()
         }
 

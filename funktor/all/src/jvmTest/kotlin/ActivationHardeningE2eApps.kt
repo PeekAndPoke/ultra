@@ -198,6 +198,37 @@ object ActivateGate {
  * marker and passed the delay check, so the conditional write ALONE decides which one sends (ULTRA-00130). Off (0)
  * by default; [arm] for one burst, [disarm] after it.
  */
+/**
+ * Holds every armed sign-up just before its user is created, until all [arm]ed parties have arrived: each has
+ * passed the existence check, so all but one must lose at the unique index (ULTRA-00051 round 1).
+ */
+object SignUpGate {
+    @Volatile
+    private var parties: Int = 0
+
+    private val arrived = AtomicInteger(0)
+
+    @Volatile
+    private var allIn = CompletableDeferred<Unit>()
+
+    fun arm(parties: Int) {
+        arrived.set(0)
+        allIn = CompletableDeferred()
+        this.parties = parties
+    }
+
+    fun disarm() {
+        parties = 0
+        allIn.complete(Unit)
+    }
+
+    suspend fun beforeCreate() {
+        if (parties == 0) return
+        if (arrived.incrementAndGet() >= parties) allIn.complete(Unit)
+        withTimeout(10.seconds) { allIn.await() }
+    }
+}
+
 object ResendGate {
     @Volatile
     private var parties: Int = 0
@@ -305,8 +336,11 @@ class ActivationHardeningRealm(
 
         override suspend fun loadByEmail(email: EmailAddress) = store.byEmail(email)
 
-        override suspend fun createForSignup(params: AuthUserAdapter.CreateUserForSignupParams) =
-            store.create(TestUser(name = params.displayName, email = params.email))
+        override suspend fun createForSignup(params: AuthUserAdapter.CreateUserForSignupParams): Stored<TestUser> {
+            SignUpGate.beforeCreate()
+
+            return store.create(TestUser(name = params.displayName, email = params.email))
+        }
 
         override suspend fun activate(user: Stored<TestUser>, params: AuthUserAdapter.ActivateUserParams) =
             ActivateGate.activate(user) { store.update(user.modify { it.copy(name = params.displayName) }) }

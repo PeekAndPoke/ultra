@@ -18,6 +18,11 @@ import io.peekandpoke.ultra.vault.Stored
 
 interface AuthProvider {
 
+    /**
+     * What a sign-up did. [user] may be an account that existed before (an address signed up again, or the winner of
+     * a concurrent sign-up), not one this call created. With [requiresActivation] true the caller must never hand out
+     * a session: `AuthRealm.signUp` answers without one.
+     */
     data class SignUpResult<USER : AuthUser>(
         val user: Stored<USER>,
         val requiresActivation: Boolean,

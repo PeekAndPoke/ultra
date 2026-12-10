@@ -327,18 +327,21 @@ not.
 
 ## Spec
 
-- [ ] `AuthError` carries a closed `Code` set and implements `HasClientMessage`; the constructor
+- [x] `AuthError` carries a closed `Code` set and implements `HasClientMessage`; the constructor
       forces every site to pick a code
-- [ ] All 14 construction sites in the §1 table are mapped per the §4 table
-- [ ] The nine `AuthLoginApi` catch sites render `clientMessage`, never `message`
-- [ ] No caller-supplied `realm` / `provider` string is echoed into any response body
-- [ ] Sign-in: unknown-user path performs a dummy verification with the **configured** hasher
+- [x] All 14 construction sites in the §1 table are mapped per the §4 table
+- [x] The nine `AuthLoginApi` catch sites render `clientMessage`, never `message` (per the decision: one fixed
+      text per flow on the public routes)
+- [x] No caller-supplied `realm` / `provider` string is echoed into any response body (the bodies' messages; the
+      insights head echoes the url: ULTRA-00390)
+- [x] Sign-in: unknown-user path performs a dummy verification with the **configured** hasher
       before throwing `invalidCredentials`
-- [ ] Sign-up: already-exists path performs comparable work; all sign-up failure modes return an
-      identical status, body and approximate timing (option B)
-- [ ] Decision on option A recorded; follow-up task opened if deferred
-- [ ] Full detail still logged server-side with a correlation id
-- [ ] `recoverAccountInitPasswordReset` timing addressed or explicitly split into its own task
+- [x] Sign-up: superseded by option A (decided 2026-12-09): an active address answers 200 like a fresh one; the
+      timing left is in the QUESTIONs
+- [x] Decision on option A recorded (maintainer decisions 2026-12-09)
+- [ ] Full detail still logged server-side with a correlation id: logged with the code and the escaped detail,
+      no correlation id (QUESTION)
+- [x] `recoverAccountInitPasswordReset` timing split into its own task: ULTRA-00389
 
 ## Implementation notes
 
@@ -389,22 +392,25 @@ here: it belongs at the routing layer, not in `AuthError`. Worth its own task.
 
 ## Test evidence
 
-- [ ] Unit: every `AuthError.Code` maps to its expected `clientMessage`; the three provider specs
+- [x] Unit: every `AuthError.Code` maps to its expected `clientMessage`; the three provider specs
       pass with code assertions
-- [ ] Unit: sign-in against a `PasswordHasher` double — unknown user and wrong password each invoke
-      `check` exactly once
-- [ ] Unit: sign-up — already-exists and fresh-email paths perform the same number of hash operations
-- [ ] API: sign-in for unknown user vs wrong password → byte-identical response (status, body,
+- [x] Unit: sign-in against a `PasswordHasher` double — unknown user and wrong password each invoke
+      `check` exactly once (and `DummyPasswordHashSpec` through the real `Services` and hasher)
+- [x] Unit: sign-up — already-exists and fresh-email paths perform the same number of hash operations
+      (none: sign-up is email first and hashes nothing on any path)
+- [x] API: sign-in for unknown user vs wrong password → byte-identical response (status, body,
       message list)
-- [ ] API: sign-up failure modes → identical status and body; option-A gap documented if deferred
+- [x] API: sign-up failure modes → identical status and body (active, pending, fresh, a lost race, a realm
+      whose adapter creates no users)
 - [ ] API: no response body from any auth route contains a user id, an email, a realm id, a provider
       id, or the literal `"User already exists"`
-- [ ] API: a caller-supplied `realm` / `provider` string is never reflected in the body
-- [ ] End-to-end via `AppSpec`/`AppUnderTest` against **both DB backends via `MatrixTest2d`**
+- [x] API: a caller-supplied `realm` / `provider` string is never reflected in the body
+- [x] End-to-end via `AppSpec`/`AppUnderTest` against **both DB backends** (Karango and Monko subclasses of
+      `AuthEnumerationE2eSpec`, not `MatrixTest2d`)
       (`funktor/testing/src/jvmMain/kotlin/MatrixTest2d.kt:118`) — auth touches storage, and the
       existing storage specs are already split Karango/Monko
       (`AuthRecordStorageKarangoSpec.kt` / `AuthRecordStorageMonkoSpec.kt`)
-- [ ] Full test command(s) run + green: `./gradlew :funktor:auth:jvmTest`
+- [x] Full test command(s) run + green: `./gradlew :funktor:auth:jvmTest`
 
 ## Open questions
 
@@ -475,9 +481,33 @@ superseded. Password-recovery timing is ULTRA-00389.
   as one text per flow. The kraft login page now shows "Sign-in failed" where it showed "Invalid credentials".
 - QUESTION: the authenticated answers carry the code twice: the readable text as info (first, what the clients
   show) and the wire name as an error message, mirroring `session_ended` on a 401. A typed field instead?
-- QUESTION: sign-up timing. A fresh sign-up writes the user, two records and sends the activation mail; an active
-  address sends the notice only. Both send one mail inline, which dominates; not padded further. Moving mails off
-  the request path is ULTRA-00389's design.
+- QUESTION: sign-up timing (corrected in round 1). A fresh address: the user, the marker and two token records are
+  written and the activation mail goes out inline. An active address past its notice delay: one record write and
+  the notice inline. A pending address past its re-send delay: the re-sent mail inline. Inside a delay, and for
+  the loser of a race, nothing is written or sent. So two sign-ups in a row look alike for every kind of address
+  (the first mails, the second does not); what is left is the first call of each: the inline mail dominates, the
+  write pattern differs (a fresh address writes four rows, an active one one). ULTRA-00389 is about the recovery
+  mail only, so nothing queues the sign-up mails yet. Recommendation: one follow-up ticket that queues every auth
+  mail, as ULTRA-00389 does for recovery.
+- QUESTION: the owner notice waits out the same growing delay per account as re-sent activation mails
+  (`activationResendDelays`), stored per owner in a new `AuthRecord.SignUpAttemptNotice` (fixed key, inserted by the
+  first notice, then replaced only while unchanged; a throttled notice sends nothing and answers the same). This is
+  the coordinator's decision of round 1, reversible; it needs the maintainer's yes. Alternative: one fixed delay,
+  or a separate config list.
+- QUESTION: a realm whose user adapter creates no users (`createForSignup` throws `notSupported`) but whose provider
+  has the SignUp capability now answers a fresh address 200 with no session (was 400 "Sign-up failed"), logged as
+  an error; an existing address answers 200 there too, so a 400 told them apart. Chosen over refusing before the
+  lookup because nothing can know before the create that the adapter refuses (that would need new adapter API).
+  The cost: in such a misconfigured realm a user sees "check your mail" and no mail comes. It applies to every
+  provider, SSO included.
+- Known window (not closed): a sign-up that reads the address after a concurrent winner created the user but
+  before it wrote the pending marker takes the account for an active one and may send one notice to a pending
+  account. Bounded by the notice delay (one per burst); closing it needs a marker written before the user, which
+  the adapter contract does not allow.
+- QUESTION: breaking for custom implementations: `EmailAndPasswordAuth.Services` gains `dummyPasswordHash()`
+  without a default (a default could only hash per call, which made an unknown address the slow one) and three
+  notice-record methods; `AuthRecordStorage.Adapter` gains `insertRecordUnderKey`, its `Vault.Repo`
+  `insertUnderKey`. Every implementation in this repo is updated.
 - QUESTION: the refusals are logged at INFO with the code and the detail, without an error id (ULTRA-00053's id is
   for status-page answers). Enough?
 - QUESTION: `Messaging.sendSignUpAttemptEmail` has no default, so an app with its own `AuthRealm.Messaging` must add
@@ -486,6 +516,40 @@ superseded. Password-recovery timing is ULTRA-00389.
   (ULTRA-00390 decides that); the bodies' messages name no realm or provider.
 - Not done here: rate limiting (section 6), the `getRealm` existence oracle (Open questions), SSO sign-up refusals
   (unverified address and the like) stay 400 "Sign-up failed": the decision names the email sign-up.
+
+### Round 1 fixes (2026-12-10)
+
+- MAJOR A: `provider/DummyPasswordHashSpec.kt` (new) runs the real `EmailAndPasswordAuth.Services(deps)` over a
+  `CompoundPasswordHasher` of recording leaves in the order of `CompoundPasswordHasher.default`: two unknown-address
+  sign-ins check twice, on the primary (Argon2) leaf only; the dummy hash is made once, by the primary, and carries
+  its id.
+- MAJOR B: `noticeSignUpAttempt` reserves a slot first (`reserveSignUpAttemptNotice`): no record, insert one under
+  `SignUpAttemptNotice.keyOf(realm, owner)` (false when a concurrent notice inserted it); a record inside its delay,
+  nothing; past it, replace while `resends` is unchanged. Only the winner mails. New: `AuthRecord.SignUpAttemptNotice`,
+  `AuthRecordStorage.findSignUpAttemptNotice`, `insertSignUpAttemptNotice`, `replaceSignUpAttemptNoticeIfUnchanged`
+  (the existing conditional replace on `resends`), `Adapter.insertRecordUnderKey` (Karango and Monko share
+  `insertUnderKey` with the auth generation's insert).
+- MAJOR C: `EmailAndPasswordAuth.signUp`: a refused create reloads the address; a user there (the winner) answers
+  `SignUpResult(winner, requiresActivation = true)` and sends nothing; no user, the refusal is rethrown.
+- Security MINOR 6: `AuthRealm.signUp` answers a `NOT_SUPPORTED` refusal from below the provider like any sign-up,
+  with no session, logged as an error (see QUESTIONs). My lines in `AuthRealm.kt`: the `signUp` KDoc and its try/catch
+  around `provider.signUp`, and "three" to "four" in the `DefaultMessaging.templates` KDoc.
+- MINOR 1: `sendLogged` wraps the activation and the notice send (a throw becomes a failed `EmailResult`, logged);
+  the notice's bookkeeping is wrapped too; `CancellationException` is rethrown. The "Never fails" KDoc is true now.
+- MINOR 2: `Services.dummyPasswordHash()` has no default any more (a per-request `Services` has nothing to cache in).
+- MINOR 3 and 4: `AuthAnswers.refusalLogLine` escapes control characters and U+2028/U+2029 as `<0xNN>`; the
+  refusal is logged with `error.cause`.
+- MINOR 6: stale text fixed in `HasClientMessage` (ultra/common), `AuthRealm.kt` and `AuthEmailTemplates.kt` (four
+  mails), the `login.ts` comment (it cited "Realm not found: $realm"), `RealmTokenConfig.activationResendDelays`
+  KDoc (now also the notice), and the demo realms' "fails closed as a 403" comments (`B2bRealm`, `B2b2cRealm`).
+- MINOR 7: `AuthEmailTemplatesSpec` renders `signUpAttempt` in the branding list, the sender-name list, no-link
+  (en, de) and the German subject and body; `DefaultMessagingRetiredRecipientSpec` refuses it for a retired account.
+- MINOR 8: KDoc on `AuthProvider.SignUpResult`.
+- MINOR 9, for the coordinator (both on master): ULTRA-00127 section 3 and ULTRA-00128 (lines 31, 46, 85, 100) still
+  say an active address answers 400 "User already exists"; since this ticket it answers 200 and mails a throttled
+  notice.
+- NITs: `?: run { checkAgainstDummy(password); throw ... }` and `?: run { ...; return null }`; Spec checkboxes
+  current.
 
 ### Test evidence (2026-12-10)
 
@@ -521,6 +585,36 @@ superseded. Password-recovery timing is ULTRA-00389.
   `:funktor:all:jvmTest` 773 / 0 / 0; `:funktor-demo:server:test` 58 / 0 / 0. After that run only line wrapping and two KDoc lines changed;
   re-checked with `:funktor:auth:jvmTest` 448 / 0 / 0 and a compile of the funktor/all tests and the demo server.
 
+### Test evidence, round 1 (2026-12-10)
+
+- New tests: `DummyPasswordHashSpec` (real `Services`, recording leaves); `EmailAndPasswordAuthSpec`: the notice
+  inside its delay sends nothing and past it replaces the slot and sends one; a lost insert sends nothing; a
+  throwing notice mail or store, and a throwing activation mail, never fail the sign-up; a lost race answers the
+  winner and mails nothing; a `NOT_SUPPORTED` refusal answers 200 with no session through `AuthRealm.signUp`.
+  `AuthAnswersSpec` (log line escaping). `AuthRecordStorageBaseSpec` (Karango and Monko): the notice record
+  serializes and round-trips under its fixed key; of 20 parallel first inserts one lands; of 20 parallel replaces
+  from one read one lands. Mail specs as in MINOR 7. `AuthEnumerationE2eSpec` (both backends): three sign-ups of an
+  active address mail one notice and answer alike; past the delay (mutable clock) the next one goes out and
+  `resends` is 1 in the stored record; a burst of 12 sign-ups of one fresh address, held by the new `SignUpGate`
+  (`ActivationHardeningE2eApps`) until all passed the existence check, answers 200 to all, one account, one
+  activation mail.
+- Mutants (backup under `.build-claude/tools/`, mutate, run, restore, cmp), all RED, all restored:
+  - R1 constant dummy hash `"x:y:z"`: auth 1 of 461
+  - R2 dummy hash from a non-primary leaf (PBKDF2): auth 1 of 461
+  - R3 dummy hash cache removed: auth 1 of 461
+  - R4 notice delay check removed: e2e 2 of 16 (both backends)
+  - R5 race reload removed: e2e 2 of 16 (both backends; it survived before the `SignUpGate`), auth 1 of 461
+  - R6 `NOT_SUPPORTED` rethrown in `AuthRealm.signUp`: auth 1 of 461
+  - R7 log escaping removed: auth 1 of 461
+  - R9 `sendLogged` catch narrowed: auth 1 of 461
+  - R10 notice catch narrowed: auth 1 of 461
+  - R11 notice replace without the `resends` condition: auth 2 of 461 (both backends)
+  - R12k / R12m insert under key without the key (Karango / Monko): auth 9 of 461 each
+  - Not mutation-tested: MINOR 4 (the refusal log passes `error.cause`), a log call only.
+- Green (XML counts), one run under the heavy-build lock after the last change: `:funktor:auth:jvmTest` 461 / 0 / 0,
+  `:funktor:all:jvmTest` 778 / 0 / 0, `:funktor-demo:server:test` 58 / 0 / 0, `:ultra:codegen:test` 331 / 0 / 0,
+  `:ultra:common:jvmTest` 389 / 0 / 0, `:funktor:saas:jvmTest` 66 / 0 / 0.
+
 ### Proposed CHANGELOG
 
 - Breaking: funktor-auth: `AuthError(message, cause)` is gone; `AuthError(code: AuthError.Code, message, cause)`
@@ -532,23 +626,38 @@ superseded. Password-recovery timing is ULTRA-00389.
 - Breaking: funktor-auth: a refused `setPassword` or `refreshToken` answers the code's text as an info message and
   its wire name (e.g. `invalid_credentials`, `password_changed_meanwhile`) as an error message. (ULTRA-00051)
 - Breaking: funktor-auth: email sign-up with the address of an ACTIVE account answers 200 like a fresh sign-up
-  (was 400 "User already exists") and mails the owner a notice. `AuthRealm.Messaging` gains
-  `sendSignUpAttemptEmail(user)` (no default: an app's own `Messaging` must implement it); `AuthEmailTemplates` gains
-  `signUpAttempt` (`SignUpAttemptEmailTemplate`, default en/de). (ULTRA-00051)
-- Fixes: funktor-auth: sign-in with an unknown address, or for an account without a password, runs one password
-  check against a dummy hash from the configured hasher, so its timing no longer tells. (ULTRA-00051)
+  (was 400 "User already exists") and mails the owner a notice, at most once per `activationResendDelays` step per
+  account (stored in the new auth record `sign-up-attempt-notice`). `AuthRealm.Messaging` gains
+  `sendSignUpAttemptEmail(user)` (no default: an app's own `Messaging` must implement it; it should not throw, a throw
+  is logged and the sign-up answers as always); `AuthEmailTemplates` gains `signUpAttempt`
+  (`SignUpAttemptEmailTemplate`, default en/de). (ULTRA-00051)
+- Fixes: funktor-auth: sign-in with an unknown address, or for an account without a password, no longer skips the
+  password hash: it runs one check against a dummy hash made once by the configured hasher. Against a wrong
+  password two database reads remain (the auth generation and the password record), so the timing is closer, not
+  equal. (ULTRA-00051)
+- Fixes: funktor-auth: the losers of concurrent sign-ups of one fresh address answer 200 like the winner (were 400),
+  and a realm whose user adapter refuses sign-up answers 200 with no session (was 400), logged as an error.
+  (ULTRA-00051)
+- Breaking: funktor-auth: `EmailAndPasswordAuth.Services` gains `dummyPasswordHash()` (no default) and three methods
+  for the notice record; `AuthRecordStorage.Adapter` gains `insertRecordUnderKey`, `Adapter.Vault.Repo`
+  `insertUnderKey`. (ULTRA-00051)
+- Changed: funktor-auth: a refused auth call is logged with its cause, and control characters in its detail are
+  escaped. (ULTRA-00051)
 
 ### Docs statements made false (not edited; for the DOCS follow-up)
 
 - `docs-site/src/data/llms/funktor.md:267`: "an ACTIVE address answers "User already exists" (400)".
-- `docs-site/src/pages/ultra/funktor/auth.astro:195-198` (Aside): an active address answers "User already exists",
+- `docs-site/src/pages/ultra/funktor/auth.astro:194-197` (Aside): an active address answers "User already exists",
   "the sign-up form still tells whether an address has an account".
 - `docs-site/src/pages/ultra/funktor/auth.astro:185`: "Someone signs in: "Invalid credentials"" (now "Sign-in
   failed").
 - `docs-site/src/data/llms/funktor.md:410`, `auth.astro:394`: a losing password change "answers 400 "Password
   changed meanwhile, try again"": still the first message, now followed by the code.
-- `docs-site/src/data/llms/funktor.md:628` ("`AuthEmailTemplates` holds the three"), `messaging.astro:131, 164`
-  ("the auth module's three transactional mails", "all three mails"): now four.
+- `docs-site/src/data/llms/funktor.md:603, 628, 645` ("The three transactional auth mails", "`AuthEmailTemplates`
+  holds the three", "all three mails share it"), `messaging.astro:131, 164` ("the auth module's three transactional
+  mails", "all three mails"): now four.
+- `docs-site/src/data/llms/funktor.md:278`, `auth.astro:220` (`activationResendDelays`: "wait before each re-send"):
+  the same delays now space the owner notices.
 
 ## Review record (filled by /feature-review)
 
@@ -558,7 +667,29 @@ superseded. Password-recovery timing is ULTRA-00389.
 | 2. Domain expert | | |
 | 3. Security | | |
 
-Fixes applied: ...
+Fixes applied: see the round ledgers.
+
+### Round 1 ledger (2026-12-10; all three charters NOT clean)
+
+Each finding checked against the code before acting (paths at 400ff97c2).
+
+| Round | Sev | path:line | Claim | Disposition | Reason |
+|---|---|---|---|---|---|
+| 1 | MAJOR A | `provider/EmailAndPasswordAuth.kt:239-242` | `DefaultServices.dummyPasswordHash` never runs in a test | CONFIRMED, fix | the unit specs use a `Services` double; the specs with real `Services(deps)` never sign in an unknown address |
+| 1 | MAJOR B | `provider/EmailAndPasswordAuth.kt:579-585` | the owner notice is unthrottled and inline: a mail faucet, and two sign-ups in a row tell active (both mail) from pending (second within the delay, no mail) | CONFIRMED, fix (coordinator decision, QUESTION to the maintainer) | `noticeSignUpAttempt` sends on every call; `reSendIfPending` is throttled |
+| 1 | MAJOR C | `provider/SignUpUser.kt:25-26`, `EmailAndPasswordAuth.kt:527` | the losers of a sign-up race on a fresh address get 400 while an existing account always gets 200 | CONFIRMED, fix | the create refusal becomes `userAlreadyExists`, rendered "Sign-up failed" 400 |
+| 1 | MINOR 1 | `EmailAndPasswordAuth.kt:578, 664` | a throwing `Messaging` fails the sign-up (500) on one path only; "Never fails" KDoc is false | CONFIRMED, fix | neither send is wrapped |
+| 1 | MINOR 2 | `EmailAndPasswordAuth.kt:128` | the `Services.dummyPasswordHash` default hashes on every call: a custom `Services` pays a hash plus a check for an unknown address | CONFIRMED, fix (default removed) | a cache in an interface default would key on the `Services` instance, which is built per request |
+| 1 | MINOR 3 | `api/authAnswers.kt:33` | log forging: caller-supplied realm/provider names reach the log line raw | CONFIRMED, fix | `providerNotFound` and `realmNotFound` interpolate the path segment into `message` |
+| 1 | MINOR 4 | `api/authAnswers.kt:33` | the refusal log drops `error.cause` | CONFIRMED, fix | `info(String)` only |
+| 1 | MINOR 5 | ticket, Proposed CHANGELOG | timing line overstates; two DB reads left unnamed; the new `Messaging` method's no-throw contract unsaid | CONFIRMED, fix | |
+| 1 | MINOR 6 | `HasClientMessage.kt:7-8`, `AuthRealm.kt:97`, `AuthEmailTemplates.kt:41, 61`, `login.ts:56-63`, ticket docs refs | stale text ("until ULTRA-00051", "three mails", "Realm not found: $realm") | CONFIRMED, fix | |
+| 1 | MINOR (security 6) | `AuthRealm.signUp`, `SignUpUser.kt` | an adapter that refuses sign-up (`notSupported`) on a fresh address answers 400 while an existing address answers 200 | CONFIRMED, fix | see Round 1 fixes for the choice |
+| 1 | MINOR 7 | `emails/AuthEmailTemplatesSpec.kt` | `signUpAttempt` missing from the all-mails lists; the de rendering untested | CONFIRMED, fix | |
+| 1 | MINOR 8 | `provider/AuthProvider.kt:21` | `SignUpResult` KDoc says nothing of a pre-existing user or of "no session" | CONFIRMED, fix | |
+| 1 | MINOR 9 | ULTRA-00127, ULTRA-00128 | their premises (400 for an active address) are stale | CONFIRMED, note only | they are on master: listed below for the coordinator |
+| 1 | NIT | `EmailAndPasswordAuth.kt:434, 1173` | `.also { }` on a throw / null reads oddly | CONFIRMED, fix | |
+| 1 | NIT | ticket Spec | checkboxes stale | CONFIRMED, fix | |
 
 **Red-team follow-up**: ULTRA-00058 (redteam error disclosure)
 
@@ -574,3 +705,5 @@ Fixes applied: ...
 - 2026-10-21: numbered ULTRA-00051 (was `docs/tasks/20260720-auth-error-account-enumeration.md`).
 - 2026-12-10: implemented on wt/routes (codes, generic public answers, active-address sign-up with an owner notice, dummy hash); IN REVIEW.
 - 2026-12-10: IN PROGRESS. IN REVIEW: implemented on wt/routes, waiting for the review gate
+- 2026-12-10: review round 1 NOT clean (3 MAJOR, MINORs); all confirmed and fixed on wt/routes (ledger and Round 1
+  fixes above); waiting for round 2.

@@ -123,10 +123,11 @@ class EmailAndPasswordAuth(
         fun passwordNeedsRehash(hash: String): Boolean
 
         /**
-         * A hash of a random password, made by the configured hasher: a check against it costs what a real check
-         * costs, which is what an unknown address must cost at sign-in. The default hashes anew on every call.
+         * A hash of a password nobody knows, made by the configured hasher: a check against it costs what a real
+         * check costs, which is what an unknown address must cost at sign-in. Make it once per hasher, not per call:
+         * a hash on every call would make the unknown address the slow one.
          */
-        fun dummyPasswordHash(): String = hashPassword(DUMMY_PASSWORD)
+        fun dummyPasswordHash(): String
 
         /** Replace the password record [record] in place while it still exists; false when it is gone */
         suspend fun replacePasswordRecord(record: Stored<AuthRecord.Password>): Boolean
@@ -176,6 +177,18 @@ class EmailAndPasswordAuth(
 
         /** Find the pending-activation marker for [realm] / [owner], or null when activated */
         suspend fun findPendingActivation(realm: RealmId, owner: UserId): Stored<AuthRecord.PendingActivation>?
+
+        /** The sign-up-attempt notice record of [owner] in [realm], or null before the first notice */
+        suspend fun findSignUpAttemptNotice(realm: RealmId, owner: UserId): Stored<AuthRecord.SignUpAttemptNotice>?
+
+        /** Insert the first notice record of its owner; false when one exists (another notice won) */
+        suspend fun insertSignUpAttemptNotice(record: AuthRecord.SignUpAttemptNotice): Boolean
+
+        /** Replace the notice record [read] with [next] only while unchanged since; null otherwise */
+        suspend fun replaceSignUpAttemptNotice(
+            read: Stored<AuthRecord.SignUpAttemptNotice>,
+            next: Stored<AuthRecord.SignUpAttemptNotice>,
+        ): Stored<AuthRecord.SignUpAttemptNotice>?
 
         /** Replace the pending-activation marker [read] with [next] only while it is unclaimed and unchanged since; null otherwise */
         suspend fun replacePendingActivation(
@@ -326,6 +339,27 @@ class EmailAndPasswordAuth(
         }
 
         /** @{inheritDoc} */
+        override suspend fun findSignUpAttemptNotice(
+            realm: RealmId,
+            owner: UserId,
+        ): Stored<AuthRecord.SignUpAttemptNotice>? {
+            return authRecordStorage.findSignUpAttemptNotice(realm = realm, owner = owner)
+        }
+
+        /** @{inheritDoc} */
+        override suspend fun insertSignUpAttemptNotice(record: AuthRecord.SignUpAttemptNotice): Boolean {
+            return authRecordStorage.insertSignUpAttemptNotice(record)
+        }
+
+        /** @{inheritDoc} */
+        override suspend fun replaceSignUpAttemptNotice(
+            read: Stored<AuthRecord.SignUpAttemptNotice>,
+            next: Stored<AuthRecord.SignUpAttemptNotice>,
+        ): Stored<AuthRecord.SignUpAttemptNotice>? {
+            return authRecordStorage.replaceSignUpAttemptNoticeIfUnchanged(read = read, next = next)
+        }
+
+        /** @{inheritDoc} */
         override suspend fun replacePendingActivation(
             read: Stored<AuthRecord.PendingActivation>,
             next: Stored<AuthRecord.PendingActivation>,
@@ -431,7 +465,7 @@ class EmailAndPasswordAuth(
             ?: throw AuthError.invalidCredentials()
         // Load user. An unknown address costs the same hash check as a known one, or the timing tells (ULTRA-00051).
         val user = realm.users.loadByEmail(email)
-            ?: throw AuthError.invalidCredentials().also { checkAgainstDummy(password) }
+            ?: run { checkAgainstDummy(password); throw AuthError.invalidCredentials() }
         // BEFORE the check: the session stores it, so a password change or reset after this read ends the session
         val generation = realm.authGenerationOf(UserId(user._id))
         // Validate password — and keep WHICH password record was proven, see below.
@@ -515,16 +549,24 @@ class EmailAndPasswordAuth(
         if (existing != null && !realm.retirePendingAccount(UserId(existing._id), expiredOnly = true)) {
             // Still pending: signing up again is how a new link is asked for. Active: the address is taken, and its
             // owner gets a notice. Both answer exactly like a fresh sign-up, so the answer tells nobody whether an
-            // account exists (ULTRA-00051).
+            // account exists (ULTRA-00051). Both mails wait out the same growing delay per account.
             if (!reSendIfPending(realm = realm, user = existing)) noticeSignUpAttempt(realm = realm, user = existing)
 
             return AuthProvider.SignUpResult(user = existing, requiresActivation = true)
         }
-        // Create user via realm hook
-        // NOTE: The check above is a best-effort guard. A unique index on email in the user repository
-        //       is required to prevent a TOCTOU race under concurrent sign-ups.
-        // A duplicate key from a concurrent sign-up race is "already exists"; see createForSignupOrRefuse.
-        val user = realm.users.createForSignupOrRefuse(createParams)
+        // Create user via realm hook. The check above is best-effort: a unique index on email in the user repository
+        // refuses the losers of concurrent sign-ups of one address.
+        val user = try {
+            realm.users.createForSignupOrRefuse(createParams)
+        } catch (e: AuthError) {
+            // Lost to a concurrent sign-up of the same address: answer like it, and send nothing, as the winner
+            // mails the link. Its marker may not be written yet, so this cannot tell pending from active: no notice.
+            val winner = realm.users.loadByEmail(createParams.email) ?: throw e
+
+            log.info("Sign-up of ${winner._id} lost a race to a concurrent sign-up of the same address")
+
+            return AuthProvider.SignUpResult(user = winner, requiresActivation = true)
+        }
         // Mark the account as not-yet-activated FIRST, before any mail. NO password (email first): it is chosen
         // on the activation page, so an account that has not proven its address never holds a credential — a
         // pre-registering attacker has nothing to sign in with. `createdAt` explicitly: the expiry counts from it.
@@ -575,13 +617,62 @@ class EmailAndPasswordAuth(
         return true
     }
 
-    /** Mails the owner of the active account [user] that someone signed up with its address. Never fails. */
+    /**
+     * Mails the owner of the active account [user] that someone signed up with its address, once the account's
+     * growing delay allows (the delays of re-sent activation mails), else silently nothing. Never fails the sign-up:
+     * a failing store or mail is logged.
+     */
     private suspend fun <USER : AuthUser> noticeSignUpAttempt(realm: AuthRealm<USER>, user: Stored<USER>) {
-        val emailResult = realm.messaging.sendSignUpAttemptEmail(user)
-
-        if (emailResult.success.not()) {
-            log.warning("Sending the 'Sign-up attempt' email failed for user ${user._id}")
+        try {
+            if (reserveSignUpAttemptNotice(realm = realm, owner = UserId(user._id))) {
+                sendLogged(what = "Sign-up attempt", user = user) { realm.messaging.sendSignUpAttemptEmail(user) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            log.warning("The 'Sign-up attempt' notice for user ${user._id} failed: ${e.message}")
         }
+    }
+
+    /**
+     * Reserves the next notice slot of [owner] BEFORE the mail, so a failing or slow mail cannot be retried at full
+     * speed: the first notice inserts the record under its fixed key, a later one replaces it while unchanged. Of
+     * concurrent notices only one write lands; true for that one.
+     */
+    private suspend fun reserveSignUpAttemptNotice(realm: AuthRealm<*>, owner: UserId): Boolean {
+        val now = services.instantNow()
+
+        val read = services.findSignUpAttemptNotice(realm = realm.id, owner = owner)
+            ?: return services.insertSignUpAttemptNotice(
+                AuthRecord.SignUpAttemptNotice(realm = realm.id, ownerId = owner, createdAt = now)
+            )
+
+        val nextAt = (read.value.lastSentAt ?: read.value.createdAt)
+            .plus(realm.tokenConfig.activationResendDelay(read.value.resends))
+
+        if (nextAt > now) return false
+
+        return services.replaceSignUpAttemptNotice(
+            read = read,
+            next = read.modify { it.copy(resends = it.resends + 1, lastSentAt = now) },
+        ) != null
+    }
+
+    /** Sends one auth mail for [user]; a failed or throwing [send] is logged and answered as a failure, never thrown. */
+    private suspend fun sendLogged(what: String, user: Stored<*>, send: suspend () -> EmailResult): EmailResult {
+        val result = try {
+            send()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            EmailResult.ofError(e)
+        }
+
+        if (result.success.not()) {
+            log.warning("Sending the '$what' email failed for user ${user._id}")
+        }
+
+        return result
     }
 
     /** When the next re-sent activation mail becomes possible for this marker's account. */
@@ -658,27 +749,22 @@ class EmailAndPasswordAuth(
             keep = realm.tokenConfig.maxSignUpCancelTokens,
         )
 
-        val emailResult = realm.messaging.sendAccountActivationEmail(
-            user = user,
-            activationUrl = buildUri(frontendUrls.routes.activateAccount.pattern) {
-                set(AuthFrontendRoutes.PROVIDER_PARAM, id)
-                set(AuthFrontendRoutes.TOKEN_PARAM, token)
-            },
-            cancelUrl = buildUri(frontendUrls.routes.cancelSignUp.pattern) {
-                set(AuthFrontendRoutes.PROVIDER_PARAM, id)
-                set(AuthFrontendRoutes.TOKEN_PARAM, cancelToken)
-            },
-        )
-
-        if (emailResult.success.not()) {
-            // The account stays pending. The ways back are signing up again and a password reset, which
-            // proves the same mailbox and clears the marker - see [recoverAccountSetPasswordWithToken].
-            log.warning(
-                "Sending 'Account Activation' Email failed for user ${user._id} ${user.value.email}"
+        // A failed or throwing send is logged, never thrown: the account stays pending, and the ways back are signing
+        // up again and a password reset, which proves the same mailbox and clears the marker - see
+        // [recoverAccountSetPasswordWithToken]. A throw would also answer this sign-up unlike the others.
+        return sendLogged(what = "Account Activation", user = user) {
+            realm.messaging.sendAccountActivationEmail(
+                user = user,
+                activationUrl = buildUri(frontendUrls.routes.activateAccount.pattern) {
+                    set(AuthFrontendRoutes.PROVIDER_PARAM, id)
+                    set(AuthFrontendRoutes.TOKEN_PARAM, token)
+                },
+                cancelUrl = buildUri(frontendUrls.routes.cancelSignUp.pattern) {
+                    set(AuthFrontendRoutes.PROVIDER_PARAM, id)
+                    set(AuthFrontendRoutes.TOKEN_PARAM, cancelToken)
+                },
             )
         }
-
-        return emailResult
     }
 
     /**
@@ -1170,7 +1256,7 @@ class EmailAndPasswordAuth(
         val record = services
             .findLatestPasswordRecord(realm = realm.id, owner = UserId(user._id))
             // An account without a password (email first, SSO only) costs the same hash check as one with one
-            ?: return null.also { checkAgainstDummy(password) }
+            ?: run { checkAgainstDummy(password); return null }
 
         return record.takeIf { services.checkPassword(plaintext = password, hash = record.resolve().token) }
     }

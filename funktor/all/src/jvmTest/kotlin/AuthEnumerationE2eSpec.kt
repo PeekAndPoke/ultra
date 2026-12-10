@@ -28,9 +28,15 @@ import io.peekandpoke.funktor.messaging.senders.CapturedEmails
 import io.peekandpoke.funktor.messaging.senders.hrefs
 import io.peekandpoke.funktor.testing.AppSpec
 import io.peekandpoke.ultra.common.decodeUriComponent
+import io.peekandpoke.ultra.datetime.Kronos
 import io.peekandpoke.ultra.model.Message
 import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.UserId
+import io.peekandpoke.ultra.vault.value
+import kotlin.time.Duration.Companion.minutes
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 
 class AuthEnumerationKarangoE2eSpec : AuthEnumerationE2eSpec(activationHardeningKarangoApp) {
     override val users: HardeningUsers by service(HardeningKaUsersRepo::class)
@@ -53,6 +59,9 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
     private val api by service(AuthApiFeature::class)
     private val authSystem by service(AuthSystem::class)
     private val emails by service(CapturedEmails::class)
+    private val records get() = authSystem.deps.storage.authRecords
+    private val kronos get() = kontainer.get(Kronos::class) as Kronos.Mutable
+    private val tokenConfig get() = authSystem.getRealm(ActivationHardeningRealm.REALM).tokenConfig
 
     private val realmParam = RealmParam(realm = ActivationHardeningRealm.REALM)
     private val provider = EmailAndPasswordAuth.ID
@@ -177,6 +186,83 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
                     isPending(id) shouldBe false
                     signIn(active, password).second.shouldNotBeNull()
                 }
+            }
+
+            "mails one notice within the account's delay, however often, and answers every time alike" {
+                // Round 1: anyone may sign an address up, so an unthrottled notice was a mail faucet, and two sign-ups in
+                // a row told an active address (two mails) from a pending one (the second within its delay: none).
+                val active = freshEmail("active")
+                val id = activeAccount(active)
+                val fresh = signUp(freshEmail("fresh"))
+                emails.clear()
+
+                repeat(3) { signUp(active) shouldBe fresh }
+
+                emails.capturedTo(active) shouldHaveSize 1
+
+                val record = withClue("the slot is stored per owner, as written") {
+                    records.findSignUpAttemptNotice(ActivationHardeningRealm.REALM, UserId(id)).shouldNotBeNull()
+                        .also { it.value.resends shouldBe 0 }
+                }
+
+                withClue("past the first delay the next notice goes out, and the slot moves on") {
+                    try {
+                        kronos.mutate { advanceBy(tokenConfig.activationResendDelay(record.value.resends) + 1.minutes) }
+
+                        signUp(active) shouldBe fresh
+                        emails.capturedTo(active) shouldHaveSize 2
+                        records.findSignUpAttemptNotice(ActivationHardeningRealm.REALM, UserId(id)).shouldNotBeNull()
+                            .value.resends shouldBe 1
+                    } finally {
+                        kronos.set(Kronos.systemUtc)
+                    }
+                }
+            }
+        }
+
+        "A burst of sign-ups of one FRESH address answers 200 to every one, and creates one account" {
+            // Round 1: the losers of the unique index got 400 while an existing address always gets 200.
+            val email = freshEmail("burst")
+            emails.clear()
+
+            var answers: List<Answer> = emptyList()
+
+            // Every request passes the existence check before any creates: all but one lose at the unique index
+            SignUpGate.arm(parties = 12)
+
+            try {
+                apiApp {
+                    anonymous {
+                        answers = coroutineScope {
+                            (1..12).map {
+                                async {
+                                    var answer: Answer? = null
+                                    api.authLogin.signUp(
+                                        realmParam,
+                                        body = AuthSignUpRequest.EmailAndPassword(provider = provider, email = email),
+                                    ) {
+                                        val response = apiResponse<Any?>()
+                                        val messages = response.messages.orEmpty().map { it.type to it.text }
+                                        answer = Answer(status, response.data, messages)
+                                    }
+                                    answer.shouldNotBeNull()
+                                }
+                            }.awaitAll()
+                        }
+                    }
+                }
+            } finally {
+                SignUpGate.disarm()
+            }
+
+            answers shouldHaveSize 12
+
+            answers.map { it.status }.toSet() shouldBe setOf(HttpStatusCode.OK)
+            answers.toSet() shouldHaveSize 1
+
+            withClue("one account, one activation mail with its link") {
+                users.byEmail(EmailAddress.of(email)).shouldNotBeNull()
+                emails.capturedTo(email).count { it.hrefs().any { href -> href.startsWith(activationLinkPrefix) } } shouldBe 1
             }
         }
 
