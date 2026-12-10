@@ -51,16 +51,36 @@ the hash alone.
 trap activated after it: Back from an anchor inside an upper trap lands on the upper trap's entry, and the lower
 trap no longer takes that for a Back past itself.
 
+**Load id (review round 2, maintainer decision 2026-12-10):** the counter restarts at 0 on every page load, while
+markers of an earlier load stay in the history (F5, then a reopened modal ignored the first Back onto an old
+marker with a higher number), and a separately compiled bundle has a counter of its own. The marker is now
+`--navigation-trap-<loadId>-<n>--`, the load id made once per page load and bundle (`Date.now()` plus a random
+part, base 36). `activationOf` returns null for any marker without this load's id, so a foreign or stale marker
+reaches the block as on master.
+
+**doGoBack (review round 2):** `deactivate()` now takes the marker and the pushed address when it queues the back;
+a reactivation before the queue runs no longer changes what `doGoBack` compares with. Its logic is unchanged
+(ULTRA-00266).
+
 Known and left as is:
 
 - An anchor back to the fragment the page had at activation (`/docs#intro`, then `#details`, then a link to
   `#intro`) lands on the address the trap pushed, so step 1 reads it as Back and runs the block.
+- Review round 2, recorded by maintainer decision (2026-12-10): an anchor after a PUSHED same-page `navToUri`
+  (or after a page change under a layout trap) still runs the block. The entry address is followed only for
+  `replaceUri`, which keeps the trap's state; a pushed entry is not the trap's, so step 2 compares with the old
+  entry's address.
+- Review round 2, recorded: a multi-entry Back (long-press on Back, `history.go(-2)`) to an earlier fragment
+  position of the same page is taken for an anchor (a popstate does not say how far it went), and the trap's
+  entry stays ahead in the history.
 - Not verified: a `replaceUri` to the very same address (no change) does not move `entryHref`, which is harmless.
 - Found while writing the round-1 tests, the same on the pre-ticket code: under path routing a `history.go(-2)`
   to an earlier entry of ANOTHER page does not reach the trap's block at all (the router follows that
   popstate and the page with the trap goes away first, as observed). The test therefore goes back to an earlier
-  address of the same page (`/list?f=0`), which is what step 2 decides. QUESTION: should a Back that leaves the
-  page reach the trap? It never did.
+  address of the same page (`/list?f=0`), which is what step 2 decides. QUESTION: under path routing a Back that
+  leaves the page does not reach a page-scoped trap (the page unmounts first); under hash routing, and for a
+  trap that outlives the page (a layout trap), it does. Should a Back that leaves the page reach a page-scoped
+  trap under path routing too? It never did.
 - After an anchor, the trap's entry is no longer the current one, so closing the trap
 does not go back (its `doGoBack` only acts on its own entry); the trap's entry and the fragment entry stay in
 the history, as after a `replaceUri` while the trap is up (ULTRA-00266).
@@ -80,7 +100,11 @@ The switch stays (coordinator decision, review round 1: all three reviewers foun
 
 - **Fixes:** kraft `BackNavigationTrap` no longer fires on an in-page anchor (`href="#section"`) under path
   routing: an active trap kept the user on the page (`Stop`) or silently switched itself off (`Continue`)
-  (ULTRA-00203).
+  (ULTRA-00203). This holds for an anchor on the trap's entry, also after a `replaceUri` while the trap is up; after
+  a pushed `navToUri` an anchor still runs the block.
+- **Changed:** kraft `BackNavigationTrap` with stacked traps: a lower trap ignores Back/Forward onto a later
+  trap's entry of the same page load; markers now carry a page-load id, so markers left by an earlier load or
+  another bundle are no longer misread (ULTRA-00203).
 
 ### Docs
 
@@ -110,6 +134,20 @@ The switch stays (coordinator decision, review round 1: all three reviewers foun
   | B3 activation check dropped | 1 | anchor inside an upper trap |
 - [x] Suites via wt-gradle, counts from the XML: `:kraft:core-tests:jsTest` 622 tests, 0 failures;
       `:kraft:semanticui:jsTest` (FadingModal uses the trap) 31 tests, 0 failures.
+- [x] Review round 2 tests, the spec now has 11: "Back onto an entry with a trap marker of an earlier page load
+      invokes the trap" (`--navigation-trap-999--` on the entry below: RED on a3bf4608, whose prefix is the mutant
+      L1 below, the block ran 0 times), "Back onto an entry with a trap marker of another page load invokes the
+      trap" (`--navigation-trap-otherload-999--`: a guard, green on a3bf4608 too, which could not parse it), "Back
+      from the upper trap's entry invokes the upper trap and not the lower one".
+- [x] Round 2 mutants, same protocol, 11 tests in the spec, both killed:
+  | Mutant | Failures | Killed by |
+  |---|---|---|
+  | L1 load id check removed (prefix `--navigation-trap-` again) | 1 | marker of an earlier page load |
+  | L2 ignore every trap marker (`activationOf(...) != null`) | 1 | Back from the upper trap's entry |
+- [ ] The `doGoBack` capture (deactivate then activate before the queue runs) has no test: the race needs the queue
+      held between the two calls; it is a two-line change of what is read, not of the logic.
+- [x] Suites after round 2, counts from the XML: `:kraft:core-tests:jsTest` 629 tests, 0 failures;
+      `:kraft:semanticui:jsTest` 31 tests, 0 failures.
 
 ## Review record — the LEDGER (filled by /feature-review)
 
@@ -120,8 +158,19 @@ The switch stays (coordinator decision, review round 1: all three reviewers foun
 | 1 | MINOR | `BackNavigationTrap.kt` `onPopState` | Stacked traps: Back from an anchor entry lands on the upper trap's entry and fires the lower trap's block | fix | an activation sequence number in the marker; a trap ignores markers of traps activated after it |
 | 1 | MINOR | ticket | An anchor back to the activation-time fragment (`#intro` to `#details` to `#intro`) looks like Back | record | under "Known and left as is" unless the fix covers it |
 | 1 | decision | `kraft/core-tests/karma.config.d/history-throttle.js` | `--disable-ipc-flooding-protection` | keep (coordinator decision, all three reviewers found it sound) | |
+| 2 | MAJOR (all three) | `BackNavigationTrap.kt` `activationOf` | The activation counter restarts at 0 on reload while old markers survive in the history: after F5 a reopened modal ignores the first Back; two separately compiled bundles misread each other's markers | fix (maintainer decision 2026-12-10: load id) | a marker carries the page load's id; a marker of another load or format is no trap of this load |
+| 2 | MAJOR / MINOR | `BackNavigationTrap.kt` steps 2 and 3 | An anchor after a pushed same-page `navToUri` (or after a page change under a layout trap) still runs the block | record (maintainer decision 2026-12-10: record gaps) | the entry address is followed only for `replaceUri`, which keeps the state; a pushed entry is not the trap's |
+| 2 | MINOR | `BackNavigationTrap.kt` step 1/2 | A multi-entry Back (long-press, `go(-2)`) to an earlier fragment position of the same page is taken for an anchor, and the trap's entry stays ahead | record (maintainer decision 2026-12-10: record gaps) | a popstate does not say how far it went |
+| 2 | MINOR | `BackNavigationTrap.kt` `doGoBack` | Deactivate then activate before the queued `doGoBack` runs: it reads the new marker and pushed address | fix if cheap | capture marker and address at deactivate time |
+| 2 | MINOR | ticket | go(-2) QUESTION wording; CHANGELOG scope of the anchor fix and the stacked-traps change | fix (text) | |
 
 **Verdict:**
+
+## Maintainer decisions (2026-12-10)
+
+- After the second unclean round: "Load id + record gaps". A trap's marker carries an id of the page load, so
+  markers from an earlier load or another bundle are not taken for a later trap of this load; the remaining
+  gaps of round 2 are recorded, not fixed.
 
 ## History
 
@@ -129,3 +178,4 @@ The switch stays (coordinator decision, review round 1: all three reviewers foun
 - 2026-12-09: IN PROGRESS.
 - 2026-12-09: implemented on wt/kraft-msg (track kraft-msg); IN REVIEW.
 - 2026-12-09: review round 1 fixes (B1 to B4): entry address followed, activation numbers for stacked traps, steps 2 and 3 tested. Suites after round 2, counts from the XML: `:funktor:core:jvmTest` 789/0 (2 skipped), `:funktor:rest:jvmTest` 134/0, `:kraft:semanticui:jsTest` 31/0, `:kraft:core-tests:jsTest` 626/0; `:funktor:all:jvmTest` 701 tests, 34 failures, RouteEncodingE2eSpec 11/0: 31 of the failures are NoClassDefFoundError / ClassNotFoundException in funktor/auth and ultra/depot classes (another build in this worktree recompiled them during the run, twice), 2 follow from them (SessionRevocation `my-api-access` after a failed step), 1 is StartCheckInsightsEnvironmentE2eSpec failing on the uncommitted ULTRA-00124 `MessagingStartCheck` of the other implementer. A clean funktor-all run is still owed.
+- 2026-12-10: review round 2 fixes by maintainer decision "Load id + record gaps": page-load id in the marker, `doGoBack` reads the marker and address of its deactivation, two gaps recorded, QUESTION and CHANGELOG reworded. `:kraft:core-tests:jsTest` 629/0, `:kraft:semanticui:jsTest` 31/0.

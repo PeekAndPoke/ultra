@@ -98,12 +98,13 @@ private enum class FragmentTrapStrategy { Hash, Path }
 class BackNavigationTrapFragmentSpec : StringSpec({
 
     /**
-     * Opens the lower trap on `/list?f=1` and runs [test]; with [startAt], that page comes first in the history. Goes
-     * back to where it began afterwards.
+     * Opens the lower trap on `/list?f=1` and runs [test]; with [startAt], that page comes first in the history, and
+     * [belowState] is the history state of the entry below the trap. Goes back to where it began afterwards.
      */
     suspend fun withTrap(
         strategy: FragmentTrapStrategy,
         startAt: String? = null,
+        belowState: String? = null,
         test: suspend (traps: Traps, router: Router) -> Unit,
     ) {
         val originalHref = window.location.href
@@ -130,6 +131,7 @@ class BackNavigationTrapFragmentSpec : StringSpec({
                 router.awaitUri("/list?f=1")
                 eventually { (document.querySelector(".page") != null) shouldBe true }
                 if (startAt == null) window.history.replaceState(START_MARKER, "", window.location.href)
+                if (belowState != null) window.history.replaceState(belowState, "", window.location.href)
 
                 traps.lower(true)
                 eventually { (document.querySelector(".trapped") != null) shouldBe true }
@@ -164,6 +166,45 @@ class BackNavigationTrapFragmentSpec : StringSpec({
             delay(100)
 
             traps.lowerCalls.count shouldBe 0
+        }
+    }
+
+    "Path: Back onto an entry with a trap marker of an earlier page load invokes the trap" {
+        withTrap(FragmentTrapStrategy.Path, startAt = "/list?f=0", belowState = "--navigation-trap-999--") { traps, _ ->
+            window.history.back()
+            eventually { traps.lowerCalls.count shouldBe 1 }
+            delay(100)
+            traps.lowerCalls.count shouldBe 1
+        }
+    }
+
+    "Path: Back onto an entry with a trap marker of another page load invokes the trap" {
+        withTrap(
+            FragmentTrapStrategy.Path,
+            startAt = "/list?f=0",
+            belowState = "--navigation-trap-otherload-999--",
+        ) { traps, _ ->
+            window.history.back()
+            eventually { traps.lowerCalls.count shouldBe 1 }
+            delay(100)
+            traps.lowerCalls.count shouldBe 1
+        }
+    }
+
+    "Path: Back from the upper trap's entry invokes the upper trap and not the lower one" {
+        withTrap(FragmentTrapStrategy.Path) { traps, _ ->
+            traps.upper(true)
+            eventually { (document.querySelector(".trapped-upper") != null) shouldBe true }
+
+            window.history.back()
+            eventually { traps.upperCalls.count shouldBe 1 }
+            delay(100)
+            traps.upperCalls.count shouldBe 1
+            traps.lowerCalls.count shouldBe 0
+
+            traps.upper(false)
+            eventually { (document.querySelector(".trapped-upper") == null) shouldBe true }
+            delay(100)
         }
     }
 
