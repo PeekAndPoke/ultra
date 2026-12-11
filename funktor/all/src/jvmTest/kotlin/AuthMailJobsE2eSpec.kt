@@ -12,6 +12,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
+import io.kotest.matchers.types.shouldNotBeInstanceOf
 import io.peekandpoke.funktor.auth.AuthSystem
 import io.peekandpoke.funktor.auth.emails.AuthMailJob
 import io.peekandpoke.funktor.auth.emails.AuthMailPerformer
@@ -47,11 +48,14 @@ import io.peekandpoke.ultra.log.Log
 import io.peekandpoke.ultra.log.LogLevel
 import io.peekandpoke.ultra.vault.Stored
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.random.Random
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
@@ -306,20 +310,33 @@ abstract class AuthMailJobsE2eSpec(app: App.Definition<FunktorAllTestConfig>) : 
 /** The handler alone: one warning per failed try, without the error's detail (ULTRA-00391). */
 class AuthMailJobHandlerSpec : StringSpec({
 
-    "the jobs start check stays quiet without an email-and-password realm" {
-        val findings = AppStartFindings()
-        val noRealms = lazy { AuthSystem(realms = lazy { emptyList() }, deps = lazy { error("not used") }) }
-
-        AuthMailJobsStartCheck(BackgroundJobs.Queue.Null(), noRealms, findings).check()
-
-        findings.errors.shouldBeEmpty()
-    }
-
     class CapturingLog : Log {
         val warnings = ConcurrentLinkedQueue<String>()
         override fun log(level: LogLevel, message: String, error: Throwable?) {
             if (level == LogLevel.WARNING) warnings.add(message)
         }
+    }
+
+    "the jobs start check stays quiet without an email-and-password realm" {
+        val findings = AppStartFindings()
+        val noRealms = lazy { AuthSystem(realms = lazy { emptyList() }, deps = lazy { error("not used") }) }
+
+        val jobQueue = AuthMailJobQueue(AuthMailJobHandler(lazy { error("not used") }, { null }, CapturingLog()))
+
+        AuthMailJobsStartCheck(BackgroundJobs.Queue.Null(), jobQueue, noRealms, findings).check()
+
+        findings.errors.shouldBeEmpty()
+    }
+
+    "the jobs start check stays quiet when auth mails go through an AuthMailQueue of the app's own" {
+        val findings = AppStartFindings()
+        val ownQueue = AuthMailQueue { }
+        // Not even read: what the realms send does not matter when the mails do not go to the jobs
+        val realms = lazy<AuthSystem> { error("the realms are not read") }
+
+        AuthMailJobsStartCheck(BackgroundJobs.Queue.Null(), ownQueue, realms, findings).check()
+
+        findings.errors.shouldBeEmpty()
     }
 
     fun queued(job: AuthMailJob, tries: Int = 0) = BackgroundJobQueued(
@@ -357,6 +374,11 @@ class AuthMailJobHandlerSpec : StringSpec({
             // A throw: its class names the cause, its message stays out
             ": IllegalStateException" to
                     AuthMailPerformer { throw IllegalStateException("template threw for secret-address@test.local") },
+            // ULTRA-00391 round 3: an assertion and a foreign cancellation are failed tries like any other
+            ": AssertionError" to
+                    AuthMailPerformer { throw AssertionError("secret-address@test.local: https://a.b/reset/live-token") },
+            ": CancellationException" to AuthMailPerformer { throw CancellationException("not the worker's") },
+            ": TimeoutCancellationException" to AuthMailPerformer { withTimeout(1.milliseconds) { delay(1.seconds) }; null },
         ).forEach { (cause, performer) ->
             val log = CapturingLog()
             val handler = AuthMailJobHandler(lazy { error("not used") }, performer, log)
@@ -366,7 +388,28 @@ class AuthMailJobHandlerSpec : StringSpec({
             thrown.message shouldBe "Sending the 'Password Recovery' email in realm r failed (try 2 of 3)$cause"
             log.warnings.toList() shouldBe listOf(thrown.message)
             log.warnings.single() shouldNotContain "secret-address"
+            thrown.stackTraceToString() shouldNotContain "live-token"
         }
+    }
+
+    "a JVM in trouble escapes the try as it is" {
+        val handler = AuthMailJobHandler(lazy { error("not used") }, { throw StackOverflowError() }, CapturingLog())
+
+        shouldThrow<StackOverflowError> { handler.execute(queued(job), job) }
+    }
+
+    "the worker's own cancellation escapes the try: no failed try, no warning" {
+        val log = CapturingLog()
+        val handler = AuthMailJobHandler(
+            lazy { error("not used") },
+            { currentCoroutineContext().cancel(); throw CancellationException("the worker stops") },
+            log,
+        )
+
+        val running = async { handler.execute(queued(job), job) }
+
+        shouldThrow<CancellationException> { running.await() }.shouldNotBeInstanceOf<AuthMailFailedException>()
+        log.warnings.shouldBeEmpty()
     }
 })
 

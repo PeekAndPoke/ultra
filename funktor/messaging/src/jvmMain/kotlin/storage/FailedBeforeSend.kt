@@ -6,8 +6,9 @@ import io.peekandpoke.funktor.messaging.api.EmailResult
 import io.peekandpoke.funktor.messaging.api.SentMessageModel
 
 /**
- * Stores a failed record for a mail that failed before it reached a provider (a refused recipient, a template that
- * threw), so it shows next to the failed sends (ULTRA-00391). Subject and body are "n/a": nothing was rendered.
+ * Stores a failed record for a mail that has no provider result to store: a refused recipient, a template that threw,
+ * a sender that threw. So it shows next to the failed sends (ULTRA-00391). Subject and body are "n/a": the content
+ * is not kept.
  *
  * [reason] is stored as it is: it must carry no secret and no address.
  */

@@ -35,11 +35,17 @@ data class QueuedJobsRun(val jobs: List<Job>) {
     val failed: List<Job> get() = jobs.filter { it.failed }
 }
 
+/** The newest archived jobs [runQueuedJobs] reads to find what it archived. */
+private const val ARCHIVE_PAGE = 200
+
 /**
  * Runs the queued background jobs now, as the worker would, until none is due (ULTRA-00391), and answers what ran. A
- * job never tried and due within [QueuedJobsRun.pullForward] is made due first (a queued job waits a moment before it is due); a job
- * queued for later, and a retry, wait for their time: [makeQueuedJobsDue] runs them at once. A failed try or a job
- * never claimed is in the answer only: see [runQueuedJobsStrictly].
+ * job never tried and due within [QueuedJobsRun.pullForward] is made due first (a queued job waits a moment before
+ * it is due); a job queued for later, and a retry, wait for their time: [makeQueuedJobsDue] runs them at once. A
+ * failed try or a job never claimed is in the answer only: see [runQueuedJobsStrictly].
+ *
+ * Do not launch the workers (`launchWorkers { }`) in a test that uses this: they would claim the jobs in a race with
+ * this call.
  */
 suspend fun Kontainer.runQueuedJobs(): QueuedJobsRun {
     val soon = Kronos.systemUtc.instantNow().plus(QueuedJobsRun.pullForward)
@@ -54,9 +60,13 @@ suspend fun Kontainer.runQueuedJobs(): QueuedJobsRun {
 
     val stillQueued = due.associate { it._id to jobs.getQueuedJob(it._id)?.resolve() }
 
-    // The archive keeps no queue id: a job is found again by its type, creation time and data hash
+    // The archive keeps no queue id: a job is found again by its type, creation time and data. Newest first, and only
+    // the newest page: what this run archived is in it, a long-lived archive is not read whole. Page 0 is the first
+    // page on both backends.
     val archived = when {
-        stillQueued.values.any { it == null } -> jobs.listArchivedJobs().toList().map { it.resolve() }
+        stillQueued.values.any { it == null } ->
+            jobs.listArchivedJobs(page = 0, epp = maxOf(ARCHIVE_PAGE, due.size * 2)).toList().map { it.resolve() }
+
         else -> emptyList()
     }
 
@@ -67,7 +77,7 @@ suspend fun Kontainer.runQueuedJobs(): QueuedJobsRun {
             stillQueued[queued._id]
                 ?.let { QueuedJobsRun.Job(it.type, it.data, it.results, archived = false) }
                 ?: archived
-                    .lastOrNull { it.type == before.type && it.createdAt == before.createdAt && it.data == before.data }
+                    .firstOrNull { it.type == before.type && it.createdAt == before.createdAt && it.data == before.data }
                     ?.let { QueuedJobsRun.Job(it.type, it.data, it.results, archived = true) }
                 ?: QueuedJobsRun.Job(before.type, before.data, before.results, archived = false)
         }

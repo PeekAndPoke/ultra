@@ -1,5 +1,6 @@
 package io.peekandpoke.funktor.auth.emails
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
@@ -21,6 +22,7 @@ import io.peekandpoke.ultra.i18n.Locale
 import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.vault.Stored
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * A mail that never reached a provider still leaves a failed sent-message record (ULTRA-00391, decision 4), so "no
@@ -101,6 +103,46 @@ class DefaultMessagingFailedRecordSpec : StringSpec({
             it.content.source shouldBe "sender@test.com"
             it.result.error shouldBe mapOf("message" to "Rendering the email failed")
         }
+    }
+
+    // Round 3: on the worker only its own stop and a JVM in trouble escape
+    "a template or a sender that asserts or meets a foreign cancellation is a failed mail with a record, not an escape" {
+        fun templateThrowing(e: Throwable) = object : PasswordChangedEmailTemplate() {
+            override val fallbackLocale = Locale("en")
+            override val renderers: Map<Locale, (Params, Locale) -> Email> = mapOf(Locale("en") to { _, _ -> throw e })
+        }
+
+        listOf(
+            "Rendering the email failed" to messagingWith(
+                templates = AuthEmailTemplates(passwordChanged = templateThrowing(AssertionError("https://a.b/reset/live-token"))),
+            ),
+            "Rendering the email failed" to messagingWith(
+                templates = AuthEmailTemplates(passwordChanged = templateThrowing(CancellationException("not the worker's"))),
+            ),
+            "Sending the email failed" to messagingWith(mailing = throwingMailing(AssertionError("live-token"))),
+            "Sending the email failed" to messagingWith(mailing = throwingMailing(CancellationException("not the worker's"))),
+        ).forEach { (reason, built) ->
+            val (messaging, stored) = built
+
+            messaging.sendPasswordChangedEmail(user).success shouldBe false
+
+            stored.single().result.error shouldBe mapOf("message" to reason)
+        }
+    }
+
+    "a JVM in trouble escapes a template" {
+        val (messaging, stored) = messagingWith(
+            templates = AuthEmailTemplates(
+                passwordChanged = object : PasswordChangedEmailTemplate() {
+                    override val fallbackLocale = Locale("en")
+                    override val renderers: Map<Locale, (Params, Locale) -> Email> =
+                        mapOf(Locale("en") to { _, _ -> throw StackOverflowError() })
+                },
+            ),
+        )
+
+        shouldThrow<StackOverflowError> { messaging.sendPasswordChangedEmail(user) }
+        stored.shouldBeEmpty()
     }
 
     "a mail to a retired account stores a failed record too" {

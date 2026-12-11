@@ -81,6 +81,12 @@ fun interface AuthMailPerformer {
     suspend fun perform(job: AuthMailJob): EmailResult?
 }
 
+/**
+ * A queued auth mail for a realm without an email-and-password provider: a misconfiguration, or a node that does not
+ * know the realm yet. Its own type, so the worker's log line, which names only the class, names the reason.
+ */
+class AuthMailRealmUnknownException(message: String) : IllegalStateException(message)
+
 /** The [AuthMailPerformer] of funktor-auth: hands each job to the email-and-password provider of its realm. */
 class AuthMailSender(
     authSystem: Lazy<AuthSystem>,
@@ -95,7 +101,9 @@ class AuthMailSender(
         // A misconfiguration, or a node that does not know the realm yet: fail the try, so the job is retried and
         // ends archived as failed, not as done
         if (realm == null || provider == null) {
-            error("Cannot send the ${job.describe()}: no email-and-password provider in realm ${job.realm}")
+            throw AuthMailRealmUnknownException(
+                "Cannot send the ${job.describe()}: no email-and-password provider in realm ${job.realm}"
+            )
         }
 
         return provider.performMail(realm = realm, job = job)

@@ -289,3 +289,6 @@ Collected, not executed. The design: ULTRA-00231 (email first signup).
   and check that a request for one never suppresses the other's mail.
 - **Queue flood.** Reset requests for many distinct parseable addresses each store a job (7 days in the archive):
   measure queue growth and the delay it adds to real mails (rate bound pooled for the maintainer).
+- **Other reset links outlive a reset (ULTRA-00391 gate, round 3, pre-existing).** Ask for two resets, complete one:
+  the other link still sets a password. Likewise after a password change. Expected: a completed reset and a password
+  change remove every recovery token of the owner.

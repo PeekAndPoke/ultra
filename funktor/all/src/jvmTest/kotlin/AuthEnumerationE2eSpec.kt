@@ -742,11 +742,13 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
                 isPending(id) shouldBe false
             }
 
-            listOf("a failing sender", "a throwing sender", "a throwing template").forEach { cause ->
+            listOf("a failing sender", "a throwing sender", "a throwing template", "an asserting template").forEach { cause ->
                 "$cause on the real worker: 3 tries, an archived failed job, a failed record per try, no token left" {
                     val email = when (cause) {
                         "a failing sender" -> freshEmail("failing")
                         "a throwing sender" -> freshEmail("throwing")
+                        // Round 3: an AssertionError quoting the link is a failed try too, and the link stays out of the job
+                        "an asserting template" -> ThrowingRecoveryTemplate.ASSERTS_PREFIX + freshEmail("x")
                         else -> ThrowingRecoveryTemplate.PREFIX + freshEmail("x")
                     }
                     val id = activeAccount(email)

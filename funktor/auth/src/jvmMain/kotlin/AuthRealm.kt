@@ -114,13 +114,11 @@ interface AuthRealm<USER : AuthUser> {
             authEmailLocales(user = user, realmDefault = realm.defaultLanguage)
 
         /**
-         * Renders through [build], pins the envelope, applies the storing policy, and sends.
+         * Renders through [build], pins the envelope, applies the storing policy, and sends, on the worker.
          *
-         * **The `try` is the point.** Everything below `mailing.send` reports failure by RETURNING a
-         * failed `EmailResult` (the senders catch `Throwable` themselves), and the mail job is written
-         * against that: a failed result is retried, then archived as failed (ULTRA-00391). Rendering is
-         * app-overridable code running OUTSIDE that protocol, so a throwing template degrades to a failed
-         * result here too, with a stored failed record, instead of escaping the worker.
+         * **The `try`s are the point.** The mail job is written against a failed `EmailResult`: retried, then
+         * archived as failed (ULTRA-00391). A template or a sender that throws instead degrades to a failed result
+         * here, with a stored failed record; only what [AuthEscapes.onWorker] lets through escapes.
          */
         private suspend fun sendAuthEmail(
             user: Stored<USER>,
@@ -148,7 +146,7 @@ interface AuthRealm<USER : AuthUser> {
 
                 built
             } catch (e: Throwable) {
-                if (e.escapesAuthMail()) throw e
+                if (AuthEscapes.onWorker(e)) throw e
 
                 // The class only: a template's message may hold the link
                 realm.deps.log.error("Rendering the '$tag' email failed for user ${user._id}: ${e::class.simpleName}")
@@ -167,7 +165,7 @@ interface AuthRealm<USER : AuthUser> {
                     )
                 )
             } catch (e: Throwable) {
-                if (e.escapesAuthMail()) throw e
+                if (AuthEscapes.onWorker(e)) throw e
 
                 // A sender that throws skips the storing hook: record it like a failed result
                 realm.deps.log.warning("Sending the '$tag' email failed for user ${user._id}: ${e::class.simpleName}")
@@ -194,7 +192,7 @@ interface AuthRealm<USER : AuthUser> {
                 )
             } catch (e: Throwable) {
                 // A store failure need not be an Exception (KarangoException is a Throwable)
-                if (e.escapesAuthMail()) throw e
+                if (AuthEscapes.onWorker(e)) throw e
 
                 realm.deps.log.warning("Storing the failed '$tag' email of user ${user._id} failed: ${e::class.simpleName}")
             }
@@ -764,9 +762,9 @@ interface AuthRealm<USER : AuthUser> {
             return AuthSignUpResponse(signIn = null, requiresActivation = true)
         }
 
-        // An account that has not proved it owns its address gets NO session. The provider has already
-        // issued the activation token and mailed the link — the realm's whole share of activation is
-        // withholding the sign-in, because the deep-link URLs are provider configuration.
+        // An account that has not proved it owns its address gets NO session. The provider has queued the
+        // activation mail (the worker issues the token and sends the link) - the realm's whole share of activation
+        // is withholding the sign-in, because the deep-link URLs are provider configuration.
         if (result.requiresActivation) {
             return AuthSignUpResponse(signIn = null, requiresActivation = true)
         }
@@ -1481,7 +1479,3 @@ internal class Done<T>(val value: T)
 /** Runs [write] within [timeout]: its answer in a [Done], or null past the timeout. */
 internal suspend fun <T> withinTimeout(timeout: Duration, write: suspend () -> T): Done<T>? =
     withTimeoutOrNull(timeout) { Done(write()) }
-
-/** What an auth mail must not swallow: a cancellation, a JVM in trouble, a test's assertion. */
-internal fun Throwable.escapesAuthMail(): Boolean =
-    this is CancellationException || this is VirtualMachineError || this is AssertionError

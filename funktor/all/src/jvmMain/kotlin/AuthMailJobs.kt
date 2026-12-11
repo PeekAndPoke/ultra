@@ -1,6 +1,7 @@
 package io.peekandpoke.funktor
 
 import io.ktor.server.application.Application
+import io.peekandpoke.funktor.auth.AuthEscapes
 import io.peekandpoke.funktor.auth.AuthSystem
 import io.peekandpoke.funktor.auth.emails.AuthMailJob
 import io.peekandpoke.funktor.auth.emails.AuthMailPerformer
@@ -14,7 +15,6 @@ import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.funktor.messaging.api.EmailResult
 import io.peekandpoke.ultra.log.Log
 import io.peekandpoke.ultra.reflection.kType
-import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.seconds
 
 /** Thrown for a failed try, so the retry policy schedules the next. Carries no detail that could hold a secret. */
@@ -59,7 +59,8 @@ class AuthMailJobHandler(
         val result = try {
             performer.perform(data) ?: return NOTHING_TO_SEND
         } catch (e: Throwable) {
-            if (e is CancellationException || e is VirtualMachineError || e is AssertionError) throw e
+            // Only the worker's own stop escapes: an assertion or a foreign cancellation is a failed try like any other
+            if (AuthEscapes.onWorker(e)) throw e
 
             thrown = e
             EmailResult.ofError(e)
@@ -93,10 +94,11 @@ class AuthMailJobQueue(private val handler: AuthMailJobHandler) : AuthMailQueue 
 /**
  * Refuses to start when auth mails would be queued but never stored: without a stored jobs queue
  * ([BackgroundJobs.Queue.Null]) every auth mail is dropped without a trace (ULTRA-00391). Only when a realm sends
- * auth mails.
+ * auth mails, and the registered [AuthMailQueue] is the [AuthMailJobQueue].
  */
 class AuthMailJobsStartCheck(
     private val queue: BackgroundJobs.Queue,
+    private val mailQueue: AuthMailQueue,
     authSystem: Lazy<AuthSystem>,
     private val findings: AppStartFindings,
 ) : AppLifeCycleHooks.OnAppStarting {
@@ -119,6 +121,9 @@ class AuthMailJobsStartCheck(
     override suspend fun onAppStarting(application: Application) = check()
 
     internal fun check() {
+        // An app that routes auth mails elsewhere (its own AuthMailQueue) does not need the jobs queue
+        if (mailQueue !is AuthMailJobQueue) return
+
         if (queue is BackgroundJobs.Queue.Null && authSystem.sendsAuthMails()) findings.error(SOURCE, NO_JOBS_QUEUE)
     }
 }

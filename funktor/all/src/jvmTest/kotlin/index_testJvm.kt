@@ -36,8 +36,12 @@ fun createBlueprint(config: FunktorAllTestConfig, withMailSender: Boolean = true
         logging = {
             useKarango()
         },
+        // Its own jobs queue and archive: the specs drain and count jobs, and other apps' jobs must not be in them
         cluster = {
-            useKarango()
+            useKarango(
+                backgroundJobsQueueRepoName = "funktor_all_e2e_jobs_queue",
+                backgroundJobsArchiveRepoName = "funktor_all_e2e_jobs_archive",
+            )
         },
         messaging = {
             useKarango()

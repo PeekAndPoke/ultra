@@ -62,7 +62,7 @@ class AuthMailJobsSpec : StringSpec({
         ).forEach { job ->
             val sender = AuthMailSender(if (job.realm == "test-realm") authSystem(mails = false) else authSystem(mails = true))
 
-            shouldThrow<IllegalStateException> { sender.perform(job) }.message shouldNotContain "someone"
+            shouldThrow<AuthMailRealmUnknownException> { sender.perform(job) }.message shouldNotContain "someone"
         }
     }
 

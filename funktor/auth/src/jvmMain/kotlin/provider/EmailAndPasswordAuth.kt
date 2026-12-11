@@ -3,6 +3,7 @@ package io.peekandpoke.funktor.auth.provider
 import io.peekandpoke.funktor.auth.AccountRetirement
 import io.peekandpoke.funktor.auth.AuthCallContext
 import io.peekandpoke.funktor.auth.AuthError
+import io.peekandpoke.funktor.auth.AuthEscapes
 import io.peekandpoke.funktor.auth.AuthFrontendRoutes
 import io.peekandpoke.funktor.auth.AuthRandom
 import io.peekandpoke.funktor.auth.AuthRealm
@@ -659,7 +660,7 @@ class EmailAndPasswordAuth(
     /**
      * Mails the owner of the active account [user] that someone signed up with its address, once the account's
      * growing delay allows (the delays of re-sent activation mails), else silently nothing. A failing store or mail
-     * is logged and fails nothing; only what [escapes] lets through ends the sign-up.
+     * is logged and fails nothing; only what [AuthEscapes.onRequest] lets through ends the sign-up.
      */
     private suspend fun <USER : AuthUser> noticeSignUpAttempt(realm: AuthRealm<USER>, user: Stored<USER>) {
         try {
@@ -667,7 +668,7 @@ class EmailAndPasswordAuth(
                 queueLogged(AuthMailJob.SignUpAttemptNotice(realm = realm.id.value, user = user._id))
             }
         } catch (e: Throwable) {
-            if (escapes(e)) throw e
+            if (AuthEscapes.onRequest(e)) throw e
 
             log.log(levelOf(e), "The 'Sign-up attempt' notice for user ${user._id} failed", e)
         }
@@ -709,13 +710,13 @@ class EmailAndPasswordAuth(
 
     /**
      * Queues one auth mail; a failure is logged and fails nothing, so the answer never depends on the mail. Only what
-     * [escapes] is thrown on.
+     * [AuthEscapes.onRequest] is thrown on.
      */
     private suspend fun queueLogged(job: AuthMailJob) {
         try {
             services.queueAuthMail(job)
         } catch (e: Throwable) {
-            if (escapes(e)) throw e
+            if (AuthEscapes.onRequest(e)) throw e
 
             log.log(levelOf(e), "Queueing the ${job.describe()} failed", e)
         }
@@ -813,18 +814,11 @@ class EmailAndPasswordAuth(
         try {
             services.insertSignUpAttemptNotice(AuthRecord.SignUpAttemptNotice.continuing(marker))
         } catch (e: Throwable) {
-            if (escapes(e)) throw e
+            if (AuthEscapes.onRequest(e)) throw e
 
             log.log(LogLevel.WARNING, "Seeding the sign-up-attempt notice of ${marker.ownerId} failed", e)
         }
     }
-
-    /**
-     * What a mail must not swallow: a cancellation, a JVM in trouble, a test's assertion. Any other `Error` (a `TODO()`
-     * stub's `NotImplementedError`, say) is answered like an exception, or one kind of address would get a 500.
-     */
-    private fun escapes(e: Throwable): Boolean =
-        e is CancellationException || e is VirtualMachineError || e is AssertionError
 
     /** A stub that is not implemented is an operator's job: ERROR; a failing mail: WARNING. */
     private fun levelOf(e: Throwable): LogLevel = if (e is NotImplementedError) LogLevel.ERROR else LogLevel.WARNING
@@ -870,13 +864,16 @@ class EmailAndPasswordAuth(
         // `maxSignUpCancelTokens`.
         val cancelToken = services.generateRandomBase64Token(length = realm.tokenConfig.randomTokenByteLength)
 
-        val cancelRecord = services.createAuthRecord {
-            AuthRecord.SignUpCancelToken(
-                realm = realm.id,
-                ownerId = UserId(user._id),
-                tokenHash = TokenHash.of(cancelToken),
-                expiresAt = accountExpiresAt.toEpochSeconds(),
-            )
+        // A failing create must not leave the activation token above alive without a mail
+        val cancelRecord = revokingOnThrow(issued._id) {
+            services.createAuthRecord {
+                AuthRecord.SignUpCancelToken(
+                    realm = realm.id,
+                    ownerId = UserId(user._id),
+                    tokenHash = TokenHash.of(cancelToken),
+                    expiresAt = accountExpiresAt.toEpochSeconds(),
+                )
+            }
         }
 
         // A failed send is retried by the queue; after the last try the account stays pending, and the ways back are
@@ -896,8 +893,9 @@ class EmailAndPasswordAuth(
             )
         }
 
-        // The older links go only once the new ones are out: a failed send must not cut off what was delivered.
-        if (result.success) {
+        // The older links go only once the new ones are out: a failed send must not cut off what was delivered. And
+        // a failure here does not fail the try: the mail is out, and a retry would mail it again.
+        if (result.success) try {
             // Retire the older links AFTER creating, excluding what was just created. Ordered this way because the
             // reverse lets two interleaved re-sends kill the token the other has already mailed, so a user would
             // receive a link that was dead before it arrived. Not at once: anyone can sign the address up again, and
@@ -920,6 +918,10 @@ class EmailAndPasswordAuth(
                 realm = realm.id, owner = UserId(user._id), exceptId = cancelRecord._id,
                 keep = realm.tokenConfig.maxSignUpCancelTokens,
             )
+        } catch (e: Throwable) {
+            if (AuthEscapes.onWorker(e)) throw e
+
+            log.warning("Retiring the older activation links of ${user._id} failed: ${e::class.simpleName}")
         }
 
         return result
@@ -927,28 +929,32 @@ class EmailAndPasswordAuth(
 
     /**
      * Sends through [send]; when it fails or throws, removes the token records [issued] for it, so a retried mail
-     * does not leave the earlier try's tokens alive. Best effort: a failing removal is logged. Not on what [escapes]
-     * (a cancellation): the mail may already be out.
+     * does not leave the earlier try's tokens alive. Best effort: a failing removal is logged. Not when the worker
+     * itself is stopping ([AuthEscapes.onWorker]): the mail may already be out.
      */
     private suspend fun revokingOnFailure(vararg issued: String, send: suspend () -> EmailResult): EmailResult {
-        val result = try {
-            send()
-        } catch (e: Throwable) {
-            if (!escapes(e)) revoke(issued)
-            throw e
-        }
+        val result = revokingOnThrow(*issued) { send() }
 
         if (!result.success) revoke(issued)
 
         return result
     }
 
+    /** Runs [block]; when it throws, removes the token records [issued], as [revokingOnFailure] does. */
+    private suspend fun <T> revokingOnThrow(vararg issued: String, block: suspend () -> T): T =
+        try {
+            block()
+        } catch (e: Throwable) {
+            if (!AuthEscapes.onWorker(e)) revoke(issued)
+            throw e
+        }
+
     private suspend fun revoke(ids: Array<out String>) {
         ids.forEach { id ->
             try {
                 services.removeAuthRecord(id)
             } catch (e: Throwable) {
-                if (escapes(e)) throw e
+                if (AuthEscapes.onWorker(e)) throw e
 
                 log.warning("Removing the token record $id of a failed mail failed: ${e::class.simpleName}")
             }

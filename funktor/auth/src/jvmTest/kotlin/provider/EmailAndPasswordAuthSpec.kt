@@ -51,8 +51,12 @@ import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.value
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
@@ -1165,6 +1169,14 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                         onInsertSignUpAttemptNotice = { true },
                         onQueueAuthMail = { throw IllegalStateException("queue down") },
                     ),
+                    // the queue times out: on the request path a timeout is a failure, not an escape (round 3)
+                    TestServices(
+                        onFindPendingActivation = { _, _ -> null },
+                        onInstantNow = { MpInstant.parse("2026-12-10T10:00:00Z") },
+                        onFindSignUpAttemptNotice = { _, _ -> null },
+                        onInsertSignUpAttemptNotice = { true },
+                        onQueueAuthMail = { withTimeout(1.milliseconds) { delay(1.seconds) } },
+                    ),
                     // the store throws
                     TestServices(
                         onFindPendingActivation = { _, _ -> null },
@@ -1311,7 +1323,11 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
             }
 
             // ULTRA-00391 gate round 2: what a failed, a throwing and a cancelled activation send leave behind
-            listOf("fails", "throws", "is cancelled", "succeeds").forEach { outcome ->
+            // Round 3: only the worker's own stop keeps the tokens; an assertion or a foreign cancellation is a failed try
+            listOf(
+                "fails", "throws", "asserts", "meets a foreign cancellation", "is stopped with the worker", "succeeds",
+                "succeeds, but cutting the older links fails", "has its cancel token fail",
+            ).forEach { outcome ->
                 "an activation send that $outcome: tokens kept only when out or maybe out, older links cut only after success" {
                     val now = MpInstant.parse("2026-12-10T10:00:00Z")
                     val user = Stored(_id = "user-id", value = MinimalTestUser())
@@ -1333,10 +1349,17 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                                 onGenerateToken = { "token-$it" },
                                 onInstantNow = { now },
                                 onCreateAuthRecord = { create ->
-                                    Stored(_id = "record-${created.size + 1}", value = create()).also { created += it._id }
+                                    val record = create()
+                                    if (outcome == "has its cancel token fail" && record is AuthRecord.SignUpCancelToken) {
+                                        error("store down")
+                                    }
+                                    Stored(_id = "record-${created.size + 1}", value = record).also { created += it._id }
                                 },
                                 onRemoveAuthRecord = { id -> removed += id; true },
-                                onCapEmailVerificationTokens = { _, _, _, _ -> cutOlder += "cap" },
+                                onCapEmailVerificationTokens = { _, _, _, _ ->
+                                    if (outcome == "succeeds, but cutting the older links fails") error("store down")
+                                    cutOlder += "cap"
+                                },
                                 onTrimSignUpCancelTokens = { _, _, _, _ -> cutOlder += "trim" },
                             )
                         },
@@ -1351,7 +1374,12 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                                     when (outcome) {
                                         "fails" -> EmailResult.error("bounced")
                                         "throws" -> throw IllegalStateException("smtp down")
-                                        "is cancelled" -> throw CancellationException("worker stopped")
+                                        "asserts" -> throw AssertionError("https://a.b.c/auth/activate/token-32")
+                                        "meets a foreign cancellation" -> throw CancellationException("not the worker's")
+                                        "is stopped with the worker" -> {
+                                            currentCoroutineContext().cancel()
+                                            throw CancellationException("the worker stops")
+                                        }
                                         else -> EmailResult.ofMessageId("m-1")
                                     }
                                 }
@@ -1360,22 +1388,36 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                     )
                     val job = AuthMailJob.Activation(realm = realm.id.value, user = user._id, marker = marker._id, resends = 0)
 
-                    when (outcome) {
-                        "fails" -> subject.performMail(realm, job).shouldNotBeNull().success shouldBe false
-                        "throws" -> shouldThrow<IllegalStateException> { subject.performMail(realm, job) }
-                        "is cancelled" -> shouldThrow<CancellationException> { subject.performMail(realm, job) }
-                        else -> subject.performMail(realm, job).shouldNotBeNull().success shouldBe true
-                    }
-
-                    withClue("the activation and cancel token of this try") { created shouldBe listOf("record-1", "record-2") }
+                    // On a coroutine of its own, so the worker's stop ends only it
+                    val tried = async { runCatching { subject.performMail(realm, job) } }
+                    val answer = runCatching { tried.await() }.fold({ it }, { Result.failure(it) })
 
                     when (outcome) {
-                        "fails", "throws" -> removed shouldBe created
-                        // The mail may be out: its links stay
-                        else -> removed.shouldBeEmpty()
+                        "fails" -> answer.getOrThrow().shouldNotBeNull().success shouldBe false
+                        "throws", "has its cancel token fail" -> answer.exceptionOrNull().shouldBeInstanceOf<IllegalStateException>()
+                        "asserts" -> answer.exceptionOrNull().shouldBeInstanceOf<AssertionError>()
+                        "meets a foreign cancellation", "is stopped with the worker" ->
+                            answer.exceptionOrNull().shouldBeInstanceOf<CancellationException>()
+                        // The mail is out: a failing cut must not fail the try, or the retry mails again
+                        else -> answer.getOrThrow().shouldNotBeNull().success shouldBe true
                     }
 
-                    cutOlder shouldBe if (outcome == "succeeds") listOf("cap", "trim") else emptyList()
+                    withClue("the tokens of this try") {
+                        created shouldBe if (outcome == "has its cancel token fail") listOf("record-1") else listOf("record-1", "record-2")
+                    }
+
+                    when (outcome) {
+                        // The worker stops: the mail may be out, its links stay
+                        "is stopped with the worker", "succeeds", "succeeds, but cutting the older links fails" ->
+                            removed.shouldBeEmpty()
+
+                        else -> removed shouldBe created
+                    }
+
+                    cutOlder shouldBe when (outcome) {
+                        "succeeds" -> listOf("cap", "trim")
+                        else -> emptyList()
+                    }
                 }
             }
 

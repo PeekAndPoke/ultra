@@ -1,6 +1,7 @@
 # ULTRA-00391: funktor-auth: send every auth mail off the request path
 
-> **Status (2026-12-10): IN PROGRESS.** steps 1 and 2 landed; gate round 1 NOT clean (2 MAJOR), fixed; round 2 next
+> **Status (2026-12-11): IN PROGRESS.** Steps 1 and 2 landed. Gate: round 1 and 2 NOT clean, fixed; round 3 CLEAN in
+> all three charters (gate done); the round 3 MINOR batch is committed for the coordinator's merge.
 >
 > **Part of:** ULTRA-00250 (Epic: Route auth and error disclosure)
 
@@ -240,8 +241,8 @@ Mutants (backup, mutate, run, restore, cmp; all restored), all killed:
 - The retry throw (J1), the token scan (J6) and the queue wiring (J5) were killed in step 1 and are unchanged.
 
 Flake seen once: the parked-sender e2e failed on Karango in one baseline run ("the worker mails what the request
-path used to"), and passed in the three runs since where it was not a mutant's target (S3, S4, the final 837/0).
-Cause not found; the clue now names every mail sent per address, so a repeat says which mail was missing.
+path used to"). Cause found on 2026-12-11: see "The parked-sender flake" below (a test helper's token swept by the
+database's TTL; test only).
 
 - CHANGELOG (for the coordinator, at merge):
   - Breaking: auth mails are sent by the background-job worker, after the call returns. App tests that read
@@ -284,6 +285,20 @@ Cause not found; the clue now names every mail sent per address, so a repeat say
   - New (gate round 2): `runQueuedJobs()` pulls forward only never-tried jobs due within
     `QueuedJobsRun.pullForward` (5 s); later jobs and retries wait, `makeQueuedJobsDue()` runs them.
     `CapturedEmails.failSendsTo(..., throwing = true)` makes the send throw.
+  - Changed (gate round 3): on the worker only the worker's own stop and a `VirtualMachineError` escape an auth mail;
+    an `AssertionError` (a template's, say) or a foreign cancellation is a failed try like any other: tokens revoked,
+    a failed `SentMessage`, a WARNING naming the class only, retried. On the request path a timeout is a failure, not
+    an escape. One home for both rules: `AuthEscapes`.
+  - Changed (gate round 3): a failed render or send is logged with the exception's class only, never its message (a
+    template's message may quote the link).
+  - Changed (gate round 3): an activation mail cuts the older links (cap, remove, trim) only after it was delivered;
+    a failure of that cut is logged and does not fail the try.
+  - Changed (gate round 3): the app's `AuthUserAdapter` (`loadById`, `loadByEmail`) and its templates run on the
+    worker, in a background job, not in the request.
+  - Changed (gate round 3): `AuthMailJobsStartCheck` fires only when the registered `AuthMailQueue` is the
+    `AuthMailJobQueue`. A job for an unknown realm fails with `AuthMailRealmUnknownException`.
+  - Testing (gate round 3): do not launch the workers (`launchWorkers { }`) in tests that call `runQueuedJobs()`:
+    they claim the jobs in a race with it.
 - Docs statements made false (for the DOCS follow-up, listed under Docs below).
 
 ### Gate round 1 fixes (2026-12-10, kraft-msg)
@@ -390,16 +405,9 @@ Evidence (XML counts, worktree kraft-msg, one locked run): `:funktor:auth:jvmTes
 parked-sender flake, now on Monko (round 0: Karango).
 
 The flake, with the round 2 clue: the queue was empty and the 7 jobs of the test each ran once, so it is NOT jobs of
-another test or app (the I2-m6 guess). What differed: `active` (activated 7 days and 1 minute back) got a fresh
-sign-up mail (activate and cancel links) instead of the sign-up-attempt notice; every other address got what it
-should. The request path queues an activation job for an existing address only while it has a PendingActivation
-marker: a re-send (unexpired marker), or, with an expired unclaimed marker, `retirePendingAccount(expiredOnly = true)`
-retires the account and a new one is created. Either needs a marker left on an account whose activation answered
-200, which the activation path removes atomically. (Cause found on 2026-12-11, see "The parked-sender flake"
-below: the account was never activated.) Cause not found; if it is the second path, an ACTIVE account was
-retired, which would be a defect, not a test problem. The clue now also says whether `active` still maps to the
-activated account (added after the last run; compiled only). The failing XML is kept in the worktree under
-`.build-claude/kmsg-mut/flake-r2-monko.xml`.
+another test or app (the I2-m6 guess): `active` got a fresh sign-up mail instead of the sign-up-attempt notice. The
+cause is in "The parked-sender flake" below: its activation had failed on a swept token, so the account was never
+active, and the next sign-up rightly retired the expired pending account.
 
 Mutants (backup, mutate, run, restore, cmp; all restored), all killed:
 - R1c the caller's key dropped (dedupe on the data hash): 2 cases of BackgroundJobsSpecBase per queue, Karango and
@@ -455,10 +463,58 @@ Test-only. No active account is retired. The account was never activated.
   link 6 times on its own (plus the 50 forced by the new test); the helper asked for another each time. The helper
   prints a line when it does, so a run says how often the sweep took a link.
 
+### Gate round 3 MINOR batch (2026-12-11, kraft-msg)
+
+- **S3-m1 = D3-m2 = I3-m1, the escape rule.** One home, `AuthEscapes` (funktor-auth): `onRequest` (a cancellation
+  that is not a timeout, a `VirtualMachineError`, an `AssertionError`) and `onWorker` (a `VirtualMachineError`, or the
+  worker's own coroutine no longer active). The three copies are gone. The handler, `sendAuthEmail` (render, send,
+  failed record) and the revokes use `onWorker`; the notice, `queueLogged` and the activation seed use `onRequest`.
+  An assertion or a foreign cancellation on the worker is now an ordinary failed try: tokens revoked, a failed
+  `SentMessage`, a WARNING with the class, `AuthMailFailedException` (whose message has no link; the job stores only
+  that).
+  - Unit cases per arm: `AuthEscapesSpec` (both rules, the own stop on a cancelled coroutine); the handler (assertion
+    quoting a link, foreign cancellation, timeout, a JVM error escaping, the own stop escaping with no warning);
+    the activation outcomes (asserts, foreign cancellation: revoked; stopped with the worker: kept);
+    DefaultMessagingFailedRecordSpec (template or sender asserting or cancelled: failed record; a JVM error escapes);
+    a sign-up whose queueing times out still answers.
+  - e2e on both backends: a fourth cause, "an asserting template" (`AssertionError` quoting the reset link), on the
+    real worker: 3 tries, archived failed, 3 failed records, no token left, no address and no link in the job.
+- **D3-m1:** after a delivered activation mail, a failing cap, remove or trim is caught and logged as a WARNING
+  (class only); the try returns success. Unit outcome "succeeds, but cutting the older links fails".
+- **D3-m3:** `AuthMailJobsStartCheck` takes the registered `AuthMailQueue` and fires only for the `AuthMailJobQueue`.
+  Unit test: a Null jobs queue with an app's own queue is quiet, and the realms are not even read.
+- **D3-m4:** `runQueuedJobs` KDoc, the CHANGELOG proposal and the Docs list say: do not launch the workers in tests.
+- **D3-m5:** recorded in ULTRA-00127 (other reset links outlive a reset or a password change).
+- **NITs:**
+  - the orphan activation token: a failing cancel-token create now revokes the activation token of the try (unit
+    outcome "has its cancel token fail");
+  - the unknown-realm reason: `AuthMailRealmUnknownException`, so the worker's class-only log line names it;
+  - stale comments: `sendAuthEmail`'s KDoc ("the senders catch Throwable"), the sign-up comment ("mailed the
+    link"), `storeFailedBeforeSend` (also a sender that threw); the hardening realm's KDoc, which my template object
+    had split from its class;
+  - `runQueuedJobs` reads one bounded archive page, newest first (page 0 is the first page on both backends);
+  - `createBlueprint` has its own jobs queue and archive collections;
+  - the ticket header and the "cause not found" paragraphs;
+  - the CHANGELOG proposal: class-only render log, links cut only after success, `AuthUserAdapter` on the worker
+    (plus the escape rule, the start check and the test rule).
+  - Not done, needs the coordinator: "the unguarded start checks". The framework already turns a throwing start
+    check into a finding (AppStartFindings KDoc), and D3-m3 guards the funktor-all one by queue type; I did not find
+    what else the row means.
+- **Mutants (all killed, restored, cmp):** E1 the worker lets an assertion escape (3); E2 any cancellation (3); E3
+  the request path lets a timeout escape (2); E4 the worker ignores its own stop (2); E5 the render catch on the
+  request rule (1); C1 a failing cut fails the delivered try (1); O1 the cancel-token failure keeps the activation
+  token (1); U1 the unknown realm a plain IllegalStateException (1); H1 the handler on the request rule (1); S1 the
+  start check for any AuthMailQueue (1).
+- Evidence (XML counts, one locked run): `:funktor:auth:jvmTest` 492/0 (8 new); `:funktor:cluster:jvmTest` 196/0;
+  `:funktor:messaging:jvmTest` 114/0; `:funktor:testing:jvmTest` 4/0; `:funktor:all:jvmTest` 860/0 (5 new);
+  `:funktor-demo:server:test` 67/0.
+
 ### Docs
 
 - For the DOCS follow-up: funktor auth needs the background-job workers launched (`launchWorkers { }`), or auth mails
   are queued and never sent (maintainer, 2026-12-10, "Accept, document").
+- For the DOCS follow-up (gate round 3, D3-m4): in tests, do NOT launch the workers; call `kontainer.runQueuedJobs()`
+  (or `runQueuedJobsStrictly()`) instead, as workers would claim the jobs in a race with it.
 - Made false by step 2: `docs-site/src/pages/ultra/funktor/messaging.astro` "Tests capture instead of sending"
   reads the mail right after triggering the flow; for auth mails a test calls `kontainer.runQueuedJobs()` first.
   `auth.astro` "Sign-up and activation" says sign-up "mails a link": still true, but after the call. Nothing else
@@ -522,6 +578,20 @@ Verdict: NOT CLEAN (1 MAJOR, a test gap, no code defect). Second unclean round: 
 | S2-m2, S2-m3 | MINOR | POOLED | reset-form strings stored in clear 7 days; recovery mail faucet. |
 | NITs | NIT | batch | deliverableUser `takeIf { it._id == id }`; KDoc "one job per key waits"; AuthMailFailedException internal; R6 for the funktor/all start check. |
 
+### Round 3 (strict, rung 3), commits a87cd1b01 + a3fa6d3eb
+
+Verdict: CLEAN in all three charters (maintainer OK for the round, 2026-12-11). Gate done; the MINOR batch below is
+checked by the coordinator.
+
+| ID | Sev | Verdict | Reason |
+|---|---|---|---|
+| S3-m1 = D3-m2 = I3-m1 | MINOR | CONFIRMED (coordinator: AuthMailJobs.kt:62 rethrows, BackgroundJobs.kt:607-616 stores t.message and stack) | the escape predicate lets AssertionError and foreign CancellationException (TimeoutCancellationException) through on the worker: no revoke, no failed record, no WARNING, raw message/stack stored on the job (a template assertion quoting the link puts a live token at rest). Fix: one home per policy; worker escapes only a cancellation of its own coroutine (ensureActive) plus VirtualMachineError; everything else is an ordinary failed try; request path keeps its rule but a TimeoutCancellationException is not an escape there either. Unit case per arm. |
+| D3-m1 | MINOR | to fix | cap/trim after a delivered activation mail can throw and fail the try, so the retry mails again; catch, WARNING, return success. |
+| D3-m3 | MINOR | to fix | funktor-all start check fires whatever AuthMailQueue is registered; fire only for AuthMailJobQueue. |
+| D3-m4 | MINOR | to fix | KDoc, CHANGELOG, DOCS note: do not launch the workers in tests (they race runQueuedJobs). |
+| D3-m5 | MINOR | record | pre-existing: other reset links survive a completed reset; a line in ULTRA-00127 (follow-up). |
+| NITs | NIT | batch | orphan activation token if the cancel-token create throws; unknown-realm reason lost (log one line before throwing or a dedicated type); start checks unguarded; stale comments (AuthRealm.kt:119-123, :767-769), cut-off KDocs; runQueuedJobs bounded archive page; createBlueprint shared queue (own collection names); FailedBeforeSend KDoc; ticket header and "cause not found" paragraphs; CHANGELOG: class-only render log, links cut only after success, AuthUserAdapter runs on the worker. |
+
 ## Acceptance
 
 - Every public auth route answers in the same time whether or not it sends a mail (measured, both backends).
@@ -537,3 +607,4 @@ Verdict: NOT CLEAN (1 MAJOR, a test gap, no code defect). Second unclean round: 
 - 2026-12-10: gate round 1 NOT clean (2 MAJOR); ledger copied; every non-pooled row fixed, 2 rows pooled as QUESTIONs (kraft-msg).
 - 2026-12-10: gate round 2 NOT clean (1 MAJOR, test gap); ledger copied; every row fixed except S2-m2 and S2-m3 (pooled); decision 2 corrected; round 3 waits for the maintainer (kraft-msg).
 - 2026-12-11: parked-sender flake: cause found and proven (TTL sweep of a token born expired in a time-shifted test helper; no account retired), test helper fixed (kraft-msg).
+- 2026-12-11: gate round 3 CLEAN (gate done); MINOR batch committed for the merge (kraft-msg).

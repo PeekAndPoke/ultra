@@ -284,13 +284,15 @@ class RetireClaimGatedAdapter(private val inner: AuthRecordStorage.Adapter) : Au
 //  The realm  //////////////////////////////////////////////////////////////////////////////////////////////////
 
 /**
- * Production token config on purpose: the specs drive a clock they can advance instead of shortening the
- * delays and lifetimes, so what they pin is what ships.
+ * The framework's recovery mail, except that it throws for an address starting with [PREFIX], and fails an assertion
+ * for one starting with [ASSERTS_PREFIX] (ULTRA-00391). Both quote the link, as a careless template might.
  */
-/** The framework's recovery mail, except that it throws for an address starting with [PREFIX] (ULTRA-00391). */
 object ThrowingRecoveryTemplate : PasswordRecoveryEmailTemplate() {
     /** Recipients whose recovery mail fails to render. */
     const val PREFIX = "template-throws-"
+
+    /** Recipients whose recovery mail fails an assertion. */
+    const val ASSERTS_PREFIX = "template-asserts-"
 
     private val default = DefaultPasswordRecoveryEmailTemplate()
 
@@ -299,12 +301,17 @@ object ThrowingRecoveryTemplate : PasswordRecoveryEmailTemplate() {
     override val renderers: Map<Locale, (Params, Locale) -> Email> = default.renderers.mapValues { (_, render) ->
         { params: Params, locale: Locale ->
             if (params.recipient.value.startsWith(PREFIX)) error("A broken template, holding ${params.resetUrl}")
+            if (params.recipient.value.startsWith(ASSERTS_PREFIX)) throw AssertionError("Expected ${params.resetUrl}")
 
             render(params, locale)
         }
     }
 }
 
+/**
+ * Production token config on purpose: the specs drive a clock they can advance instead of shortening the
+ * delays and lifetimes, so what they pin is what ships.
+ */
 class ActivationHardeningRealm(
     deps: Lazy<AuthSystem.Deps>,
     users: Lazy<HardeningUsers>,
