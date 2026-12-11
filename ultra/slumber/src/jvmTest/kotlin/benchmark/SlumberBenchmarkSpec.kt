@@ -5,7 +5,6 @@ import io.kotest.core.annotation.RequiresTag
 import io.kotest.core.annotation.Tags
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.types.shouldBeSameInstanceAs
 import io.peekandpoke.ultra.common.TypedAttributes
 import io.peekandpoke.ultra.datetime.MpInstant
 import io.peekandpoke.ultra.datetime.MpLocalDate
@@ -20,7 +19,6 @@ import io.peekandpoke.ultra.slumber.SlumberConfig
 import io.peekandpoke.ultra.slumber.SlumberModule
 import io.peekandpoke.ultra.slumber.Slumberer
 import io.peekandpoke.ultra.slumber.SlumbererException
-import io.peekandpoke.ultra.slumber.builtin.objects.DataClassSlumberer.Companion.withSlumberCache
 import kotlinx.datetime.Month
 import kotlinx.datetime.TimeZone
 import java.lang.management.ManagementFactory
@@ -219,7 +217,6 @@ private class SlumberBenchmark {
 
     fun run() {
         val codec = freshConfig().codec()
-        val cachedCodec = freshConfig().withSlumberCache { maxEntries(10_000) }.codec()
         val rejectingCodec = freshConfig().prependModules(BenchRejectingModule).codec()
 
         val flatRaw = roundTrip(codec, flatType, flatValue)
@@ -227,11 +224,6 @@ private class SlumberBenchmark {
         val shapesRaw = roundTrip(codec, shapesType, shapesValue)
         val mapHeavyRaw = roundTrip(codec, mapHeavyType, mapHeavyValue)
         val datesRaw = roundTrip(codec, datesType, datesValue)
-        roundTrip(cachedCodec, flatType, flatValue)
-        roundTrip(cachedCodec, nestedType, nestedValue)
-
-        // The cache is really in use: the same instance slumbers to the same map.
-        cachedCodec.slumber(nestedType, nestedValue) shouldBeSameInstanceAs cachedCodec.slumber(nestedType, nestedValue)
 
         // The rejected inputs really are rejected, after the fast pass got deep into the graph.
         val rejectAwakeRaw = rejectedNestedRaw(nestedRaw)
@@ -261,9 +253,6 @@ private class SlumberBenchmark {
                 e
             }
         }
-
-        both("flat, SlumberCache", cachedCodec, flatType, flatValue, flatRaw)
-        both("nested, SlumberCache", cachedCodec, nestedType, nestedValue, nestedRaw)
 
         val threaded = "nested, ${SlumberBenchmarkSpec.THREADS} threads, one codec"
         measureThreads(threaded, "slumber") { codec.slumber(nestedType, nestedValue) }

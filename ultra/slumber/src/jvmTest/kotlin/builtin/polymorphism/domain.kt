@@ -1,3 +1,6 @@
+// indexedSubClasses() is deprecated (ULTRA-00340 decision 16); these fixtures keep covering it until it is removed.
+@file:Suppress("DEPRECATION")
+
 package io.peekandpoke.ultra.slumber.builtin.polymorphism
 
 import io.peekandpoke.ultra.slumber.AdditionalSerialName

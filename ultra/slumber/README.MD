@@ -39,8 +39,14 @@ val user = codec.awake<User>(mapOf("name" to "Bob", "email" to "bob@example.com"
 - **Sealed class polymorphism** — Automatic discriminators, no annotations needed
 - **Codec system** — Pluggable codecs for custom type handling
 - **Date/time support** — java.time, kotlinx.datetime, and MpDateTime out of the box
-- **Error tracking** — Path-aware error reporting with graceful degradation
+- **Strict errors**: a value that cannot be read is an error naming its path (`root.items[3].price`), also under a
+  nullable type or a default
 - **Extensible** — Custom modules for project-specific types
+
+## Platforms
+
+Slumber runs on the JVM: the codec, the modules and the reflection are JVM code. A small common part (`JsonUtil`, the
+`Polymorphic` annotations, the kotlinx helpers) compiles for JS too, so shared model code can carry the annotations.
 
 ## Documentation
 

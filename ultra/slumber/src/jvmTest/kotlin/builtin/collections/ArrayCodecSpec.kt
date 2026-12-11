@@ -190,10 +190,8 @@ class ArrayCodecSpec : FreeSpec() {
             withClue("comes from NonNullAwaker on the non-nullable element type, before the array is written") {
                 val message = thrown.shouldBeInstanceOf<AwakerException>().message!!
 
-                message.contains("must not be null") shouldBe true
-
                 withClue("the element index must be in the path, or the error is not actionable") {
-                    message.contains("'root.1'") shouldBe true
+                    message shouldBe "Cannot read root[1]: expected Int, got null"
                 }
             }
         }

@@ -1,8 +1,8 @@
+@file:Suppress("DEPRECATION")
+
 package io.peekandpoke.ultra.slumber.adjudication
 
 import io.kotest.core.spec.style.StringSpec
-import io.kotest.matchers.ints.shouldBeLessThanOrEqual
-import io.kotest.matchers.nulls.shouldNotBeNull
 import io.peekandpoke.ultra.cache.FastCache
 import io.peekandpoke.ultra.common.TypedAttributes
 import io.peekandpoke.ultra.common.TypedKey
@@ -10,7 +10,6 @@ import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.SlumberConfig
 import io.peekandpoke.ultra.slumber.SlumberModule
 import io.peekandpoke.ultra.slumber.Slumberer
-import io.peekandpoke.ultra.slumber.builtin.objects.DataClassSlumberer.Companion.getSlumberCache
 import io.peekandpoke.ultra.slumber.builtin.objects.DataClassSlumberer.Companion.withSlumberCache
 import io.peekandpoke.ultra.slumber.builtin.objects.DataClassSlumberer.SlumberCache
 import io.peekandpoke.ultra.slumber.matrix.shouldEqualStrictly
@@ -56,7 +55,11 @@ object C8IntAsString : SlumberModule {
     }
 }
 
-/** Step D of ULTRA-00340, cluster C-8. Each test states the correct behaviour behind a [knownDefect] marker. */
+/**
+ * Step D of ULTRA-00340, cluster C-8. ULTRA-00340 decision 17 removed the slumber cache: `withSlumberCache` is an
+ * inert, deprecated shim until its last caller (funktor-rest, ULTRA-00381) is gone. The former markers are the
+ * regression tests of that removal.
+ */
 class C8SlumberCacheSpec : StringSpec({
 
     fun newCache(): SlumberCache = SlumberCache(FastCache.Builder<Any?, Any?>().apply { maxEntries(1_000) }.build())
@@ -68,14 +71,8 @@ class C8SlumberCacheSpec : StringSpec({
 
         codec.slumber(C8Status(404, "Not Found"))
 
-        knownDefect("P2A-4") {
-            codec.slumber(C8Status(404, "Gone fishing")) shouldEqualStrictly
-                    mapOf("value" to 404, "description" to "Gone fishing")
-        }
-
-        // Today: the first instance's output.
         codec.slumber(C8Status(404, "Gone fishing")) shouldEqualStrictly
-                mapOf("value" to 404, "description" to "Not Found")
+                mapOf("value" to 404, "description" to "Gone fishing")
     }
 
     "D3: one cache shared by two configs serves each config its own shape" {
@@ -84,13 +81,12 @@ class C8SlumberCacheSpec : StringSpec({
         val plain = SlumberConfig.default.prependModules().withSlumberCache(cache).codec()
 
         asString.slumber(C8Box(1)) shouldEqualStrictly mapOf("v" to "1")
-
-        knownDefect("D3") {
-            plain.slumber(C8Box(1)) shouldEqualStrictly mapOf("v" to 1)
-        }
+        plain.slumber(C8Box(1)) shouldEqualStrictly mapOf("v" to 1)
     }
 
-    "A3 P1A-6 P2A-5: a cached config caches a type its base config resolved first" {
+    // Decision 17: the markers asked for "the cached config caches, the base does not". With the cache removed
+    // neither writes into it, whichever config resolved the type first.
+    "A3 P1A-6 P2A-5: a config with a cache resolved after its base writes nothing into the cache" {
         val cache = newCache()
         val base = freshConfig()
         val cached = base.withSlumberCache(cache)
@@ -98,9 +94,7 @@ class C8SlumberCacheSpec : StringSpec({
         base.codec().slumber(C8Box(1))
         cached.codec().slumber(C8Box(1))
 
-        knownDefect("A3/P2A-5") {
-            cache.size shouldEqualStrictly 1
-        }
+        cache.size shouldEqualStrictly 0
     }
 
     "A3 P1A-6 P2A-5: the base config never writes into a cache it was not given" {
@@ -111,46 +105,28 @@ class C8SlumberCacheSpec : StringSpec({
         cached.codec().slumber(C8Box(1))
         base.codec().slumber(C8Box(2))
 
-        knownDefect("A3/P2A-5") {
-            cache.size shouldEqualStrictly 1
-        }
-
-        // Today: the base config fills the cache too.
-        cache.size shouldEqualStrictly 2
+        cache.size shouldEqualStrictly 0
     }
 
     "A2 P1A-7 P1B-9: appendModules and prependModules keep the attributes" {
         val key = TypedKey<String>("C8")
-        val config = SlumberConfig.default.withSlumberCache(newCache()).plusAttributes(TypedAttributes.of { add(key, "x") })
+        val config = SlumberConfig.default.plusAttributes(TypedAttributes.of { add(key, "x") })
 
-        knownDefect("A2/P1A-7") {
-            config.prependModules(C8IntAsString).attributes.getSlumberCache().shouldNotBeNull()
-        }
-        knownDefect("A2/P1A-7") {
-            config.appendModules(C8IntAsString).attributes[key] shouldEqualStrictly "x"
-        }
-
-        // Today: both reset the attributes.
-        config.prependModules(C8IntAsString).attributes shouldEqualStrictly TypedAttributes.empty
-        config.appendModules(C8IntAsString).attributes shouldEqualStrictly TypedAttributes.empty
+        config.prependModules(C8IntAsString).attributes[key] shouldEqualStrictly "x"
+        config.appendModules(C8IntAsString).attributes[key] shouldEqualStrictly "x"
     }
 
-    "D4 P2A-4: a caller mutating a cached result does not change later results" {
+    "D4 P2A-4: a caller mutating a result does not change later results" {
         val codec = freshConfig().withSlumberCache(newCache()).codec()
 
         @Suppress("UNCHECKED_CAST")
         val first = codec.slumber(C8Box(1)) as MutableMap<String, Any?>
         first["v"] = 99
 
-        knownDefect("D4") {
-            codec.slumber(C8Box(1)) shouldEqualStrictly mapOf("v" to 1)
-        }
-
-        // Today: the live map is handed out again.
-        codec.slumber(C8Box(1)) shouldEqualStrictly mapOf("v" to 99)
+        codec.slumber(C8Box(1)) shouldEqualStrictly mapOf("v" to 1)
     }
 
-    "P7A-6 P2C-6 D3: a cached slumber hashes each node of a chain a bounded number of times" {
+    "P7A-6 P2C-6 D3: slumbering a chain hashes no node" {
         val codec = freshConfig().withSlumberCache(newCache()).codec()
 
         fun chain(depth: Int): C8Chain = (1 until depth).fold(C8Chain(0, null)) { acc, i -> C8Chain(i, acc) }
@@ -162,35 +138,29 @@ class C8SlumberCacheSpec : StringSpec({
             return C8_HASH_CALLS.get()
         }
 
-        knownDefect("P2C-6") {
-            hashCalls(100) shouldBeLessThanOrEqual 4 * 100
-        }
-
-        // Today: every level hashes its whole subtree, several times on a miss: quadratic, 4x for 2x the depth.
-        hashCalls(200) shouldEqualStrictly 135_650
-        hashCalls(400) shouldEqualStrictly 541_300
+        // Was 135,650 at depth 200 and 541,300 at depth 400 (quadratic) with the cache.
+        hashCalls(200) shouldEqualStrictly 0
     }
 
-    // Pinned today /////////////////////////////////////////////////////////////////////////////////////////////
-
-    "P7C-7 pin (decision): the cache keeps every slumbered response object, secrets included, readable in-process" {
+    // Decision 17 settles P7C-7 by removal: nothing is retained.
+    "P7C-7: a slumbered response object is not retained" {
         val cache = newCache()
         val codec = freshConfig().withSlumberCache(cache).codec()
 
         codec.slumber(C8Login("S3CR3T"))
 
-        cache.keys shouldEqualStrictly setOf(C8Login("S3CR3T"))
+        cache.keys shouldEqualStrictly emptySet<Any?>()
     }
 
-    "D6 pin: SlumberCache.remove skips the exclusion guard, without consequence" {
+    "D6: SlumberCache.remove honours the exclusion guard like get, has, put and getOrPut" {
         val wrapped = FastCache.Builder<Any?, Any?>().apply { maxEntries(10) }.build()
         val cache = SlumberCache(wrapped, excludedClasses = setOf(C8Box::class))
 
         cache.put(C8Box(1), "x")
         wrapped.put(C8Box(1), "y")
 
-        // put refused the excluded key, remove reaches the wrapped cache anyway
         cache.get(C8Box(1)) shouldEqualStrictly null
-        cache.remove(C8Box(1)) shouldEqualStrictly "y"
+        cache.remove(C8Box(1)) shouldEqualStrictly null
+        wrapped.get(C8Box(1)) shouldEqualStrictly "y"
     }
 })

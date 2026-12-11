@@ -6,32 +6,55 @@ import io.peekandpoke.ultra.slumber.builtin.AwakerSpecHelper
 import io.peekandpoke.ultra.slumber.builtin.SlumbererSpecHelper
 
 class CharAwakerSpec : AwakerSpecHelper(
-    type = TypeRef.Char, nonNullSamples = nonNull, nullableSamples = nullable
+    type = TypeRef.Char, nonNullSamples = awakeNonNull, nullableSamples = awakeNullable
 )
 
 class CharSlumberSpec : SlumbererSpecHelper(
-    type = TypeRef.Char, nonNullSamples = nonNull, nullableSamples = nullable
+    type = TypeRef.Char, nonNullSamples = slumberNonNull, nullableSamples = slumberNullable
 )
 
 /**
- * Samples that map properly. These must be converted correctly to Char and to Char?
+ * Samples that awake losslessly (ULTRA-00340 decision 2). These must be converted correctly to Char and to Char?
  */
-private val nonNull = listOf(
+private val awakeNonNull = listOf(
     tuple('a', 'a'),
     tuple('b', 'b'),
-    tuple("true", 't'),
-    tuple("FALSE", 'F'),
-    tuple("stuff", 's')
+    tuple("x", 'x'),
+    tuple(" ", ' ')
 )
 
 /**
- * Samples that map to null. Converting to Char must throw. Converting to Char? must not throw.
+ * Samples that are refused. Awaking a Char must throw. Awaking a Char? must throw too; only a null gives null.
  */
-private val nullable = listOf(
+private val awakeNullable = listOf(
+    "true",
+    "stuff",
+    "ab",
+    "",
+    0,
+    97,
     null,
     false,
     true,
-    "",
+    emptyList<Any>(),
+    emptyMap<Any, Any>()
+)
+
+/**
+ * The slumberer does not coerce: only a Char passes, as itself.
+ */
+private val slumberNonNull = listOf(
+    tuple('a', 'a')
+)
+
+/**
+ * Everything that is not a Char is refused by the slumberer, lossless conversions included.
+ */
+private val slumberNullable = listOf(
+    "a",
+    97,
+    null,
+    false,
     emptyList<Any>(),
     emptyMap<Any, Any>()
 )

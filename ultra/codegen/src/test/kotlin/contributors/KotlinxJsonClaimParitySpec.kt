@@ -208,19 +208,14 @@ class KotlinxJsonClaimParitySpec : FreeSpec() {
             }
         }
 
-        "a NON-NULLABLE JsonElement holding JsonNull refuses to slumber" {
-            // Found while writing this spec; asserted because it is surprising, not because it is
-            // wrong. JsonNull is a perfectly good JsonElement, but it unwraps to Kotlin null and
-            // NonNullSlumberer then rejects it for a non-nullable declared type. So `val x: JsonElement`
-            // holding JsonNull throws at serialization rather than writing null.
-            runCatching { slumber(typeOf<JsonElement>(), JsonNull) }.isFailure shouldBe true
+        "a NON-NULLABLE JsonElement holding JsonNull slumbers to null, as kotlinx writes it" {
+            // ULTRA-00340 decision 7 (Slumber F2, P6A-6): JsonNull is a JsonElement, so a non-nullable
+            // `val x: JsonElement` holding it writes null, as kotlinx does; it threw before F2.
+            slumber(typeOf<JsonElement>(), JsonNull).shouldBeNull()
+            slumber(typeOf<JsonElement?>(), JsonNull).shouldBeNull()
 
-            withClue("declaring it nullable is what a field holding JsonNull actually needs") {
-                slumber(typeOf<JsonElement?>(), JsonNull).shouldBeNull()
-            }
-
-            // Consequence for the claim: `unknown` admits null, while a non-nullable JsonElement can
-            // never BE null on the wire. Loose on parse, which is the documented-safe direction.
+            // Consequence for the claim: `unknown` admits null, and a non-nullable JsonElement can now
+            // BE null on the wire, so the claim matches exactly.
         }
     }
 }

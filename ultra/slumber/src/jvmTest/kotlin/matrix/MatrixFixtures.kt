@@ -78,15 +78,23 @@ data class MxBox<T>(override val v: T) : MxHasV
 /** The "default" column: an absent `v` takes the matrix sample of the row named [key]. */
 data class MxDefault<T>(val key: String, override val v: T = matrixDefault(key)) : MxHasV
 
-/** The "nullable default" column: as [MxDefault], but `v` is nullable (D1). */
+/** The "nullable default" column: as [MxDefault], but `v` is nullable (D1, fixed in F3). */
 data class MxNullDefault<T>(val key: String, override val v: T? = matrixDefault(key)) : MxHasV
 
 /** The "under a sealed parent" column: one concrete child per row, its identifier the row name. */
 sealed interface MxParent : MxHasV
 
-/** A generic child: awoken through the parent, its type argument is lost (E6). */
+/** A generic sealed parent: its child is awoken with the parent's type argument (E6, ULTRA-00340 F4). */
+sealed interface MxGenericParent<T> : MxHasV
+
 @SerialName("Generic")
-data class MxGenericChild<T>(override val v: T) : MxParent
+data class MxGenericChild<T>(override val v: T) : MxGenericParent<T>
+
+/** A generic child of a NON-generic parent: its T cannot be bound, the parent's awaker refuses (decision 10). */
+sealed interface MxUnbindableParent
+
+@SerialName("Unbindable")
+data class MxUnbindableChild<T>(val v: T) : MxUnbindableParent
 
 @SerialName("Boolean") data class MxBooleanChild(override val v: Boolean) : MxParent
 @SerialName("Byte") data class MxByteChild(override val v: Byte) : MxParent
@@ -181,7 +189,7 @@ enum class Dim(val label: String, val ids: String = "") {
     NullIntoNullable("null as nullable"),
     NullIntoNonNull("null as non-null"),
     Default("default"),
-    NullableDefault("nullable default", ids = "D1"),
+    NullableDefault("nullable default"),
     InList("in List"),
     InMapValue("in Map value"),
     AsMapKey("as Map key"),
@@ -267,7 +275,8 @@ class MatrixRow(
         Dim.NullableDefault -> MxNullDefault(name, value) to {
             Cell(
                 slumber = base.slumber.map { mapOf("key" to name, "v" to it) },
-                awake = Res.Is(MxNullDefault<Any?>(name, null)),
+                // An absent key takes the default (decision 9, F3; was null, D1).
+                awake = Res.Is(MxNullDefault(name, value)),
                 awakeInput = mapOf("key" to name),
             )
         }
@@ -276,12 +285,19 @@ class MatrixRow(
 
         Dim.InMapValue -> mapOf("k" to value) to { base.wrap({ mapOf("k" to it) }, { mapOf("k" to it) }) }
 
-        Dim.AsMapKey -> mapOf(value to "k") to { base.wrap({ mapOf(it to "k") }, { mapOf(it to "k") }) }
+        // A scalar key is written as its text (P4A-2, F5).
+        Dim.AsMapKey -> mapOf(value to "k") to { base.wrap({ mapOf(keyText(it) to "k") }, { mapOf(it to "k") }) }
 
         Dim.InDataClass -> MxBox(value) to { base.wrap({ mapOf("v" to it) }, { MxBox(it) }) }
 
         Dim.UnderSealed -> child(value) to { base.wrap({ mapOf("v" to it, "_type" to name) }, { child(it) }) }
     }
+}
+
+/** The JSON object key a slumbered scalar key is written as. */
+private fun keyText(key: Any?): Any? = when (key) {
+    is Number, is Boolean, is Char -> key.toString()
+    else -> key
 }
 
 /** Builds a [MatrixRow] for [T]; [child] is the row's concrete [MxParent] child. */

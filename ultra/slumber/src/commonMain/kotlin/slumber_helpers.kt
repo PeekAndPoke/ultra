@@ -9,6 +9,10 @@ import kotlin.reflect.KClass
 
 /**
  * Registers all polymorphic subclasses defined in [c2s] with this [SerializersModuleBuilder].
+ *
+ * Slumber and kotlinx must agree on the wire: Slumber refuses, when it builds the parent's codec, a child whose
+ * serializer's `serialName` differs from Slumber's identifier, and the `Json` that reads Slumber's output needs
+ * `classDiscriminator` set to the parent's `Polymorphic.Parent.discriminator` (`_type` by default).
  */
 // TODO: Test me
 fun <T : Any> SerializersModuleBuilder.polymorphic(c2s: PolymorphicChildrenToSerializers<T>) {
@@ -31,7 +35,8 @@ fun <T : Any> PolymorphicModuleBuilder<T>.addChildren(items: PolymorphicChildren
 /**
  * Maps a polymorphic [base] class to its child types and their serializers.
  *
- * Implements [Set] over the child [KClass] types for easy membership checks.
+ * Implements [Set] over the child [KClass] types for easy membership checks. Equality and hash code are the [Set]'s,
+ * so it equals any Set of the same types, both ways (P6A-9).
  */
 data class PolymorphicChildrenToSerializers<T : Any>(
     val base: KClass<T>,
@@ -59,7 +64,7 @@ data class PolymorphicChildrenToSerializers<T : Any>(
         }
 
         @PublishedApi
-        internal infix fun <T : Any> KClass<T>.with(serializer: KSerializer<T>) =
+        internal infix fun <X : Any> KClass<X>.with(serializer: KSerializer<X>) =
             TypeAndSerializer(this, serializer)
     }
 
@@ -89,4 +94,8 @@ data class PolymorphicChildrenToSerializers<T : Any>(
     override fun iterator(): Iterator<KClass<out T>> {
         return typeSet.iterator()
     }
+
+    override fun equals(other: Any?): Boolean = other is Set<*> && typeSet == other
+
+    override fun hashCode(): Int = typeSet.hashCode()
 }

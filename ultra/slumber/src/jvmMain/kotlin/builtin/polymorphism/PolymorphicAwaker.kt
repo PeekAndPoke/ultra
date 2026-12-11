@@ -1,43 +1,71 @@
 package io.peekandpoke.ultra.slumber.builtin.polymorphism
 
-import io.peekandpoke.ultra.reflection.TypeRef
 import io.peekandpoke.ultra.slumber.Awaker
-import kotlin.reflect.KClass
+import io.peekandpoke.ultra.slumber.kindOf
+import kotlin.reflect.KType
 
 /**
  * Deserializes polymorphic types by reading a [discriminator] field from the data map
- * and dispatching to the corresponding child class.
+ * and dispatching to the corresponding child type.
  *
  * [map] is a fixed identifier allow-list built at construction time (see
- * [PolymorphicParentUtil.createParentAwaker]); the data can only select from it, never name a class.
- * [default] is the fallback used when the discriminator is missing or unknown — null means "give up".
+ * [PolymorphicParentUtil.createParentAwaker]); the data can only select from it, never name a class. Each entry is
+ * the child's type with the declared [type]'s arguments bound into it.
+ * [default] is the fallback used when the discriminator is missing or unknown.
+ *
+ * Refuses with an `AwakerException` that names the discriminator (never the input's value): input that is not a
+ * map, a discriminator that is not a String (ULTRA-00340 decision 2), and a missing or unknown identifier without a
+ * [default]. This holds for a nullable [type] too (decision 1); only a null input reads as null.
  */
 class PolymorphicAwaker(
     private val discriminator: String,
-    private val map: Map<String, KClass<*>>,
-    private val default: KClass<*>?
+    private val map: Map<String, KType>,
+    private val default: KType?,
+    private val type: KType,
 ) : Awaker {
 
-    companion object {
-        private val IdentifierType = TypeRef.String.nullable.type
+    private companion object {
+        /** The most identifiers an error message lists. */
+        const val MAX_LISTED = 10
     }
 
-    // TODO(scan): every failure mode here returns a bare null with no `context.log { }` — non-map
-    //  input, missing discriminator, unknown identifier and an empty map are indistinguishable, and
-    //  the resulting AwakerException only says "must not be null" without naming the bad identifier.
+    /** The known identifiers for a message, at most [MAX_LISTED]. */
+    private val known: String = when {
+        map.isEmpty() -> "none"
+        map.size <= MAX_LISTED -> map.keys.joinToString(", ") { "'$it'" }
+        else -> map.keys.take(MAX_LISTED).joinToString(", ") { "'$it'" } + ", ... (${map.size} in all)"
+    }
+
     override fun awake(data: Any?, context: Awaker.Context): Any? {
 
-        if (data !is Map<*, *>) {
+        if (data == null) {
             return null
         }
 
-        // get the type
-        val type = context.awake(IdentifierType, data[discriminator])
+        if (data !is Map<*, *>) {
+            context.reject(input = data, expectedType = type)
+        }
 
-        // get the target class or the default if present
-        val target = type?.let { identifier -> map[identifier] } ?: default
+        val target = when (val identifier = data[discriminator]) {
+            null -> default ?: context.reject(
+                input = data,
+                expectedType = type,
+                reason = "the discriminator '$discriminator' is missing (known identifiers: $known)",
+            )
 
-        // awake the target class
-        return target?.let { cls -> context.awake(cls, data) }
+            is String -> map[identifier] ?: default ?: context.reject(
+                input = data,
+                expectedType = type,
+                reason = "the discriminator '$discriminator' holds an unknown identifier (known identifiers: $known)",
+            )
+
+            else -> context.reject(
+                input = data,
+                expectedType = type,
+                reason = "the discriminator '$discriminator' must be a String, got ${kindOf(identifier)}",
+            )
+        }
+
+        return context.awake(target, data)
     }
 }

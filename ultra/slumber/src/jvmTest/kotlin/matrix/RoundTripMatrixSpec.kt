@@ -13,6 +13,7 @@ import io.peekandpoke.ultra.datetime.MpZonedDateTime
 import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
 import io.peekandpoke.ultra.slumber.SlumbererException
+import io.peekandpoke.ultra.slumber.slumber
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -49,13 +50,8 @@ private val mpLocalDateTime = MpLocalDateTime.of(2026, 12, 8, 10, 20, 30, 123)
 private fun dateMap(ts: Long, human: String, timezone: String = "UTC") =
     mapOf("ts" to ts, "timezone" to timezone, "human" to human)
 
-/** A slumbered key that is a Map or a List: fine in memory, no JSON object key (F9, C11 in ULTRA-00163). */
-private val nonScalarKey = mark(Dim.AsMapKey, "F9")
-
-/** The runtime class of `MxBodyEnum.WithBody` is a subclass of the enum, and has no slumberer (C2). */
-private val bodyEnumPins = listOf(
-    Dim.Default, Dim.NullableDefault, Dim.InList, Dim.InMapValue, Dim.AsMapKey, Dim.InDataClass, Dim.UnderSealed,
-).map { slumberThrows(it, "C2", IllegalStateException::class) }
+/** A key that writes as a Map, a List or null is refused on write, as no JSON object key (decision 20, F5; was F9). */
+private val nonScalarKey = slumberThrows(Dim.AsMapKey, "decision 20", SlumbererException::class)
 
 /**
  * Every builtin type of Slumber, with a sample, what the sample slumbers to and what that awakes to TODAY.
@@ -79,25 +75,31 @@ val matrixRows: List<MatrixRow> = listOf(
     // In memory a Char stays a Char; only a JSON writer makes it a String.
     mxRow("Char", 'x', rt('x'), ::MxCharChild),
     mxRow("String", "text", rt("text"), ::MxStringChild),
-    mxRow<Number>("Number", 42, rt(42), ::MxNumberChild),
+    // As a key a Number is written as its text, which reads back as a Long (P4A-2, F5).
+    mxRow<Number>(
+        "Number", 42, rt(42), ::MxNumberChild,
+        pins = listOf(pin(Dim.AsMapKey, "P4A-2", Cell(Res.Is(mapOf("42" to "k")), Res.Is(mapOf(42L to "k"))))),
+    ),
     // Any, Serializable, Unit ///////////////////////////////////////////////////////////////////////////////
     mxRow<Any>("Any", "any", rt("any"), ::MxAnyChild),
     mxRow<Serializable>("Serializable", "ser", rt("ser"), ::MxSerializableChild),
-    // Unit is NullCodec: it slumbers and awakes to null, even as non-null (B2), so a Unit field cannot awake.
+    // Unit slumbers to null, even as non-null (B2), and a null awakes to Unit (C6 fixed in F5; was null).
     mxRow(
-        "Unit", Unit, rt(null, null), ::MxUnitChild, ids = "C6",
+        "Unit", Unit, rt(null), ::MxUnitChild,
         pins = listOf(
-            pin(Dim.NullIntoNonNull, "B2", Cell(Res.Is(null), Res.Is(null), awakeInput = null)),
-            pin(Dim.InDataClass, "", awakeThrows(mapOf("v" to null), AwakerException::class)),
-            pin(Dim.UnderSealed, "", awakeThrows(mapOf("v" to null, "_type" to "Unit"), AwakerException::class)),
+            pin(Dim.NullIntoNonNull, "B2", Cell(Res.Is(null), Res.Is(Unit), awakeInput = null)),
+            // Unit? cannot tell Unit from null.
+            pin(Dim.Nullable, "B2", Cell(Res.Is(null), Res.Is(null))),
+            nonScalarKey,
         ),
     ),
     // kotlinx JSON ///////////////////////////////////////////////////////////////////////////////////////////
-    // JsonElement and JsonNull awake a null to JsonNull, nullable or not: null -> JsonNull -> null (A-1).
+    // A non-null JsonElement or JsonPrimitive awakes a null to JsonNull, a nullable one to null (decision 7, F2;
+    // was JsonNull for a nullable JsonElement too, A-1). JsonNull awakes only a null (m3).
     mxRow<JsonElement>(
         "JsonElement", JsonPrimitive("el"), rt("el"), ::MxJsonElementChild,
         pins = listOf(
-            pin(Dim.NullIntoNullable, "A-1", Cell(Res.Is(null), Res.Is(JsonNull), awakeInput = null)),
+            pin(Dim.NullIntoNullable, "A-1", Cell(Res.Is(null), Res.Is(null), awakeInput = null)),
             pin(
                 Dim.NullIntoNonNull, "A-1",
                 Cell(Res.Throws(SlumbererException::class), Res.Is(JsonNull), awakeInput = null),
@@ -112,7 +114,18 @@ val matrixRows: List<MatrixRow> = listOf(
         "JsonArray", JsonArray(listOf(JsonPrimitive("a"))), rt(listOf("a")), ::MxJsonArrayChild,
         pins = listOf(nonScalarKey),
     ),
-    mxRow("JsonPrimitive", JsonPrimitive(true), rt(true), ::MxJsonPrimitiveChild),
+    mxRow(
+        "JsonPrimitive", JsonPrimitive(true), rt(true), ::MxJsonPrimitiveChild,
+        pins = listOf(
+            // Decision 7, P6A-5 (F2): was refused on awake.
+            pin(
+                Dim.NullIntoNonNull, "P6A-5",
+                Cell(Res.Throws(SlumbererException::class), Res.Is(JsonNull), awakeInput = null),
+            ),
+            // As a key it is written as text, and reads back as a string primitive (P4A-2, F5).
+            pin(Dim.AsMapKey, "P4A-2", Cell(Res.Is(mapOf("true" to "k")), Res.Is(mapOf(JsonPrimitive("true") to "k")))),
+        ),
+    ),
     // JsonNull is never NonNull-wrapped when slumbering, and its awaker never returns null (BuiltInModule), so
     // null is fine as non-null too.
     mxRow(
@@ -120,6 +133,7 @@ val matrixRows: List<MatrixRow> = listOf(
         pins = listOf(
             pin(Dim.NullIntoNullable, "A-1", Cell(Res.Is(null), Res.Is(JsonNull), awakeInput = null)),
             pin(Dim.NullIntoNonNull, "A-1", Cell(Res.Is(null), Res.Is(JsonNull), awakeInput = null)),
+            nonScalarKey,
         ),
     ),
     // Collections ////////////////////////////////////////////////////////////////////////////////////////////
@@ -149,8 +163,8 @@ val matrixRows: List<MatrixRow> = listOf(
     mxRow("DoubleArray", doubleArrayOf(2.5), rt(listOf(2.5)), ::MxDoubleArrayChild, pins = listOf(nonScalarKey)),
     // Objects ////////////////////////////////////////////////////////////////////////////////////////////////
     mxRow("Enum", MxEnum.Beta, rt("Beta"), ::MxEnumChild),
-    // Fine as a declared root (the awaker and the root slumberer go by the declared type), broken nested.
-    mxRow("EnumWithBody", MxBodyEnum.WithBody, rt("WithBody"), ::MxBodyEnumChild, pins = bodyEnumPins),
+    // An entry with a body is written by the enum's codec everywhere (C2 fixed in F5; was refused nested).
+    mxRow("EnumWithBody", MxBodyEnum.WithBody, rt("WithBody"), ::MxBodyEnumChild),
     mxRow("Object", MxObject, rt(emptyMap<String, Any?>()), ::MxObjectChild, pins = listOf(nonScalarKey)),
     mxRow("DataClass", MxPoint(1, 2), rt(mapOf("x" to 1, "y" to 2)), ::MxPointChild, pins = listOf(nonScalarKey)),
     mxRow("NoArgClass", MxNoArg(), rt(emptyMap<String, Any?>()), ::MxNoArgChild, pins = listOf(nonScalarKey)),
@@ -173,9 +187,9 @@ val matrixRows: List<MatrixRow> = listOf(
         "Redacted", Redacted("secret"), awakeThrows(Redacted.PLACEHOLDER, AwakerException::class), ::MxRedactedChild
     ),
     // java.util and java.time ////////////////////////////////////////////////////////////////////////////////
-    // "human" is Date.toString(), in the JVM default zone next to "timezone": "UTC".
+    // "human" is ISO-8601 in UTC (ULTRA-00340 decision 21, batch F7; was Date.toString() in the JVM zone, H6).
     mxRow(
-        "j.u.Date", date, rt(dateMap(TS_MS, date.toString())), ::MxDateChild, ids = "H6", pins = listOf(nonScalarKey),
+        "j.u.Date", date, rt(dateMap(TS_MS, "2026-12-08T10:20:30.123Z")), ::MxDateChild, pins = listOf(nonScalarKey),
     ),
     mxRow<LocalDate>(
         "j.t.LocalDate", LocalDate.of(2026, 12, 8),
@@ -209,23 +223,8 @@ val matrixRows: List<MatrixRow> = listOf(
         ::MxJtZonedDateTimeChild, ids = "A-2", pins = listOf(nonScalarKey),
     ),
     mxRow<ZoneId>("j.t.ZoneId", berlin, rt("Europe/Berlin"), ::MxJtZoneIdChild),
-    // Slumbers as a ZoneId (isSuperclassOf), but has no awaker (exact classifier match).
-    mxRow<ZoneOffset>(
-        "j.t.ZoneOffset", ZoneOffset.ofHours(2), awakeThrows("+02:00", IllegalStateException::class),
-        ::MxJtZoneOffsetChild, ids = "H4",
-        pins = listOf(
-            pin(
-                Dim.NullIntoNullable, "",
-                Cell(Res.Is(null), Res.Throws(IllegalStateException::class), awakeInput = null),
-            ),
-            pin(
-                Dim.NullIntoNonNull, "",
-                Cell(
-                    Res.Throws(SlumbererException::class), Res.Throws(IllegalStateException::class), awakeInput = null,
-                ),
-            ),
-        ),
-    ),
+    // Has an awaker since batch F7 (H4).
+    mxRow<ZoneOffset>("j.t.ZoneOffset", ZoneOffset.ofHours(2), rt("+02:00"), ::MxJtZoneOffsetChild),
     // kotlinx.datetime ///////////////////////////////////////////////////////////////////////////////////////
     mxRow(
         "kx.LocalDate", KxLocalDate(2026, 12, 8), rt(dateMap(DAY_MS, "2026-12-08T00:00:00Z")), ::MxKxLocalDateChild,
@@ -250,7 +249,9 @@ val matrixRows: List<MatrixRow> = listOf(
         ::MxMpLocalDateTimeChild, pins = listOf(nonScalarKey),
     ),
     // Milliseconds of the day, a Long; java.time.LocalTime writes seconds (H2).
-    mxRow("MpLocalTime", MpLocalTime.of(10, 20, 30, 123), rt(37_230_123L), ::MxMpLocalTimeChild, ids = "H2"),
+    mxRow(
+        "MpLocalTime", MpLocalTime.of(10, 20, 30, 123), rt(37_230_123L), ::MxMpLocalTimeChild, ids = "H2",
+    ),
     mxRow(
         "MpLocalTimeSlot", MpLocalTimeSlot.of(MpLocalTime.of(10, 0), MpLocalTime.of(11, 30)),
         rt(mapOf("from" to 36_000_000L, "duration" to 5_400_000L, "to" to 41_400_000L)), ::MxMpLocalTimeSlotChild,
@@ -305,51 +306,71 @@ class RoundTripMatrixSpec : StringSpec({
 
     // Pins beyond the matrix: shapes a row cannot express ////////////////////////////////////////////////////
 
-    "A generic sealed child awoken through its parent loses its type argument [E6]" {
+    "A generic sealed child awoken through its parent keeps its type argument [E6]" {
         val child = MxGenericChild(MxPoint(1, 2))
-        val slumbered = mapOf("v" to mapOf("x" to 1, "y" to 2), "_type" to "Generic")
+        val slumbered = mapOf("_type" to "Generic", "v" to mapOf("x" to 1, "y" to 2))
 
-        codec.slumber(typeOf<MxParent>(), child) shouldEqualStrictly slumbered
-        // v is awoken as Any?, so it stays the raw map instead of becoming MxPoint(1, 2)
-        codec.awake(typeOf<MxParent>(), slumbered) shouldEqualStrictly MxGenericChild(mapOf("x" to 1, "y" to 2))
+        codec.slumber(typeOf<MxGenericParent<MxPoint>>(), child) shouldEqualStrictly slumbered
+        // Fixed in batch F4 (P1A-3): v is awoken as MxPoint, it was the raw map.
+        codec.awake(typeOf<MxGenericParent<MxPoint>>(), slumbered) shouldEqualStrictly child
     }
 
-    "A value class child of a sealed parent slumbers without discriminator and cannot awake [C1]" {
-        codec.slumber(typeOf<MxVcParent>(), MxVcLeaf("leaf")) shouldEqualStrictly "leaf"
-        codec.slumber(typeOf<List<MxVcParent>>(), listOf(MxVcLeaf("leaf"))) shouldEqualStrictly listOf("leaf")
+    "A generic child whose type parameter the parent cannot bind is an error when the parent is read (decision 10)" {
+        val slumbered = mapOf("_type" to "Unbindable", "v" to 1)
+
+        codec.slumber(typeOf<MxUnbindableParent>(), MxUnbindableChild(1)) shouldEqualStrictly slumbered
+        attempt { codec.awake(typeOf<MxUnbindableParent>(), slumbered) }.first shouldEqualStrictly
+                Res.Throws(IllegalStateException::class)
+        // The child read as itself keeps the upper-bound approximation (ULTRA-00383), not decision 10.
+        codec.awake(typeOf<MxUnbindableChild<*>>(), slumbered) shouldEqualStrictly MxUnbindableChild(1)
+    }
+
+    "A value class child of a sealed parent is refused on write, it has no discriminator [C1]" {
+        // Decision 12, batch F4: was written as the bare "leaf", which no awaker could read back.
+        attempt { codec.slumber(typeOf<MxVcParent>(), MxVcLeaf("leaf")) }.first shouldEqualStrictly
+                Res.Throws(SlumbererException::class)
+        attempt { codec.slumber(typeOf<List<MxVcParent>>(), listOf(MxVcLeaf("leaf"))) }.first shouldEqualStrictly
+                Res.Throws(SlumbererException::class)
         attempt { codec.awake(typeOf<MxVcParent>(), "leaf") }.first shouldEqualStrictly
                 Res.Throws(AwakerException::class)
     }
 
-    "A null value class over a nullable inner comes back as N(null) [D2]" {
+    "A null value class over a nullable inner comes back as null, not N(null) [D2, fixed in F3]" {
         val slumbered = codec.slumber(typeOf<MxVcNullableHolder>(), MxVcNullableHolder(null))
 
         slumbered shouldEqualStrictly mapOf("x" to null)
-        codec.awake(typeOf<MxVcNullableHolder>(), slumbered) shouldEqualStrictly MxVcNullableHolder(MxVcNullable(null))
+        codec.awake(typeOf<MxVcNullableHolder>(), slumbered) shouldEqualStrictly MxVcNullableHolder(null)
+        codec.awake(typeOf<MxVcNullable?>(), null) shouldEqualStrictly null
+        // A non-null use site still reads N(null), which is how N(null) slumbers.
+        codec.awake(typeOf<MxVcNullable>(), null) shouldEqualStrictly MxVcNullable(null)
     }
 
-    "An unregistered child slumbered as its parent gets a null discriminator [E3]" {
+    "An unregistered child is refused on write, its parent could not read it back [E3]" {
         codec.slumber(typeOf<MxOpenParent>(), MxRegisteredChild(1)) shouldEqualStrictly
                 mapOf("n" to 1, "_type" to "registered")
-        // The child slumberer writes "unregistered"; the parent slumberer overwrites it with null.
-        codec.slumber(typeOf<MxOpenParent>(), MxUnregisteredChild(2)) shouldEqualStrictly
-                mapOf("n" to 2, "_type" to null)
+        // Batch F4: was written with "_type" null as its parent, and as "unregistered" on its own.
+        attempt { codec.slumber(typeOf<MxOpenParent>(), MxUnregisteredChild(2)) }.first shouldEqualStrictly
+                Res.Throws(IllegalStateException::class)
+        attempt { codec.slumber(MxUnregisteredChild(2)) }.first shouldEqualStrictly
+                Res.Throws(IllegalStateException::class)
+        // Stored before: read on its own it still awakes.
+        codec.awake(typeOf<MxUnregisteredChild>(), mapOf("n" to 2, "_type" to null)) shouldEqualStrictly
+                MxUnregisteredChild(2)
     }
 
-    "Map<String, *> refuses a null value [F2]" {
-        attempt { codec.awake(typeOf<Map<String, *>>(), mapOf("a" to null)) }.first shouldEqualStrictly
-                Res.Throws(AwakerException::class)
+    "Map<String, *> reads a null value as null (F2 fixed in F5)" {
+        codec.awake(typeOf<Map<String, *>>(), mapOf("a" to null)) shouldEqualStrictly mapOf("a" to null)
     }
 
-    "Map keys that awake to the same key collapse silently, last wins [F3]" {
-        codec.awake(typeOf<Map<Int, String>>(), linkedMapOf("1" to "first", 1 to "second")) shouldEqualStrictly
-                mapOf(1 to "second")
+    "Map keys that awake to the same key are refused (F3, P4C-7, fixed in F5)" {
+        attempt { codec.awake(typeOf<Map<Int, String>>(), linkedMapOf("1" to "first", 1 to "second")) }
+            .first shouldEqualStrictly Res.Throws(AwakerException::class)
     }
 
-    "Map keys that slumber to the same key collapse silently, last wins [F3]" {
-        val keys = linkedMapOf(listOf(1) to "list", setOf(1) to "set")
+    "Map keys that slumber to the same key are refused (F3, fixed in F5)" {
+        val keys = linkedMapOf(1 to "int", "1" to "string")
 
-        codec.slumber(typeOf<Map<Any, String>>(), keys) shouldEqualStrictly
-                mapOf(listOf(1) to "set")
+        attempt { codec.slumber(typeOf<Map<Any, String>>(), keys) }.first shouldEqualStrictly
+                Res.Throws(SlumbererException::class)
     }
 })

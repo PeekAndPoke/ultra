@@ -5,6 +5,7 @@ import kotlin.reflect.KParameter
 import kotlin.reflect.KProperty1
 import kotlin.reflect.KType
 import kotlin.reflect.KTypeParameter
+import kotlin.reflect.KTypeProjection
 import kotlin.reflect.full.createType
 import kotlin.reflect.full.declaredMemberProperties
 import kotlin.reflect.full.memberProperties
@@ -17,8 +18,8 @@ import kotlin.reflect.jvm.isAccessible
  *
  * What does that mean? What do you get?
  *
- * - a map of [ctorParams2Types] where generic type parameters are fully reified.
- * - a map of [ctorFields2Types] where generic type parameters are fully reified.
+ * - a list [ctorParams2Types] of ctor parameters paired with their fully reified types.
+ * - a list [ctorFields2Types] of ctor fields paired with their fully reified types.
  *
  * This is very handy e.g. for serialization and de-serialization.
  *
@@ -115,41 +116,92 @@ class ReifiedKType(val type: KType) {
     /**
      * Internal helper for reifying generic types of properties of the class
      *
-     * Type parameters are looked up positionally in [cls] and substituted from the arguments of
-     * [type]. Star projections are passed through unchanged, as there is nothing to substitute.
+     * Type parameters are looked up positionally in [cls] and, for an inner class, in its enclosing
+     * classes, and substituted from the arguments of [type]. A parameter without a concrete argument
+     * (a star projection) becomes its upper bound, see [reifyBound]. A star projection written in a
+     * property type, like `List<*>`, is passed through unchanged.
      */
-    private fun reifyType(subject: KType): KType = when (val classifier = subject.classifier) {
+    private fun reifyType(subject: KType): KType = reifyType(subject, emptySet()) ?: TypeRef.AnyNull.type
 
-        // Do we have a type parameter here?
-        is KTypeParameter -> {
-            // Which type parameter do we have?
-            val index = cls.typeParameters.indexOf(classifier)
-            // Get the real type from the rootType. A parameter of an enclosing class is not in
-            // this class' list, so the index can be -1 and there is nothing to substitute.
-            val resolved = type.arguments.getOrNull(index)?.type ?: TypeRef.Any.type
+    /**
+     * Reifies [subject]; `null` when it is a parameter whose bound leads back into [visiting], the
+     * parameters whose bounds are being reified. In argument position that becomes a star, so
+     * `T : Comparable<T>` ends as `Comparable<*>` instead of recursing forever.
+     */
+    private fun reifyType(subject: KType, visiting: Set<KTypeParameter>): KType? =
+        when (val classifier = subject.classifier) {
 
-            // A nullable use-site stays nullable, even when T substitutes to a non-null type.
-            // Losing this makes a `T?` field reject null on deserialization.
-            when {
-                subject.isMarkedNullable -> resolved.withNullability(true)
-                else -> resolved
+            // Do we have a type parameter here?
+            is KTypeParameter -> {
+                val resolved = resolveArgument(classifier) ?: reifyBound(classifier, visiting)
+
+                // A nullable use-site stays nullable, even when T substitutes to a non-null type.
+                // Losing this makes a `T?` field reject null on deserialization.
+                when {
+                    resolved == null -> null
+                    subject.isMarkedNullable -> resolved.withNullability(true)
+                    else -> resolved
+                }
             }
+
+            // Do we have a class?
+            is KClass<*> -> {
+                // Let's reify all the classes type parameters as well
+                classifier.createType(
+                    subject.arguments.map { arg ->
+                        // KTypeProjection requires variance and type to be null together, so a star
+                        // projection must be left alone - giving it a type throws.
+                        val argType = arg.type ?: return@map arg
+
+                        reifyType(argType, visiting)
+                            ?.let { arg.copy(type = it) }
+                            // A parameter met again inside its own bound: cut the cycle with a star.
+                            ?: KTypeProjection.STAR
+                    },
+                    subject.isMarkedNullable
+                )
+            }
+
+            // Otherwise we take the type as is
+            else -> subject
         }
 
-        // Do we have a class?
-        is KClass<*> -> {
-            // Let's reify all the classes type parameters as well
-            classifier.createType(
-                subject.arguments.map { arg ->
-                    // KTypeProjection requires variance and type to be null together, so a star
-                    // projection must be left alone - giving it a type throws.
-                    arg.type?.let { arg.copy(type = reifyType(it)) } ?: arg
-                },
-                subject.isMarkedNullable
-            )
-        }
+    /**
+     * The concrete argument of [type] for [param], or `null` for a star projection or a parameter
+     * that belongs to none of [cls] and its enclosing classes.
+     *
+     * The type of an inner class lists its own arguments first, then those of each enclosing class:
+     * `Outer<A, B>.Inner<C, D>` carries `[C, D, A, B]`.
+     */
+    private fun resolveArgument(param: KTypeParameter): KType? {
+        var current: KClass<*> = cls
+        var offset = 0
 
-        // Otherwise we take the type as is
-        else -> subject
+        while (true) {
+            val index = current.typeParameters.indexOf(param)
+
+            if (index >= 0) return type.arguments.getOrNull(offset + index)?.type
+            if (!current.isInner) return null
+
+            offset += current.typeParameters.size
+            current = current.java.enclosingClass?.kotlin ?: return null
+        }
+    }
+
+    /**
+     * The upper bound of [param], reified; nullable when the bound is. `null` on a cycle.
+     *
+     * With several bounds the one the JVM erases to is taken: the class bound, else the first. The
+     * other bounds are not enforced.
+     */
+    private fun reifyBound(param: KTypeParameter, visiting: Set<KTypeParameter>): KType? {
+        if (param in visiting) return null
+
+        val bounds = param.upperBounds
+        val bound = bounds.firstOrNull { (it.classifier as? KClass<*>)?.java?.isInterface == false }
+            ?: bounds.firstOrNull()
+            ?: return TypeRef.AnyNull.type
+
+        return reifyType(bound, visiting + param)
     }
 }

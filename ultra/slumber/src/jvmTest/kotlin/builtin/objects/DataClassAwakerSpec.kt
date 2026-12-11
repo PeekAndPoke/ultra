@@ -4,7 +4,6 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.string.shouldContain
 import io.peekandpoke.slumberTestClasses.DataClassWithPrivateCtor
 import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.slumber.AwakerException
@@ -124,7 +123,8 @@ class DataClassAwakerSpec : StringSpec() {
             withClue("Any data that is not a Map is not acceptable even when all fields are nullable") {
                 codec.awake(type, null) shouldBe null
 
-                codec.awake(type, "invalid") shouldBe null
+                // Strict (ULTRA-00340 decision 1): a present value that cannot be read is refused, also as nullable.
+                shouldThrow<AwakerException> { codec.awake(type, "invalid") }
             }
         }
 
@@ -142,8 +142,8 @@ class DataClassAwakerSpec : StringSpec() {
                 codec.awake(DataClass::class, emptyMap<String, Any>()) shouldBe DataClass("default")
             }
 
-            withClue("Null is acceptable for non-nullable parameters when having a default value") {
-                codec.awake(DataClass::class, mapOf("str" to "default"))
+            withClue("An explicit null for a non-nullable parameter with a default takes the default (decision 41)") {
+                codec.awake(DataClass::class, mapOf("str" to null)) shouldBe DataClass("default")
             }
 
             withClue("Any data that is not a Map is not acceptable even when all fields are optional") {
@@ -176,9 +176,9 @@ class DataClassAwakerSpec : StringSpec() {
 
             val codec = Codec.default
 
-            shouldThrow<Throwable> {
+            shouldThrow<AwakerException> {
                 codec.awake(DataClass::class, mapOf<String, Any>())
-            }
+            }.message shouldBe "Cannot read root: missing field 'optional'"
         }
 
         "Awaking a data class with a mandatory field and valid data sent" {
@@ -198,9 +198,9 @@ class DataClassAwakerSpec : StringSpec() {
 
             val codec = Codec.default
 
-            shouldThrow<Throwable> {
+            shouldThrow<AwakerException> {
                 codec.awake(DataClass::class, mapOf<String, Any>("optional" to emptyList<String>()))
-            }
+            }.path shouldBe "root.optional"
         }
 
         "Awaking a data class with a nullable field and no data sent" {
@@ -231,9 +231,10 @@ class DataClassAwakerSpec : StringSpec() {
 
             val codec = Codec.default
 
-            val result = codec.awake(DataClass::class, mapOf<String, Any>("optional" to emptyList<String>()))
-
-            result shouldBe DataClass(optional = null)
+            // Strict (decision 1): refused, no longer null.
+            shouldThrow<AwakerException> {
+                codec.awake(DataClass::class, mapOf<String, Any>("optional" to emptyList<String>()))
+            }.path shouldBe "root.optional"
         }
 
         "Awaking a data class with a optional field and no data sent" {
@@ -264,9 +265,10 @@ class DataClassAwakerSpec : StringSpec() {
 
             val codec = Codec.default
 
-            val result = codec.awake(DataClass::class, mapOf<String, Any>("optional" to emptyList<String>()))
-
-            result shouldBe DataClass(optional = "default")
+            // Strict (decision 1): refused, no longer the default.
+            shouldThrow<AwakerException> {
+                codec.awake(DataClass::class, mapOf<String, Any>("optional" to emptyList<String>()))
+            }.path shouldBe "root.optional"
         }
 
         "Awaking a data class with an optional field and invalid data inside the child object" {
@@ -276,15 +278,16 @@ class DataClassAwakerSpec : StringSpec() {
 
             val codec = Codec.default
 
-            val result = codec.awake(
-                DataClass::class, mapOf(
-                    "inner" to mapOf(
-                        "data" to listOf<String>("a", "b"),
+            // Strict (decision 1): refused at the nested path, no longer the default.
+            shouldThrow<AwakerException> {
+                codec.awake(
+                    DataClass::class, mapOf(
+                        "inner" to mapOf(
+                            "data" to listOf<String>("a", "b"),
+                        )
                     )
                 )
-            )
-
-            result shouldBe DataClass()
+            }.path shouldBe "root.inner.data"
         }
 
         "Awaking a data class with one Iterable<String> parameter" {
@@ -323,7 +326,7 @@ class DataClassAwakerSpec : StringSpec() {
                 codec.awake(DataClass::class, mapOf("strings" to listOf("hello", null)))
             }
 
-            exception.message shouldContain "root.strings.1"
+            exception.message shouldBe "Cannot read root.strings[1]: expected String, got null"
         }
 
         "Awaking a data class with one MutableList<String> parameter" {

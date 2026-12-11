@@ -1,8 +1,10 @@
 package io.peekandpoke.ultra.slumber.builtin.datetime.mp
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.peekandpoke.ultra.datetime.MpLocalTime
+import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
 import io.peekandpoke.ultra.slumber.awake
 import io.peekandpoke.ultra.slumber.slumber
@@ -19,11 +21,13 @@ class MpLocalTimeEndOfDayCodecSpec : StringSpec({
         codec.awake<MpLocalTime>(codec.slumber(MpLocalTime.EndOfDay)) shouldBe MpLocalTime.EndOfDay
     }
 
-    "only a number that is exactly one day gives EndOfDay: Int, Long, whole Double; a fractional Double wraps" {
+    "only a number that is exactly one day gives EndOfDay: Int, Long, whole Double; a fractional Double is refused" {
         codec.awake<MpLocalTime>(86_400_000) shouldBe MpLocalTime.EndOfDay
         codec.awake<MpLocalTime>(86_400_000L) shouldBe MpLocalTime.EndOfDay
         codec.awake<MpLocalTime>(86_400_000.0) shouldBe MpLocalTime.EndOfDay
-        codec.awake<MpLocalTime>(86_400_000.5) shouldBe MpLocalTime.Min
+        // ULTRA-00340 decision 26 (batch F7): a fraction is refused; it wrapped to 00:00 before.
+        // Refused as nullable too (decision 1, F3; was null).
+        shouldThrow<AwakerException> { codec.awake<MpLocalTime?>(86_400_000.5) }
     }
 
     "every other out-of-range number still wraps, as before" {

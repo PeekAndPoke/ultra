@@ -8,36 +8,54 @@ import kotlin.reflect.KType
  * Deserializes ("awakens") raw data into typed Kotlin objects.
  *
  * Implementations handle specific types (primitives, data classes, collections, etc.).
- * The [Context] carries codec references, path tracking, and diagnostic logging.
+ * The [Context] carries codec references, path tracking, the depth budget and diagnostic logging.
  */
 interface Awaker {
 
     /**
-     * Context passed during deserialization, providing access to the codec, path tracking, and logging.
+     * Context passed during deserialization: the codec, the current path, the depth budget and the logs.
      *
-     * Two implementations exist:
-     * - [Fast]: Lightweight, no path tracking — used for the first pass.
-     * - [Tracking]: Full path tracking and logging — used on error for diagnostics.
+     * [Codec] creates one per call ([Codec.createAwakerContext]) and awakes the input once. Each step costs one
+     * small object; the path is rendered only when an error or a log line needs it.
      */
     interface Context {
 
         /** The codec this context belongs to; used for all recursive awake calls. */
         val codec: Codec
 
-        /** The type the whole operation started from, or null when it is not tracked ([Fast]). */
+        /** The type the whole operation started from, or null when unknown. */
         val rootType: KType?
 
         /** Attributes of the owning [Codec]; how modules such as Vault reach per-codec services. */
         val attributes: TypedAttributes
 
-        /** The current deserialization path, e.g. "root.user.address.zip". */
+        /** The current path, e.g. `root.user.addresses[2].zip`, map keys quoted and capped. */
         val path: String
 
-        /** Diagnostics collected so far. Always empty on [Fast]. */
+        /** Diagnostics collected so far, capped at 100 lines. */
         val logs: List<String>
 
-        /** Returns a new context scoped one level deeper in the data structure. */
+        /** The number of steps from the root, i.e. the containers enclosing the current value. */
+        val depth: Int get() = 0
+
+        /** The most steps from the root that are allowed ([SlumberConfig.maxDepth]). */
+        val maxDepth: Int get() = SlumberConfig.DEFAULT_MAX_DEPTH
+
+        /**
+         * Returns a context one level deeper, at the field or step [step].
+         *
+         * Throws a non-recoverable [AwakerException] beyond [maxDepth].
+         */
         fun stepInto(step: String): Context
+
+        /** Returns a context one level deeper, at the list element [index]. */
+        fun stepIntoIndex(index: Int): Context = stepInto(index.toString())
+
+        /** Returns a context one level deeper, at the KEY of the map entry [key]. */
+        fun stepIntoMapKey(key: Any?): Context = stepInto("$key[KEY]")
+
+        /** Returns a context one level deeper, at the VALUE of the map entry [key]. */
+        fun stepIntoMapValue(key: Any?): Context = stepInto("$key[VAL]")
 
         /** Recursively awakens a value; the type arguments of [type] are approximated. */
         fun <T : Any> awake(type: KClass<T>, data: Any?): T? = codec.awake(type, data, this)
@@ -45,78 +63,45 @@ interface Awaker {
         /** Recursively awakens a value using the codec. */
         fun awake(type: KType, data: Any?): Any? = codec.awake(type, data, this)
 
-        /** Logs a diagnostic message. Only [Tracking] actually records these. */
+        /** Logs a diagnostic message; it lands on [AwakerException.logs], never in the message. */
         fun log(provider: () -> String) {
             // default does nothing
         }
 
         /**
-         * Throws an [AwakerException] describing a null where a non-null value was required.
+         * Throws an [AwakerException] for [input] at this path: `Cannot read <path>: <reason>`.
          *
-         * Path, root type and logs come from THIS context, so on a [Fast] context the message carries
-         * `<unknown>`, a null root type and no logs — that pass is expected to be retried by [Codec].
-         * The message names the input's type but never its value, which may be a stored secret (ULTRA-00300);
-         * the value is on [AwakerException.input].
+         * Without a [reason] it says what was expected ([expectedType]) and what came (the input's kind, never its
+         * value, ULTRA-00300). [recoverable] only marks the exception; nothing swallows a failure (decision 1).
+         * Control and bidi characters in the reason become `?`.
          */
-        // TODO(scan): the `context` parameter is never read; the body uses the receiver throughout.
         @Throws(AwakerException::class)
-        fun reportNullError(input: Any?, context: Context): Nothing = throw AwakerException(
-            message = listOf("Value at path '$path' must not be null")
-                .plus("Root Type: $rootType")
-                .plus("Input type: ${input?.let { it::class.qualifiedName }}")
-                .plus(logs)
-                .joinToString("\n"),
-            logs = logs,
-            rootType = rootType,
-            input = input,
-        )
+        fun reject(
+            input: Any?,
+            expectedType: KType?,
+            reason: String? = null,
+            cause: Throwable? = null,
+            recoverable: Boolean = true,
+        ): Nothing {
+            val why = safeText(reason ?: defaultReason(input, expectedType))
+            val where = path
 
-        /**
-         * Lightweight context with no path tracking. Used for the first (fast) deserialization pass.
-         *
-         * Immutable and stateless: [stepInto] returns `this`, so one instance is shared by the whole graph.
-         */
-        class Fast internal constructor(
-            override val codec: Codec,
-            override val attributes: TypedAttributes,
-        ) : Context {
-
-            override val path: String = "<unknown>"
-
-            override val rootType: KType? = null
-
-            override val logs: List<String> = emptyList()
-
-            override fun stepInto(step: String): Fast = this
-        }
-
-        /**
-         * Full-featured context with path tracking and log collection. Used on error for diagnostics.
-         *
-         * [stepInto] appends to an immutable path string, so siblings cannot corrupt each other's path.
-         * The [logs] buffer, in contrast, is SHARED down the whole tree: an error report also contains
-         * diagnostics written while awaking siblings that ultimately succeeded.
-         */
-        class Tracking internal constructor(
-            override val codec: Codec,
-            override val rootType: KType,
-            override val attributes: TypedAttributes,
-            override val path: String,
-            override val logs: MutableList<String>,
-        ) : Context {
-
-            override fun stepInto(step: String): Tracking = Tracking(
-                codec = codec,
-                rootType = rootType,
-                attributes = attributes,
-                path = "$path.$step",
+            throw AwakerException(
+                message = "Cannot read $where: $why",
                 logs = logs,
+                rootType = rootType,
+                input = input,
+                recoverable = recoverable,
+                path = where,
+                expectedType = expectedType,
+                reason = why,
+                cause = cause,
             )
-
-            override fun log(provider: () -> String) {
-                logs.add("  - '$path': ${provider()}")
-            }
         }
+
+        /** Throws an [AwakerException] for a null where a value was required; see [reject]. */
+        @Throws(AwakerException::class)
+        fun reportNullError(input: Any?): Nothing = reject(input = input, expectedType = null)
     }
 
     /** Deserializes [data] using [context]. Returns null when the data cannot be handled. */

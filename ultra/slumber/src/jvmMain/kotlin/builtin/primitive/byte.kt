@@ -3,35 +3,20 @@ package io.peekandpoke.ultra.slumber.builtin.primitive
 import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.Slumberer
 
-/** Awaker for [Byte] values. */
-object ByteAwaker : Awaker {
-    override fun awake(data: Any?, context: Awaker.Context) = map(data)
-}
-
-/** Slumberer for [Byte] values. */
-object ByteSlumberer : Slumberer {
-    override fun slumber(data: Any?, context: Slumberer.Context) = map(data)
-}
-
 /**
- * Best-effort conversion to [Byte]: an existing [Byte] is returned as-is, other [Number]s are
- * range-checked and truncated, and a [String] is parsed as a [Double] and converted the same way.
- * Out-of-range values and anything else map to `null`.
+ * Awaker for [Byte] values, lossless only: an integer within the [Byte] range from a [Number] that holds it exactly
+ * (`2.0` gives `2`) or from a String of ASCII digits with an optional sign (`"42"`). Fractions, out-of-range
+ * values, NaN and any other text (`" 7 "`, `"1e3"`) give `null`.
  */
-private fun map(data: Any?): Byte? = when (data) {
-
-    is Byte -> data
-
-    // TODO(scan): Double.toLong() returns 0 for NaN, so a NaN input (e.g. the string "NaN") passes the range check and silently becomes 0 instead of null.
-    is Number -> data.toLong().let {
-        if (it >= Byte.MIN_VALUE && it <= Byte.MAX_VALUE) {
-            data.toByte()
-        } else {
-            null
-        }
+object ByteAwaker : Awaker {
+    // Any? return: a Byte input is returned as-is, not unboxed and boxed again.
+    override fun awake(data: Any?, context: Awaker.Context): Any? = when (data) {
+        is Byte -> data
+        else -> ExactNumbers.toLongIn(data, Byte.MIN_VALUE.toLong(), Byte.MAX_VALUE.toLong())?.toByte()
     }
+}
 
-    is String -> map(data.toDoubleOrNull())
-
-    else -> null
+/** Slumberer for [Byte] values: a [Byte] as itself, anything else `null` (no coercion). */
+object ByteSlumberer : Slumberer {
+    override fun slumber(data: Any?, context: Slumberer.Context): Byte? = data as? Byte
 }

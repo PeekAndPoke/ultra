@@ -3,8 +3,6 @@ package io.peekandpoke.ultra.slumber.builtin.datetime
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
-import io.kotest.matchers.nulls.shouldBeNull
-import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.peekandpoke.ultra.datetime.MpInstant
 import io.peekandpoke.ultra.datetime.MpLocalDate
@@ -40,42 +38,44 @@ class DateAwakersMalformedInputSpec : StringSpec({
 
     val ts = 1649116800000L
 
-    /** The date types that read a `{ts, timezone}` map, with whether they must refuse a zone that is missing or not a string. */
+    /**
+     * The date types that read a `{ts, timezone}` map, with whether they read the zone. The local types ignore it
+     * and compute in UTC (ULTRA-00340 decision 23, batch F7; the Mp and kotlinx local types read it before).
+     */
     val mapped: List<Pair<KType, Boolean>> = listOf(
-        typeOf<MpLocalDate>() to true,
-        typeOf<MpLocalDateTime>() to true,
         typeOf<MpZonedDateTime>() to true,
         typeOf<ZonedDateTime>() to true,
-        typeOf<KxLocalDate>() to false, // a missing or non-string zone reads as UTC, documented
+        typeOf<MpLocalDate>() to false,
+        typeOf<MpLocalDateTime>() to false,
+        typeOf<KxLocalDate>() to false,
         typeOf<KxLocalDateTime>() to false,
-        typeOf<MpInstant>() to false, // reads no zone
+        typeOf<MpInstant>() to false,
         typeOf<Instant>() to false,
         typeOf<LocalDate>() to false,
         typeOf<LocalDateTime>() to false,
         typeOf<Date>() to false,
     )
 
-    /** Those that read the zone at all: an unknown one is refused. */
-    val zoned = listOf(
-        typeOf<MpLocalDate>(), typeOf<MpLocalDateTime>(), typeOf<MpZonedDateTime>(), typeOf<ZonedDateTime>(),
-        typeOf<KxLocalDate>(), typeOf<KxLocalDateTime>(),
-    )
+    /** Those that read the zone: an unknown one is refused. */
+    val zoned = mapped.filter { it.second }.map { it.first }
 
     val missingZone = mapOf("ts" to ts)
     val nonStringZones = listOf(mapOf("ts" to ts, "timezone" to 42), mapOf("ts" to ts, "timezone" to mapOf("a" to 1)))
-    val unknownZones = listOf("Mars/Olympus_Mons", "", "+99:00", "Europe/").map { mapOf("ts" to ts, "timezone" to it) }
+    // "SYSTEM" is refused like an unknown zone (decision 28, batch F7; read as the server's zone before).
+    val unknownZones = listOf("Mars/Olympus_Mons", "", "+99:00", "Europe/", "SYSTEM", "A".repeat(65))
+        .map { mapOf("ts" to ts, "timezone" to it) }
     val noTs = listOf(mapOf("timezone" to "UTC"), mapOf("ts" to "yesterday", "timezone" to "UTC"), emptyMap<String, Any>())
     val notAMap = listOf("2022-04-05", 42, listOf(1), true)
 
-    /** Read as [type] at the root and in a box, non-null: refused; in a nullable box: null. */
+    /** Read as [type] at the root, in a box and in a nullable box: refused (strict, decision 1; was null in F7). */
     fun refused(type: KType, input: Any?) = withClue("$type <- $input") {
         shouldThrow<AwakerException> { codec.awake(type, input) }
         shouldThrow<AwakerException> { codec.awake(boxOf(type), mapOf("value" to input)) }
-        (codec.awake(nullableBoxOf(type), mapOf("value" to input)) as NullableBox<*>).value.shouldBeNull()
+        shouldThrow<AwakerException> { codec.awake(nullableBoxOf(type), mapOf("value" to input)) }
     }
 
     "a zone that is missing or not a string is refused by the awakers that need one" {
-        mapped.filter { it.second }.forEach { (type, _) ->
+        zoned.forEach { type ->
             refused(type, missingZone)
             nonStringZones.forEach { refused(type, it) }
         }
@@ -110,21 +110,38 @@ class DateAwakersMalformedInputSpec : StringSpec({
         }
     }
 
-    "valid zones still read as before, the date in the zone given: a region, an offset, Z and the system zone" {
+    "valid zones read the date in the zone given: a region, an offset and Z; SYSTEM is refused" {
         // 2022-04-04T22:00Z: still April 4 in UTC, already April 5 east of it. A zone ignored reads the wrong day.
         val lateEvening = 1649109600000L
 
-        codec.awake(typeOf<MpLocalDate>(), mapOf("ts" to lateEvening, "timezone" to "Europe/Bucharest")) shouldBe
-            MpLocalDate.of(2022, Month.APRIL, 5)
-        codec.awake(typeOf<MpLocalDate>(), mapOf("ts" to lateEvening, "timezone" to "+03:00")) shouldBe
-            MpLocalDate.of(2022, Month.APRIL, 5)
-        codec.awake(typeOf<MpLocalDate>(), mapOf("ts" to lateEvening, "timezone" to "UTC+03:00")) shouldBe
-            MpLocalDate.of(2022, Month.APRIL, 5)
-        codec.awake(typeOf<MpLocalDate>(), mapOf("ts" to lateEvening, "timezone" to "Z")) shouldBe
-            MpLocalDate.of(2022, Month.APRIL, 4)
-        codec.awake(typeOf<MpLocalDateTime>(), mapOf("ts" to lateEvening, "timezone" to "SYSTEM")).shouldNotBeNull()
-        codec.awake(typeOf<KxLocalDate>(), mapOf("ts" to lateEvening, "timezone" to "Europe/Bucharest")) shouldBe
-            KxLocalDate(2022, 4, 5)
+        fun mp(zone: String) = codec.awake(typeOf<MpZonedDateTime>(), mapOf("ts" to lateEvening, "timezone" to zone))
+            .let { (it as MpZonedDateTime).toLocalDate() }
+
+        fun jt(zone: String) = codec.awake(typeOf<ZonedDateTime>(), mapOf("ts" to lateEvening, "timezone" to zone))
+            .let { (it as ZonedDateTime).toLocalDate() }
+
+        mp("Europe/Bucharest") shouldBe MpLocalDate.of(2022, Month.APRIL, 5)
+        mp("+03:00") shouldBe MpLocalDate.of(2022, Month.APRIL, 5)
+        mp("UTC+03:00") shouldBe MpLocalDate.of(2022, Month.APRIL, 5)
+        mp("Z") shouldBe MpLocalDate.of(2022, Month.APRIL, 4)
+        jt("Europe/Bucharest") shouldBe LocalDate.of(2022, 4, 5)
+        jt("+03:00") shouldBe LocalDate.of(2022, 4, 5)
+        jt("Z") shouldBe LocalDate.of(2022, 4, 4)
+
+        refused(typeOf<MpZonedDateTime>(), mapOf("ts" to lateEvening, "timezone" to "SYSTEM"))
+    }
+
+    "the local types ignore the zone and read the date in UTC (decision 23)" {
+        val lateEvening = 1649109600000L
+
+        listOf("Europe/Bucharest", "+03:00", "Mars/Olympus_Mons", "SYSTEM").forEach { zone ->
+            val doc = mapOf("ts" to lateEvening, "timezone" to zone)
+
+            codec.awake(typeOf<MpLocalDate>(), doc) shouldBe MpLocalDate.of(2022, Month.APRIL, 4)
+            codec.awake(typeOf<KxLocalDate>(), doc) shouldBe KxLocalDate(2022, 4, 4)
+        }
+
+        codec.awake(typeOf<MpLocalDate>(), mapOf("ts" to lateEvening)) shouldBe MpLocalDate.of(2022, Month.APRIL, 4)
     }
 })
 

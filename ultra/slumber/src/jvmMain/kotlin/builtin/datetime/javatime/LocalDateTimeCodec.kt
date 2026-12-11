@@ -2,8 +2,10 @@ package io.peekandpoke.ultra.slumber.builtin.datetime.javatime
 
 import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.Slumberer
-import io.peekandpoke.ultra.slumber.builtin.datetime.TS
+import io.peekandpoke.ultra.slumber.builtin.datetime.UTC_ID
+import io.peekandpoke.ultra.slumber.builtin.datetime.checkedTs
 import io.peekandpoke.ultra.slumber.builtin.datetime.toMap
+import io.peekandpoke.ultra.slumber.builtin.datetime.tsOrNull
 import io.peekandpoke.ultra.slumber.builtin.datetime.utc
 import java.time.Instant
 import java.time.LocalDateTime
@@ -11,8 +13,8 @@ import java.time.LocalDateTime
 /**
  * Awaker for [LocalDateTime] values.
  *
- * Reads the `ts` map entry as epoch milliseconds and always interprets it in UTC - any `timezone`
- * entry in the map is ignored.
+ * Reads the `ts` map entry as epoch milliseconds (a whole number within the JavaScript `Date` range) and always
+ * interprets it in UTC: any `timezone` entry is ignored (decision 23).
  */
 object LocalDateTimeAwaker : Awaker {
 
@@ -22,14 +24,14 @@ object LocalDateTimeAwaker : Awaker {
             return null
         }
 
-        return when (val ts = data[TS]) {
-            is Number -> LocalDateTime.ofInstant(Instant.ofEpochMilli(ts.toLong()), utc)
-            else -> null
-        }
+        return tsOrNull(data)?.let { LocalDateTime.ofInstant(Instant.ofEpochMilli(it), utc) }
     }
 }
 
-/** Slumberer for [LocalDateTime] values. Writes `{ts: epoch millis (as if UTC), timezone: "UTC", human}`. */
+/**
+ * Slumberer for [LocalDateTime] values. Writes `{ts: epoch millis (as if UTC), timezone: "UTC", human}`. Precision:
+ * milliseconds, below is dropped. Beyond the JavaScript `Date` range is a `SlumbererException`.
+ */
 object LocalDateTimeSlumberer : Slumberer {
 
     override fun slumber(data: Any?, context: Slumberer.Context): Map<String, Any>? {
@@ -40,6 +42,6 @@ object LocalDateTimeSlumberer : Slumberer {
 
         val zoned = data.atZone(utc)
 
-        return toMap(zoned.toInstant().toEpochMilli(), utc, zoned.toString())
+        return toMap(context.checkedTs(zoned.toInstant(), data), UTC_ID, zoned.toString())
     }
 }

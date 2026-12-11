@@ -4,7 +4,6 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
@@ -18,7 +17,7 @@ sealed class ReportedRecord {
 
 class AwakerErrorReportingSpec : StringSpec({
 
-    "The message names path, root type and input type, but never quotes the input (ULTRA-00300)" {
+    "The message names path and reason, the parts are structured, the input is never quoted (ULTRA-00300)" {
 
         val secret = "awaker-secret-\$2b\$10\$hash-of-the-password"
 
@@ -36,10 +35,13 @@ class AwakerErrorReportingSpec : StringSpec({
         println("ULTRA-00300 experiment C1 (missing field):\n${ex.stackTraceToString()}")
 
         ex.stackTraceToString() shouldNotContain secret
-        ex.message shouldContain "Value at path 'root' must not be null"
-        ex.message shouldContain "Root Type: ${typeOf<Simple>()}"
-        ex.message shouldContain "Input type: ${input::class.qualifiedName}"
-        ex.message shouldContain "'root': ${typeOf<Simple>()} misses parameters 'a'"
+        // ULTRA-00340 decision 42: one short line; the structured parts and the logs carry the rest.
+        ex.message shouldBe "Cannot read root: missing field 'a'"
+        ex.path shouldBe "root"
+        ex.reason shouldBe "missing field 'a'"
+        ex.expectedType shouldBe typeOf<Simple>()
+        ex.rootType shouldBe typeOf<Simple>()
+        ex.logs shouldBe listOf("  - 'root': ${typeOf<Simple>()}: missing field 'a'")
 
         withClue("the input stays on the exception for code that wants it") {
             ex.input shouldBe input
@@ -59,7 +61,9 @@ class AwakerErrorReportingSpec : StringSpec({
         println("ULTRA-00300 experiment C2 (_type removed):\n${ex.stackTraceToString()}")
 
         ex.stackTraceToString() shouldNotContain secret
-        ex.message shouldContain "Value at path 'root' must not be null"
+        // Names the discriminator and the known identifiers since ULTRA-00340 F4 (E9); still never the input.
+        ex.message shouldBe "Cannot read root: the discriminator '_type' is missing (known identifiers: " +
+                "'${ReportedRecord.Password::class.qualifiedName}')"
         ex.input shouldBe stored
     }
 
@@ -81,8 +85,7 @@ class AwakerErrorReportingSpec : StringSpec({
             )
         }
 
-        ex.message shouldContain "'root' must not be null"
-        ex.message shouldContain "'root': ${typeOf<Simple>()} misses parameters 'b'"
+        ex.message shouldBe "Cannot read root: missing field 'b'"
     }
 
     "Wrong parameters must be reported for simple data class" {
@@ -104,7 +107,8 @@ class AwakerErrorReportingSpec : StringSpec({
             )
         }
 
-        ex.message shouldContain "'root.a' must not be null"
+        // P1A-12: a wrong type is named as such, not as a null.
+        ex.message shouldBe "Cannot read root.a: expected Int, got String"
     }
 
     "Missing parameters must be reported for nested data class" {
@@ -133,8 +137,8 @@ class AwakerErrorReportingSpec : StringSpec({
             )
         }
 
-        ex.message shouldContain "'root.child' must not be null"
-        ex.message shouldContain "'root.child': ${typeOf<Child>()} misses parameters 'b'"
+        ex.message shouldBe "Cannot read root.child: missing field 'b'"
+        ex.logs shouldBe listOf("  - 'root.child': ${typeOf<Child>()}: missing field 'b'")
     }
 
     "Error in collection element reports path with index" {
@@ -154,8 +158,7 @@ class AwakerErrorReportingSpec : StringSpec({
             )
         }
 
-        ex.message shouldContain "root.items.1"
-        ex.message shouldContain "must not be null"
+        ex.message shouldBe "Cannot read root.items[1]: expected Int, got null"
     }
 
     "Error in deeply nested structure (3+ levels) reports full path" {
@@ -179,7 +182,6 @@ class AwakerErrorReportingSpec : StringSpec({
             )
         }
 
-        ex.message shouldContain "root.level2.level3.value"
-        ex.message shouldContain "must not be null"
+        ex.message shouldBe "Cannot read root.level2.level3.value: expected Int, got String"
     }
 })

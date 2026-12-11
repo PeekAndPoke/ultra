@@ -1,11 +1,8 @@
 package io.peekandpoke.ultra.slumber.builtin.kotlinx
 
 import io.peekandpoke.ultra.slumber.Awaker
-import io.peekandpoke.ultra.slumber.JsonUtil.toJsonElement
-import io.peekandpoke.ultra.slumber.JsonUtil.unwrap
 import io.peekandpoke.ultra.slumber.Slumberer
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlin.reflect.KClass
 
 /** Codec for KotlinX [JsonArray]. Awakes a [List] into a [JsonArray]; slumbers back to a [List]. */
@@ -19,7 +16,7 @@ object KotlinXJsonArrayCodec : Awaker, Slumberer {
     override fun awake(data: Any?, context: Awaker.Context): Any? {
         return when (data) {
             is JsonArray -> data
-            is List<*> -> JsonArray(data.map { it.toJsonElement() })
+            is List<*> -> context.jsonElementOrNull(data)
             else -> null
         }
     }
@@ -29,6 +26,6 @@ object KotlinXJsonArrayCodec : Awaker, Slumberer {
             return null
         }
 
-        return (data as JsonElement).unwrap()
+        return context.unwrapOrReject(data)
     }
 }
