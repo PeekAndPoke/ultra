@@ -1,8 +1,9 @@
 package io.peekandpoke.ultra.slumber.builtin.datetime.javatime
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
-import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
+import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
 import io.peekandpoke.ultra.slumber.awake
 import io.peekandpoke.ultra.slumber.slumber
@@ -52,40 +53,34 @@ class LocalTimeCodecSpec : StringSpec({
         result shouldBe DataClass(LocalTime.of(12, 30, 15))
     }
 
-    "Awaking a LocalTime from invalid data must return null" {
+    "Awaking a LocalTime from invalid data is refused (decision 1)" {
 
         val codec = Codec.default
 
         val data = mapOf<String, String>()
 
-        val result = codec.awake<LocalTime?>(data)
-
-        result.shouldBeNull()
+        shouldThrow<AwakerException> { codec.awake<LocalTime?>(data) }
     }
 
-    "Awaking a LocalTime from invalid value must return null" {
+    "Awaking a LocalTime from invalid value is refused (decision 1)" {
 
         val codec = Codec.default
 
         val data = 86400
 
-        val result = codec.awake<LocalTime?>(data)
-
-        result.shouldBeNull()
+        shouldThrow<AwakerException> { codec.awake<LocalTime?>(data) }
     }
 
-    "Awaking a LocalTime from invalid value must return null #2" {
+    "Awaking a LocalTime from invalid value is refused (decision 1) #2" {
 
         val codec = Codec.default
 
         val data = -1
 
-        val result = codec.awake<LocalTime?>(data)
-
-        result.shouldBeNull()
+        shouldThrow<AwakerException> { codec.awake<LocalTime?>(data) }
     }
 
-    "Slumbering a ZoneId must work" {
+    "Slumbering a LocalTime must work" {
 
         val codec = Codec.default
 

@@ -66,8 +66,17 @@ abstract class AwakerSpecHelper(
             else -> "null"
         }
 
-        "Awaking a $clsName? from '$input' ($inputClass) should result in 'null'" {
-            codec.awake(nullableType, input) shouldBe null
+        // Strict (ULTRA-00340 decision 1): only a null gives null; a present value that cannot be read is refused.
+        when (input) {
+            null -> "Awaking a $clsName? from 'null' should result in 'null'" {
+                codec.awake(nullableType, input) shouldBe null
+            }
+
+            else -> "Awaking a $clsName? from '$input' ($inputClass) should throw" {
+                shouldThrow<AwakerException> {
+                    codec.awake(nullableType, input)
+                }
+            }
         }
     }
 })

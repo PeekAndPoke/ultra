@@ -1,7 +1,9 @@
 package io.peekandpoke.ultra.slumber.builtin.datetime.javatime
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
+import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
 import io.peekandpoke.ultra.slumber.awake
 import io.peekandpoke.ultra.slumber.slumber
@@ -35,17 +37,13 @@ class ZonedDateTimeCodecSpec : StringSpec({
         result shouldBe zdt
     }
 
-    "Awake - missing timezone returns null" {
+    "Awake - missing timezone is refused (decision 1)" {
         val input = mapOf("ts" to epochMs)
-        val result = codec.awake<ZonedDateTime?>(input)
-
-        result shouldBe null
+        shouldThrow<AwakerException> { codec.awake<ZonedDateTime?>(input) }
     }
 
-    "Awake - from non-map returns null" {
-        val result = codec.awake<ZonedDateTime?>("not a map")
-
-        result shouldBe null
+    "Awake - from non-map is refused (decision 1)" {
+        shouldThrow<AwakerException> { codec.awake<ZonedDateTime?>("not a map") }
     }
 
     "Awake - wrapped" {

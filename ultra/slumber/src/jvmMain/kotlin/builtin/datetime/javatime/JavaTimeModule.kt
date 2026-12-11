@@ -9,10 +9,11 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.ZonedDateTime
+import java.util.Date
 import kotlin.reflect.KClass
 import kotlin.reflect.KType
-import kotlin.reflect.full.isSuperclassOf
 
 /** SlumberModule for Java Time date/time types. */
 object JavaTimeModule : SlumberModule {
@@ -20,7 +21,7 @@ object JavaTimeModule : SlumberModule {
     override fun getAwaker(type: KType, attributes: TypedAttributes): Awaker? {
         return when (type.classifier) {
             // Java util
-            java.util.Date::class ->
+            Date::class ->
                 type.wrapIfNonNull(DateAwaker)
 
             // Java time
@@ -39,11 +40,12 @@ object JavaTimeModule : SlumberModule {
             ZonedDateTime::class ->
                 type.wrapIfNonNull(ZonedDateTimeAwaker)
 
-            // TODO(scan): exact-classifier match only - unlike getSlumberer below (which matches any
-            //  ZoneId subtype via isSuperclassOf), a field typed as a ZoneId subtype (e.g. ZoneOffset)
-            //  gets no Awaker here, breaking round-trip for such fields.
             ZoneId::class ->
                 type.wrapIfNonNull(ZoneIdAwaker)
+
+            // The slumberer below takes every ZoneId subtype; ZoneOffset is the only public one (H4).
+            ZoneOffset::class ->
+                type.wrapIfNonNull(ZoneOffsetAwaker)
 
             else -> null
         }
@@ -55,8 +57,8 @@ object JavaTimeModule : SlumberModule {
 
         @Suppress("IntroduceWhenSubject")
         return when {
-            // Java util
-            cls == java.util.Date::class ->
+            // Java util, with its subclasses java.sql.Date, Time and Timestamp (decision 46, P5A-5)
+            cls is KClass<*> && Date::class.java.isAssignableFrom(cls.java) ->
                 type.wrapIfNonNull(DateSlumberer)
 
             // Java time
@@ -75,7 +77,7 @@ object JavaTimeModule : SlumberModule {
             cls == ZonedDateTime::class ->
                 type.wrapIfNonNull(ZonedDateTimeSlumberer)
 
-            cls is KClass<*> && ZoneId::class.isSuperclassOf(cls) ->
+            cls is KClass<*> && ZoneId::class.java.isAssignableFrom(cls.java) ->
                 type.wrapIfNonNull(ZoneIdSlumberer)
 
             else -> null

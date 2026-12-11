@@ -1,9 +1,6 @@
 # ULTRA-00091: Docs follow-up: authorize DSL + ApiRoutes floor + part-3 checks (auth-hardening quartet)
 
-> **Status (2026-10-19): PAUSED.** PARTIAL — rechecked against `docs-site/` on 2026-10-19. The floor and the `authorize {}` DSL ARE documented
-> (commit `e2d6553b`, 2026-07-28). The part-3 mechanism and part 4 are NOT. COLLECTOR for the remaining documentation pass
-> (do not write the prose here, capture what is left + anchors). Created 2026-07-22 per the "framework change → doc task"
-> standing rule.
+> **Status (2026-12-10): DONE.** docs on master 2026-12-10, spot-checked by the coordinator
 >
 > **Part of:** ULTRA-00260 (Docs backlog epic)
 
@@ -51,6 +48,18 @@ commit since 2026-07-23. The moving part is org isolation: ULTRA-00094 (route ch
    `authorize { isSuperUser() }`; after = `ApiRoutes("my", authFloor = { isSuperUser() })`, per-route blocks only to
    strengthen; public + protected routes become two groups.
 
+## Done (2026-12-10, against master)
+
+| Item | Where |
+|---|---|
+| 1 Two-phase evaluation | `rest.astro` "Two-phase evaluation"; mirror REST "Two-phase evaluation" (checked: `AuthPhase.kt`, `routing.kt` phase 2) |
+| 2 `RouteBootCheck`, `RouteParamsGuard` | same sections (checked: `RouteBootCheck.kt`, `RouteParamsGuard.kt`) |
+| 3 `ConsistentParam` | same sections; opt-in, not a tenant boundary, 404 (checked: `ConsistentParam.kt`). The saas side (own-org row of another type) was written by ULTRA-00393; saas route-check text not touched (ULTRA-00094 items 1 and 6 in review) |
+| 4 `Stored<T>` params | `rest.astro` and mirror "Params loaded from the URI" (checked: `broker/vault/vault.kt`, `FunktorConfApi.kt`, `StoredParamMigrationE2eSpec`) |
+| 5 API features, auth pointer | `rest.astro` and mirror API features (one group per audience, migration); `auth.astro` Auth API and the mirror's Auth Module intro point to the floor |
+
+docs-site build green; no em or en dashes added. DONE-ready.
+
 ## Do NOT
 
 - Do not edit `docs-site/public/` LLM mirrors — edit the `docs-site/src/data/llms/*.md` templates.
@@ -62,3 +71,5 @@ commit since 2026-07-23. The moving part is org isolation: ULTRA-00094 (route ch
 - 2026-10-21: numbered ULTRA-00091 (was `docs/tasks/20260722-docs-auth-dsl-and-floor.md`).
 - 2026-11-25: the ULTRA-00356 truth audit (merged 9636ac3a) fixed the false spots this ticket lists where the code is
   settled; the new documentation it asks for is still open.
+- 2026-12-10: remaining items 1 to 5 written against master; DONE-ready.
+- 2026-12-10: DONE. docs on master 2026-12-10, spot-checked by the coordinator

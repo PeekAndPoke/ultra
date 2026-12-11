@@ -1,9 +1,6 @@
 # ULTRA-00189: DOCS — the sign-in response contract, and the REST Content-Type requirement
 
-> **Status (2026-08-02): NOT STARTED.** created 2026-08-02 on archiving
-> ULTRA-00050 (token storage hardening) and
-> ULTRA-00185 (rest content type enforcement), per the CLAUDE.md rule that a
-> public-API change gets a docs follow-up once the code is settled.
+> **Status (2026-12-10): DONE.** docs on master 2026-12-10, spot-checked by the coordinator
 >
 > **Part of:** ULTRA-00260 (Docs backlog epic)
 
@@ -26,19 +23,30 @@ move next week. That is the precondition for writing docs against it.
 
 ## Spec
 
-- [ ] Fix `auth.astro:225`. The accessor is the `bearerToken` extension
+- [x] Fix `auth.astro:225`. The accessor is the `bearerToken` extension
       (`funktor/auth/src/commonMain/kotlin/model/AuthSignInResponse.kt`), not a member — say why in one
       clause: the point of sealing is that a client narrows before reaching a token.
-- [ ] Document that the sign-in / refresh response **states** permissions, expiry and user id, so no
+- [x] Document that the sign-in / refresh response **states** permissions, expiry and user id, so no
       client decodes the JWT. One short paragraph. It replaces, rather than supplements, anything implying
       the frontend reads claims — check the "Session lifecycle" section (`auth.astro:280-295`) for that.
-- [ ] Say plainly that `permissions` here is **display-only**; the server re-derives from the verified
+- [x] Say plainly that `permissions` here is **display-only**; the server re-derives from the verified
       token on every request. Do not let the docs make it sound authoritative.
-- [ ] `rest.astro`: body-bearing routes require `application/json`, else 415 in the standard
+- [x] `rest.astro`: body-bearing routes require `application/json`, else 415 in the standard
       `ApiResponse` envelope. A charset parameter is fine; an absent or `*/*` header is not.
-- [ ] Mirror all of it in `docs-site/src/data/llms/funktor.md` — the auth section is around `:150-185`.
+- [x] Mirror all of it in `docs-site/src/data/llms/funktor.md` — the auth section is around `:150-185`.
       The mirror is a reference, not a transcript: shorter than the pages, not longer.
-- [ ] `pnpm run build` from `docs-site/` — zero errors, page count unchanged.
+- [x] `pnpm run build` from `docs-site/` — zero errors, page count unchanged.
+
+## Done (2026-12-10, against master after ULTRA-00051 and ULTRA-00299)
+
+- The stale `response.data?.token` line was already gone: the Token refresh snippet uses `bearerToken` and says why.
+- New: a paragraph after Token refresh in `auth.astro` and in `llms/funktor.md` (after the Auth API refusals):
+  `permissions`, `expiresAt`, `userId` stated so no client decodes the JWT, display-only, `session` sealed with
+  `Bearer`, `bearerToken` off the wire. The Session lifecycle section implies no claim reading.
+- Content type: ULTRA-00299 widened the rule to every method but GET, HEAD and OPTIONS and its section ("Request
+  content type") is on `rest.astro` and in the mirror. Added: `charset` fine; absent, wildcard, two lines or a comma
+  list refused; the 415 envelope text (checked in `routing.kt` `passesContentType`).
+- docs-site build green; no em or en dashes added. DONE-ready.
 
 ## Do not document
 
@@ -49,3 +57,5 @@ implementing it.
 ## History
 
 - 2026-10-21: numbered ULTRA-00189 (was `docs/tasks/20260802-docs-auth-response-contract.md`).
+- 2026-12-10: written against master; DONE-ready.
+- 2026-12-10: DONE. docs on master 2026-12-10, spot-checked by the coordinator

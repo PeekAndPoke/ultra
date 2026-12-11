@@ -3,39 +3,20 @@ package io.peekandpoke.ultra.slumber.builtin.primitive
 import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.Slumberer
 
-/** Awaker for [Int] values. */
-object IntAwaker : Awaker {
-    override fun awake(data: Any?, context: Awaker.Context) = map(data)
-}
-
-/** Slumberer for [Int] values. */
-object IntSlumberer : Slumberer {
-    override fun slumber(data: Any?, context: Slumberer.Context) = map(data)
-}
-
 /**
- * Best-effort conversion to [Int]: an existing [Int] is returned as-is, a [Short] or [Byte] widens
- * directly, other [Number]s are range-checked and truncated, and a [String] is parsed as a
- * [Double] and converted the same way. Out-of-range values and anything else map to `null`.
+ * Awaker for [Int] values, lossless only: an integer within the [Int] range from a [Number] that holds it exactly
+ * (`2.0` gives `2`) or from a String of ASCII digits with an optional sign (`"42"`). Fractions, out-of-range
+ * values, NaN and any other text (`" 7 "`, `"1e3"`) give `null`.
  */
-private fun map(data: Any?): Int? = when (data) {
-
-    is Int -> data
-
-    is Short -> data.toInt()
-
-    is Byte -> data.toInt()
-
-    // TODO(scan): Double.toLong() returns 0 for NaN, so a NaN input (e.g. the string "NaN") passes the range check and silently becomes 0 instead of null.
-    is Number -> data.toLong().let {
-        if (it >= Int.MIN_VALUE && it <= Int.MAX_VALUE) {
-            data.toInt()
-        } else {
-            null
-        }
+object IntAwaker : Awaker {
+    // Any? return: an Int input is returned as-is, not unboxed and boxed again.
+    override fun awake(data: Any?, context: Awaker.Context): Any? = when (data) {
+        is Int -> data
+        else -> ExactNumbers.toLongIn(data, Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())?.toInt()
     }
+}
 
-    is String -> map(data.toDoubleOrNull())
-
-    else -> null
+/** Slumberer for [Int] values: an [Int] as itself, anything else `null` (no coercion). */
+object IntSlumberer : Slumberer {
+    override fun slumber(data: Any?, context: Slumberer.Context): Int? = data as? Int
 }

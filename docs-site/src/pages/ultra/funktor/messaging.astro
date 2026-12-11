@@ -65,6 +65,9 @@ if (result.success) {
         <code>messaging</code> block). It warns in test mode, for a dev config that neither disables nor redirects
         mail, and for a dev config outside dev, test and qa.</p>
 
+    <p><code>devConfig</code> and the provider's credentials are passed in because they live on your own config
+        class, which the framework cannot reach.</p>
+
     <Aside>Do <strong>not</strong> register an <code>EmailSender</code> yourself. It is deliberately
         not a Kontainer service &mdash; the provider lives behind <code>useSender</code> so nothing can
         inject an undecorated sender and bypass the guarantees below. Send through
@@ -138,8 +141,8 @@ if (result.success) {
 
     <h2>Auth email templates</h2>
 
-    <p>The auth module's three transactional mails &mdash; account activation, password changed, password
-        recovery &mdash; are rendered <strong>in Kotlin</strong>, one template class each, selected per
+    <p>The auth module's four transactional mails &mdash; account activation, password changed, password
+        recovery, and the sign-up attempt notice to an active account's owner &mdash; are rendered <strong>in Kotlin</strong>, one template class each, selected per
         locale.</p>
 
     <Code code={`abstract class AccountActivationEmailTemplate :
@@ -171,7 +174,7 @@ if (result.success) {
     <h3>Branding</h3>
 
     <p><code>EmailLayout</code> is the chrome around a template's content &mdash; colours, header, frame,
-        footer. Supply one and all three mails use it:</p>
+        footer. Supply one and all four mails use it:</p>
 
     <Code code={`val branded = EmailLayout { locale, content ->
     EmailBody.Html {
@@ -207,7 +210,8 @@ AuthEmailTemplates.default(branded)`} lang="kotlin" theme="vitesse-dark"/>
 
     <p>Sent emails are persisted to a <code>SentMessagesStorage</code> via the storing hook, for any
         mail carrying an <code>EmailStoring</code> policy. Mail without one is not stored. Auth mails
-        use <code>withAnonymizedContent</code>, which strips every link from the stored subject and body. Links only: a
+        use <code>withAnonymizedContent</code>, which strips every link (<code>href</code> attributes and bare URLs,
+        so plain-text mails too) from the stored subject and body. Links only: a
         secret that is not a URL (a 6-digit code) is stored as it is, so pass it to
         <code>.redacting(code)</code>, which blanks it in the stored copy.
         Query by reference (e.g. user ID) to see what was sent and when.

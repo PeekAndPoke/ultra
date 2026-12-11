@@ -7,9 +7,10 @@ import io.peekandpoke.ultra.common.TypedAttributes
 import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
-import io.peekandpoke.ultra.slumber.Codec.Companion.createType
+import io.peekandpoke.ultra.slumber.Codec.Companion.approximatedType
 import io.peekandpoke.ultra.slumber.JsonUtil.unwrap
 import io.peekandpoke.ultra.slumber.SlumberConfig
+import io.peekandpoke.ultra.slumber.SlumberException
 import io.peekandpoke.ultra.slumber.SlumberModule
 import io.peekandpoke.ultra.slumber.Slumberer
 import io.peekandpoke.ultra.slumber.awake
@@ -105,6 +106,8 @@ class AdjudicationProbeSpec : StringSpec({
             true
         } catch (_: Exception) {
             false
+        } catch (_: SlumberException) {
+            false
         }
 
         if (!overflows(hi)) return null
@@ -199,7 +202,7 @@ class AdjudicationProbeSpec : StringSpec({
         }
     }
 
-    "C-7 A4: 8 threads fill class2typeCache with about 3,000 JDK classes".config(timeout = 2.minutes) {
+    "C-7 A4: 8 threads approximate the types of about 3,000 JDK classes".config(timeout = 2.minutes) {
         val jrt = FileSystems.getFileSystem(URI.create("jrt:/"))
         val names = Files.walk(jrt.getPath("/modules/java.base/java")).use { paths ->
             paths.map { it.toString() }
@@ -219,11 +222,9 @@ class AdjudicationProbeSpec : StringSpec({
             }
         }.take(3_000)
 
-        val field = Codec::class.java.getDeclaredField("class2typeCache").also { it.isAccessible = true }
-
-        @Suppress("UNCHECKED_CAST")
-        val cache = field.get(null) as MutableMap<KClass<*>, KType>
-        val before = cache.size
+        // Since ULTRA-00340 batch F1 the cache is a ClassValue: no size to read, so the probe checks the results.
+        val results = ConcurrentHashMap<KClass<*>, KType>()
+        val conflicts = AtomicInteger()
 
         val errors = Collections.synchronizedList(mutableListOf<Throwable>())
         val start = CountDownLatch(1)
@@ -232,7 +233,8 @@ class AdjudicationProbeSpec : StringSpec({
                 start.await()
                 classes.shuffled(Random(t.toLong())).forEach { cls ->
                     try {
-                        cls.createType()
+                        val type = cls.approximatedType()
+                        if (results.putIfAbsent(cls, type).let { it != null && it != type }) conflicts.incrementAndGet()
                     } catch (e: Throwable) {
                         errors.add(e)
                     }
@@ -245,11 +247,9 @@ class AdjudicationProbeSpec : StringSpec({
             threads.forEach { it.join(60_000) }
         }
 
-        val missing = classes.count { it !in cache.keys }
         report(
-            "A4 classes=${classes.size} before=$before ms=$ms errors=${errors.size} " +
-                    "${errors.map { it::class.simpleName }.distinct()} size=${cache.size} " +
-                    "iterated=${cache.entries.count()} missing=$missing"
+            "A4 classes=${classes.size} ms=$ms errors=${errors.size} " +
+                    "${errors.map { it::class.simpleName }.distinct()} results=${results.size} conflicts=$conflicts"
         )
     }
 
@@ -321,7 +321,8 @@ class AdjudicationProbeSpec : StringSpec({
     }
 
     "C-9 P1C-3 P2C-3 P3C-2 P4C-3 P7C-2: depth at which a StackOverflowError appears".config(timeout = 5.minutes) {
-        val codec = Codec.default
+        // Without the depth limit (F2), to measure the stack's margin over the default of 256.
+        val codec = SlumberConfig.default.copy(maxDepth = Int.MAX_VALUE).codec()
 
         fun nodeInput(d: Int): Map<String, Any?> {
             var cur: Map<String, Any?> = mapOf("leaf" to mapOf("v" to 1))
@@ -336,6 +337,14 @@ class AdjudicationProbeSpec : StringSpec({
         }
 
         report("thread=${Thread.currentThread().name}")
+
+        val limited = try {
+            Codec.default.awake(typeOf<ProbeNode>(), nodeInput(100_000))
+            "accepted"
+        } catch (e: AwakerException) {
+            "refused: ${e.message}"
+        }
+        report("P1C-3 default codec, depth 100,000: $limited")
 
         val awakeNode = overflowDepth(10, 1_000_000) { d -> codec.awake(typeOf<ProbeNode>(), nodeInput(d)) }
         report("P1C-3 awake data class chain: overflow from depth $awakeNode")
@@ -370,13 +379,14 @@ class AdjudicationProbeSpec : StringSpec({
             } catch (_: StackOverflowError) {
                 throw IllegalStateException("parse overflowed")
             }
-            parsed.unwrap()
+            parsed.unwrap(maxDepth = Int.MAX_VALUE)
         }
         report("P7C-2 JsonUtil.unwrap nested objects: overflow from depth $unwrapObjects")
     }
 
     "C-9 P1C-3 escalation: an overflow during the first construction of a class".config(timeout = 5.minutes) {
-        val codec = SlumberConfig.default.copy(lookup = SlumberConfig.Lookup()).codec()
+        // Without the depth limit (F2): the hazard the limit keeps out of reach.
+        val codec = SlumberConfig.default.copy(lookup = SlumberConfig.Lookup(), maxDepth = Int.MAX_VALUE).codec()
 
         fun nodeInput(d: Int): Map<String, Any?> {
             var cur: Map<String, Any?> = mapOf("leaf" to mapOf("v" to 1))

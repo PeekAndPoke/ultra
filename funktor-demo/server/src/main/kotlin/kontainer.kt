@@ -3,6 +3,7 @@ package io.peekandpoke.funktor.demo.server
 import io.ktor.server.routing.Route
 import io.peekandpoke.funktor.core.App
 import io.peekandpoke.funktor.core.installKontainer
+import io.peekandpoke.funktor.demo.common.OperatorUserModel
 import io.peekandpoke.funktor.demo.server.admin.AdminUserModule
 import io.peekandpoke.funktor.demo.server.api.ApiApp
 import io.peekandpoke.funktor.demo.server.b2b.B2bModule
@@ -65,6 +66,8 @@ fun createBlueprint(config: FunktorDemoConfig) = kontainer {
         },
         saas = {
             useKarango()
+            // Super-users of the operators realm operate the SaaS: the organisations API, cross-org access
+            operatorAccess(userType = OperatorUserModel.USER_TYPE)
         }
     )
 

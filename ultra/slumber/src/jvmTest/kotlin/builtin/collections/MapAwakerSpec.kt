@@ -3,7 +3,6 @@ package io.peekandpoke.ultra.slumber.builtin.collections
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.string.shouldContain
 import io.peekandpoke.ultra.reflection.kMapType
 import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
@@ -16,7 +15,7 @@ class MapAwakerSpec : StringSpec({
         val type = kMapType<String, Int>().type
         val subject = MapAwaker.forMap(type)
         val codec = Codec.default
-        val result = subject.awake(mapOf("a" to 1, 2 to 2), codec.createSecondPassAwakerContext(type))!!
+        val result = subject.awake(mapOf("a" to 1, 2 to 2), codec.createAwakerContext(type))!!
 
         Map::class.java.isAssignableFrom(result::class.java) shouldBe true
         result shouldBe mapOf("a" to 1, "2" to 2)
@@ -27,7 +26,7 @@ class MapAwakerSpec : StringSpec({
         val type = kMapType<String, Int>().type
         val subject = MapAwaker.forMap(type)
         val codec = Codec.default
-        val result = subject.awake(listOf<Any>(), codec.createSecondPassAwakerContext(type))
+        val result = subject.awake(listOf<Any>(), codec.createAwakerContext(type))
 
         result shouldBe null
     }
@@ -37,7 +36,7 @@ class MapAwakerSpec : StringSpec({
         val type = kMapType<String, Int?>().type
         val subject = MapAwaker.forMap(type)
         val codec = Codec.default
-        val result = subject.awake(mapOf("a" to 1, 2 to null), codec.createSecondPassAwakerContext(type))!!
+        val result = subject.awake(mapOf("a" to 1, 2 to null), codec.createAwakerContext(type))!!
 
         Map::class.java.isAssignableFrom(result::class.java) shouldBe true
         result shouldBe mapOf("a" to 1, "2" to null)
@@ -51,10 +50,10 @@ class MapAwakerSpec : StringSpec({
         val codec = Codec.default
 
         val error = shouldThrow<AwakerException> {
-            subject.awake(mapOf("a" to 1, "wrong" to null), codec.createSecondPassAwakerContext(type))
+            subject.awake(mapOf("a" to 1, "wrong" to null), codec.createAwakerContext(type))
         }
 
-        error.message shouldContain "root.wrong[VAL]"
+        error.message shouldBe "Cannot read root[\"wrong\"]: expected Int, got null"
     }
 
     "Awaking a Map (in a data class) must work" {

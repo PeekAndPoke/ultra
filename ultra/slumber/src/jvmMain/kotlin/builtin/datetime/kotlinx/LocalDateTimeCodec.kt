@@ -2,11 +2,10 @@ package io.peekandpoke.ultra.slumber.builtin.datetime.kotlinx
 
 import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.Slumberer
-import io.peekandpoke.ultra.slumber.builtin.datetime.TIMEZONE
-import io.peekandpoke.ultra.slumber.builtin.datetime.TS
-import io.peekandpoke.ultra.slumber.builtin.datetime.kotlinxZoneOrNull
+import io.peekandpoke.ultra.slumber.builtin.datetime.UTC_ID
+import io.peekandpoke.ultra.slumber.builtin.datetime.checkedTs
 import io.peekandpoke.ultra.slumber.builtin.datetime.toMap
-import io.peekandpoke.ultra.slumber.builtin.datetime.utc
+import io.peekandpoke.ultra.slumber.builtin.datetime.tsOrNull
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
@@ -16,8 +15,8 @@ import kotlin.time.Instant
 /**
  * Awaker for [LocalDateTime] values.
  *
- * Reads `ts` (epoch millis) and an optional `timezone` zone id string, defaulting to UTC when the
- * `timezone` entry is missing or not a string; null for a zone no one knows.
+ * Reads `ts` (epoch millis, a whole number within the JavaScript `Date` range) in UTC; any `timezone` entry is
+ * ignored (decision 23).
  */
 object LocalDateTimeAwaker : Awaker {
 
@@ -27,24 +26,14 @@ object LocalDateTimeAwaker : Awaker {
             return null
         }
 
-        val timezone = when (val id = data[TIMEZONE]) {
-            is String -> kotlinxZoneOrNull(id) ?: return null
-            else -> TimeZone.UTC
-        }
-
-        return when (val ts = data[TS]) {
-            is Number -> {
-                val instant = Instant.fromEpochMilliseconds(ts.toLong())
-
-                instant.toLocalDateTime(timezone)
-            }
-
-            else -> null
-        }
+        return tsOrNull(data)?.let { Instant.fromEpochMilliseconds(it).toLocalDateTime(TimeZone.UTC) }
     }
 }
 
-/** Slumberer for [LocalDateTime] values. Writes `{ts: epoch millis (as if UTC), timezone: "UTC", human}`. */
+/**
+ * Slumberer for [LocalDateTime] values. Writes `{ts: epoch millis (as if UTC), timezone: "UTC", human}`.
+ * Precision: milliseconds, below is dropped. Beyond the JavaScript `Date` range is a `SlumbererException`.
+ */
 object LocalDateTimeSlumberer : Slumberer {
 
     override fun slumber(data: Any?, context: Slumberer.Context): Map<String, Any>? {
@@ -53,15 +42,9 @@ object LocalDateTimeSlumberer : Slumberer {
             return null
         }
 
-        val timezone = TimeZone.UTC
-        val zoned = data.toInstant(timezone)
+        val zoned = data.toInstant(TimeZone.UTC)
 
-        // The literal, not TimeZone.UTC.id: that was "Z" before kotlinx-datetime 0.7, so records written earlier
-        // hold "Z" — the awaker accepts both.
-        return toMap(
-            zoned.toEpochMilliseconds(),
-            utc,
-            zoned.toString(),
-        )
+        // The literal "UTC", not TimeZone.UTC.id: that was "Z" before kotlinx-datetime 0.7.
+        return toMap(context.checkedTs(zoned.toEpochMilliseconds(), data), UTC_ID, zoned.toString())
     }
 }

@@ -85,9 +85,9 @@ value class FxTalkId(val value: String)
 /**
  * A parameter whose wire form is not provable, used to prove the generator refuses by name.
  *
- * The placeholder is required: funktor itself rejects a non-optional PARAMS property that is not in
- * the pattern (`TypedRoute.validateUriPattern`, `funktor/core/.../broker/TypedRoute.kt:170`), so
- * without it this never reaches the generator at all. That rule is also why every QUERY parameter is
+ * The placeholder is required: a non-optional PARAMS property that is not in the pattern is refused
+ * (`TypedRoute.missingUriParams`, checked at app start and by this generator before any mapping), so
+ * without it this would be refused for that instead. That rule is also why every QUERY parameter is
  * optional in the emitted signature — a query parameter must have a Kotlin default to be legal.
  */
 class FxBadParamApiRoutes : ApiRoutes("fx-bad-params", authFloor = { public() }) {
@@ -98,6 +98,21 @@ class FxBadParamApiRoutes : ApiRoutes("fx-bad-params", authFloor = { public() })
         .Get(uri = "/api/fx/broken/{model}", response = FxTalkModel.serializer().api())
         .mount(Params::class) {
             codeGen { funcName = "broken" }.handle { ApiResponse.ok(it.model) }
+        }
+}
+
+/**
+ * A non-optional parameter that is not in the pattern (ULTRA-00094 item 1): the route is built (the rule is no
+ * longer checked at construction), and the generator refuses it.
+ */
+class FxMissingParamApiRoutes : ApiRoutes("fx-missing-params", authFloor = { public() }) {
+
+    data class Params(val id: String)
+
+    val missing = TypedApiEndpoint
+        .Get(uri = "/api/fx/missing", response = FxTalkModel.serializer().api())
+        .mount(Params::class) {
+            codeGen { funcName = "missing" }.handle { error("never called") }
         }
 }
 

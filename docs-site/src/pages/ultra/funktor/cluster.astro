@@ -156,7 +156,19 @@ val result = cluster.locks.global.tryToLock("resource", timeout = 5.seconds) {
     },
 )`} lang="kotlin" theme="vitesse-dark"/>
 
-    <p>The values are checked when the kontainer blueprint is built, and must be the same on every server.</p>
+    <p>The values are checked when the kontainer blueprint is built, and must be the same on every server: a server
+        judges other servers' locks by its own <code>ttl</code>, so changing them takes two deploys.</p>
+
+    <ul>
+        <li><code>ttl</code> must exceed two heartbeat intervals plus the worst database stall plus the clock skew
+            between servers (keep the clocks in sync with NTP); at most 15 minutes.</li>
+        <li>A lock whose heartbeat finds it taken over is logged (the work may run twice); the handler runs on. A lock makes
+            concurrent work unlikely, not impossible: a write that protects an invariant also needs a conditional
+            write.</li>
+        <li>Without <code>maxHold</code> a handler that never returns holds its lock until the server stops: bound it
+            with <code>withTimeout</code>. The CLI command <code>funktor:cluster:release-locks</code> frees every
+            lock by hand.</li>
+    </ul>
 
     <h2>Workers</h2>
 

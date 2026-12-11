@@ -2,16 +2,18 @@ package io.peekandpoke.ultra.slumber.builtin.datetime.mp
 
 import io.peekandpoke.ultra.datetime.MpInstant
 import io.peekandpoke.ultra.datetime.MpLocalDateTime
-import io.peekandpoke.ultra.datetime.MpTimezone
 import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.Slumberer
-import io.peekandpoke.ultra.slumber.builtin.datetime.TIMEZONE
-import io.peekandpoke.ultra.slumber.builtin.datetime.TS
-import io.peekandpoke.ultra.slumber.builtin.datetime.mpTimezoneOrNull
+import io.peekandpoke.ultra.slumber.builtin.datetime.UTC_ID
+import io.peekandpoke.ultra.slumber.builtin.datetime.checkedTs
+import io.peekandpoke.ultra.slumber.builtin.datetime.mpUtc
 import io.peekandpoke.ultra.slumber.builtin.datetime.toMap
-import io.peekandpoke.ultra.slumber.builtin.datetime.utc
+import io.peekandpoke.ultra.slumber.builtin.datetime.tsOrNull
 
-/** Awaker for [MpLocalDateTime] values. Reads `ts` (epoch millis) and a required `timezone` zone id string; null without both. */
+/**
+ * Awaker for [MpLocalDateTime] values. Reads `ts` (epoch millis, a whole number within the JavaScript `Date` range)
+ * in UTC; any `timezone` entry is ignored (decision 23).
+ */
 object MpLocalDateTimeAwaker : Awaker {
 
     override fun awake(data: Any?, context: Awaker.Context): MpLocalDateTime? {
@@ -20,19 +22,14 @@ object MpLocalDateTimeAwaker : Awaker {
             return null
         }
 
-        val timezone = mpTimezoneOrNull(data[TIMEZONE]) ?: return null
-
-        return when (val ts = data[TS]) {
-            is Number -> MpInstant.fromEpochMillis(ts.toLong())
-                .atZone(timezone)
-                .datetime
-
-            else -> null
-        }
+        return tsOrNull(data)?.let { MpInstant.fromEpochMillis(it).atZone(mpUtc).datetime }
     }
 }
 
-/** Slumberer for [MpLocalDateTime] values. Writes `{ts: epoch millis (as if UTC), timezone: "UTC", human}`. */
+/**
+ * Slumberer for [MpLocalDateTime] values. Writes `{ts: epoch millis (as if UTC), timezone: "UTC", human}`.
+ * Precision: milliseconds, below is dropped. Beyond the JavaScript `Date` range is a `SlumbererException`.
+ */
 object MpLocalDateTimeSlumberer : Slumberer {
 
     override fun slumber(data: Any?, context: Slumberer.Context): Map<String, Any>? {
@@ -41,10 +38,13 @@ object MpLocalDateTimeSlumberer : Slumberer {
             return null
         }
 
+        // Built once: MpLocalDateTime.toIsoString() would build it again.
+        val zoned = data.atZone(mpUtc)
+
         return toMap(
-            ts = data.toInstant(MpTimezone.UTC).toEpochMillis(),
-            timezone = utc,
-            human = data.toIsoString(),
+            ts = context.checkedTs(zoned.toEpochMillis(), data),
+            timezone = UTC_ID,
+            human = zoned.toIsoString(),
         )
     }
 }

@@ -1,7 +1,9 @@
 package io.peekandpoke.ultra.slumber.builtin.datetime.javatime
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
+import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
 import io.peekandpoke.ultra.slumber.awake
 import io.peekandpoke.ultra.slumber.slumber
@@ -32,10 +34,8 @@ class LocalDateTimeCodecSpec : StringSpec({
         result shouldBe dateTime
     }
 
-    "Awake - from non-map returns null" {
-        val result = codec.awake<LocalDateTime?>("not a map")
-
-        result shouldBe null
+    "Awake - from non-map is refused (decision 1)" {
+        shouldThrow<AwakerException> { codec.awake<LocalDateTime?>("not a map") }
     }
 
     "Awake - wrapped" {

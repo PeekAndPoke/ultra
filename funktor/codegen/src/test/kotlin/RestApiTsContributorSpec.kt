@@ -439,6 +439,13 @@ class RestApiTsContributorSpec : FreeSpec() {
             }
         }
 
+        "a non-optional parameter outside the pattern is refused, as the app start refuses it" {
+            val thrown = runCatching { build(listOf(FxMissingParamApiRoutes())) }.exceptionOrNull()
+
+            thrown!!.message!! shouldContain "Route 'GET /api/fx/missing'"
+            thrown.message!! shouldContain "add {id} to the pattern or give it a default"
+        }
+
         "two routes in one group that produce the same member are refused, naming it" {
             val thrown = runCatching { build(listOf(FxClashApiRoutes())) }.exceptionOrNull()
 

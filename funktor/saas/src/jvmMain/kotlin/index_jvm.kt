@@ -8,9 +8,12 @@ import io.peekandpoke.funktor.core.lifecycle.AppLifeCycleHooks
 import io.peekandpoke.funktor.core.security.PermissionsChangedListener
 import io.peekandpoke.funktor.saas.api.OrgsApiFeature
 import io.peekandpoke.funktor.saas.domain.normalizeSlug
+import io.peekandpoke.funktor.saas.isolation.ApiMapper
+import io.peekandpoke.funktor.saas.isolation.OrgAwareBodyBootCheck
 import io.peekandpoke.funktor.saas.isolation.OrgAwareEntityLintOnAppStarting
 import io.peekandpoke.funktor.saas.isolation.OrgIsolationBootCheck
 import io.peekandpoke.funktor.saas.isolation.OrgIsolationGuard
+import io.peekandpoke.funktor.saas.isolation.SaasOperatorAccess
 import io.peekandpoke.funktor.saas.storage.OrgMembersStorage
 import io.peekandpoke.funktor.saas.storage.OrgsStorage
 import io.peekandpoke.funktor.saas.storage.karango.KarangoOrgMembersRepo
@@ -36,6 +39,10 @@ inline val KontainerAware.funktorOrgMembers: OrgMembersStorage get() = kontainer
 inline val ApplicationCall.funktorOrgMembers: OrgMembersStorage get() = kontainer.funktorOrgMembers
 inline val RoutingContext.funktorOrgMembers: OrgMembersStorage get() = call.funktorOrgMembers
 
+inline val KontainerAware.apiMapper: ApiMapper get() = kontainer.get()
+inline val ApplicationCall.apiMapper: ApiMapper get() = kontainer.apiMapper
+inline val RoutingContext.apiMapper: ApiMapper get() = call.apiMapper
+
 val Funktor_Saas = module { builder: FunktorSaasBuilder.() -> Unit ->
     // Organisation storage — no-op until a backend is selected
     singleton(OrgsStorage::class, OrgsStorage.Null::class)
@@ -43,13 +50,15 @@ val Funktor_Saas = module { builder: FunktorSaasBuilder.() -> Unit ->
     // Org membership storage (the org↔user collection) — no-op until a backend is selected
     singleton(OrgMembersStorage::class, OrgMembersStorage.Null::class)
 
-    // Api
-    singleton(OrgsApiFeature::class)
+    // The organisations API is registered by `operatorAccess` only (ULTRA-00044)
 
     // Org-isolation: the boot check (RouteBootCheck) forces OrgAwareParam on org-owned routes; the
     // guard (RouteParamsGuard) enforces caller-binding + entity-org consistency at request time.
     singleton(OrgIsolationBootCheck::class)
     singleton(OrgIsolationGuard::class)
+    // A request body must carry ids, not org-owned entities; ApiMapper loads them per request (ULTRA-00386)
+    singleton(OrgAwareBodyBootCheck::class)
+    dynamic(ApiMapper::class)
     // Warns at start about entities that look org-owned but are not OrgAware (heuristic, never an error)
     singleton(OrgAwareEntityLintOnAppStarting::class)
 
@@ -59,6 +68,9 @@ val Funktor_Saas = module { builder: FunktorSaasBuilder.() -> Unit ->
 }
 
 class FunktorSaasBuilder internal constructor(private val kontainer: KontainerBuilder) {
+
+    /** The user type of the first [operatorAccess] call. */
+    private var operatorType: String? = null
 
     fun useKarango(
         orgsRepoName: String = "saas_organisations",
@@ -141,6 +153,28 @@ class FunktorSaasBuilder internal constructor(private val kontainer: KontainerBu
             }
 
             singleton(MonkoOrgMembersRepo.Fixtures::class)
+        }
+    }
+
+    /**
+     * Super-users of [userType] operate the SaaS (ULTRA-00044): the organisations API ([OrgsApiFeature]) is served to
+     * them only, and only they pass `OrgAwareParam` routes of an org other than their selected one. Without this call
+     * the organisations API is not served and nobody crosses orgs: a super-user is bound to its selected org.
+     * One operator user type per saas config block: a second call with another type fails. A call in another
+     * `funktorSaas` block is not seen by this check.
+     */
+    fun operatorAccess(userType: String) {
+        val access = SaasOperatorAccess(userType = userType)
+
+        check(operatorType == null || operatorType == userType) {
+            "operatorAccess(userType = '$userType'): already called with userType '$operatorType'; " +
+                    "an app has one operator user type"
+        }
+        operatorType = userType
+
+        with(kontainer) {
+            instance(access)
+            singleton(OrgsApiFeature::class)
         }
     }
 

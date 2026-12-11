@@ -11,6 +11,7 @@ import io.peekandpoke.ultra.slumber.builtin.BuiltInModule
 import io.peekandpoke.ultra.slumber.builtin.datetime.javatime.JavaTimeModule
 import io.peekandpoke.ultra.slumber.builtin.datetime.kotlinx.KotlinxTimeModule
 import io.peekandpoke.ultra.slumber.builtin.datetime.mp.MpDateTimeModule
+import kotlin.reflect.KType
 
 class SlumberConfigSpec : StringSpec({
 
@@ -27,8 +28,8 @@ class SlumberConfigSpec : StringSpec({
 
     "appendModules adds modules at the end" {
         val custom = object : SlumberModule {
-            override fun getAwaker(type: kotlin.reflect.KType, attributes: TypedAttributes): Awaker? = null
-            override fun getSlumberer(type: kotlin.reflect.KType, attributes: TypedAttributes): Slumberer? = null
+            override fun getAwaker(type: KType, attributes: TypedAttributes): Awaker? = null
+            override fun getSlumberer(type: KType, attributes: TypedAttributes): Slumberer? = null
         }
 
         val config = SlumberConfig.default.appendModules(custom)
@@ -39,8 +40,8 @@ class SlumberConfigSpec : StringSpec({
 
     "prependModules adds modules at the front" {
         val custom = object : SlumberModule {
-            override fun getAwaker(type: kotlin.reflect.KType, attributes: TypedAttributes): Awaker? = null
-            override fun getSlumberer(type: kotlin.reflect.KType, attributes: TypedAttributes): Slumberer? = null
+            override fun getAwaker(type: KType, attributes: TypedAttributes): Awaker? = null
+            override fun getSlumberer(type: KType, attributes: TypedAttributes): Slumberer? = null
         }
 
         val config = SlumberConfig.default.prependModules(custom)
@@ -54,8 +55,8 @@ class SlumberConfigSpec : StringSpec({
         val original = config.lookup
 
         val custom = object : SlumberModule {
-            override fun getAwaker(type: kotlin.reflect.KType, attributes: TypedAttributes): Awaker? = null
-            override fun getSlumberer(type: kotlin.reflect.KType, attributes: TypedAttributes): Slumberer? = null
+            override fun getAwaker(type: KType, attributes: TypedAttributes): Awaker? = null
+            override fun getSlumberer(type: KType, attributes: TypedAttributes): Slumberer? = null
         }
 
         val appended = config.appendModules(custom)
@@ -68,8 +69,8 @@ class SlumberConfigSpec : StringSpec({
         val original = config.lookup
 
         val custom = object : SlumberModule {
-            override fun getAwaker(type: kotlin.reflect.KType, attributes: TypedAttributes): Awaker? = null
-            override fun getSlumberer(type: kotlin.reflect.KType, attributes: TypedAttributes): Slumberer? = null
+            override fun getAwaker(type: KType, attributes: TypedAttributes): Awaker? = null
+            override fun getSlumberer(type: KType, attributes: TypedAttributes): Slumberer? = null
         }
 
         val prepended = config.prependModules(custom)

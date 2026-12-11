@@ -26,7 +26,8 @@ import kotlin.reflect.typeOf
 // ULTRA-00340 step D, cluster C-14 (the callers, part 7) and the closing sweep. Most of C-14 lives in consumer code
 // (funktor/rest, ultra/vault, karango) and was adjudicated by probes there, run once and deleted. This spec holds what
 // is reachable from ultra/slumber: the engine side of P7B-9 and P7C-6 (an awaker a module leaves unwrapped, as vault's
-// StoredAwaker is), and P2B-15 (the kotlinx RedactedSerializer, ultra/common, on the classpath here).
+// StoredAwaker is), and P2B-15 (the kotlinx RedactedSerializer, ultra/common, on the classpath here; fixed in
+// ULTRA-00384).
 
 data class C14Doc(val id: String)
 
@@ -62,15 +63,22 @@ object C14EmailSerializer : KSerializer<C14Email> {
 /** Step D of ULTRA-00340, cluster C-14 and leftovers. */
 class C14CallersSpec : StringSpec({
 
-    "P7B-9 P7C-6 pin (decision): a module's unwrapped null passes a non-null root and a non-null List element" {
+    "P7B-9 P7C-6 (decision 41): a module's unwrapped null for a present value is refused by the engine" {
         val codec = Codec(SlumberConfig.default.prependModules(C14UnwrappedModule))
 
-        // The root: B2 (the contract `data != null implies returnsNotNull()`), run D3.
-        codec.awake(typeOf<C14Doc>(), mapOf("x" to 1)) shouldBe null
+        // The root: B2 (the contract `data != null implies returnsNotNull()`) holds now (F3; was null).
+        shouldThrow<AwakerException> { codec.awake(typeOf<C14Doc>(), mapOf("x" to 1)) }
 
-        // A List element: nothing between the module and the list checks the declared non-null element type.
-        val docs = codec.awake(typeOf<C14Docs>(), mapOf("items" to listOf(1, "x", emptyMap<String, Any?>())))
-        (docs as C14Docs).items shouldBe listOf<C14Doc?>(null, null, null)
+        // A List element: the engine checks every position (F3; was a list of nulls).
+        shouldThrow<AwakerException> {
+            codec.awake(typeOf<C14Docs>(), mapOf("items" to listOf(1, "x", emptyMap<String, Any?>())))
+        }.path shouldBe "root.items[0]"
+
+        // A stored null under the non-null element type still passes an unwrapped module: decision 11 (the engine
+        // refuses a null for every non-null type) waits for vault (ULTRA-00382, `Stored` is deliberately unwrapped).
+        knownDefect("decision 11") {
+            shouldThrow<AwakerException> { codec.awake(typeOf<C14Docs>(), mapOf("items" to listOf(null))) }
+        }
 
         // A data-class parameter, by contrast, refuses the null: DataClassAwaker counts it as missing.
         shouldThrow<AwakerException> {
@@ -86,14 +94,14 @@ class C14CallersSpec : StringSpec({
             Codec.default.awake(typeOf<Redacted<C14Email>>(), Redacted.PLACEHOLDER)
         }
 
-        // kotlinx compares the DECODED value with the placeholder, so C14Email("***redacted***") passes.
-        knownDefect("P2B-15") {
-            shouldThrow<SerializationException> {
-                Json.decodeFromString(RedactedSerializer(C14EmailSerializer), placeholderJson)
-            }
+        // kotlinx compared the DECODED value, so C14Email("***redacted***") passed. Fixed in ULTRA-00384: it checks
+        // the raw JSON token, as Slumber checks the raw node.
+        shouldThrow<SerializationException> {
+            Json.decodeFromString(RedactedSerializer(C14EmailSerializer), placeholderJson)
         }
-        // Today:
-        Json.decodeFromString(RedactedSerializer(C14EmailSerializer), placeholderJson).value shouldBe
-                C14Email(Redacted.PLACEHOLDER)
+
+        // A real value still reads, on both sides
+        Json.decodeFromString(RedactedSerializer(C14EmailSerializer), "\"a@b.c\"").value shouldBe C14Email("a@b.c")
+        Codec.default.awake(typeOf<Redacted<C14Email>>(), "a@b.c") shouldBe Redacted(C14Email("a@b.c"))
     }
 })

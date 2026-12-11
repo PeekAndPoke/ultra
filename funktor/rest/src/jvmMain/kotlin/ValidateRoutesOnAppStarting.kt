@@ -54,18 +54,8 @@ class ValidateRoutesOnAppStarting(
      * [Application] dependency so a module's boot check can be exercised through the real runner in a test.
      */
     fun validate(): List<String> {
-        val errors = mutableListOf<String>()
+        val routes = features.value.flatMap { feature -> feature.getRouteGroups().flatMap { it.all } }
 
-        for (feature in features.value) {
-            for (routeGroup in feature.getRouteGroups()) {
-                for (route in routeGroup.all) {
-                    for (check in checks.value) {
-                        errors.addAll(check.validate(route))
-                    }
-                }
-            }
-        }
-
-        return errors
+        return checks.value.flatMap { it.validateAll(routes) }
     }
 }

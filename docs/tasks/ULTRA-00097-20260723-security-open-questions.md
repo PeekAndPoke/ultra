@@ -53,6 +53,26 @@ capture the design when shared. Placeholder — do not design speculatively.
 
 - Item 2, body-embedded id smuggling, the maintainer's approach (2026-12-09, proven in another project): an **ApiMapper**. Every entity an API handler touches is resolved through it; it is created per call with the org of the calling user and provided through kontainer (it consumes the provider of the current user record). Every lookup is 'filter by org and id', e.g. `fun ApiMapper.getSomeEntity(id: String) = someEntityRepo.findByOrgAndId(org = org, id = id)`. So an id from another org, smuggled in a body, simply finds nothing. No ticket existed for it; design ticket to follow (asked).
 
+## Triage against master (2026-12-10, routes track)
+
+Read-only check against master e551ec134.
+
+| Question | State | Evidence |
+|---|---|---|
+| 1, owner in the URI, for orgs | DONE with saas (by three start checks together) | `OrgIsolationBootCheck.kt:41` refuses a route whose resolving repository can return an `OrgAware` row unless its params are `OrgAwareParam`; `OrgAwareParam.org` is a non-optional `Stored<Organisation>` (`OrgIsolation.kt:68`), so `UriParamsBootCheck.kt:9` forces `{org}` into the pattern; `RequiredGuardsBootCheck.kt:27` refuses an `OrgAwareParam` route when no guard covers it (no saas). The request side is `OrgIsolationGuard`. |
+| 1, the general rule (user owners, one structural law) | PARKED by decision | maintainer 2026-12-09 (ULTRA-00094): "the general owner-in-URI rule: parked until an app needs them" |
+| 1, gap without saas | OPEN, red team | a `Stored<X : OrgAware>` param without `OrgAwareParam` starts in an app without saas (ULTRA-00095, "Entity side without saas") |
+| 2, body-embedded id smuggling | OPEN, designed in ULTRA-00386 | Partial since 2026-12-10: `RequiredGuardsBootCheck.kt:43` refuses a body whose type implements a guard marker. Unchanged: a `Ref<X>` in a body resolves lazily through `findById` of any org (`RefCodec.kt:56-74`), and a `Stored<X>` in a body is built from the client's JSON, not loaded (`StoredAwaker.kt:23-33`), so its whole value, `org` included, is what the client sent. |
+| 3, cross-org operations | PARKED | ULTRA-00094 item 5 |
+| 3, user-level isolation | PARKED | ULTRA-00094 item 4 |
+| 3, cross-realm authorization | PAUSED elsewhere | ULTRA-00044 |
+| 3, red teams | COLLECTED | ULTRA-00095, ULTRA-00039 |
+
+Result: every question here is answered in code, parked by decision, or owned by another ticket (ULTRA-00386 for
+bodies). Recommendation: close this ticket as answered once ULTRA-00386's plan is agreed; nothing is designed here.
+
 ## History
 
 - 2026-10-21: numbered ULTRA-00097 (was `docs/tasks/20260723-security-open-questions.md`).
+- 2026-12-10: triage against master: question 1 done for orgs with saas, the general rule parked; question 2 open in
+  ULTRA-00386 (body `Ref` resolves cross-org, body `Stored` is client-built); 3 owned elsewhere. Close once ULTRA-00386 is agreed.

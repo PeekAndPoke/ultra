@@ -8,6 +8,10 @@
 **Scope:** `funktor/saas` — `Organisation`/`Branch` entity, `OrgsStorage`, `OrgsApiFeature`,
 `ensureOrganisation` startup hook.
 
+> **Update (2026-12-10, triage):** ULTRA-00136 (session revocation) is merged; lines that wait on it are stale. Real
+> today: an org with no owner (created in the ops app, nothing in the product adds one), and a super-user of
+> another realm passing `OrgsApi` (floor `isSuperUser()`) and any org route that does not pin the user type.
+
 ## Attack scenarios to attempt
 
 ### Access control on the CRUD API (`OrgsApi`, all `isSuperUser()`)
@@ -124,6 +128,17 @@
   cross-org isolation items are pre-registered for after O2/O3 add memberships + org-scoped rules.
 - The OrgMember membership items are pre-registered for after Increment 2 (member-management API)
   lands; collected here, NOT executed during feature work.
+
+## Added 2026-12-10 (ULTRA-00044, configurable operator access)
+
+The "super-user of another realm" line above is closed by ULTRA-00044 (operator = super-user AND the configured user
+type; unconfigured apps serve no `OrgsApi` and nobody crosses orgs). Attack the new rule:
+- an API-key caller whose resolver hands out the operator user type;
+- a mistyped or doubled `operatorAccess` (fails closed, silently);
+- operator writes on tenant data: unaudited by design (decision D3 B); check what an operator can change;
+- a non-operator super-user inside its OWN selected org passes every role rule (`hasRole` passes for super-users);
+- other `isSuperUser()`-only floors (insights, logging, depot, background jobs, introspection) and stack traces in
+  error answers stay realm-agnostic: read another org's data through them.
 
 ## History
 

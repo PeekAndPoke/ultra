@@ -68,9 +68,10 @@ class MpLocalDateTimeCodecSpec : StringSpec({
 
         val result = codec.awake<MpLocalDateTime>(input)
 
-        result shouldBe MpLocalDateTime.of(2022, Month.APRIL, 5, 15, 13, 14)
+        // The timezone is ignored, the local time read in UTC (ULTRA-00340 decision 23; read in the zone before).
+        result shouldBe MpLocalDateTime.of(2022, Month.APRIL, 5, 12, 13, 14)
 
-        result!!.atZone(timezone).toEpochMillis() shouldBe timestamp
+        result!!.atZone(TimeZone.UTC).toEpochMillis() shouldBe timestamp
     }
 
     "De-Serializing - pure - US/Pacific" {
@@ -84,9 +85,10 @@ class MpLocalDateTimeCodecSpec : StringSpec({
 
         val result = codec.awake<MpLocalDateTime>(input)
 
-        result shouldBe MpLocalDateTime.of(2022, Month.APRIL, 5, 5, 13, 14)
+        // The timezone is ignored, the local time read in UTC (ULTRA-00340 decision 23; read in the zone before).
+        result shouldBe MpLocalDateTime.of(2022, Month.APRIL, 5, 12, 13, 14)
 
-        result!!.atZone(timezone).toEpochMillis() shouldBe timestamp
+        result!!.atZone(TimeZone.UTC).toEpochMillis() shouldBe timestamp
     }
 
     "De-Serializing - wrapped" {

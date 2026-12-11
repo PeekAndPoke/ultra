@@ -1,9 +1,10 @@
 package io.peekandpoke.ultra.slumber.builtin.datetime.mp
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
-import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import io.peekandpoke.ultra.datetime.MpTimezone
+import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
 import io.peekandpoke.ultra.slumber.awake
 import io.peekandpoke.ultra.slumber.slumber
@@ -39,15 +40,13 @@ class MpTimezoneCodecSpec : StringSpec({
         result!!.zone.kotlinx shouldBe TimeZone.of("Europe/Berlin")
     }
 
-    "Awaking a Timezone from invalid data must return null" {
+    "Awaking a Timezone from invalid data is refused (decision 1)" {
 
         val codec = Codec.default
 
         val data = mapOf<String, String>()
 
-        val result = codec.awake<MpTimezone?>(data)
-
-        result.shouldBeNull()
+        shouldThrow<AwakerException> { codec.awake<MpTimezone?>(data) }
     }
 
     "Slumbering a Timezone must work" {

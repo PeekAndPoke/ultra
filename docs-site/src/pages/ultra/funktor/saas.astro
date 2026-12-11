@@ -19,11 +19,17 @@ import {Code} from 'astro:components';
     <Code code={`funktor(
     config = config,
     auth = { useKarango() },
-    saas = { useKarango() },   // or useMonko()
+    saas = {
+        useKarango()   // or useMonko()
+        operatorAccess(userType = OperatorUserModel.USER_TYPE)   // optional
+    },
 )`} lang="kotlin" theme="vitesse-dark"/>
 
-    <p>This registers the organisation and membership repositories, the <code>orgs</code> API, and &mdash;
-        importantly &mdash; the isolation boot check and request guard described below.</p>
+    <p>This registers the organisation and membership repositories and, importantly, the isolation boot check and
+        request guard described below. The <code>orgs</code> API comes only with
+        <a href="#operator-access"><code>operatorAccess</code></a>. The saas module needs a
+        <code>UserProvider</code> (<code>ultraSecurity(...)</code>, which <code>funktor(...)</code> installs); a
+        kontainer without one fails validation.</p>
 
     <h2>Storage</h2>
 
@@ -67,7 +73,9 @@ orgMembers.remove(member)       // soft delete`} lang="kotlin" theme="vitesse-da
         app's. Predicates: <code>isOrgOwner</code>, <code>isOrgAdmin</code>, <code>canManageOrgMembers</code> on a role
         set (and <code>isOwner</code>, <code>isAdmin</code>, <code>canManageMembers</code> on an
         <code>OrgMembership</code>); <code>ownerIdsOf</code> and <code>wouldRemoveLastOwner</code> guard the last
-        owner. Authorize routes with the auth rule DSL, not the raw predicates, so super-users pass.</p>
+        owner. Authorize routes with the auth rule DSL, not the raw predicates, so super-users pass the role rules.
+        That does not open other orgs: a super-user who is not an <a href="#operator-access">operator</a> is bound to
+        its selected org like any user.</p>
 
     <h2>Slugs are subdomain-safe</h2>
 
@@ -96,17 +104,48 @@ data class InvoiceParams(
     <ul>
         <li><strong>At boot</strong>, any route resolving that entity is forced to be
             <code>OrgAwareParam</code> &mdash; a route that loads an org-owned entity without knowing which
-            organisation the request addresses fails app start, not review.
+            organisation the request addresses fails app start, not review. A <code>Stored&lt;X&gt;</code> param
+            counts as org-owned also when the repository resolving X can return an <code>OrgAware</code> row (without
+            a repository: X's polymorphic hierarchy, default types included). So in a mixed hierarchy
+            (<code>Doc</code> over <code>Invoice : OrgAware</code> and a global <code>Memo</code>) every such route
+            needs the org, <code>Memo</code> routes included.
         </li>
-        <li><strong>At request time</strong>, the guard compares each loaded entity's <code>org</code>
-            reference against the request's organisation. A mismatch is refused.
+        <li><strong>At request time</strong>, the guard refuses (404) a request whose organisation is not the
+            caller's selected one, unless the caller is an <a href="#operator-access">operator</a>, and compares each
+            loaded entity's <code>org</code> reference against the request's organisation. A mismatch is refused.
         </li>
     </ul>
+
+    <p>Lay routes out from the biggest to the finest scope, <code>/org/{'{org}'}/invoice/{'{invoice}'}</code>. The guard
+        refuses a foreign org's row in any slot, but an own-org row of another type (an <code>Invoice</code> id in a
+        <code>Stored&lt;Memo&gt;</code> slot of the same repository) passes it: where that matters, the params'
+        <code>ConsistentParam.isConsistent()</code> checks they fit together (a failure answers 404).</p>
+
+    <p>At start, a stored entity type that looks org-owned but is not <code>OrgAware</code> (a field typed
+        <code>Organisation</code> or <code>OrgId</code>, a single reference to one, or named <code>org</code>,
+        <code>orgId</code>, <code>orgRef</code>, <code>organisation</code>, <code>organization</code>, ...) gets a
+        warning naming it. A warning only; collections of org references do not count.</p>
 
     <Aside>The boot check is the interesting half. A runtime guard only protects the routes someone
         remembered to route through it; a boot check protects the ones they forgot, which are the ones
         that leak.
     </Aside>
+
+    <h2 id="operator-access">Operator access</h2>
+
+    <p><code>operatorAccess(userType)</code> in the saas config names the user type that operates the SaaS. Its
+        super-users (super-user AND that user type) are the operators:</p>
+
+    <ul>
+        <li>The organisations API (<code>OrgsApi</code>) is served, to operators only.</li>
+        <li>An operator passes <code>OrgAwareParam</code> routes of any org, writes included. Nothing audits
+            that.</li>
+    </ul>
+
+    <p>Without it the organisations API is not served and nobody crosses orgs: every caller, a super-user included,
+        gets 404 outside its selected org, and a super-user with no selected org gets 404 on every such route. One
+        operator user type per saas config block; a second call with another type fails the start. A hand-registered
+        <code>OrgsApiFeature</code> needs <code>operatorAccess</code>.</p>
 
     <h2>The one contract to get right</h2>
 
@@ -120,9 +159,64 @@ data class InvoiceParams(
         confusing outage, so get it right.</p>
 
     <Aside>Enforcement lives in the saas module (<code>funktorSaas</code>, which <code>funktor(...)</code> always
-        installs), not in the marker interfaces. A blueprint without that module gets the interfaces and none of the
-        checks.
+        installs). A blueprint composed by hand without it refuses to start on any route whose params are
+        <code>OrgAwareParam</code>: the marker requires a guard that covers it. A route that resolves an
+        <code>OrgAware</code> entity without declaring <code>OrgAwareParam</code> is caught only by saas's boot check.
+        An entity carried in the request body is never covered by the guard (see
+        <a href="#request-body">below</a>), and a body that implements <code>OrgAwareParam</code> refuses the start.
     </Aside>
+
+    <h2 id="request-body">Loading ids from a request body</h2>
+
+    <p>The guard checks URL params only. A request body carries ids as Strings, and the handler loads them through
+        <code>apiMapper</code> (on a <code>RoutingContext</code>, an <code>ApplicationCall</code> or anything
+        <code>KontainerAware</code>; one <code>ApiMapper</code> per request):</p>
+
+    <Code code={`// Ids, never a Ref, Stored or New of an org-owned type: the start refuses those in a body
+data class MoveInvoiceBody(val invoiceId: String, val projectId: String)
+
+// POST /orgs/{'{'}org}/invoices/move, OrgParams is OrgAwareParam
+val move = MoveInvoice.mount(OrgParams::class) {
+    handle { _, body ->
+        val invoice = apiMapper.load(invoiceRepo, body.invoiceId)
+        val project = apiMapper.load(projectRepo, body.projectId)
+
+        if (invoice == null || project == null) {
+            ApiResponse.notFound()   // missing or another org's: the same answer
+        } else {
+            ApiResponse.ok(invoices.move(invoice, project).asApiModel())
+        }
+    }
+}`} lang="kotlin" theme="vitesse-dark"/>
+
+    <ul>
+        <li><code>apiMapper.load(repo, id)</code> returns the row only when it is <code>OrgAware</code> and belongs to
+            the caller's selected org. A missing row, another org's row, a row that is not <code>OrgAware</code> (a
+            base-type repository) and a null id all give null: answer 404.</li>
+        <li>On an <code>OrgAwareParam</code> route the guard lets a non-operator in only when the route's org is the
+            selected one, so the plain mapper loads in the route's org. An operator on another org's route gets a
+            loader for it from <code>apiMapper.operatorIn(params.org)</code> (null for everyone else); the plain
+            mapper still loads in the operator's selected org.</li>
+        <li>For a <code>New</code>, carry the fields and build the entity in the handler, with the org from
+            <code>apiMapper.org</code>.</li>
+    </ul>
+
+    <p>The start refuses a route whose request body holds:</p>
+
+    <ul>
+        <li>a <code>Stored</code>, <code>New</code> or <code>Storable</code> of an org-owned type (<code>OrgAware</code>,
+            or its repository or its own hierarchy can return an <code>OrgAware</code> row). The value type of any
+            <code>Stored</code>, <code>New</code> or <code>Storable</code> is walked too.</li>
+        <li>any <code>Ref</code> (and any <code>Storable</code>, treated like a <code>Ref</code>) once a repository can
+            return an <code>OrgAware</code> row, which a saas storage backend always does (<code>OrgMember</code>), or
+            when there is no <code>Database</code>.</li>
+        <li>a type that cannot be listed: <code>Ref&lt;*&gt;</code> or another star projection, a
+            <code>childTypes</code> cycle, a generic <code>Stored&lt;T&gt;</code>.</li>
+    </ul>
+
+    <p>Why: nothing org-checks a body. A <code>Ref</code> loads the row its id names, in any collection and any org,
+        whatever its declared type; a <code>Stored</code> or <code>New</code> is built from the client's JSON, its
+        <code>_id</code> and <code>org</code> included.</p>
 
     <div class="not-prose mt-8">
         <a href="/ultra/funktor/auth"

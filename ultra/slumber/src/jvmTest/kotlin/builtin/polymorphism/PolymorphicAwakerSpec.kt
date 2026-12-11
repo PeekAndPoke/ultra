@@ -1,9 +1,11 @@
 package io.peekandpoke.ultra.slumber.builtin.polymorphism
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.peekandpoke.ultra.reflection.kListType
 import io.peekandpoke.ultra.reflection.kType
+import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
 import io.peekandpoke.ultra.slumber.awake
 
@@ -41,30 +43,41 @@ class PolymorphicAwakerSpec : StringSpec({
         result shouldBe PureSealedClass.B(100)
     }
 
-    "Awaking a sealed class with '_type' missing in the data must return null" {
+    // Both were null before ULTRA-00340 decision 1 (a): a present value is an error, nullable or not.
+    "Awaking a nullable sealed class with '_type' missing in the data is an error naming the discriminator" {
 
         val codec = Codec.default
 
-        val result = codec.awake(
-            kType<PureSealedClass>().nullable.type,
-            mapOf<String, Any>()
-        )
+        val error = shouldThrow<AwakerException> {
+            codec.awake(
+                kType<PureSealedClass>().nullable.type,
+                mapOf<String, Any>()
+            )
+        }
 
-        result shouldBe null
+        error.message shouldBe "Cannot read root: the discriminator '_type' is missing (known identifiers: " +
+                "'${PureSealedClass.A::class.qualifiedName}', '${PureSealedClass.B::class.qualifiedName}')"
+        error.unknownDiscriminator shouldBe true
     }
 
-    "Awaking a sealed class with an invalid type must return null" {
+    "Awaking a nullable sealed class with an unknown type is an error naming the discriminator" {
 
         val codec = Codec.default
 
-        val result = codec.awake(
-            kType<PureSealedClass>().nullable.type,
-            mapOf(
-                "_type" to "UNKNOWN"
+        shouldThrow<AwakerException> {
+            codec.awake(
+                kType<PureSealedClass>().nullable.type,
+                mapOf(
+                    "_type" to "UNKNOWN"
+                )
             )
-        )
+        }.message shouldBe "Cannot read root: the discriminator '_type' holds an unknown identifier (known " +
+                "identifiers: '${PureSealedClass.A::class.qualifiedName}', '${PureSealedClass.B::class.qualifiedName}')"
+    }
 
-        result shouldBe null
+    "Awaking a nullable sealed class from null gives null" {
+
+        Codec.default.awake(kType<PureSealedClass>().nullable.type, null) shouldBe null
     }
 
     //  Sealed parent with custom discriminator  ///////////////////////////////////////////////////////////////////////
@@ -124,6 +137,7 @@ class PolymorphicAwakerSpec : StringSpec({
         result shouldBe BaseWithDefaultType.A("hello")
     }
 
+    // P3B-18: this sent "A", which is no identifier of A, and passed through the default instead.
     "Awaking a sealed class with 'defaultType' and '_type' (BaseWithDefaultType.A) must work" {
 
         val codec = Codec.default
@@ -131,7 +145,7 @@ class PolymorphicAwakerSpec : StringSpec({
         val result = codec.awake(
             BaseWithDefaultType::class,
             mapOf(
-                "_type" to "A",
+                "_type" to BaseWithDefaultType.A::class.qualifiedName,
                 "text" to "hello"
             )
         )

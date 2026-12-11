@@ -64,6 +64,26 @@ in it.
 - [ ] Auth e2e on both backends (`MatrixTest2d`): an expired session record is gone after the monitor ran.
 - [ ] Mutation-checked: drop the shadow write, shadow only on insert, index on the `Long` again. Each turns a test red.
 
+## Triage against master (2026-12-10, routes track)
+
+The work of this ticket was done under ULTRA-00371 (archived, DONE 2026-11-30, "Monko TTL indexes expire nothing"),
+by option A of this ticket:
+
+| Item | State | Evidence |
+|---|---|---|
+| Monko epoch-seconds TTL variant with a Date shadow | DONE | `MonkoIndexBuilder.kt:448` `fromEpochSeconds`, shadow field `_ttl` (`:433`); written by `MonkoRepository.withTtlDate` (`MonkoRepository.kt:33,84`) on insert, save and replace (`:257,283,309,312`) |
+| `MonkoAuthRecordsRepo` uses it | DONE | `MonkoAuthRecordsRepo.kt:100-101` (`ttlIndex { fromEpochSeconds { it.expiresAt } }`); its own replace writes the shadow (`:241`); `updateSession` moves it with `expiresAt` (`:301-303`) |
+| The stale comment | DONE | gone |
+| Old rows without the shadow | DONE | a save writes it; an old TTL index on `expiresAt` is rebuilt on `_ttl` (`MonkoTtlSpec`, "on a pre-existing collection, the old TTL index on expiresAt is rebuilt on _ttl") |
+| Server deletes an expired document | DONE | `MonkoTtlSpec`, "the server deletes an expired document; a live one and an old one without _ttl stay"; auth level `AuthRecordStorageMonkoSpec.kt:209-216` |
+| Mutation-checked | DONE under ULTRA-00371's gate | see that ticket |
+| The clock decision (A1 app clock vs A2 DB clock) | NEEDS CONFIRMATION | built as A1: the shadow is `expiresAt` as the app computed it (`Date(it * 1000)`, `MonkoAuthRecordsRepo.kt:303`); the TTL monitor compares with the DB clock. `hasNotExpired()` stays the boundary, so skew only moves the clean-up. |
+
+No plan is needed. Recommendation: confirm A1 (this ticket's own recommendation) and close this ticket as done by
+ULTRA-00371. If A2 is wanted after all, that is a new ticket covering Karango too.
+
 ## History
 
 - 2026-11-08: created.
+- 2026-12-10: triage: done by ULTRA-00371 (option A, Date shadow `_ttl`); the clock was built as A1, to be confirmed;
+  then close.

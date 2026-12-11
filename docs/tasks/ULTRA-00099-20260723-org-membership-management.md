@@ -12,6 +12,10 @@ testbed) + ULTRA-00043 (saas full feature backlog) §2 (ownership) / §3-§4.
 what role, and who may manage that). Red-team follow-up required at review (extend
 ULTRA-00039 (redteam saas orgs)).
 
+> **Update (2026-12-10, triage):** done for the demo; moving it into the framework waits on decision D2 (ULTRA-00249).
+> The "~1h stale token" gap is obsolete: since ULTRA-00136 every membership write makes the member's tokens
+> stale at once. The tests named in the evidence boxes exist.
+
 ## Why this is the "core" starting point (user directive 2026-07-23)
 
 User: *"start from core functions and work yourself towards the leaves."* In the org-lifecycle tree,
@@ -83,7 +87,8 @@ the cleaner separation: **a first-class `OrgMember` collection in `funktor/saas`
 
 Tenant self-service routes carry the org in the URL (`/orgs/{org}/members/...`), params implement
 `OrgAwareParam` → the hardened part-3 `OrgIsolationGuard` caller-binds `{org}` to the session org.
-The operator surface (cross-tenant) later reuses the SAME pattern (super-user passes any org). Not
+The operator surface (cross-tenant) later reuses the SAME pattern (super-user passes any org; since
+2026-12-10, ULTRA-00044: only an operator, a super-user of the `operatorAccess(userType)` type, passes any org). Not
 session-org-implicit. With `OrgMember` being `OrgAware`, the guard also auto-checks member∈{org}.
 
 ## Increment 1 (core spine) — introduce OrgMember + migrate login off embedded memberships
@@ -407,3 +412,6 @@ UX chosen with the user: a modal role-editor (not inline, not a separate edit pa
 ## History
 
 - 2026-10-21: numbered ULTRA-00099 (was `docs/tasks/20260723-org-membership-management.md`).
+- 2026-12-10, maintainer (SaaS D2): "B: service in saas (Rec.)": the org realm hooks (per-org lock, last owner,
+  owner-only ownership, active orgs only) and a membership service move into funktor/saas, seeding the first owner
+  when an org is created and cleaning up memberships when a user or org goes; the HTTP routes stay in the app.

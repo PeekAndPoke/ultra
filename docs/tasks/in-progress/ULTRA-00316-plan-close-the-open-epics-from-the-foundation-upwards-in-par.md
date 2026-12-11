@@ -137,6 +137,21 @@ Across the waves:
     ULTRA-00180); ULTRA-00135 re-audit two batches, the rest OPEN until auth, REST, Slumber and inspect merge. Auth
     docs (00091, 00177, 00189) wait for ULTRA-00051.
 
+- 2026-12-10, later the same day:
+  - **Kraft then messaging MERGED** (`306887adf`): ULTRA-00165, 00164 F4, 00203, 00124, 00224, 00387 DONE; docs
+    ULTRA-00392 DONE. The track goes on with ULTRA-00391 (every auth mail off the request path as a background job;
+    ULTRA-00389 merged into it), step 1 on the branch, step 2 running.
+  - **Routes MERGED** (`0390aaf88`): ULTRA-00051, 00053, 00055 DONE, ULTRA-00094 item 2 done; docs ULTRA-00393 DONE.
+    The track goes on with ULTRA-00094 items 1 and 6 (maintainer: move the URI rule to a start check; refuse the
+    start for an `OrgAwareParam` route without its guard); round 1 not clean (coverage by supertype), fixes running.
+  - **Slumber (ULTRA-00340):** strict gate round 3 not clean; the maintainer decided (decisions 58 to 60), fixes
+    running, then round 4 at rung 3.
+  - **Docs backlog:** ULTRA-00189, 00091, 00223, 00122, 00177 running on master.
+  - **The maintainer: SaaS is in scope for the first app built on funktor.** Epics needed for it: Slumber, routes
+    (ULTRA-00250), auth (ULTRA-00248, sign-up throttle ULTRA-00128 first), framework (ULTRA-00251, nearly closed),
+    SaaS (ULTRA-00249); the red-team sessions of those areas before production. Triage of ULTRA-00249 against
+    today's code running (read-only); its track starts after the routes track, which also edits `funktor/saas`.
+
 ## History
 
 - 2026-11-13: created on the maintainer's word.

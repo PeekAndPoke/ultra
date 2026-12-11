@@ -1,6 +1,6 @@
 # ULTRA-00037: UserPermissions org refactor (Phase O0)
 
-> **Status (2026-07-17): PAUSED.** IN REVIEW — implementation complete + tests green (2026-07-17)
+> **Status (2026-12-10): DONE.** triage 2026-12-10: done in code; leftovers carried to ULTRA-00043
 >
 > **Part of:** ULTRA-00249 (SaaS organisations epic)
 
@@ -52,3 +52,4 @@ unchanged because both helpers were preserved.
 ## History
 
 - 2026-10-21: numbered ULTRA-00037 (was `docs/tasks/20260717-userpermissions-org-refactor.md`).
+- 2026-12-10: DONE. triage 2026-12-10: done in code; leftovers carried to ULTRA-00043
