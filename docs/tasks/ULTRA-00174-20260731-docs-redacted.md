@@ -88,3 +88,4 @@ The KDoc on `Redacted.kt` already carries all of this and is the right place for
 ## History
 
 - 2026-10-21: numbered ULTRA-00174 (was `docs/tasks/20260731-docs-redacted.md`).
+- 2026-12-11: the kotlinx `Redacted` serializer rules (placeholder refused on every format, wrapper decoder limits; ULTRA-00384) live on the Slumber data-classes page for now (ULTRA-00397); move them here when this page exists.

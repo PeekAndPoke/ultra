@@ -1,7 +1,6 @@
 # ULTRA-00397: DOCS: Slumber strict reading, errors, numbers, dates, polymorphism; REST error answers; CSRF secret idiom
 
-> **Status (2026-12-11): DONE-ready** (docs committed; the coordinator archives). DOCS follow-up of ULTRA-00340 F1 to F8, ULTRA-00383 and ULTRA-00384, merged
-> `923aaed24`, and the fix forward merged `0ce76aa70`.
+> **Status (2026-12-11): DONE.** -ready** (docs committed; the coordinator archives). DOCS follow-up of ULTRA-00340 F1 to F8, ULTRA-00383 and ULTRA-00384, merged `923aaed24`, and the fix forward merged `0ce76aa70`.
 >
 > **Part of:** ULTRA-00340 (Plan: Slumber deep review (correctness, performance, bugfixes, missing features))
 
@@ -73,3 +72,4 @@ ULTRA-00384, ULTRA-00387.
     stay as they were). Not in scope and left: `karango/index.astro` and `karango.md` still say "graceful error
     handling" for the Slumber integration. Redacted has no `ultra/common` page (ULTRA-00174 open); it sits on the
     Slumber data-classes page for now. `pnpm run build` green; no dashes added.
+- 2026-12-11: DONE.
