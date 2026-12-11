@@ -3,8 +3,10 @@ package io.peekandpoke.funktor
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.longs.shouldBeLessThan
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.string.shouldStartWith
@@ -87,6 +89,9 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
 
     private var counter = 0
 
+    /** Links [activeAccountNow] asks for before it gives up; each further one needs its own sweep to lose. */
+    private val activationTries = 5
+
     private fun freshEmail(tag: String) = "$tag-${System.currentTimeMillis()}-${++counter}@enumeration.test"
 
     /** An answer as a client sees it: status, data, messages. */
@@ -160,14 +165,47 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
         }
     }
 
-    private suspend fun activeAccountNow(email: String): String {
+    /**
+     * Signs [email] up and activates it through its link. On a clock shifted back past the account lifetime the link's
+     * token expires in the real past, and the database's TTL sweep may remove it before it is followed: that activation
+     * fails, with a 200 like any other (the flake of ULTRA-00391 gate round 2). So the answer is checked, and a swept
+     * link is asked for again, as a user would. [sweepFirstLink] removes the first link's token, as the sweep would.
+     */
+    private suspend fun activeAccountNow(email: String, sweepFirstLink: Boolean = false): String {
         emails.clear()
         signUp(email).status shouldBe HttpStatusCode.OK
+        val id = users.byEmail(EmailAddress.of(email)).shouldNotBeNull()._id
 
-        val token = emails.lastTo(email).shouldNotBeNull().hrefs().first()
-            .also { it shouldStartWith activationLinkPrefix }
-            .removePrefix(activationLinkPrefix)
-            .decodeUriComponent()
+        repeat(activationTries) { tried ->
+            if (tried > 0) {
+                // In the test output, so a run says how often the sweep took a link
+                println("ULTRA-00391: the activation link of $email was swept; asking for another")
+                // Past the re-send delay of the links mailed so far: signing up again mails a new one
+                kronos.mutate { advanceBy(tokenConfig.activationResendDelay(tried - 1) + 1.minutes) }
+                signUp(email).status shouldBe HttpStatusCode.OK
+            }
+
+            if (sweepFirstLink && tried == 0) sweepActivationTokensOf(id)
+
+            if (activate(activationTokenTo(email))) {
+                withClue("activated: no marker left") { isPending(id) shouldBe false }
+
+                return id
+            }
+        }
+
+        error("$email was not activated in $activationTries tries")
+    }
+
+    /** The token of the newest activation link mailed to [email]. */
+    private fun activationTokenTo(email: String): String = emails.lastTo(email).shouldNotBeNull().hrefs().first()
+        .also { it shouldStartWith activationLinkPrefix }
+        .removePrefix(activationLinkPrefix)
+        .decodeUriComponent()
+
+    /** Follows an activation link; true when the account was activated. The answer is a 200 either way. */
+    private suspend fun activate(token: String): Boolean {
+        var success: Boolean? = null
 
         apiApp {
             anonymous {
@@ -178,11 +216,22 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
                     ),
                 ) {
                     status shouldBe HttpStatusCode.OK
+                    success = (apiResponse<Any?>().data as? Map<*, *>)?.get("success") as? Boolean
                 }
             }
         }
 
-        return users.byEmail(EmailAddress.of(email)).shouldNotBeNull()._id
+        return success.shouldNotBeNull()
+    }
+
+    /** Removes the activation tokens of account [id], as the database's TTL sweep does once they expire. */
+    private suspend fun sweepActivationTokensOf(id: String) {
+        while (true) {
+            val token = records.findLatestRecordBy(AuthRecord.EmailVerificationToken, ActivationHardeningRealm.REALM, UserId(id))
+                ?: return
+
+            records.removeById(token._id)
+        }
     }
 
     /** Asks for a password reset of [email]; answers what a client sees. The mail is only queued. */
@@ -457,6 +506,60 @@ abstract class AuthEnumerationE2eSpec(app: App.Definition<FunktorAllTestConfig>)
         }
 
         "Off the request path (ULTRA-00391)" - {
+            // The flake of gate round 2: `active` got a fresh account's activation mail. Its link had been swept.
+            "a link swept by the TTL before it is followed fails the activation with a 200; the account stays pending" {
+                val email = freshEmail("swept")
+
+                kronos.mutate { advanceBy(-(tokenConfig.pendingAccountLifetime + 1.minutes)) }
+                val id = try {
+                    signUp(email)
+                    val id = users.byEmail(EmailAddress.of(email)).shouldNotBeNull()._id
+
+                    withClue("shifted back past the lifetime, the link's token expires in the real past: the sweep's") {
+                        records.findLatestRecordBy(AuthRecord.EmailVerificationToken, ActivationHardeningRealm.REALM, UserId(id))
+                            .shouldNotBeNull().value.expiresAt shouldBeLessThan Kronos.systemUtc.instantNow().toEpochSeconds()
+                    }
+
+                    val token = activationTokenTo(email)
+                    sweepActivationTokensOf(id)
+
+                    activate(token) shouldBe false
+                    id
+                } finally {
+                    kronos.set(Kronos.systemUtc)
+                }
+
+                isPending(id) shouldBe true
+
+                withClue("signing up again retires the expired PENDING account and mails a fresh one: what the flake saw") {
+                    emails.clear()
+                    signUp(email)
+
+                    users.byEmail(EmailAddress.of(email)).shouldNotBeNull()._id shouldNotBe id
+                    emails.capturedTo(email).single().hrefs().first() shouldStartWith activationLinkPrefix
+                }
+            }
+
+            "activeAccount survives a swept link: the account is active, and signing up again only notices its owner" {
+                val email = freshEmail("resent")
+
+                kronos.mutate { advanceBy(-(tokenConfig.pendingAccountLifetime + 1.minutes)) }
+                val id = try {
+                    activeAccountNow(email, sweepFirstLink = true)
+                } finally {
+                    kronos.set(Kronos.systemUtc)
+                }
+
+                emails.clear()
+                signUp(email)
+
+                users.byEmail(EmailAddress.of(email)).shouldNotBeNull()._id shouldBe id
+                emails.capturedTo(email).single().let {
+                    it.hrefs().shouldBeEmpty()
+                    it.subject shouldContain "Someone tried to sign up with your address"
+                }
+            }
+
             "with every send parked, each public mail route answers for every kind of address; the worker mails after" {
                 val fresh = freshEmail("fresh")
                 val pending = freshEmail("pending")

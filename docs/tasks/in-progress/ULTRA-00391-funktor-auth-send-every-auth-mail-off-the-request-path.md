@@ -395,7 +395,8 @@ sign-up mail (activate and cancel links) instead of the sign-up-attempt notice; 
 should. The request path queues an activation job for an existing address only while it has a PendingActivation
 marker: a re-send (unexpired marker), or, with an expired unclaimed marker, `retirePendingAccount(expiredOnly = true)`
 retires the account and a new one is created. Either needs a marker left on an account whose activation answered
-200, which the activation path removes atomically. Cause not found; if it is the second path, an ACTIVE account was
+200, which the activation path removes atomically. (Cause found on 2026-12-11, see "The parked-sender flake"
+below: the account was never activated.) Cause not found; if it is the second path, an ACTIVE account was
 retired, which would be a defect, not a test problem. The clue now also says whether `active` still maps to the
 activated account (added after the last run; compiled only). The failing XML is kept in the worktree under
 `.build-claude/kmsg-mut/flake-r2-monko.xml`.
@@ -416,6 +417,43 @@ Mutants (backup, mutate, run, restore, cmp; all restored), all killed:
 - T9 the deliverable user not checked against the job's id: survived first (no test); a unit test was added, then
   killed.
 - Not mutated: D2-m4 (the absence of a retry loop); the clue and the strict drain's queue listing (messages only).
+
+### The parked-sender flake: cause found (2026-12-11, kraft-msg)
+
+Test-only. No active account is retired. The account was never activated.
+
+- **Cause.** `activeAccount` in AuthEnumerationE2eSpec signs up and activates on a clock moved back
+  `pendingAccountLifetime` + 1 minute: activation seeds the owner notices from the marker (`continuing(marker)`), so
+  only an old marker makes an account's first notice due at once. The activation token's `expiresAt` is capped at the
+  account's expiry, so it lies in the REAL past from birth (measured: about 6 days). Both auth record repos carry a TTL
+  index on `expiresAt` (Mongo's monitor runs every 60 s, Arango's every 30 s), so the database may remove the token
+  between the mail and the click. The activation then answers 200 with `success = false`, and the helper checked the
+  status only. The account stays pending on a marker 7 days old: the next sign-up of the address retires that EXPIRED
+  PENDING account (`retirePendingAccount(expiredOnly = true)`, correct) and mails a fresh account's link. That is
+  what the round 2 clue showed for `active`.
+- **Proof.** A probe logged every activation in the spec (token present before, its `expiresAt`, the answer, the
+  marker after). 25 runs of the two AuthEnumeration specs (50 spec runs, under the lock): 5 failing runs, 8 swept
+  activations (`success=false`, marker left; Karango 6, Monko 2). Every failing run had one; no run failed without
+  one (runs 14 and 23 swept a link whose test does not tell pending from active). The failing test varied with the
+  address swept (the XML named the collision, throwing-sender, owner-notice and password-change tests); the
+  parked-sender test is the one that failed in round 0 and in the full run of gate round 2.
+- **Step 1 questions.** An account is "activated" exactly when it has no PendingActivation marker; there is no
+  separate flag. Every activation drops the marker atomically and only while unclaimed (link: `removeIfUnclaimed`;
+  reset: the same claim; SSO: `removeIfClaimedBy`). `retirePendingAccount` acts on a marker only, so it cannot reach
+  an account whose activation won (AuthRealmActivationBaseSpec "an ACTIVATED account is never retired"). A sign-up
+  racing an activation either loses the marker replace (no mail) or meets an expired marker, which the activation
+  itself refuses. In production a token expires in the real future; a link swept after expiry is rightly dead.
+- **Fix (test only).** `activeAccountNow` reads the activation's answer and, when the link was swept, asks for a new
+  one as a user would (signing up again past the re-send delay), up to 5 links; it asserts no marker is left. The
+  re-sends keep the seeded schedule: the marker's `createdAt` stays 7 days back, so the cycle restarts at once.
+- **Tests (deterministic, both backends):** a swept link fails the activation with a 200 and leaves the account
+  pending, and the next sign-up retires that pending account and mails a fresh link (the flake's picture);
+  `activeAccount` survives a swept link, and signing up again only notices the owner.
+- **Mutants (all killed, restored):** F1 one link only (2, the survives test per backend); F2 the answer not read
+  (4, both new tests per backend); F3 the deterministic test without its simulated sweep (2).
+- **After the fix:** 25 runs of the two specs (50 spec runs, under the lock), all green (21/0 each). The sweep took a
+  link 6 times on its own (plus the 50 forced by the new test); the helper asked for another each time. The helper
+  prints a line when it does, so a run says how often the sweep took a link.
 
 ### Docs
 
@@ -498,3 +536,4 @@ Verdict: NOT CLEAN (1 MAJOR, a test gap, no code defect). Second unclean round: 
 - 2026-12-10: step 2 committed (kraft-msg): master merged; every auth mail queued, sent by the worker; failed record before the provider; cancel window closed and proven; maintainer "Accept, document" on the worker QUESTION recorded.
 - 2026-12-10: gate round 1 NOT clean (2 MAJOR); ledger copied; every non-pooled row fixed, 2 rows pooled as QUESTIONs (kraft-msg).
 - 2026-12-10: gate round 2 NOT clean (1 MAJOR, test gap); ledger copied; every row fixed except S2-m2 and S2-m3 (pooled); decision 2 corrected; round 3 waits for the maintainer (kraft-msg).
+- 2026-12-11: parked-sender flake: cause found and proven (TTL sweep of a token born expired in a time-shifted test helper; no account retired), test helper fixed (kraft-msg).
