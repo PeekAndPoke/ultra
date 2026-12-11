@@ -67,7 +67,8 @@ class MapAwaker private constructor(
 
     /**
      * Awakes the raw key [k]. A time key's integer text is offered as its number first; when the awaker refuses that
-     * (an app codec that reads the text, say), the text itself (decision 58, strict round 5).
+     * (an app codec that reads the text, say), the text itself (decision 58, strict round 5). A constructor's failure
+     * is not retried: it keeps [AwakerException.constructorFailure].
      */
     private fun awakeKey(keyAwaker: Awaker, k: Any?, at: Awaker.Context, context: Awaker.Context): Any? {
         val number = if (integerTextKey && k is String && writtenIntegerText.matches(k)) k.toLongOrNull() else null
@@ -75,7 +76,9 @@ class MapAwaker private constructor(
         if (number != null) {
             try {
                 return context.codec.awake(keyAwaker, keyType, number, at)
-            } catch (_: AwakerException) {
+            } catch (e: AwakerException) {
+                if (e.constructorFailure) throw e
+
                 // Read the text as written, in a fresh context: the failed attempt may have left a note on [at].
                 return context.codec.awake(keyAwaker, keyType, k, context.stepIntoMapKey(k))
             }

@@ -12,6 +12,7 @@ import io.peekandpoke.funktor.core.broker.CouldNotConvertException
 import io.peekandpoke.ultra.datetime.MpZonedDateTime
 import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.slumber.SlumberConfig
+import java.util.SortedSet
 
 /**
  * A request body is CLIENT-supplied: a value Slumber or a type's `init { require(...) }` refuses is a 400
@@ -193,6 +194,43 @@ class SlumberRestCodecSpec : StringSpec({
         thrown.stackTraceToString() shouldNotContain secret
     }
 
+    "a constructor bug under a MAP value is still a 500: the constructor arm wins over the map arm" {
+        val thrown = shouldThrow<NullPointerException> {
+            codec.deserialize(kType<ExplodingMap>().type, """{"m":{"$secret":{"v":13}}}""")
+        }
+
+        thrown.stackTraceToString() shouldNotContain secret
+    }
+
+    "a missing discriminator under a MAP value answers the map words: the map arm wins over the discriminator arm" {
+        val thrown = shouldThrow<CouldNotConvertException> {
+            codec.deserialize(kType<ShapeMap>().type, """{"shapes":{"$secret":{"r":1}}}""")
+        }
+
+        thrown.message shouldBe "Could not convert request body to '${kType<ShapeMap>().type}': " +
+                "a value inside a map is missing or of the wrong type"
+        thrown.stackTraceToString() shouldNotContain secret
+    }
+
+    "a failure with another cause, not from a constructor, stays a 400 with Slumber's line" {
+        val thrown = shouldThrow<CouldNotConvertException> {
+            codec.deserialize(kType<PlainSet>().type, """{"items":[{"x":1}]}""")
+        }
+
+        thrown.clientMessage shouldBe "Could not convert request body to 'PlainSet': " +
+                "Cannot read root.items[0]: Plain cannot be stored in a sorted set"
+        (thrown.cause?.cause is ClassCastException) shouldBe true
+    }
+
+    "a require text holding the map quote is the require words: only the path tells a map" {
+        val thrown = shouldThrow<CouldNotConvertException> {
+            codec.deserialize(kType<EchoingBody>().type, """{"code":"[\"$secret"}""")
+        }
+
+        thrown.clientMessage shouldBe
+                "Could not convert request body to 'EchoingBody': a value does not satisfy its type's constraints"
+    }
+
     // ULTRA-00294: the date awakers threw on a zone they could not read, which made this a 500.
     "a date whose zone is unknown, missing or not a string is a client error, naming the path and not the value" {
         listOf(""""$secret"""", "42", null).forEach { zone ->
@@ -261,3 +299,12 @@ data class IdMap(val ids: Map<String, VcId>)
 data class IntKeys(val m: Map<Int, String>)
 
 data class Rows(val rows: List<Map<String, String>>)
+
+data class ExplodingMap(val m: Map<String, Exploding>)
+
+data class ShapeMap(val shapes: Map<String, Shape>)
+
+/** Not Comparable: a sorted set cannot hold it. */
+data class Plain(val x: Int)
+
+data class PlainSet(val items: SortedSet<Plain>)

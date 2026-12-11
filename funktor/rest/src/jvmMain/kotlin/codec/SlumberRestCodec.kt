@@ -131,6 +131,10 @@ class SlumberRestCodec(
      * - anything else: Slumber's one line, a path and fixed words.
      *
      * The answer never shows a value, a package or the input; the log and a superuser's trace keep the cause.
+     *
+     * The rethrown cause reaches `ApiStatusPages` bare: a constructor throwing a `NotFoundException` or a
+     * `HasClientMessage` is answered as such. Known residual: a constructor failure inside a `Redacted` loses its
+     * marker, as the redacted rejection carries no cause (P2C-4), so it is a 400 with Slumber's line.
      */
     private fun awakeBody(asType: KType, data: Any?): Any? {
         try {
@@ -181,10 +185,11 @@ class SlumberRestCodec(
 
     /**
      * True when the failing path went through a map: Slumber quotes a map's raw key there (`["key"]`,
-     * `[key "key"]`). An unusual field name is quoted the same way and counts too.
+     * `[key "key"]`). An unusual field name is quoted the same way and counts too. The message is read only without
+     * a path, as its reason may hold anything.
      */
     private fun AwakerException.isThroughMap(): Boolean =
-        listOfNotNull(path, message).any { "[\"" in it || "[key \"" in it }
+        (path ?: message.orEmpty()).let { "[\"" in it || "[key \"" in it }
 
     /**
      * The body as a plain tree; text that is not JSON is a client error. kotlinx's message quotes the body ("JSON

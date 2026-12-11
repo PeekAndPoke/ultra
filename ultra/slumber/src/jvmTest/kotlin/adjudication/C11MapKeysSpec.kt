@@ -67,6 +67,14 @@ value class C11Slot(val time: C11Time)
 @JvmInline
 value class C11Opening(val time: LocalTime)
 
+/** A time key whose `init` has a bug: ten o'clock throws a NullPointerException. */
+@JvmInline
+value class C11Buggy(val time: MpLocalTime) {
+    init {
+        if (time.hour == 10) throw NullPointerException("unlucky")
+    }
+}
+
 class C11MapKeysSpec : StringSpec({
 
     val codec = Codec.default
@@ -170,5 +178,14 @@ class C11MapKeysSpec : StringSpec({
         app.awake(typeOf<Map<MpLocalTime, String>>(), appWritten) shouldEqualStrictly opening
         shouldThrow<AwakerException> { app.awake(typeOf<Map<MpLocalTime, String>>(), mapOf("37230123" to "x")) }
         shouldThrow<AwakerException> { codec.awake(typeOf<MpLocalTime>(), "37230123") }
+    }
+
+    "a time key whose constructor throws is not retried as text: the failure keeps its constructor marker" {
+        val error = shouldThrow<AwakerException> {
+            codec.awake(typeOf<Map<C11Buggy, String>>(), mapOf("37230123" to "a"))
+        }
+
+        error.constructorFailure shouldEqualStrictly true
+        (error.cause is NullPointerException) shouldEqualStrictly true
     }
 })

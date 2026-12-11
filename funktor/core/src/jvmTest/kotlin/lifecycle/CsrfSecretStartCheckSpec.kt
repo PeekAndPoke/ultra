@@ -74,11 +74,13 @@ class CsrfSecretStartCheckSpec : StringSpec({
             ).resolve()
         )
 
-        shouldThrow<ConfigError> { load("csrfSecret = ${'$'}{?$unset}") }
+        shouldThrow<ConfigError> { load("csrfSecret = ${'$'}{?$unset}") }.cause.shouldBeInstanceOf<AwakerException>()
+            .message shouldContain "csrfSecret"
 
         val config = load("csrfSecret = \"CHANGE_ME\", csrfSecret = ${'$'}{?$unset}")
         AppStartFindings().also { CsrfSecretStartCheck(config, it).check() }.errors.single().message shouldContain
-                "is the placeholder 'CHANGE_ME'"
+                "is the placeholder 'CHANGE_ME' (the default: `funktor.security` is missing, or CSRF_SECRET is unset " +
+                "under the override idiom)"
     }
 
     "the same block with csrfTtlMillis starts in prod" {

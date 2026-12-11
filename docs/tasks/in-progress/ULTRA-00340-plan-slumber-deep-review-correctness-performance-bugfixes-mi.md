@@ -2983,6 +2983,24 @@ require arm wins over the map arm), FM4 (`[key "` operand dropped).
 - `AwakerException.unknownDiscriminator`: true when a polymorphic discriminator is missing or unknown. Funktor's REST
   codec answers fixed words for it; the known identifiers go to the log only.
 
+### Fix forward, gate round 2 (rung 3, 2026-12-11)
+
+CLEAN in all three charters (0 CRITICAL, 0 MAJOR); the gate is done. The MINOR batch, one commit:
+
+| Finding | Change |
+|---|---|
+| arm order | specs: a constructor NPE under a map value propagates (500), a missing discriminator under a map value gives the map words; traces free of the secret |
+| a cause that is not from a constructor | spec: a `SortedSet` of a non-Comparable type is a 400 with Slumber's line (a ClassCastException cause) |
+| `isThroughMap` read the reason | reads the path, the message only without one; spec: a require text holding `["` gets the require words |
+| marker lost | `MapAwaker`'s time-key retry rethrows a failure marked `constructorFailure`; spec with a value class over `MpLocalTime`. Known residual: inside a `Redacted` the marker is lost, as the redacted rejection carries no cause (P2C-4), so a constructor bug there is a 400 with Slumber's line; named in the `awakeBody` KDoc, maintainer question pooled |
+| e2e | `ErrorDisclosureE2eSpec` (test and prod): a body whose `init` throws an NPE is a 500 with the generic text, an error id and nothing disclosed; a sealed body without `_type` is a 400 with the fixed words and nothing disclosed. The `awakeBody` KDoc says the bare cause reaches `ApiStatusPages` |
+| CSRF wording | the placeholder message names an unset `CSRF_SECRET` under the override idiom, pinned; the bare `${?}` spec asserts the cause names `csrfSecret` |
+| coordinator / pooled | CHANGELOG ULTRA-00387 csrf advice and the docs (coordinator, on master and in the DOCS follow-up); the discriminator 400 has no path and the two booleans against one kind (maintainer questions, pooled) |
+
+Mutants, each RED and restored identical: GM1 (map arm above the constructor arm), GM2 (discriminator arm above the map
+arm), GM3 (`e.constructorFailure &&` dropped), GM4 (`isThroughMap` reads the message again), GM5 (the time-key retry
+drops the marker).
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
@@ -3097,3 +3115,6 @@ require arm wins over the map arm), FM4 (`[key "` operand dropped).
   six ledger and spec NITs) applied in one commit.
 - 2026-12-11: master red after the merge, fixed forward (20efde917); its gate round 1 NOT clean (FW1-M1, FW1-M2);
   both MAJORs and the MINORs fixed with two `AwakerException` markers, 6 mutants RED.
+- 2026-12-11: fix forward gate round 2 (rung 3) CLEAN in all three charters; MINOR batch applied (arm-order and
+  cause specs, `isThroughMap` on the path, time-key retry keeps the marker, two e2e cases, csrf wording); Redacted
+  named as a known residual; 5 mutants RED.

@@ -47,7 +47,7 @@ class CsrfSecretStartCheck(
             "" -> "is blank"
             testOnly -> "is the test-only secret of UltraSecurityConfig.testOnly"
             FunktorConfig.CSRF_SECRET_PLACEHOLDER -> "is the placeholder '${FunktorConfig.CSRF_SECRET_PLACEHOLDER}' " +
-                    "(the default: `funktor.security` is missing)"
+                    "(the default: `funktor.security` is missing, or CSRF_SECRET is unset under the override idiom)"
             else -> return
         }
 
