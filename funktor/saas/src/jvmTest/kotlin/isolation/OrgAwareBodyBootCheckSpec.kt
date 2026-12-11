@@ -149,7 +149,7 @@ class OrgAwareBodyBootCheckSpec : StringSpec({
     }
 
     "a failing entity type is reported once, its value is not walked again" {
-        errorsFor(kType<BbCycleHolder>()).single().split("StackOverflowError") shouldHaveSize 2
+        errorsFor(kType<BbCycleHolder>()).single().split("which is not a proper subclass of it") shouldHaveSize 2
     }
 
     "a self-referencing body starts" {
@@ -196,7 +196,10 @@ class OrgAwareBodyBootCheckSpec : StringSpec({
         errorsFor(kType<BbStar>()).single() shouldContain
                 "what body 'BbStar' can carry cannot be listed (any: 'Ref<*>' names no entity class)"
         errorsFor(kType<OicCycle>()) shouldHaveSize 1
-        errorsFor(kType<OicCycle>()).single() shouldContain "StackOverflowError"
+        // Slumber refuses the cycle when it lists the children, before the stack overflows (ULTRA-00340).
+        errorsFor(kType<OicCycle>()).single() shouldContain "(body: IllegalStateException: The childTypes of " +
+                "io.peekandpoke.funktor.saas.isolation.OicCycle list io.peekandpoke.funktor.saas.isolation.OicCycle, " +
+                "which is not a proper subclass of it)"
     }
 
     "a route without a body is not checked" {

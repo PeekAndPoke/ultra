@@ -58,7 +58,7 @@ private sealed interface OicNote {
     data class Text(val text: String) : OicNote
 }
 
-// getChildren recurses into a childTypes cycle until the stack overflows (internal: reflection reads its companion)
+// A childTypes cycle: Slumber's getChildren refuses it (internal: reflection reads its companion)
 internal abstract class OicCycle {
     companion object : Polymorphic.Parent {
         override val childTypes: Set<KClass<*>> get() = setOf(OicCycle::class)
@@ -237,8 +237,10 @@ class OrgIsolationSpec : StringSpec({
     "boot: a param whose subtypes cannot be listed (childTypes cycle) refuses the start, explained" {
         OrgIsolationBootCheck().validate(paramRoute(kType<CycleParams>(), "/c/{c}")).let { errors ->
             errors.size shouldBe 1
+            // Slumber refuses the cycle when it lists the children, before the stack overflows (ULTRA-00340).
             errors.single() shouldContain "Route 'GET /c/{c}': what params 'CycleParams' can resolve cannot be " +
-                    "listed (c: StackOverflowError, a Polymorphic.Parent whose childTypes lead back to itself)"
+                    "listed (c: IllegalStateException: The childTypes of io.peekandpoke.funktor.saas.isolation." +
+                    "OicCycle list io.peekandpoke.funktor.saas.isolation.OicCycle, which is not a proper subclass of it)"
         }
     }
 

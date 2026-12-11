@@ -73,10 +73,12 @@ class SlumberRestCodecSpec : StringSpec({
             codec.deserialize(kType<Login>().type, """{"password":"$secret"}""")
         }
 
-        // Slumber names the object the field is missing from, not the field.
-        thrown.message shouldBe "Could not convert request body to '${kType<Login>().type}': Value at path 'root' must not be null"
+        // Slumber's line names the path and the missing field, no value (ULTRA-00340 decision 42).
+        thrown.message shouldBe
+                "Could not convert request body to '${kType<Login>().type}': Cannot read root: missing field 'email'"
         thrown.message shouldNotContain secret
-        thrown.clientMessage shouldBe "Could not convert request body to 'Login': Value at path 'root' must not be null"
+        thrown.clientMessage shouldBe
+                "Could not convert request body to 'Login': Cannot read root: missing field 'email'"
         withClue("nor does the cause, whose trace a superuser's answer shows (ULTRA-00300)") {
             thrown.stackTraceToString() shouldNotContain secret
         }
@@ -135,8 +137,10 @@ class SlumberRestCodecSpec : StringSpec({
             }
 
             withClue("zone $zone") {
-                thrown.message shouldBe
-                        "Could not convert request body to '${kType<Meeting>().type}': Value at path 'root.at' must not be null"
+                thrown.message shouldBe "Could not convert request body to '${kType<Meeting>().type}': " +
+                        "Cannot read root.at: expected MpZonedDateTime, got Map"
+                thrown.message shouldNotContain secret
+                thrown.clientMessage shouldNotContain secret
             }
         }
     }

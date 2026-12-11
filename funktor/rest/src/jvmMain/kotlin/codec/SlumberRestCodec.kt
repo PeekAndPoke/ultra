@@ -140,13 +140,22 @@ class SlumberRestCodec(
         try {
             return awake(asType, data)
         } catch (e: AwakerException) {
-            // Only the failing path goes into the message, which every answer shows. The cause keeps the
-            // diagnostics (root type, tracking log), for the log and a superuser's trace. Neither quotes the input
-            // since ULTRA-00300; it stays on `AwakerException.input`. A path through a map holds a raw key, so then
-            // the cause is a fresh exception without it.
-            val cause = if (e.isThroughMap()) IllegalArgumentException(MAP_FAILURE) else e
+            // A path through a map holds a raw key: the answer and the log say fixed words, the cause is a fresh
+            // exception without it.
+            if (e.isThroughMap()) {
+                throw bodyRejected(asType, MAP_FAILURE, IllegalArgumentException(MAP_FAILURE))
+            }
 
-            throw bodyRejected(asType, e.safeAwakerMessage(), cause)
+            // A constructor's `require`/`check` refused the value (Slumber's reason is its text, which may quote the
+            // caller's value): the log keeps the text, the answer says fixed words (ULTRA-00053).
+            val refused = e.cause
+            if (refused is IllegalArgumentException || refused is IllegalStateException) {
+                throw bodyRejected(asType, e.reason ?: e.safeAwakerMessage(), e, clientReason = REJECTED_VALUE_REASON)
+            }
+
+            // Otherwise Slumber's one line: a path and fixed words, never the input (ULTRA-00300). The cause keeps
+            // the diagnostics for the log and a superuser's trace.
+            throw bodyRejected(asType, e.safeAwakerMessage(), e)
         } catch (e: Throwable) {
             val rejected = e.rejectedValueCause() ?: throw e
 
@@ -156,22 +165,15 @@ class SlumberRestCodec(
         }
     }
 
+    /** The first line of Slumber's message, `Cannot read <path>: <reason>`, capped. */
+    private fun AwakerException.safeAwakerMessage(): String = message.orEmpty().lineSequence().first().take(300)
+
     /**
-     * The first line of Slumber's message, "Value at path '...' must not be null", capped. A map's RAW key is part
-     * of the path (`<key>[KEY]`, `<key>[VAL]`), and a key containing dots cannot be told from the field names, so a
-     * path through a map is dropped altogether.
+     * True when the failing path, or a path in the collected log lines, went through a map: Slumber quotes a map's
+     * raw key there (`["key"]`, `[key "key"]`). An unusual field name is quoted the same way and counts too.
      */
-    private fun AwakerException.safeAwakerMessage(): String {
-        val first = message.orEmpty().lineSequence().first()
-
-        return when {
-            "[KEY]" in first || "[VAL]" in first -> MAP_FAILURE
-            else -> first.take(300)
-        }
-    }
-
-    /** True when any path in the message (the failing one, or a tracked step) went through a map's raw key. */
-    private fun AwakerException.isThroughMap(): Boolean = message.orEmpty().let { "[KEY]" in it || "[VAL]" in it }
+    private fun AwakerException.isThroughMap(): Boolean =
+        (listOfNotNull(path, message) + logs).any { "[\"" in it || "[key \"" in it }
 
     /**
      * The body as a plain tree; text that is not JSON is a client error. kotlinx's message quotes the body ("JSON

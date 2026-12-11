@@ -1,10 +1,12 @@
 package io.peekandpoke.ultra.vault.slumber
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.peekandpoke.ultra.reflection.kType
+import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
 import io.peekandpoke.ultra.slumber.SlumberConfig
 import io.peekandpoke.ultra.slumber.awake
@@ -68,28 +70,32 @@ class StoredAwakerSpec : StringSpec({
     // document. Karango's findById issues DOCUMENT(repo, id), which yields null when nothing
     // matches, and relies on that null coming back out of the codec.
 
-    "awake returns null when _id is missing" {
+    "no Stored when _id is missing: the awaker gives null, the codec refuses it" {
         val data = mapOf(
             "_key" to "ada",
             "name" to "Ada",
             "age" to 36,
         )
 
-        val result = codec.awake<Stored<AwakerUser>>(data)
-
-        result.shouldBeNull()
+        // The awaker reads no Stored from it; the engine refuses the null for the non-null type (ULTRA-00340
+        // decision 1). Whether a missing row reads as `Stored<T>?` is ULTRA-00382's.
+        StoredAwaker(innerType = kType<AwakerUser>().type).awake(data, codec.firstPassAwakerContext).shouldBeNull()
+        shouldThrow<AwakerException> { codec.awake<Stored<AwakerUser>>(data) }.message shouldBe
+                "Cannot read root: expected Stored<AwakerUser>, got Map"
     }
 
-    "awake returns null for an _id with more than one slash and no _key, instead of throwing (ULTRA-00111)" {
+    "no Stored for an _id with more than one slash and no _key, never an exception of its own (ULTRA-00111)" {
         val data = mapOf(
             "_id" to "users/a/b",
             "name" to "Ada",
             "age" to 36,
         )
 
-        val result = codec.awake<Stored<AwakerUser>>(data)
-
-        result.shouldBeNull()
+        // The awaker reads no Stored from it; the engine refuses the null for the non-null type (ULTRA-00340
+        // decision 1). Whether a missing row reads as `Stored<T>?` is ULTRA-00382's.
+        StoredAwaker(innerType = kType<AwakerUser>().type).awake(data, codec.firstPassAwakerContext).shouldBeNull()
+        shouldThrow<AwakerException> { codec.awake<Stored<AwakerUser>>(data) }.message shouldBe
+                "Cannot read root: expected Stored<AwakerUser>, got Map"
     }
 
     "awake keeps a given _key verbatim, even with an _id of several slashes" {
@@ -103,7 +109,7 @@ class StoredAwakerSpec : StringSpec({
         codec.awake<Stored<AwakerUser>>(data)!!._key shouldBe "a/b"
     }
 
-    "awake returns null when _id is present but not a String" {
+    "no Stored when _id is present but not a String: the awaker gives null, the codec refuses it" {
         val data = mapOf(
             "_id" to 123,
             "_key" to "ada",
@@ -111,9 +117,11 @@ class StoredAwakerSpec : StringSpec({
             "age" to 36,
         )
 
-        val result = codec.awake<Stored<AwakerUser>>(data)
-
-        result.shouldBeNull()
+        // The awaker reads no Stored from it; the engine refuses the null for the non-null type (ULTRA-00340
+        // decision 1). Whether a missing row reads as `Stored<T>?` is ULTRA-00382's.
+        StoredAwaker(innerType = kType<AwakerUser>().type).awake(data, codec.firstPassAwakerContext).shouldBeNull()
+        shouldThrow<AwakerException> { codec.awake<Stored<AwakerUser>>(data) }.message shouldBe
+                "Cannot read root: expected Stored<AwakerUser>, got Map"
     }
 
     "awake returns null for non-Map input (direct call)" {

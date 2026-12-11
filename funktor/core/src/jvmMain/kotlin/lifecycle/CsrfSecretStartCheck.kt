@@ -22,7 +22,7 @@ class CsrfSecretStartCheck(
         /** The config key of the secret. */
         const val CONFIG_KEY = "funktor.security.csrfSecret"
 
-        /** How to set the secret: both keys, or the block falls back to the default (`csrfTtlMillis` has none). */
+        /** How to set the secret: both keys; a block missing one refuses to load (strict, ULTRA-00340 decision 1). */
         private const val HOW_TO_SET =
             "security { csrfSecret = \${?CSRF_SECRET}, csrfTtlMillis = 300000 } under `funktor`"
     }
@@ -42,8 +42,7 @@ class CsrfSecretStartCheck(
             "" -> "is blank"
             testOnly -> "is the test-only secret of UltraSecurityConfig.testOnly"
             FunktorConfig.CSRF_SECRET_PLACEHOLDER -> "is the placeholder '${FunktorConfig.CSRF_SECRET_PLACEHOLDER}' " +
-                    "(the default: `funktor.security` is missing, incomplete, it needs csrfSecret and csrfTtlMillis, " +
-                    "or its env var is unset)"
+                    "(the default: `funktor.security` is missing)"
             else -> return
         }
 

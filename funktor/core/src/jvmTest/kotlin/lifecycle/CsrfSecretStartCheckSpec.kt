@@ -1,16 +1,21 @@
 package io.peekandpoke.funktor.core.lifecycle
 
 import com.typesafe.config.ConfigFactory
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.peekandpoke.funktor.core.config.AppConfig
+import io.peekandpoke.funktor.core.config.ConfigError
 import io.peekandpoke.funktor.core.config.funktor.FunktorConfig
 import io.peekandpoke.funktor.core.config.ktor.KtorConfig
 import io.peekandpoke.ultra.common.model.Redacted
 import io.peekandpoke.ultra.security.UltraSecurityConfig
+import io.peekandpoke.ultra.slumber.AwakerException
 
 /** An app config awoken from HOCON, as an app's own config type is. */
 data class CsrfSecretTestConfig(
@@ -37,7 +42,7 @@ class CsrfSecretStartCheckSpec : StringSpec({
         return AppStartFindings().also { CsrfSecretStartCheck(config, it).check() }.errors
     }
 
-    "a config whose security block holds only csrfSecret falls back to the placeholder, and the error names the ttl" {
+    "a security block holding only csrfSecret refuses to load, naming csrfTtlMillis and not the secret" {
         val hocon = ConfigFactory.parseString(
             """
             ktor { deployment { environment = "prod" } }
@@ -45,14 +50,14 @@ class CsrfSecretStartCheckSpec : StringSpec({
             """.trimIndent()
         )
 
-        val config = AppConfig.of<CsrfSecretTestConfig>(hocon)
+        // Strict (ULTRA-00340 decision 1): no default swallows the incomplete block, so it never falls back to the
+        // placeholder; the start fails at load, before the start check.
+        val error = shouldThrow<ConfigError> { AppConfig.of<CsrfSecretTestConfig>(hocon) }
+        val cause = error.cause.shouldBeInstanceOf<AwakerException>()
 
-        config.funktor.security.csrfSecret.value shouldBe "CHANGE_ME"
-
-        AppStartFindings().also { CsrfSecretStartCheck(config, it).check() }.errors.single().message.let {
-            it shouldContain "is the placeholder"
-            it shouldContain "csrfTtlMillis"
-        }
+        cause.message shouldContain "root.funktor.security"
+        cause.message shouldContain "csrfTtlMillis"
+        error.stackTraceToString() shouldNotContain "a-long-random-secret"
     }
 
     "the same block with csrfTtlMillis starts in prod" {
