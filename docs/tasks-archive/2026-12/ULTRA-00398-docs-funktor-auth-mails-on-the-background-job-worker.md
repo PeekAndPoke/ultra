@@ -1,8 +1,6 @@
 # ULTRA-00398: DOCS: funktor auth mails on the background-job worker
 
-> **Status (2026-12-11): DONE-ready** (docs committed; the coordinator archives). DOCS follow-up of ULTRA-00391 (every auth mail off the request path), merged
-> `5a1b7e166`. Settled API; the pooled questions (S2-m2 reset-form strings, S2-m3 recovery mail faucet, a separate
-> auth-mail worker lane) may add to it later, not change it.
+> **Status (2026-12-11): DONE.** -ready** (docs committed; the coordinator archives). DOCS follow-up of ULTRA-00391 (every auth mail off the request path), merged `5a1b7e166`. Settled API; the pooled questions (S2-m2 reset-form strings, S2-m3 recovery mail faucet, a separate auth-mail worker lane) may add to it later, not change it.
 >
 > **Part of:** ULTRA-00250 (Epic: Route auth and error disclosure)
 
@@ -55,3 +53,4 @@ Source of truth: the CHANGELOG "Unreleased" lines tagged ULTRA-00391 and ULTRA-0
   - Checked against `funktor/all` `AuthMailJobs.kt` (retry policy, start check), `funktor/auth`
     `emails/AuthMailJobs.kt`, `BackgroundJobs.kt`, `workers/runner.kt`, `funktor/testing` `backgroundJobs.kt`,
     `CapturedEmails.kt`, `AppSpec.kontainer`. `pnpm run build` green; no dashes added.
+- 2026-12-11: DONE.
