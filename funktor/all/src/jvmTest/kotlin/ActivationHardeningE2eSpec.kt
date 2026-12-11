@@ -39,6 +39,7 @@ import io.peekandpoke.funktor.messaging.senders.CapturedEmails
 import io.peekandpoke.funktor.messaging.senders.hrefs
 import io.peekandpoke.funktor.testing.AppSpec
 import io.peekandpoke.funktor.testing.AppUnderTest
+import io.peekandpoke.funktor.testing.runQueuedJobsStrictly
 import io.peekandpoke.ultra.common.decodeUriComponent
 import io.peekandpoke.ultra.datetime.Kronos
 import io.peekandpoke.ultra.security.password.Argon2PasswordHasher
@@ -49,13 +50,13 @@ import io.peekandpoke.ultra.security.user.OrgId
 import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.value
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 
 class ActivationHardeningKarangoE2eSpec : ActivationHardeningE2eSpec(activationHardeningKarangoApp) {
     override val users: HardeningUsers by service(HardeningKaUsersRepo::class)
@@ -126,7 +127,7 @@ abstract class ActivationHardeningE2eSpec(app: App.Definition<FunktorAllTestConf
     //  API helpers  ////////////////////////////////////////////////////////////////////////////////////////////
     //  Extensions on AppUnderTest, each opening its own anonymous scope: `apiResponseData` lives on the app.
 
-    /** Signs [email] up, or up AGAIN (which re-sends the link once the delay allows); clears the mails first. */
+    /** Signs [email] up, or up AGAIN (which re-sends the link once the delay allows), and sends the queued mail; clears the mails first. */
     private suspend fun AppUnderTest<FunktorAllTestConfig>.signUp(email: String) = anonymous {
         emails.clear()
 
@@ -138,6 +139,9 @@ abstract class ActivationHardeningE2eSpec(app: App.Definition<FunktorAllTestConf
             status shouldBe HttpStatusCode.OK
             apiResponseData<AuthSignUpResponse>().shouldNotBeNull().requiresActivation shouldBe true
         }
+
+        // The request only queues its mail; the worker sends it now, on the clock of the request (ULTRA-00391)
+        kontainer.runQueuedJobsStrictly()
     }
 
     /** A password row as a sign-up before email first left it — the pre-registering attacker's. */
@@ -150,15 +154,15 @@ abstract class ActivationHardeningE2eSpec(app: App.Definition<FunktorAllTestConf
     }
 
     /** The activation token from the newest mail to [email] — the one a browser would hand to the page. */
-    private fun activationTokenTo(email: String): String =
-        emails.lastTo(email).shouldNotBeNull().hrefs().first()
+    private suspend fun activationTokenTo(email: String): String =
+        kontainer.runQueuedJobsStrictly().let { emails.lastTo(email) }.shouldNotBeNull().hrefs().first()
             .also { it shouldStartWith activationLinkPrefix }
             .removePrefix(activationLinkPrefix)
             .decodeUriComponent()
 
     /** The cancel token from the newest mail to [email] — its own secret, living as long as the account. */
-    private fun cancelTokenTo(email: String): String =
-        emails.lastTo(email).shouldNotBeNull().hrefs().last()
+    private suspend fun cancelTokenTo(email: String): String =
+        kontainer.runQueuedJobsStrictly().let { emails.lastTo(email) }.shouldNotBeNull().hrefs().last()
             .also { it shouldStartWith cancelLinkPrefix }
             .removePrefix(cancelLinkPrefix)
             .decodeUriComponent()
@@ -381,6 +385,7 @@ abstract class ActivationHardeningE2eSpec(app: App.Definition<FunktorAllTestConf
                         body = AuthRecoverAccountRequest.InitPasswordReset(provider = provider, email = email),
                     ) { status shouldBe HttpStatusCode.OK }
 
+                    kontainer.runQueuedJobsStrictly()
                     val resetToken = emails.lastTo(email).shouldNotBeNull().hrefs().single()
                         .substringAfterLast("/").decodeUriComponent()
 
@@ -417,6 +422,7 @@ abstract class ActivationHardeningE2eSpec(app: App.Definition<FunktorAllTestConf
                         realmParam,
                         body = AuthRecoverAccountRequest.InitPasswordReset(provider = provider, email = email),
                     ) { status shouldBe HttpStatusCode.OK }
+                    kontainer.runQueuedJobsStrictly()
                     raw += emails.lastTo(email).shouldNotBeNull().hrefs().single().substringAfterLast("/").decodeUriComponent()
 
                     raw.toSet().size shouldBe 5
@@ -490,6 +496,7 @@ abstract class ActivationHardeningE2eSpec(app: App.Definition<FunktorAllTestConf
 
                     withClue("right after sign-up: too soon, nothing goes out") {
                         signUp(email)
+                        kontainer.runQueuedJobsStrictly()
                         emails.capturedTo(email) shouldBe emptyList()
                     }
 
@@ -499,6 +506,7 @@ abstract class ActivationHardeningE2eSpec(app: App.Definition<FunktorAllTestConf
 
                         withClue("one minute before delay #${index + 1} (${delay}) has passed") {
                             signUp(email)
+                            kontainer.runQueuedJobsStrictly()
                             emails.capturedTo(email) shouldBe emptyList()
                         }
 
@@ -506,6 +514,7 @@ abstract class ActivationHardeningE2eSpec(app: App.Definition<FunktorAllTestConf
 
                         withClue("once delay #${index + 1} (${delay}) has passed") {
                             signUp(email)
+                            kontainer.runQueuedJobsStrictly()
                             emails.capturedTo(email).size shouldBe 1
                         }
                     }
@@ -547,6 +556,7 @@ abstract class ActivationHardeningE2eSpec(app: App.Definition<FunktorAllTestConf
                         ResendGate.disarm()
                     }
 
+                    kontainer.runQueuedJobsStrictly()
                     withClue("one slot, one mail") { emails.capturedTo(email).size shouldBe 1 }
                     records.findLatestRecordBy(AuthRecord.PendingActivation, realm.id, UserId(id))
                         .shouldNotBeNull().value.resends shouldBe 1
@@ -581,6 +591,7 @@ abstract class ActivationHardeningE2eSpec(app: App.Definition<FunktorAllTestConf
 
                     // The mails first: that is the claim. (Without the fix Karango also answers some of the losers
                     // with an error, from their concurrent writes to the same links.)
+                    kontainer.runQueuedJobsStrictly()
                     withClue("one slot, one mail") { emails.capturedTo(email).size shouldBe 1 }
                     statuses.toSet() shouldBe setOf(HttpStatusCode.OK)
                     records.findLatestRecordBy(AuthRecord.PendingActivation, realm.id, UserId(id))
@@ -932,6 +943,7 @@ abstract class ActivationHardeningE2eSpec(app: App.Definition<FunktorAllTestConf
                         body = AuthRecoverAccountRequest.InitPasswordReset(provider = provider, email = email),
                     ) { status shouldBe HttpStatusCode.OK }
 
+                    kontainer.runQueuedJobsStrictly()
                     val resetToken = emails.lastTo(email).shouldNotBeNull().hrefs().single()
                         .substringAfterLast("/").decodeUriComponent()
 
@@ -975,7 +987,9 @@ abstract class ActivationHardeningE2eSpec(app: App.Definition<FunktorAllTestConf
                         body = AuthRecoverAccountRequest.InitPasswordReset(provider = provider, email = retired.value),
                     ) { status shouldBe HttpStatusCode.OK }
 
+                    kontainer.runQueuedJobsStrictly()
                     emails.capturedTo(retired.value) shouldBe emptyList()
+                    kontainer.runQueuedJobsStrictly()
                     emails.capturedTo(email) shouldBe emptyList()
 
                     withClue("not even a reset token is issued: the mailer's own refusal is a second layer, not the first") {
@@ -1143,6 +1157,7 @@ abstract class ActivationHardeningE2eSpec(app: App.Definition<FunktorAllTestConf
                         body = AuthRecoverAccountRequest.InitPasswordReset(provider = provider, email = email),
                     ) { status shouldBe HttpStatusCode.OK }
 
+                    kontainer.runQueuedJobsStrictly()
                     emails.capturedTo(email) shouldBe emptyList()
                     userOf(email).shouldBeNull()
                     AccountRetirement.isRetired(users.byId(id).shouldNotBeNull().value.email) shouldBe true

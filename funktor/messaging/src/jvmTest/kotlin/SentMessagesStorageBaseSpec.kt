@@ -9,6 +9,7 @@ import io.peekandpoke.funktor.messaging.api.EmailDestination
 import io.peekandpoke.funktor.messaging.api.EmailResult
 import io.peekandpoke.funktor.messaging.api.SentMessageModel
 import io.peekandpoke.funktor.messaging.storage.SentMessagesStorage
+import io.peekandpoke.funktor.messaging.storage.storeFailedBeforeSend
 import io.peekandpoke.ultra.kontainer.Kontainer
 import io.peekandpoke.ultra.kontainer.KontainerBuilder
 import io.peekandpoke.ultra.model.PagedSearchFilter
@@ -68,6 +69,31 @@ abstract class SentMessagesStorageBaseSpec : FreeSpec() {
             items[0].resolve().refs shouldBe setOf("ref-1")
             items[0].resolve().tags shouldBe setOf("tag-1")
             items[0].resolve().content shouldBe content
+        }
+
+        "A mail that failed before any provider is stored as a failed record (ULTRA-00391)" {
+            val kontainer = createKontainer()
+            val storage = kontainer.get(SentMessagesStorage::class)
+            storage.clear()
+
+            storage.storeFailedBeforeSend(
+                destination = EmailDestination.to("user@example.com"),
+                source = "noreply@example.com",
+                refs = setOf("user-1"),
+                tags = setOf("password-reset"),
+                reason = "Rendering the 'password-reset' email failed",
+            )
+
+            val stored = storage.findByRefs(refs = setOf("user-1")).toList().single().resolve()
+
+            stored.tags shouldBe setOf("password-reset")
+            (stored.content as SentMessageModel.Content.EmailContent).let {
+                it.subject shouldBe "n/a"
+                it.destination.toAddresses shouldBe listOf("user@example.com")
+                it.source shouldBe "noreply@example.com"
+                it.result.success shouldBe false
+                it.result.error shouldBe mapOf("message" to "Rendering the 'password-reset' email failed")
+            }
         }
 
         "Finding sent messages by ref" {

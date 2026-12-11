@@ -1,12 +1,12 @@
 package io.peekandpoke.funktor.auth
 
-import io.peekandpoke.ultra.common.model.Redacted
 import io.peekandpoke.funktor.auth.KarangoTestAppUsersRepo.Companion.asApiModel
 import io.peekandpoke.funktor.auth.domain.AuthRecord
 import io.peekandpoke.funktor.auth.domain.TokenHash
 import io.peekandpoke.funktor.auth.model.AuthProviderModel.Capability
 import io.peekandpoke.funktor.auth.model.AuthSignInResponse
 import io.peekandpoke.funktor.auth.model.AuthUser
+import io.peekandpoke.funktor.auth.model.LanguageSettings
 import io.peekandpoke.funktor.auth.model.PasswordPolicy
 import io.peekandpoke.funktor.auth.model.RealmId
 import io.peekandpoke.funktor.auth.provider.AuthProvider
@@ -15,8 +15,8 @@ import io.peekandpoke.funktor.auth.provider.GithubSsoAuth
 import io.peekandpoke.funktor.auth.provider.GoogleSsoAuth
 import io.peekandpoke.funktor.core.broker.funktorBroker
 import io.peekandpoke.funktor.core.config.AppConfig
-import io.peekandpoke.funktor.core.config.ktor.KtorConfig
 import io.peekandpoke.funktor.core.config.funktor.FunktorConfig
+import io.peekandpoke.funktor.core.config.ktor.KtorConfig
 import io.peekandpoke.funktor.core.lifecycle.AppStartFindings
 import io.peekandpoke.funktor.messaging.MessagingServices
 import io.peekandpoke.funktor.messaging.api.EmailResult
@@ -27,8 +27,10 @@ import io.peekandpoke.karango.aql.FOR
 import io.peekandpoke.karango.aql.RETURN
 import io.peekandpoke.karango.vault.EntityRepository
 import io.peekandpoke.karango.vault.KarangoDriver
+import io.peekandpoke.ultra.common.model.Redacted
 import io.peekandpoke.ultra.datetime.Kronos
 import io.peekandpoke.ultra.datetime.jvm
+import io.peekandpoke.ultra.i18n.Locale
 import io.peekandpoke.ultra.kontainer.Kontainer
 import io.peekandpoke.ultra.kontainer.KontainerBuilder
 import io.peekandpoke.ultra.kontainer.kontainer
@@ -43,8 +45,6 @@ import io.peekandpoke.ultra.security.jwt.JwtSigningKey
 import io.peekandpoke.ultra.security.jwt.JwtUserData
 import io.peekandpoke.ultra.security.password.PasswordHasher
 import io.peekandpoke.ultra.security.ultraSecurity
-import io.peekandpoke.funktor.auth.model.LanguageSettings
-import io.peekandpoke.ultra.i18n.Locale
 import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.SelectedOrg
 import io.peekandpoke.ultra.security.user.UserId
@@ -164,7 +164,7 @@ class MinimalTestDeps : AuthSystem.Deps {
 
     override val passwordHasher: PasswordHasher get() = error("Not needed for test")
 
-    override val log: Log = error("Not needed for test")
+    override val log: Log get() = error("Not needed for test")
 
     override val random: AuthRandom get() = error("Not needed for test")
 }

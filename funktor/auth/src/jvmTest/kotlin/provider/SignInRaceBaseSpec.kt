@@ -11,6 +11,7 @@ import io.peekandpoke.funktor.auth.MinimalTestRealm
 import io.peekandpoke.funktor.auth.MinimalTestUser
 import io.peekandpoke.funktor.auth.createAuthTestContainer
 import io.peekandpoke.funktor.auth.domain.AuthRecord
+import io.peekandpoke.funktor.auth.emails.AuthMailQueue
 import io.peekandpoke.funktor.auth.funktorAuth
 import io.peekandpoke.funktor.auth.model.AuthSignInRequest
 import io.peekandpoke.funktor.auth.model.RealmId
@@ -91,7 +92,7 @@ abstract class SignInRaceBaseSpec : FreeSpec() {
     private fun providerOn(deps: AuthSystem.Deps) = EmailAndPasswordAuth(
         frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c"),
         log = NullLog,
-        services = lazy { EmailAndPasswordAuth.Services(deps) },
+        services = lazy { EmailAndPasswordAuth.Services(deps, AuthMailQueue.Unconfigured) },
     )
 
     private val request = AuthSignInRequest.EmailAndPassword(

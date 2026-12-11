@@ -8,6 +8,9 @@ import io.peekandpoke.funktor.auth.AuthUserAdapter
 import io.peekandpoke.funktor.auth.FunktorAuthBuilder
 import io.peekandpoke.funktor.auth.OrgPolicy
 import io.peekandpoke.funktor.auth.domain.AuthRecord
+import io.peekandpoke.funktor.auth.emails.AuthEmailTemplates
+import io.peekandpoke.funktor.auth.emails.DefaultPasswordRecoveryEmailTemplate
+import io.peekandpoke.funktor.auth.emails.PasswordRecoveryEmailTemplate
 import io.peekandpoke.funktor.auth.model.AuthOrgRef
 import io.peekandpoke.funktor.auth.model.AuthProviderModel.Capability
 import io.peekandpoke.funktor.auth.model.RealmId
@@ -15,6 +18,7 @@ import io.peekandpoke.funktor.auth.provider.EmailAndPasswordAuth
 import io.peekandpoke.funktor.auth.provider.GithubSsoAuth
 import io.peekandpoke.funktor.core.AppKontainers
 import io.peekandpoke.funktor.core.funktorApp
+import io.peekandpoke.funktor.messaging.Email
 import io.peekandpoke.karango.aql.EQ
 import io.peekandpoke.karango.aql.FOR
 import io.peekandpoke.karango.aql.RETURN
@@ -31,6 +35,7 @@ import io.peekandpoke.monko.lang.dsl.eq
 import io.peekandpoke.monko.monko
 import io.peekandpoke.ultra.datetime.Kronos
 import io.peekandpoke.ultra.datetime.jvm
+import io.peekandpoke.ultra.i18n.Locale
 import io.peekandpoke.ultra.kontainer.KontainerBuilder
 import io.peekandpoke.ultra.kontainer.kontainer
 import io.peekandpoke.ultra.reflection.kType
@@ -43,6 +48,8 @@ import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.security.user.UserPermissions
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.firstOrNull
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -52,10 +59,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import kotlin.time.Duration.Companion.hours
 import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.withTimeout
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 
 //  The user store, once per backend  ////////////////////////////////////////////////////////////////////////
@@ -279,6 +284,31 @@ class RetireClaimGatedAdapter(private val inner: AuthRecordStorage.Adapter) : Au
 //  The realm  //////////////////////////////////////////////////////////////////////////////////////////////////
 
 /**
+ * The framework's recovery mail, except that it throws for an address starting with [PREFIX], and fails an assertion
+ * for one starting with [ASSERTS_PREFIX] (ULTRA-00391). Both quote the link, as a careless template might.
+ */
+object ThrowingRecoveryTemplate : PasswordRecoveryEmailTemplate() {
+    /** Recipients whose recovery mail fails to render. */
+    const val PREFIX = "template-throws-"
+
+    /** Recipients whose recovery mail fails an assertion. */
+    const val ASSERTS_PREFIX = "template-asserts-"
+
+    private val default = DefaultPasswordRecoveryEmailTemplate()
+
+    override val fallbackLocale = default.fallbackLocale
+
+    override val renderers: Map<Locale, (Params, Locale) -> Email> = default.renderers.mapValues { (_, render) ->
+        { params: Params, locale: Locale ->
+            if (params.recipient.value.startsWith(PREFIX)) error("A broken template, holding ${params.resetUrl}")
+            if (params.recipient.value.startsWith(ASSERTS_PREFIX)) throw AssertionError("Expected ${params.resetUrl}")
+
+            render(params, locale)
+        }
+    }
+}
+
+/**
  * Production token config on purpose: the specs drive a clock they can advance instead of shortening the
  * delays and lifetimes, so what they pin is what ships.
  */
@@ -314,6 +344,7 @@ class ActivationHardeningRealm(
         senderName = "Test",
         applicationName = "Activation Hardening",
         realm = this,
+        templates = AuthEmailTemplates(passwordRecovery = ThrowingRecoveryTemplate),
     )
 
     override val providers by lazy {
@@ -373,13 +404,20 @@ class ActivationHardeningRealm(
 private fun createHardeningBlueprint(
     config: FunktorAllTestConfig,
     authBackend: FunktorAuthBuilder.() -> Unit,
+    queue: String,
     users: KontainerBuilder.() -> Unit,
 ) = kontainer {
     funktor(
         config = config,
         rest = { jwt() },
         logging = { useKarango() },
-        cluster = { useKarango() },
+        // Each app its own queue and archive: the specs drain and count jobs, and another app's must not be in them
+        cluster = {
+            useKarango(
+                backgroundJobsQueueRepoName = "${queue}_jobs_queue",
+                backgroundJobsArchiveRepoName = "${queue}_jobs_archive",
+            )
+        },
         messaging = { useKarango() },
         saas = { useKarango() },
         auth = authBackend,
@@ -402,7 +440,7 @@ private fun createHardeningBlueprint(
 val activationHardeningKarangoApp = funktorApp<FunktorAllTestConfig>(
     kontainers = { config ->
         AppKontainers(
-            createHardeningBlueprint(config, authBackend = { useKarango() }) {
+            createHardeningBlueprint(config, authBackend = { useKarango() }, queue = "hardening_ka") {
                 dynamic(HardeningKaUsersRepo::class)
             }
         )
@@ -412,7 +450,7 @@ val activationHardeningKarangoApp = funktorApp<FunktorAllTestConfig>(
 val activationHardeningMonkoApp = funktorApp<FunktorAllTestConfig>(
     kontainers = { config ->
         AppKontainers(
-            createHardeningBlueprint(config, authBackend = { useMonko() }) {
+            createHardeningBlueprint(config, authBackend = { useMonko() }, queue = "hardening_mo") {
                 dynamic(HardeningMoUsersRepo::class)
             }
         )

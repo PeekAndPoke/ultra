@@ -8,6 +8,7 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.peekandpoke.funktor.auth.domain.AuthRecord
 import io.peekandpoke.funktor.auth.domain.TokenHash
+import io.peekandpoke.funktor.auth.emails.AuthMailQueue
 import io.peekandpoke.funktor.auth.model.RealmId
 import io.peekandpoke.funktor.auth.provider.EmailAndPasswordAuth
 import io.peekandpoke.monko.MongoDbConfig
@@ -276,7 +277,7 @@ class AuthRecordStorageMonkoSpec : AuthRecordStorageBaseSpec() {
             raw.insertOne(Document(written).append("_id", ObjectId(key)))
             raw.insertOne(Document(written).append("_id", key))
 
-            EmailAndPasswordAuth.Services(kontainer.funktorAuth.deps).removeAuthRecord("system_auth_records/$key")
+            EmailAndPasswordAuth.Services(kontainer.funktorAuth.deps, AuthMailQueue.Unconfigured).removeAuthRecord("system_auth_records/$key")
                 .shouldBe(true)
             raw.countDocuments() shouldBe 0L
         }

@@ -70,6 +70,8 @@ kotlin {
         jvmMain {
             dependencies {
                 implementation(Deps.Ktor.Server.Test.host)
+                // runQueuedJobs: background jobs run on demand in a test (ULTRA-00391)
+                implementation(project(":funktor:cluster"))
                 implementation(Deps.Test.kotest_framework_engine)
                 implementation(Deps.Test.kotest_assertions_core)
             }

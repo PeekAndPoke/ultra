@@ -34,6 +34,7 @@ import io.peekandpoke.funktor.messaging.Email
 import io.peekandpoke.funktor.messaging.api.SentMessageModel
 import io.peekandpoke.funktor.messaging.senders.hrefs
 import io.peekandpoke.funktor.testing.AppUnderTest
+import io.peekandpoke.funktor.testing.runQueuedJobsStrictly
 import io.peekandpoke.ultra.common.decodeUriComponent
 import io.peekandpoke.ultra.common.encodeUriComponent
 import io.peekandpoke.ultra.remote.api
@@ -114,6 +115,9 @@ class AccountActivationEmailE2eSpec : FunktorApiSpec() {
             status shouldBe HttpStatusCode.OK
             response = apiResponseData<AuthSignUpResponse>()
         }
+
+        // The request only queues its mail; the worker sends it (ULTRA-00391)
+        kontainer.runQueuedJobsStrictly()
 
         response.shouldNotBeNull()
     }
@@ -370,6 +374,7 @@ class AccountActivationEmailE2eSpec : FunktorApiSpec() {
                         // The address is taken, and the answer does not tell (ULTRA-00051)
                         status shouldBe HttpStatusCode.OK
                     }
+                    kontainer.runQueuedJobsStrictly()
 
                     val sent = emails.capturedTo(activated)
                     withClue("one notice, no activation link") {
@@ -432,6 +437,7 @@ class AccountActivationEmailE2eSpec : FunktorApiSpec() {
                     ) {
                         status shouldBe HttpStatusCode.OK
                     }
+                    kontainer.runQueuedJobsStrictly()
 
                     withClue("sign-up takes no name: the account holds the default from the address") {
                         realm.users.loadByEmail(EmailAddress.of(email)).shouldNotBeNull().value().name shouldBe

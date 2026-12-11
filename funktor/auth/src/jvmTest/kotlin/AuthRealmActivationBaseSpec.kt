@@ -9,6 +9,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.peekandpoke.funktor.auth.domain.AuthRecord
 import io.peekandpoke.funktor.auth.domain.TokenHash
+import io.peekandpoke.funktor.auth.emails.AuthMailQueue
 import io.peekandpoke.funktor.auth.model.AuthActivateAccountRequest
 import io.peekandpoke.funktor.auth.model.AuthCancelSignUpRequest
 import io.peekandpoke.funktor.auth.model.AuthProviderModel
@@ -30,12 +31,12 @@ import io.peekandpoke.ultra.security.user.OrgId
 import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.vault.RemoveResult
 import io.peekandpoke.ultra.vault.Stored
+import kotlinx.coroutines.delay
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
-import kotlinx.coroutines.delay
 
 class AuthRealmActivationKarangoSpec : AuthRealmActivationBaseSpec() {
     override fun KontainerBuilder.configureKontainer() {
@@ -101,7 +102,7 @@ abstract class AuthRealmActivationBaseSpec : FreeSpec() {
                 val provider = EmailAndPasswordAuth(
                     frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c"),
                     log = NullLog,
-                    services = lazy { EmailAndPasswordAuth.Services(lostTheRace) },
+                    services = lazy { EmailAndPasswordAuth.Services(lostTheRace, AuthMailQueue.Unconfigured) },
                 )
 
                 provider.activateAccount(
@@ -132,7 +133,7 @@ abstract class AuthRealmActivationBaseSpec : FreeSpec() {
                     capabilities = setOf(AuthProviderModel.Capability.SignUp),
                     frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c"),
                     log = NullLog,
-                    services = lazy { EmailAndPasswordAuth.Services(real) },
+                    services = lazy { EmailAndPasswordAuth.Services(real, AuthMailQueue.Unconfigured) },
                 )
                 val realm = MinimalTestRealm(getDeps = { real }, getProviders = { listOf(signUpOnly) }, onLoadUserById = { user })
 
@@ -258,7 +259,7 @@ abstract class AuthRealmActivationBaseSpec : FreeSpec() {
                 val provider = EmailAndPasswordAuth(
                     frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c"),
                     log = NullLog,
-                    services = lazy { EmailAndPasswordAuth.Services(staleRead) },
+                    services = lazy { EmailAndPasswordAuth.Services(staleRead, AuthMailQueue.Unconfigured) },
                 )
 
                 provider.activateAccount(
@@ -488,7 +489,7 @@ abstract class AuthRealmActivationBaseSpec : FreeSpec() {
             fun providerOn(deps: AuthSystem.Deps) = EmailAndPasswordAuth(
                 frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c"),
                 log = NullLog,
-                services = lazy { EmailAndPasswordAuth.Services(deps) },
+                services = lazy { EmailAndPasswordAuth.Services(deps, AuthMailQueue.Unconfigured) },
             )
 
             "a leftover reset token answers false and writes NO password on the retired row" {
@@ -540,7 +541,7 @@ abstract class AuthRealmActivationBaseSpec : FreeSpec() {
             fun providerOn(deps: AuthSystem.Deps) = EmailAndPasswordAuth(
                 frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c"),
                 log = NullLog,
-                services = lazy { EmailAndPasswordAuth.Services(deps) },
+                services = lazy { EmailAndPasswordAuth.Services(deps, AuthMailQueue.Unconfigured) },
             )
 
             "a reset token answers true, and the new password signs in" {
@@ -641,7 +642,7 @@ abstract class AuthRealmActivationBaseSpec : FreeSpec() {
             }
 
             // The excepted one is the OLDEST here, so keeping it is not a side effect of keeping the newest.
-            EmailAndPasswordAuth.Services(real).trimSignUpCancelTokens(realmId, owner, exceptId = rows[0]._id, keep = 3)
+            EmailAndPasswordAuth.Services(real, AuthMailQueue.Unconfigured).trimSignUpCancelTokens(realmId, owner, exceptId = rows[0]._id, keep = 3)
 
             real.storage.authRecords.findAllByOwner(AuthRecord.SignUpCancelToken, realmId, owner).map { it._id }.toSet() shouldBe
                 setOf(rows[0]._id, rows[3]._id, rows[4]._id)
@@ -663,7 +664,7 @@ abstract class AuthRealmActivationBaseSpec : FreeSpec() {
             val provider = EmailAndPasswordAuth(
                 frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c"),
                 log = NullLog,
-                services = lazy { EmailAndPasswordAuth.Services(real) },
+                services = lazy { EmailAndPasswordAuth.Services(real, AuthMailQueue.Unconfigured) },
             )
 
             provider.cancelSignUp(

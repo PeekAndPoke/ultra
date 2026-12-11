@@ -1,5 +1,6 @@
 package io.peekandpoke.funktor.messaging.senders
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.nulls.shouldBeNull
@@ -8,11 +9,17 @@ import io.peekandpoke.funktor.messaging.Email
 import io.peekandpoke.funktor.messaging.api.EmailBody
 import io.peekandpoke.funktor.messaging.api.EmailDestination
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlinx.html.a
 import kotlinx.html.body
 import kotlinx.html.p
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 class CapturedEmailsSpec : StringSpec({
 
@@ -26,6 +33,52 @@ class CapturedEmailsSpec : StringSpec({
         subject = subject,
         body = body,
     )
+
+    "parked sends wait, unrecorded, until released; later sends pass (ULTRA-00391)" {
+        val store = CapturedEmails()
+        val sender = CapturingEmailSender(store)
+
+        store.parkSends()
+
+        coroutineScope {
+            val sends = List(2) { i -> async { sender.send(mail(subject = "parked-$i")).success } }
+
+            withTimeout(5.seconds) { while (store.parkedSends < 2) delay(5.milliseconds) }
+            store.captured shouldBe emptyList()
+            sends.none { it.isCompleted } shouldBe true
+
+            store.releaseSends()
+
+            sends.awaitAll() shouldBe listOf(true, true)
+        }
+
+        store.parkedSends shouldBe 0
+        store.captured.map { it.subject }.sorted() shouldBe listOf("parked-0", "parked-1")
+
+        // released: no longer held
+        withTimeout(5.seconds) { sender.send(mail(subject = "after")) }
+        store.captured.last().subject shouldBe "after"
+    }
+
+    "a send to a failing address fails unrecorded, naming no address; others and later sends pass (ULTRA-00391)" {
+        val store = CapturedEmails()
+        val sender = CapturingEmailSender(store)
+
+        store.failSendsTo("broken@example.com")
+
+        val failed = sender.send(mail(to = "broken@example.com"))
+        failed.success shouldBe false
+        failed.error.toString().contains("broken@example.com") shouldBe false
+        sender.send(mail(to = "user@example.com")).success shouldBe true
+        store.captured.map { it.destination.toAddresses } shouldBe listOf(listOf("user@example.com"))
+
+        store.failSendsTo("throws@example.com", throwing = true)
+        shouldThrow<IllegalStateException> { sender.send(mail(to = "throws@example.com")) }
+
+        store.stopFailingSends()
+        sender.send(mail(to = "broken@example.com")).success shouldBe true
+        sender.send(mail(to = "throws@example.com")).success shouldBe true
+    }
 
     "the sender records into the store, in order, and reports success" {
         val store = CapturedEmails()

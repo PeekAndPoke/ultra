@@ -1,6 +1,8 @@
 package io.peekandpoke.funktor.messaging.senders
 
 import io.peekandpoke.funktor.messaging.Email
+import kotlinx.coroutines.CompletableDeferred
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Everything the app "sent" while running in test mode — the oracle for email-driven tests.
@@ -38,6 +40,65 @@ class CapturedEmails {
     private val mails = ArrayDeque<Email>()
     private var counter = 0
 
+    /** Open while null; sends wait on it while set (see [parkSends]). */
+    private var gate: CompletableDeferred<Unit>? = null
+    private val waiting = AtomicInteger(0)
+
+    /** Recipients whose sends fail, and whether by a throw; see [failSendsTo]. */
+    private val failing = mutableMapOf<String, Boolean>()
+
+    /** How many sends are waiting for [releaseSends] right now. */
+    val parkedSends: Int get() = waiting.get()
+
+    /**
+     * Holds every send until [releaseSends]: a request that answers while its mail is parked did not wait for the
+     * mail, which is how a test proves a send is off the request path (ULTRA-00391).
+     */
+    fun parkSends() {
+        synchronized(lock) {
+            if (gate == null) gate = CompletableDeferred()
+        }
+    }
+
+    /** Lets the parked sends, and every later one, through. */
+    fun releaseSends() {
+        synchronized(lock) {
+            gate?.complete(Unit)
+            gate = null
+        }
+    }
+
+    /**
+     * Makes every send to one of [addresses] fail, as a provider would: nothing is recorded, the result is failed, or
+     * with [throwing] the send throws. Until [stopFailingSends] or [clear].
+     */
+    fun failSendsTo(vararg addresses: String, throwing: Boolean = false) {
+        synchronized(lock) { addresses.forEach { failing[it] = throwing } }
+    }
+
+    /** Lets every send through again. */
+    fun stopFailingSends() {
+        synchronized(lock) { failing.clear() }
+    }
+
+    /** How a send of [email] is to fail: null when it is not, else whether by a throw; see [failSendsTo]. */
+    internal fun failureFor(email: Email): Boolean? = synchronized(lock) {
+        (email.destination.toAddresses + email.destination.ccAddresses + email.destination.bccAddresses)
+            .firstNotNullOfOrNull { failing[it] }
+    }
+
+    /** Returns at once unless sends are parked; then waits for [releaseSends]. */
+    internal suspend fun awaitRelease() {
+        val parked = synchronized(lock) { gate } ?: return
+
+        waiting.incrementAndGet()
+        try {
+            parked.await()
+        } finally {
+            waiting.decrementAndGet()
+        }
+    }
+
     /** Snapshot of the captured mails, oldest first. */
     val captured: List<Email> get() = synchronized(lock) { mails.toList() }
 
@@ -57,6 +118,7 @@ class CapturedEmails {
     fun clear() {
         synchronized(lock) {
             mails.clear()
+            failing.clear()
         }
     }
 

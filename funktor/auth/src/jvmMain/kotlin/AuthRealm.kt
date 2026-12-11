@@ -35,9 +35,11 @@ import io.peekandpoke.funktor.auth.provider.EmailAndPasswordAuth
 import io.peekandpoke.funktor.auth.provider.hasCapability
 import io.peekandpoke.funktor.auth.provider.supportsSignIn
 import io.peekandpoke.funktor.messaging.Email
+import io.peekandpoke.funktor.messaging.api.EmailDestination
 import io.peekandpoke.funktor.messaging.api.EmailResult
 import io.peekandpoke.funktor.messaging.storage.EmailStoring
 import io.peekandpoke.funktor.messaging.storage.EmailStoring.Companion.store
+import io.peekandpoke.funktor.messaging.storage.storeFailedBeforeSend
 import io.peekandpoke.funktor.rest.auth.JwtSessionCheck
 import io.peekandpoke.ultra.datetime.MpInstant
 import io.peekandpoke.ultra.i18n.Locale
@@ -112,19 +114,11 @@ interface AuthRealm<USER : AuthUser> {
             authEmailLocales(user = user, realmDefault = realm.defaultLanguage)
 
         /**
-         * Renders through [build], pins the envelope, applies the storing policy, and sends.
+         * Renders through [build], pins the envelope, applies the storing policy, and sends, on the worker.
          *
-         * **The `try` is the point.** Everything below `mailing.send` reports failure by RETURNING a
-         * failed `EmailResult` — the senders catch `Throwable` themselves — and callers are written
-         * against that: `EmailAndPasswordAuth` logs a warning and leaves the account recoverable via
-         * signing up again or password reset. Rendering is now app-overridable code running OUTSIDE that
-         * protocol, and `AuthLoginApi` catches only `AuthError`, so an app template that throws would
-         * instead 500 the request. On sign-up that happens after the account and the `PendingActivation`
-         * marker are already written; on a re-send it happens after the previous activation link has been
-         * revoked — a deterministic throw there is an unrecoverable lockout.
-         * It would also hand `recoverAccountInitPasswordReset` an account-enumeration oracle, since
-         * that endpoint answers a neutral 200 for unknown addresses but only reaches this code for
-         * ones that exist.
+         * **The `try`s are the point.** The mail job is written against a failed `EmailResult`: retried, then
+         * archived as failed (ULTRA-00391). A template or a sender that throws instead degrades to a failed result
+         * here, with a stored failed record; only what [AuthEscapes.onWorker] lets through escapes.
          */
         private suspend fun sendAuthEmail(
             user: Stored<USER>,
@@ -132,10 +126,13 @@ interface AuthRealm<USER : AuthUser> {
             build: suspend (recipient: EmailAddress) -> Email,
         ): EmailResult {
             val userEmail = user.value().email
+            val refs = setOf(user._id, userEmail.value)
 
             // A retired account's address is undeliverable by construction; refusing here keeps every
             // auth mail from even trying, whichever flow reached this account.
             if (AccountRetirement.isRetired(userEmail)) {
+                recordFailedBeforeSend(user, userEmail, refs, tag, reason = "The account is retired")
+
                 return EmailResult.ofError(IllegalStateException("Account ${user._id} is retired"))
             }
 
@@ -149,19 +146,56 @@ interface AuthRealm<USER : AuthUser> {
 
                 built
             } catch (e: Throwable) {
-                realm.deps.log.error("Rendering the '$tag' email failed for user ${user._id}", e)
+                if (AuthEscapes.onWorker(e)) throw e
+
+                // The class only: a template's message may hold the link
+                realm.deps.log.error("Rendering the '$tag' email failed for user ${user._id}: ${e::class.simpleName}")
+                recordFailedBeforeSend(user, userEmail, refs, tag, reason = "Rendering the email failed")
 
                 return EmailResult.ofError(e)
             }
 
-            return realm.deps.messaging.mailing.send(
-                email.store(
-                    EmailStoring.withAnonymizedContent(
-                        refs = setOf(user._id, userEmail.value),
-                        tags = setOf(tag),
+            return try {
+                realm.deps.messaging.mailing.send(
+                    email.store(
+                        EmailStoring.withAnonymizedContent(
+                            refs = refs,
+                            tags = setOf(tag),
+                        )
                     )
                 )
-            )
+            } catch (e: Throwable) {
+                if (AuthEscapes.onWorker(e)) throw e
+
+                // A sender that throws skips the storing hook: record it like a failed result
+                realm.deps.log.warning("Sending the '$tag' email failed for user ${user._id}: ${e::class.simpleName}")
+                recordFailedBeforeSend(user, userEmail, refs, tag, reason = "Sending the email failed")
+
+                EmailResult.ofError(e)
+            }
+        }
+
+        /**
+         * A mail that never reached a provider still leaves a failed sent-message record, as a failed send does
+         * (ULTRA-00391). Best effort: a failing store is logged.
+         */
+        private suspend fun recordFailedBeforeSend(
+            user: Stored<USER>, address: EmailAddress, refs: Set<String>, tag: String, reason: String,
+        ) {
+            try {
+                realm.deps.messaging.sentMessages.storeFailedBeforeSend(
+                    destination = EmailDestination.to(address.value),
+                    source = senderEmail,
+                    refs = refs,
+                    tags = setOf(tag),
+                    reason = reason,
+                )
+            } catch (e: Throwable) {
+                // A store failure need not be an Exception (KarangoException is a Throwable)
+                if (AuthEscapes.onWorker(e)) throw e
+
+                realm.deps.log.warning("Storing the failed '$tag' email of user ${user._id} failed: ${e::class.simpleName}")
+            }
         }
 
         override suspend fun sendPasswordChangedEmail(user: Stored<USER>): EmailResult =
@@ -728,9 +762,9 @@ interface AuthRealm<USER : AuthUser> {
             return AuthSignUpResponse(signIn = null, requiresActivation = true)
         }
 
-        // An account that has not proved it owns its address gets NO session. The provider has already
-        // issued the activation token and mailed the link — the realm's whole share of activation is
-        // withholding the sign-in, because the deep-link URLs are provider configuration.
+        // An account that has not proved it owns its address gets NO session. The provider has queued the
+        // activation mail (the worker issues the token and sends the link) - the realm's whole share of activation
+        // is withholding the sign-in, because the deep-link URLs are provider configuration.
         if (result.requiresActivation) {
             return AuthSignUpResponse(signIn = null, requiresActivation = true)
         }

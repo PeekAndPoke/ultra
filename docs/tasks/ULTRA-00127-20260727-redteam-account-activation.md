@@ -279,3 +279,16 @@ Collected, not executed. The design: ULTRA-00231 (email first signup).
   activation, reset and password change: each must be refused without hashing (time it against a 10-character one),
   and sign-in must answer the same for a known and an unknown address.
 
+
+## Added by queued auth mails (ULTRA-00391 gate, round 1, 2026-12-10)
+
+- **FIFO timing through the shared queue.** Queue K jobs for a victim address V (resets, sign-ups), then one request
+  for address A, and time when A's mail arrives: the delay tells how much of the queue was V's. One waiting job per
+  mail and recipient collapses K requests for V into one; measure what is left, with distinct addresses for V.
+- **Dedupe collisions.** Craft addresses whose job data share a 32-bit hash (e.g. "an" and "c0" in the local part)
+  and check that a request for one never suppresses the other's mail.
+- **Queue flood.** Reset requests for many distinct parseable addresses each store a job (7 days in the archive):
+  measure queue growth and the delay it adds to real mails (rate bound pooled for the maintainer).
+- **Other reset links outlive a reset (ULTRA-00391 gate, round 3, pre-existing).** Ask for two resets, complete one:
+  the other link still sets a password. Likewise after a password change. Expected: a completed reset and a password
+  change remove every recovery token of the owner.

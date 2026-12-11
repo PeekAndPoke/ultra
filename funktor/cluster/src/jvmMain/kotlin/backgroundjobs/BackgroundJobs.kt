@@ -59,7 +59,8 @@ class BackgroundJobs(
         ): Stored<BackgroundJobQueued>
 
         /**
-         * Creates the given [job] if there is no other job with the same type and hash-code present.
+         * Creates the given [job] if no other job with the same dedupe key is waiting: the job's own
+         * [BackgroundJobQueued.dedupeKey] when set, else its type and hash-code.
          */
         suspend fun queueIfNotPresent(job: BackgroundJobQueued)
 
@@ -200,10 +201,18 @@ class BackgroundJobs(
             }
 
             override suspend fun queueIfNotPresent(job: BackgroundJobQueued) {
-                val withDedupe = job.copy(
-                    dedupeKey = BackgroundJobQueued.makeDedupeKey(job.type, job.dataHash)
-                )
-                withRetry { repo.tryInsertWithDedupe(withDedupe) }
+                // A key set by the caller (see Handler.queueIfNotWaiting) wins over the 32-bit data hash. Such a
+                // caller may be on a request path: like create(), one try, and a failure throws instead of retrying
+                // for up to a second and then vanishing.
+                when (job.dedupeKey) {
+                    null -> withRetry {
+                        repo.tryInsertWithDedupe(
+                            job.copy(dedupeKey = BackgroundJobQueued.makeDedupeKey(job.type, job.dataHash))
+                        )
+                    }
+
+                    else -> repo.tryInsertWithDedupe(job)
+                }
             }
 
             override suspend fun remove(job: Stored<BackgroundJobQueued>) {
@@ -358,6 +367,30 @@ class BackgroundJobs(
                     retryPolicy = retryPolicy,
                     createdAt = systemNow(),
                     dueAt = dueAt,
+                )
+            )
+        }
+
+        /**
+         * Queues a new job with the given [data] unless a job queued under the same [key] is still waiting.
+         *
+         * Unlike [queueIfNotPresent], which compares a 32-bit hash of the data (two different data can share it),
+         * the caller's [key] decides: it must identify the data exactly, e.g. a cryptographic digest of it.
+         */
+        suspend fun queueIfNotWaiting(
+            data: D,
+            key: String,
+            dueAt: MpInstant = systemNow().plus(200.milliseconds),
+            retryPolicy: BackgroundJobRetryPolicy = BackgroundJobRetryPolicy.None,
+        ) {
+            backgroundJobs.queueJobIfNotPresent(
+                BackgroundJobQueued(
+                    type = jobType,
+                    data = data,
+                    retryPolicy = retryPolicy,
+                    createdAt = systemNow(),
+                    dueAt = dueAt,
+                    dedupeKey = "$jobType:key:$key",
                 )
             )
         }

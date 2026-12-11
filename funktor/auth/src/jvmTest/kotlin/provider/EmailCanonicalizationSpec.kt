@@ -1,10 +1,13 @@
 package io.peekandpoke.funktor.auth.provider
 
 import io.kotest.core.spec.style.FreeSpec
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import io.peekandpoke.funktor.auth.MinimalTestDeps
 import io.peekandpoke.funktor.auth.MinimalTestRealm
 import io.peekandpoke.funktor.auth.MinimalTestUser
+import io.peekandpoke.funktor.auth.emails.AuthMailJob
+import io.peekandpoke.funktor.auth.emails.AuthMailQueue
 import io.peekandpoke.funktor.auth.model.AuthProviderModel
 import io.peekandpoke.funktor.auth.model.AuthRecoverAccountRequest
 import io.peekandpoke.funktor.auth.model.AuthRecoverAccountResponse
@@ -35,10 +38,13 @@ class EmailCanonicalizationSpec : FreeSpec({
 
     val urls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c")
 
-    fun subject(vararg capabilities: AuthProviderModel.Capability) =
-        EmailAndPasswordAuth.Factory(lazy { MinimalTestDeps() }, NullLog)(
-            urls, capabilities.toSet().ifEmpty { setOf(AuthProviderModel.Capability.SignIn) },
-        )
+    /** The provider; its queued auth mails land in [queued] (ULTRA-00391). */
+    fun subject(
+        vararg capabilities: AuthProviderModel.Capability,
+        queued: MutableList<AuthMailJob> = mutableListOf(),
+    ) = EmailAndPasswordAuth.Factory(lazy { MinimalTestDeps() }, NullLog, lazy { AuthMailQueue { queued.add(it) } })(
+        urls, capabilities.toSet().ifEmpty { setOf(AuthProviderModel.Capability.SignIn) },
+    )
 
     "sign-in canonicalizes a mixed-case, padded address before the lookup" {
         val seen = AtomicReference<EmailAddress?>(null)
@@ -80,17 +86,21 @@ class EmailCanonicalizationSpec : FreeSpec({
             },
         )
 
-        // The flow continues into token storage, which this minimal harness does not provide — we
-        // only care that the lookup happened and what it resolved.
-        runCatching {
-            subject().recoverAccountInitPasswordReset(
-                realm,
-                AuthRecoverAccountRequest.InitPasswordReset(
-                    provider = EmailAndPasswordAuth.ID,
-                    email = "  User@EXAMPLE.com  ",
-                ),
-            )
-        }
+        // The request queues the canonical address; the worker looks it up (ULTRA-00391). The flow then continues
+        // into token storage, which this minimal harness does not provide: only the lookup matters.
+        val queued = mutableListOf<AuthMailJob>()
+        val subject = subject(queued = queued)
+
+        subject.recoverAccountInitPasswordReset(
+            realm,
+            AuthRecoverAccountRequest.InitPasswordReset(
+                provider = EmailAndPasswordAuth.ID,
+                email = "  User@EXAMPLE.com  ",
+            ),
+        )
+
+        queued shouldBe listOf(AuthMailJob.PasswordRecovery(realm = realm.id.value, address = "user@example.com"))
+        runCatching { subject.performMail(realm, queued.single()) }
 
         seen.get() shouldBe EmailAddress("user@example.com")
         // THE regression guard: before this change the raw mixed-case address was passed straight to
@@ -113,13 +123,18 @@ class EmailCanonicalizationSpec : FreeSpec({
             }
         )
 
-        val result = subject().recoverAccountInitPasswordReset(
+        val queued = mutableListOf<AuthMailJob>()
+        val subject = subject(queued = queued)
+
+        val result = subject.recoverAccountInitPasswordReset(
             realm,
             AuthRecoverAccountRequest.InitPasswordReset(
                 provider = EmailAndPasswordAuth.ID,
                 email = "  Not-An-Email  ",
             ),
         )
+
+        subject.performMail(realm, queued.single()) shouldBe null
 
         seen.get() shouldBe EmailAddress("not-an-email")
         result shouldBe AuthRecoverAccountResponse.InitPasswordReset
@@ -131,7 +146,9 @@ class EmailCanonicalizationSpec : FreeSpec({
         // three cases remain indistinguishable to a caller.
         val realm = MinimalTestRealm() // loadByEmail would throw if it were reached
 
-        val result = subject().recoverAccountInitPasswordReset(
+        val queued = mutableListOf<AuthMailJob>()
+
+        val result = subject(queued = queued).recoverAccountInitPasswordReset(
             realm,
             AuthRecoverAccountRequest.InitPasswordReset(
                 provider = EmailAndPasswordAuth.ID,
@@ -140,5 +157,6 @@ class EmailCanonicalizationSpec : FreeSpec({
         )
 
         result shouldBe AuthRecoverAccountResponse.InitPasswordReset
+        queued.shouldBeEmpty()
     }
 })

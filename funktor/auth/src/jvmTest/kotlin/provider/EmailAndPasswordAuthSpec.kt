@@ -3,6 +3,7 @@ package io.peekandpoke.funktor.auth.provider
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FreeSpec
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -12,6 +13,7 @@ import io.kotest.matchers.types.shouldBeInstanceOf
 import io.peekandpoke.funktor.auth.AccountRetirement
 import io.peekandpoke.funktor.auth.AuthCallContext
 import io.peekandpoke.funktor.auth.AuthError
+import io.peekandpoke.funktor.auth.AuthRealm
 import io.peekandpoke.funktor.auth.AuthSystem
 import io.peekandpoke.funktor.auth.MinimalTestDeps
 import io.peekandpoke.funktor.auth.MinimalTestRealm
@@ -22,6 +24,8 @@ import io.peekandpoke.funktor.auth.SessionStore
 import io.peekandpoke.funktor.auth.TestMessaging
 import io.peekandpoke.funktor.auth.domain.AuthRecord
 import io.peekandpoke.funktor.auth.domain.TokenHash
+import io.peekandpoke.funktor.auth.emails.AuthMailJob
+import io.peekandpoke.funktor.auth.emails.AuthMailQueue
 import io.peekandpoke.funktor.auth.model.AuthActivateAccountRequest
 import io.peekandpoke.funktor.auth.model.AuthActivateAccountResponse
 import io.peekandpoke.funktor.auth.model.AuthCancelSignUpRequest
@@ -34,6 +38,7 @@ import io.peekandpoke.funktor.auth.model.AuthSetPasswordResponse
 import io.peekandpoke.funktor.auth.model.AuthSignInRequest
 import io.peekandpoke.funktor.auth.model.AuthSignUpRequest
 import io.peekandpoke.funktor.auth.model.AuthSignUpResponse
+import io.peekandpoke.funktor.auth.model.AuthUser
 import io.peekandpoke.funktor.auth.model.PasswordPolicy
 import io.peekandpoke.funktor.auth.model.RealmId
 import io.peekandpoke.funktor.messaging.api.EmailResult
@@ -46,16 +51,28 @@ import io.peekandpoke.ultra.security.user.EmailAddress
 import io.peekandpoke.ultra.security.user.UserId
 import io.peekandpoke.ultra.vault.Stored
 import io.peekandpoke.ultra.vault.value
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
+
+/** What the provider under test queued; a test hands them to [EmailAndPasswordAuthSpec.work] (ULTRA-00391). */
+private val queuedAuthMails = mutableListOf<AuthMailJob>()
 
 class EmailAndPasswordAuthSpec : FreeSpec() {
+
+    /** Performs every queued auth mail through [realm], as the worker would; answers each result. */
+    private suspend fun <USER : AuthUser> EmailAndPasswordAuth.work(realm: AuthRealm<USER>): List<EmailResult?> =
+        queuedAuthMails.toList().also { queuedAuthMails.clear() }.map { performMail(realm, it) }
 
     private open class TestServices(
         val onHashPassword: (String) -> String = { error("hashPassword not implemented") },
@@ -103,7 +120,9 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
             read: Stored<AuthRecord.SignUpAttemptNotice>, next: Stored<AuthRecord.SignUpAttemptNotice>,
         ) -> Stored<AuthRecord.SignUpAttemptNotice>? =
             { _, _ -> throw AssertionError("replaceSignUpAttemptNotice not implemented") },
+        val onQueueAuthMail: suspend (AuthMailJob) -> Unit = { queuedAuthMails.add(it) },
     ) : EmailAndPasswordAuth.Services {
+        override suspend fun queueAuthMail(job: AuthMailJob) = onQueueAuthMail(job)
         override fun hashPassword(password: String): String = onHashPassword(password)
         override fun dummyPasswordHash(): String = onDummyPasswordHash?.invoke() ?: onHashPassword("the-dummy-password")
         override fun checkPassword(plaintext: String, hash: String): Boolean = onCheckPassword(plaintext, hash)
@@ -183,13 +202,15 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
     }
 
     init {
+        beforeTest { queuedAuthMails.clear() }
+
         "Factory" - {
             "invoke" - {
                 "should create a new instance with the given parameters" {
 
                     val deps = lazy { MinimalTestDeps() }
                     val urls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c")
-                    val subject = EmailAndPasswordAuth.Factory(deps, NullLog)
+                    val subject = EmailAndPasswordAuth.Factory(deps, NullLog, lazy { AuthMailQueue.Unconfigured })
 
                     val result = subject(
                         frontendUrls = urls,
@@ -213,7 +234,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
 
                 val deps = lazy { MinimalTestDeps() }
                 val urls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c")
-                val factory = EmailAndPasswordAuth.Factory(deps, NullLog)
+                val factory = EmailAndPasswordAuth.Factory(deps, NullLog, lazy { AuthMailQueue.Unconfigured })
                 val subject = factory(urls, setOf(AuthProviderModel.Capability.SignIn))
 
                 val result = subject.asApiModel()
@@ -230,7 +251,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
             "should throw InvalidCredentials when request is not EmailAndPassword" {
                 val deps = lazy { MinimalTestDeps() }
                 val urls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c")
-                val factory = EmailAndPasswordAuth.Factory(deps, NullLog)
+                val factory = EmailAndPasswordAuth.Factory(deps, NullLog, lazy { AuthMailQueue.Unconfigured })
                 val subject = factory(urls, setOf(AuthProviderModel.Capability.SignIn))
 
                 // A request that is not EmailAndPassword
@@ -248,7 +269,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
             "should throw InvalidCredentials when email is blank" {
                 val deps = lazy { MinimalTestDeps() }
                 val urls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c")
-                val factory = EmailAndPasswordAuth.Factory(deps, NullLog)
+                val factory = EmailAndPasswordAuth.Factory(deps, NullLog, lazy { AuthMailQueue.Unconfigured })
                 val subject = factory(urls, setOf(AuthProviderModel.Capability.SignIn))
 
                 val request = AuthSignInRequest.EmailAndPassword(
@@ -269,7 +290,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
             "should throw InvalidCredentials when password is blank" {
                 val deps = lazy { MinimalTestDeps() }
                 val urls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c")
-                val factory = EmailAndPasswordAuth.Factory(deps, NullLog)
+                val factory = EmailAndPasswordAuth.Factory(deps, NullLog, lazy { AuthMailQueue.Unconfigured })
                 val subject = factory(urls, setOf(AuthProviderModel.Capability.SignIn))
 
                 val request = AuthSignInRequest.EmailAndPassword(
@@ -789,6 +810,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 // Execute & Verify
                 subject.signUp(realm, request) shouldBe
                         AuthProvider.SignUpResult(user = existing, requiresActivation = true)
+                subject.work(realm)
                 noticed shouldBe listOf(existing)
                 inserted.map { it.ownerId to it.createdAt } shouldBe
                         listOf(UserId("existing-user") to MpInstant.parse("2026-12-10T10:00:00Z"))
@@ -832,12 +854,14 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
 
                 subjectAt(now).signUp(realm, request) shouldBe
                         AuthProvider.SignUpResult(user = existing, requiresActivation = true)
+                subjectAt(now).work(realm)
                 noticed shouldBe emptyList()
                 replaced shouldBe emptyList()
 
-                // Past the delay: the slot is reserved by a replace, then one notice goes out
+                // Past the delay: the slot is reserved by a replace, then one notice is queued and goes out
                 subjectAt(now.plus(5.minutes)).signUp(realm, request) shouldBe
                         AuthProvider.SignUpResult(user = existing, requiresActivation = true)
+                subjectAt(now).work(realm)
                 noticed shouldBe listOf(existing)
                 replaced.map { it.resends to it.lastSentAt } shouldBe listOf(1 to now.plus(5.minutes))
             }
@@ -876,6 +900,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
 
                 subject.signUp(realm, AuthSignUpRequest.EmailAndPassword(provider = subject.id, email = "test@example.com")) shouldBe
                         AuthProvider.SignUpResult(user = existing, requiresActivation = true)
+                subject.work(realm)
                 replaces shouldBe 1
                 noticed shouldBe emptyList()
             }
@@ -919,6 +944,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 )
 
                 subject.signUp(realm, AuthSignUpRequest.EmailAndPassword(provider = subject.id, email = "test@example.com"))
+                subject.work(realm)
 
                 noticed shouldBe listOf(existing)
                 replaced.single().let {
@@ -957,14 +983,16 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
 
                 subject.signUp(realm, AuthSignUpRequest.EmailAndPassword(provider = subject.id, email = "test@example.com")) shouldBe
                         AuthProvider.SignUpResult(user = existing, requiresActivation = true)
+                subject.work(realm)
                 noticed shouldBe emptyList()
             }
 
-            // Round 3, MINOR 4: only a JVM failure or a test's assertion escapes a mail
-            "a notice mail whose stub is TODO() answers like any sign-up; an AssertionError from it escapes" {
+            // Round 3, MINOR 4: only a JVM failure or a test's assertion escapes a mail; since ULTRA-00391 the request
+            // only queues it, so this holds for the queue (the worker's half: AuthMailJobHandlerSpec in funktor-all)
+            "a notice whose queue is a TODO() stub answers like any sign-up; an AssertionError from it escapes" {
                 val existing = Stored(_id = "existing-user", value = MinimalTestUser())
 
-                fun subjectFor() = EmailAndPasswordAuth(
+                fun subjectFor(queue: suspend (AuthMailJob) -> Unit) = EmailAndPasswordAuth(
                     capabilities = setOf(AuthProviderModel.Capability.SignUp),
                     frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c"),
                     log = NullLog,
@@ -974,23 +1002,19 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                             onInstantNow = { MpInstant.parse("2026-12-10T10:00:00Z") },
                             onFindSignUpAttemptNotice = { _, _ -> null },
                             onInsertSignUpAttemptNotice = { true },
+                            onQueueAuthMail = queue,
                         )
                     },
                 )
 
-                fun realmMailing(send: () -> EmailResult) = MinimalTestRealm(
-                    onLoadUserByEmail = { existing },
-                    onLoadUserById = { existing },
-                    getMessaging = { TestMessaging(onSendSignUpAttemptEmail = { send() }) },
-                )
-
+                val realm = MinimalTestRealm(onLoadUserByEmail = { existing }, onLoadUserById = { existing })
                 val request = AuthSignUpRequest.EmailAndPassword(provider = "email-password", email = "test@example.com")
 
-                subjectFor().signUp(realmMailing { TODO("an app's unfinished Messaging") }, request) shouldBe
+                subjectFor { TODO("an app's unfinished queue") }.signUp(realm, request) shouldBe
                         AuthProvider.SignUpResult(user = existing, requiresActivation = true)
 
                 shouldThrow<AssertionError> {
-                    subjectFor().signUp(realmMailing { throw AssertionError("a test's assertion") }, request)
+                    subjectFor { throw AssertionError("a test's assertion") }.signUp(realm, request)
                 }.message shouldBe "a test's assertion"
             }
 
@@ -1014,7 +1038,12 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                         log = NullLog,
                         services = lazy {
                             TestServices(
-                                onFindPendingActivation = { _, _ -> null },
+                                // Only the marker this sign-up created, for the worker: the old row has none
+                                onFindPendingActivation = { _, owner ->
+                                    records.filterIsInstance<AuthRecord.PendingActivation>()
+                                        .lastOrNull { it.ownerId == owner }
+                                        ?.let { Stored(_id = "record-${records.lastIndexOf(it) + 1}", value = it) }
+                                },
                                 onInstantNow = { now },
                                 onCreateAuthRecord = { create ->
                                     val record = create()
@@ -1029,7 +1058,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                     )
                     val realm = MinimalTestRealm(
                         onLoadUserByEmail = { stale },
-                        onLoadUserById = { reread },
+                        onLoadUserById = { id -> if (id.value == created._id) created else reread },
                         onCreateUserForSignup = { created },
                         getMessaging = {
                             TestMessaging(
@@ -1044,6 +1073,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                     withClue("re-read: $reread") {
                         subject.signUp(realm, AuthSignUpRequest.EmailAndPassword(provider = subject.id, email = "test@example.com")) shouldBe
                                 AuthProvider.SignUpResult(user = created, requiresActivation = true)
+                        subject.work(realm)
                         mailed shouldBe listOf("activation to users/new")
                     }
                 }
@@ -1085,6 +1115,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                     )
 
                     subject.signUp(realm, AuthSignUpRequest.EmailAndPassword(provider = subject.id, email = "test@example.com"))
+                    subject.work(realm)
 
                     return mailed to replaced
                 }
@@ -1121,7 +1152,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 }
             }
 
-            "a throwing notice mail or store never fails the sign-up" {
+            "a throwing notice queue or store never fails the sign-up" {
                 val existing = Stored(_id = "existing-user", value = MinimalTestUser())
                 val realm = MinimalTestRealm(
                     onLoadUserByEmail = { existing },
@@ -1130,12 +1161,21 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 )
 
                 listOf(
-                    // the mail throws
+                    // the queue throws
                     TestServices(
                         onFindPendingActivation = { _, _ -> null },
                         onInstantNow = { MpInstant.parse("2026-12-10T10:00:00Z") },
                         onFindSignUpAttemptNotice = { _, _ -> null },
                         onInsertSignUpAttemptNotice = { true },
+                        onQueueAuthMail = { throw IllegalStateException("queue down") },
+                    ),
+                    // the queue times out: on the request path a timeout is a failure, not an escape (round 3)
+                    TestServices(
+                        onFindPendingActivation = { _, _ -> null },
+                        onInstantNow = { MpInstant.parse("2026-12-10T10:00:00Z") },
+                        onFindSignUpAttemptNotice = { _, _ -> null },
+                        onInsertSignUpAttemptNotice = { true },
+                        onQueueAuthMail = { withTimeout(1.milliseconds) { delay(1.seconds) } },
                     ),
                     // the store throws
                     TestServices(
@@ -1228,7 +1268,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
             }
 
             // ULTRA-00051 round 2: a throwing recovery mail answered a known address with a 500, an unknown one with 200
-            "a password-reset request whose mail THROWS answers like one for an unknown address" {
+            "a password-reset request whose mail THROWS answers like one for an unknown address: both only queue" {
                 val user = Stored(_id = "user-id", value = MinimalTestUser())
                 val subject = EmailAndPasswordAuth(
                     capabilities = setOf(AuthProviderModel.Capability.SignIn),
@@ -1253,6 +1293,132 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
 
                 subject.recoverAccountInitPasswordReset(known, request) shouldBe AuthRecoverAccountResponse.InitPasswordReset
                 subject.recoverAccountInitPasswordReset(unknown, request) shouldBe AuthRecoverAccountResponse.InitPasswordReset
+
+                // ULTRA-00391: the same job for both; the worker finds the account, or not, and its throw is retried
+                val job = AuthMailJob.PasswordRecovery(realm = known.id.value, address = "user@example.com")
+                queuedAuthMails shouldBe listOf(job, job)
+                shouldThrow<IllegalStateException> { subject.performMail(known, job) }
+                subject.performMail(unknown, job) shouldBe null
+            }
+
+            // ULTRA-00391 gate round 2: a users repo that answers another account is no one to mail
+            "a mail job sends nothing when the realm loads a different user than the job names" {
+                val other = Stored(_id = "other-id", value = MinimalTestUser())
+                var sent = 0
+                val subject = EmailAndPasswordAuth(
+                    capabilities = setOf(AuthProviderModel.Capability.SignIn),
+                    frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c/auth"),
+                    log = NullLog,
+                    services = lazy { TestServices() },
+                )
+                val realm = MinimalTestRealm(
+                    onLoadUserById = { other },
+                    getMessaging = {
+                        TestMessaging(onSendPasswordChangedEmail = { sent++; EmailResult.ofMessageId("m") })
+                    },
+                )
+
+                subject.performMail(realm, AuthMailJob.PasswordChanged(realm = realm.id.value, user = "user-id")) shouldBe null
+                sent shouldBe 0
+            }
+
+            // ULTRA-00391 gate round 2: what a failed, a throwing and a cancelled activation send leave behind
+            // Round 3: only the worker's own stop keeps the tokens; an assertion or a foreign cancellation is a failed try
+            listOf(
+                "fails", "throws", "asserts", "meets a foreign cancellation", "is stopped with the worker", "succeeds",
+                "succeeds, but cutting the older links fails", "has its cancel token fail",
+            ).forEach { outcome ->
+                "an activation send that $outcome: tokens kept only when out or maybe out, older links cut only after success" {
+                    val now = MpInstant.parse("2026-12-10T10:00:00Z")
+                    val user = Stored(_id = "user-id", value = MinimalTestUser())
+                    val created = mutableListOf<String>()
+                    val removed = mutableListOf<String>()
+                    val cutOlder = mutableListOf<String>()
+                    val marker = Stored(
+                        _id = "marker-1",
+                        value = AuthRecord.PendingActivation(realm = RealmId("test-realm"), ownerId = UserId(user._id), createdAt = now),
+                    )
+
+                    val subject = EmailAndPasswordAuth(
+                        capabilities = setOf(AuthProviderModel.Capability.SignUp),
+                        frontendUrls = EmailAndPasswordAuth.FrontendUrls(baseUrl = "https://a.b.c/auth"),
+                        log = NullLog,
+                        services = lazy {
+                            TestServices(
+                                onFindPendingActivation = { _, _ -> marker },
+                                onGenerateToken = { "token-$it" },
+                                onInstantNow = { now },
+                                onCreateAuthRecord = { create ->
+                                    val record = create()
+                                    if (outcome == "has its cancel token fail" && record is AuthRecord.SignUpCancelToken) {
+                                        error("store down")
+                                    }
+                                    Stored(_id = "record-${created.size + 1}", value = record).also { created += it._id }
+                                },
+                                onRemoveAuthRecord = { id -> removed += id; true },
+                                onCapEmailVerificationTokens = { _, _, _, _ ->
+                                    if (outcome == "succeeds, but cutting the older links fails") error("store down")
+                                    cutOlder += "cap"
+                                },
+                                onTrimSignUpCancelTokens = { _, _, _, _ -> cutOlder += "trim" },
+                            )
+                        },
+                    )
+
+                    val realm = MinimalTestRealm(
+                        onLoadUserById = { user },
+                        getDeps = { NullStorageTestDeps(kronos = Kronos.fixed(now)) },
+                        getMessaging = {
+                            TestMessaging(
+                                onSendAccountActivationEmail = { _, _, _ ->
+                                    when (outcome) {
+                                        "fails" -> EmailResult.error("bounced")
+                                        "throws" -> throw IllegalStateException("smtp down")
+                                        "asserts" -> throw AssertionError("https://a.b.c/auth/activate/token-32")
+                                        "meets a foreign cancellation" -> throw CancellationException("not the worker's")
+                                        "is stopped with the worker" -> {
+                                            currentCoroutineContext().cancel()
+                                            throw CancellationException("the worker stops")
+                                        }
+                                        else -> EmailResult.ofMessageId("m-1")
+                                    }
+                                }
+                            )
+                        },
+                    )
+                    val job = AuthMailJob.Activation(realm = realm.id.value, user = user._id, marker = marker._id, resends = 0)
+
+                    // On a coroutine of its own, so the worker's stop ends only it
+                    val tried = async { runCatching { subject.performMail(realm, job) } }
+                    val answer = runCatching { tried.await() }.fold({ it }, { Result.failure(it) })
+
+                    when (outcome) {
+                        "fails" -> answer.getOrThrow().shouldNotBeNull().success shouldBe false
+                        "throws", "has its cancel token fail" -> answer.exceptionOrNull().shouldBeInstanceOf<IllegalStateException>()
+                        "asserts" -> answer.exceptionOrNull().shouldBeInstanceOf<AssertionError>()
+                        "meets a foreign cancellation", "is stopped with the worker" ->
+                            answer.exceptionOrNull().shouldBeInstanceOf<CancellationException>()
+                        // The mail is out: a failing cut must not fail the try, or the retry mails again
+                        else -> answer.getOrThrow().shouldNotBeNull().success shouldBe true
+                    }
+
+                    withClue("the tokens of this try") {
+                        created shouldBe if (outcome == "has its cancel token fail") listOf("record-1") else listOf("record-1", "record-2")
+                    }
+
+                    when (outcome) {
+                        // The worker stops: the mail may be out, its links stay
+                        "is stopped with the worker", "succeeds", "succeeds, but cutting the older links fails" ->
+                            removed.shouldBeEmpty()
+
+                        else -> removed shouldBe created
+                    }
+
+                    cutOlder shouldBe when (outcome) {
+                        "succeeds" -> listOf("cap", "trim")
+                        else -> emptyList()
+                    }
+                }
             }
 
             // ULTRA-00051 round 1: a throwing activation mail failed only the fresh sign-up (a 500 next to the others' 200)
@@ -1291,6 +1457,9 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 withClue("the account is pending: signing up again or a reset gets it a link") {
                     created.filterIsInstance<AuthRecord.PendingActivation>() shouldHaveSize 1
                 }
+                withClue("the mail is only queued (ULTRA-00391): its throw happens on the worker, and is retried there") {
+                    queuedAuthMails.single().shouldBeInstanceOf<AuthMailJob.Activation>()
+                }
             }
 
             "should sign up user successfully" {
@@ -1316,6 +1485,11 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                         },
                         onGenerateToken = { generated.removeFirst() },
                         onInstantNow = { now },
+                        // The worker re-reads the marker the sign-up wrote
+                        onFindPendingActivation = { _, _ ->
+                            createdAuthRecords.filterIsInstance<AuthRecord.PendingActivation>().singleOrNull()
+                                ?.let { Stored(_id = "record-1", value = it) }
+                        },
                         // A brand-new user has no earlier tokens; the shared issue-and-send path calls
                         // this anyway, so the sign-up and re-sent links cannot drift apart.
                         onCapEmailVerificationTokens = { _, _, _, _ -> },
@@ -1344,6 +1518,9 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                         params.displayName shouldBe "test"
                         storedUser
                     },
+                    onLoadUserById = { storedUser },
+                    // The worker's expiry check reads the realm's clock
+                    getDeps = { NullStorageTestDeps(kronos = Kronos.fixed(now)) },
                     getMessaging = {
                         TestMessaging(
                             onSendAccountActivationEmail = { user, url, cancel ->
@@ -1356,8 +1533,18 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                     },
                 )
 
-                // Execute
+                // Execute: the request queues the mail, the worker sends it (ULTRA-00391)
                 val result = subject.signUp(realm, request)
+
+                withClue("the request writes the marker and queues the mail; no token yet") {
+                    createdAuthRecords.map { it::class } shouldBe listOf(AuthRecord.PendingActivation::class)
+                    queuedAuthMails shouldBe listOf(
+                        AuthMailJob.Activation(realm = realm.id.value, user = storedUser._id, marker = "record-1", resends = 0)
+                    )
+                    activationUrl shouldBe null
+                }
+
+                subject.work(realm) shouldBe listOf(EmailResult.ofMessageId("message-id"))
 
                 // Verify
                 result.user shouldBe storedUser
@@ -1413,6 +1600,10 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                             Stored(_id = "record-${created.size}", value = record)
                         },
                         onGenerateToken = { "token" },
+                        onFindPendingActivation = { _, _ ->
+                            created.filterIsInstance<AuthRecord.PendingActivation>().singleOrNull()
+                                ?.let { Stored(_id = "record-1", value = it) }
+                        },
                     )
                 }
                 val subject = EmailAndPasswordAuth(
@@ -1421,16 +1612,18 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                     log = NullLog,
                     services = services,
                 )
+                val user = Stored(_id = "user-id", value = MinimalTestUser())
+                val realm = MinimalTestRealm(
+                    getDeps = { NullStorageTestDeps(kronos = Kronos.fixed(MpInstant.parse("2026-10-20T10:00:00Z"))) },
+                    onLoadUserByEmail = { null },
+                    onCreateUserForSignup = { user },
+                    onLoadUserById = { user },
+                )
 
-                shouldThrow<IllegalStateException> {
-                    subject.signUp(
-                        MinimalTestRealm(
-                            onLoadUserByEmail = { null },
-                            onCreateUserForSignup = { Stored(_id = "user-id", value = MinimalTestUser()) },
-                        ),
-                        AuthSignUpRequest.EmailAndPassword(provider = subject.id, email = "new@example.com"),
-                    )
-                }
+                subject.signUp(realm, AuthSignUpRequest.EmailAndPassword(provider = subject.id, email = "new@example.com"))
+
+                // The link is inserted by the worker (ULTRA-00391); its failure is retried there
+                shouldThrow<IllegalStateException> { subject.work(realm) }
 
                 created.single().shouldBeInstanceOf<AuthRecord.PendingActivation>()
             }
@@ -1729,6 +1922,8 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
             ) = MinimalTestRealm(
                 getDeps = { NullStorageTestDeps(kronos = Kronos.fixed(now)) },
                 onLoadUserByEmail = { storedUser },
+                // The worker re-reads the account (ULTRA-00391)
+                onLoadUserById = { storedUser },
                 getMessaging = getMessaging ?: { TestMessaging() },
                 tokenConfig = tokenConfig,
             )
@@ -1751,6 +1946,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
 
                 result.user shouldBe storedUser
                 result.requiresActivation shouldBe true
+                queuedAuthMails.shouldBeEmpty()
             }
 
             "the delay GROWS: after two re-sends the next one waits the third delay" {
@@ -1769,6 +1965,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 }
 
                 subjectWith(services).signUpAgain(realmWith()).requiresActivation shouldBe true
+                queuedAuthMails.shouldBeEmpty()
             }
 
             "a CLAIMED account, or an EXPIRED one the retire did not free: same answer, nothing sent" {
@@ -1785,6 +1982,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                     }
 
                     subjectWith(services).signUpAgain(realmWith()).requiresActivation shouldBe true
+                    queuedAuthMails.shouldBeEmpty()
                 }
             }
 
@@ -1800,6 +1998,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 }
 
                 subjectWith(services).signUpAgain(realmWith()).requiresActivation shouldBe true
+                queuedAuthMails.shouldBeEmpty()
             }
 
             "once due: reserves the slot BEFORE mailing, rotates the link, and mails a NEW one" {
@@ -1818,7 +2017,11 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                     TestServices(
                         onInstantNow = { now },
                         onGenerateToken = { generated.removeFirst() },
-                        onFindPendingActivation = { realm, _ -> pendingMarker(realm, createdAt = now.minus(firstDelay)) },
+                        // The worker re-reads the reserved marker
+                        onFindPendingActivation = { realm, _ ->
+                            saved?.let { Stored(_id = "pending-activation", value = it) }
+                                ?: pendingMarker(realm, createdAt = now.minus(firstDelay))
+                        },
                         onReplacePendingActivation = { _, marker ->
                             events += "reserve"
                             saved = marker.value()
@@ -1857,6 +2060,12 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 result.user shouldBe storedUser
                 result.requiresActivation shouldBe true
 
+                events shouldBe listOf("reserve")
+                queuedAuthMails shouldBe listOf(
+                    AuthMailJob.Activation(realm = realm.id.value, user = storedUser._id, marker = "pending-activation", resends = 1)
+                )
+                subjectWith(services).work(realm)
+
                 // The slot is taken before the mail goes out, so a failing or slow mail cannot be
                 // retried at full speed.
                 events shouldBe listOf("reserve", "mail")
@@ -1891,13 +2100,16 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
 
             "with NO overlap, the older links are removed at once" {
                 var removed: Triple<RealmId, UserId, String?>? = null
+                var reserved: Stored<AuthRecord.PendingActivation>? = null
 
                 val services = lazy {
                     TestServices(
                         onInstantNow = { now },
                         onGenerateToken = { "token" },
-                        onFindPendingActivation = { realm, _ -> pendingMarker(realm, createdAt = now.minus(firstDelay)) },
-                        onReplacePendingActivation = { _, next -> next },
+                        onFindPendingActivation = { realm, _ ->
+                            reserved ?: pendingMarker(realm, createdAt = now.minus(firstDelay))
+                        },
+                        onReplacePendingActivation = { _, next -> next.also { reserved = it } },
                         // `onCapEmailVerificationTokens` keeps its exploding default.
                         onRemoveEmailVerificationTokens = { realm, o, exceptId -> removed = Triple(realm, o, exceptId) },
                         onTrimSignUpCancelTokens = { _, _, _, _ -> },
@@ -1910,6 +2122,7 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 }
 
                 subjectWith(services).signUpAgain(realm).requiresActivation shouldBe true
+                subjectWith(services).work(realm)
 
                 removed shouldBe Triple(realm.id, owner, "record")
             }
@@ -1919,13 +2132,14 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 // expired, whether or not the sweep has retired it yet.
                 val signedUpAt = now.minus(config.pendingAccountLifetime).plus(12.hours)
                 val createdAuthRecords = mutableListOf<AuthRecord>()
+                var reserved: Stored<AuthRecord.PendingActivation>? = null
 
                 val services = lazy {
                     TestServices(
                         onInstantNow = { now },
                         onGenerateToken = { "token" },
-                        onFindPendingActivation = { realm, _ -> pendingMarker(realm, createdAt = signedUpAt) },
-                        onReplacePendingActivation = { _, next -> next },
+                        onFindPendingActivation = { realm, _ -> reserved ?: pendingMarker(realm, createdAt = signedUpAt) },
+                        onReplacePendingActivation = { _, next -> next.also { reserved = it } },
                         onCapEmailVerificationTokens = { _, _, _, _ -> },
                         onTrimSignUpCancelTokens = { _, _, _, _ -> },
                         onCreateAuthRecord = { create ->
@@ -1936,9 +2150,11 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                     )
                 }
 
-                subjectWith(services).signUpAgain(
-                    realmWith { TestMessaging(onSendAccountActivationEmail = { _, _, _ -> EmailResult.ofMessageId("id") }) }
-                ).requiresActivation shouldBe true
+                val realm = realmWith {
+                    TestMessaging(onSendAccountActivationEmail = { _, _, _ -> EmailResult.ofMessageId("id") })
+                }
+                subjectWith(services).signUpAgain(realm).requiresActivation shouldBe true
+                subjectWith(services).work(realm)
 
                 createdAuthRecords.filterIsInstance<AuthRecord.EmailVerificationToken>().single()
                     .expiresAt shouldBe signedUpAt.plus(config.pendingAccountLifetime).toEpochSeconds()
@@ -2075,6 +2291,8 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                     // ... and the owner notices continue the pending account's schedule (round 3, item 8)
                     "seed-notice-of:${ownerId.value}",
                 )
+                // ... and the owner is told, off the request path (ULTRA-00391)
+                queuedAuthMails shouldBe listOf(AuthMailJob.PasswordChanged(realm = realm.id.value, user = ownerId.value))
             }
 
             "on an ACTIVE (non-retired) account — no marker — sets the password" {
@@ -2717,8 +2935,11 @@ class EmailAndPasswordAuthSpec : FreeSpec() {
                 // Execute
                 val response = subject.setPassword(realm, request)
 
-                // Verify
+                // Verify: the mail is queued, and the worker sends it (ULTRA-00391)
                 response shouldBe AuthSetPasswordResponse(success = true)
+                queuedAuthMails shouldBe listOf(AuthMailJob.PasswordChanged(realm = realm.id.value, user = storedUser._id))
+                passwordEmailSent shouldBe false
+                subject.work(realm)
                 passwordEmailSent shouldBe true
             }
         }

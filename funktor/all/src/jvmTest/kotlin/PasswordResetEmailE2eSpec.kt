@@ -20,6 +20,7 @@ import io.peekandpoke.funktor.auth.model.AuthSignUpResponse
 import io.peekandpoke.funktor.auth.provider.EmailAndPasswordAuth
 import io.peekandpoke.funktor.messaging.api.SentMessageModel
 import io.peekandpoke.funktor.messaging.senders.hrefs
+import io.peekandpoke.funktor.testing.runQueuedJobsStrictly
 import io.peekandpoke.ultra.common.decodeUriComponent
 import io.peekandpoke.ultra.common.encodeUriComponent
 
@@ -45,6 +46,9 @@ class PasswordResetEmailE2eSpec : FunktorApiSpec() {
 
     private val api by service(AuthApiFeature::class)
     private val emails get() = capturedEmails
+
+    /** A request only queues its mail; the worker sends it (ULTRA-00391). */
+    private suspend fun sendQueuedMails() = kontainer.runQueuedJobsStrictly()
 
     private val realmParam = RealmParam(realm = TestUserRealm.REALM)
     private val provider = EmailAndPasswordAuth.ID
@@ -83,6 +87,8 @@ class PasswordResetEmailE2eSpec : FunktorApiSpec() {
             // red exactly when activation landed. It did. Signup now mails an activation link and the
             // account cannot sign in until it is followed — which this spec deliberately does NOT do,
             // because the reset flow below is what activates it (see the closing sign-in).
+            sendQueuedMails()
+
             withClue("signup must mail an activation link") {
                 emails.lastTo(email).shouldNotBeNull()
                     .subject shouldBe "Funktor All Test: Activate your Account"
@@ -108,6 +114,7 @@ class PasswordResetEmailE2eSpec : FunktorApiSpec() {
 
                     //  Then a mail actually goes out ...  ///////////////////////////////////////
 
+                    sendQueuedMails()
                     val recoveryMail = emails.lastTo(email).shouldNotBeNull()
 
                     recoveryMail.subject shouldBe "Funktor All Test: Recover your Account"
@@ -216,6 +223,7 @@ class PasswordResetEmailE2eSpec : FunktorApiSpec() {
                             ?.success shouldBe true
                     }
 
+                    sendQueuedMails()
                     emails.lastTo(email).shouldNotBeNull()
                         .subject shouldBe "Funktor All Test: Your password was changed"
 
@@ -287,6 +295,7 @@ class PasswordResetEmailE2eSpec : FunktorApiSpec() {
                     // `CapturedEmails` is per-spec (one blueprint per spec), but it accumulates across
                     // the tests WITHIN this spec, so a global assertion would be reading the mail the
                     // first test sent. Scoping is also the more precise statement of the property.
+                    sendQueuedMails()
                     emails.capturedTo(unknownEmail) shouldBe emptyList()
                 }
             }
@@ -309,6 +318,7 @@ class PasswordResetEmailE2eSpec : FunktorApiSpec() {
 
                     // Before EmailAddress canonicalization this found no user and sent nothing, and
                     // the neutral response made that indistinguishable from working.
+                    sendQueuedMails()
                     emails.lastTo(email).shouldNotBeNull()
                         .subject shouldBe "Funktor All Test: Recover your Account"
                 }

@@ -33,6 +33,7 @@ import io.peekandpoke.funktor.messaging.api.SentMessageModel
 import io.peekandpoke.funktor.messaging.senders.CapturedEmails
 import io.peekandpoke.funktor.messaging.storage.SentMessagesStorage
 import io.peekandpoke.funktor.testing.AppSpec
+import io.peekandpoke.funktor.testing.runQueuedJobsStrictly
 
 /**
  * ULTRA-00124 item 7: the demo's own mail chain, end to end. Every realm mails a reset from the address in the demo
@@ -119,6 +120,9 @@ class MessagingDemoRealmMailTest : AppSpec<FunktorDemoConfig>(realmMailApp) {
                         }
                     }
                 }
+
+                // The request only queues the mail; the worker sends it (ULTRA-00391)
+                kontainer.runQueuedJobsStrictly()
 
                 val mail = emails.lastTo(address).shouldNotBeNull()
 
