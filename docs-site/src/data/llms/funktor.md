@@ -389,7 +389,7 @@ the secret.
 ### Sign-up and activation
 
 Email first: a new account proves its address before it holds anything. Sign-up takes the address ONLY (no
-password, no name), mails a link and issues NO session. The link opens "Choose your password", which asks for the
+password, no name), queues a mail with a link (sent after the call, see Auth mails) and issues NO session. The link opens "Choose your password", which asks for the
 password and the display name; submitting it activates the account and signs the user in.
 
 ```kotlin
@@ -534,6 +534,33 @@ class MyRealm(...) : AuthRealm<MyUser> {
 ```
 
 See the Messaging module for the template and layout surface.
+
+### Auth mails
+
+Auth mails (sign-up activation, sign-up attempt notice, password reset, password changed) leave the request: the call
+queues a background job; the background-job worker renders and sends the mail after the call returns (the route's
+timing does not tell whether a mail went out). Launch the workers outside tests:
+
+```kotlin
+fun Application.module() = app.module(this) { app, config, init ->
+    if (!config.ktor.isTest) {
+        lifeCycle { launchWorkers { init.clone() } }
+    }
+}
+```
+
+- Without the workers, auth mails wait in the queue and nothing says so.
+- Start checks, only when a realm has an `EmailAndPasswordAuth` provider: `AuthMailJobsStartCheck` (`funktor/all`)
+  refuses a jobs queue that is not stored (`cluster = { useKarango() }` or `useMonko()`); `AuthMailQueueStartCheck`
+  refuses an app wired by hand without an `AuthMailQueue`.
+- Retries: 3 tries, 30 s apart, so a mail may arrive twice. Each failed try revokes the tokens it issued (a mail that
+  reported failure but arrived holds a dead link). While a reset, notice or password-changed mail for the same data
+  waits, another request queues nothing.
+- Templates, `Messaging` and the `AuthUserAdapter` (`loadById`, `loadByEmail`) run on the worker: no request state
+  (call, session).
+- The jobs queue is shared state: during a rolling deploy, or with several apps on one queue, a node that does not know
+  the job may claim it; when all 3 tries land there the mail is lost. Keep auth apps on their own jobs queue.
+- Tests: `kontainer.runQueuedJobs()` before reading `CapturedEmails`; never launch the workers in tests.
 
 ### Auth API endpoints
 
@@ -775,6 +802,17 @@ Depot: `listItems(path)` returns folders and files mixed, by name (`DepotItem.na
 third-party `DepotRepository` must sort the same way. On S3 it reads every page of the folder;
 `listItems(path, limit)` lists the whole folder before taking the first `limit` by name.
 
+Background jobs run only where the workers run (`lifeCycle { launchWorkers { init.clone() } }`). `queueIfNotPresent(data)`
+dedupes waiting jobs by a 32-bit hash of the data; `Handler.queueIfNotWaiting(data, key)` keeps one waiting job per
+caller key (e.g. a digest), inserts once and throws on a storage failure like `queue()`. A custom
+`BackgroundJobs.Queue` must honour `BackgroundJobQueued.dedupeKey` in `queueIfNotPresent` (auth mails rely on it).
+
+Testing (`funktor/testing`, no workers launched): `kontainer.runQueuedJobs(): QueuedJobsRun` runs until none is due,
+pulling forward only never-tried jobs due within `QueuedJobsRun.pullForward` (5 s), and answers what ran (`failed`
+lists failed or unclaimed jobs); `runQueuedJobsStrictly()` fails on a failed try or a job not run;
+`makeQueuedJobsDue()` makes every waiting job due, retries included; `backgroundJobsContaining(text)` lists stored jobs
+holding a text (prove a secret never reaches a job).
+
 ## Logging Module
 
 `logging = { useKarango() }` or `useMonko()` stores the app's log lines in `system_logs`. A line expires 30 days after it
@@ -804,7 +842,10 @@ The provider is a lambda: built at most once, never in test mode. It cannot be a
 config class.
 
 Tests read what was "sent" from the capture rather than from storage, because auth mails are
-persisted with anonymized links (see below).
+persisted with anonymized links (see below). Auth mails are sent by a background job: call `kontainer.runQueuedJobs()`
+(or `runQueuedJobsStrictly()`) before reading `CapturedEmails`, and do not launch the workers in tests (they claim the
+jobs in a race with it). Failure helpers on `CapturedEmails`: `parkSends()` / `releaseSends()` hold every send,
+`failSendsTo(vararg addresses, throwing = false)` / `stopFailingSends()` fail sends to those addresses.
 
 A start check (`MessagingStartCheck`) stops the start outside `dev` and `test` without `useSender` (discard on purpose:
 `useSender { NullEmailSender() }`), and in `dev` without a `MailingDevConfig` (allow: `allowDevWithoutDevConfig()`).

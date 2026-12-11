@@ -175,8 +175,9 @@ import {githubRepo} from '../../../data/site';
 
     <h2 id="sign-up-and-activation">Sign-up and activation</h2>
 
-    <p>A new account proves its email address before it holds anything. Sign-up takes the address only &mdash;
-        no password, no name &mdash; mails a link and issues <strong>no session</strong>. The link opens
+    <p>A new account proves its email address before it holds anything. Sign-up takes the address only (no
+        password, no name), queues a mail with a link (sent after the call, see
+        <a href="#auth-mails">Auth mails</a>) and issues <strong>no session</strong>. The link opens
         &ldquo;Choose your password&rdquo;, which asks for the password and the display name; submitting it
         activates the account and signs the user in. Until then nothing can sign in to the account, and whoever
         signs up someone else's address has chosen nothing that its owner will later find in it.</p>
@@ -366,6 +367,42 @@ AuthDisplayName.normalizeOrNull("  Ada Lovelace ") // "Ada Lovelace"`} lang="kot
 }`} lang="kotlin" theme="vitesse-dark"/>
 
     <p>See <a href="/ultra/funktor/messaging">Messaging</a> for the template and layout surface.</p>
+
+    <h2 id="auth-mails">Auth mails</h2>
+
+    <p>Auth mails (the sign-up activation, the sign-up attempt notice, the password reset, the password changed
+        notice) leave the request: the call queues a background job, and the background-job worker renders and sends
+        the mail after the call returns. So the time an auth route takes does not tell whether a mail went out.
+        Launch the workers outside tests:</p>
+
+    <Code code={`fun Application.module() = app.module(this) { app, config, init ->
+    if (!config.ktor.isTest) {
+        lifeCycle {
+            launchWorkers { init.clone() }   // runs the background jobs, auth mails included
+        }
+    }
+}`} lang="kotlin" theme="vitesse-dark"/>
+
+    <ul>
+        <li>Without the workers, auth mails wait in the queue and nothing says so.</li>
+        <li>Two start checks, both only when a realm has an <code>EmailAndPasswordAuth</code> provider:
+            <code>AuthMailJobsStartCheck</code> (<code>funktor/all</code>) refuses a jobs queue that is not stored
+            (configure <code>cluster = &#123; useKarango() &#125;</code> or <code>useMonko()</code>);
+            <code>AuthMailQueueStartCheck</code> refuses an app wired by hand without an
+            <code>AuthMailQueue</code>.</li>
+        <li>A failed try is retried: 3 tries, 30 s apart, so a user may get a mail twice. Each failed try revokes the
+            tokens it issued: a mail that reported failure but arrived holds a dead link, the retry's mail a live one.
+            While a reset, notice or password-changed mail for the same data waits, another request queues
+            nothing.</li>
+        <li>The templates, <code>Messaging</code> and the realm's <code>AuthUserAdapter</code> (<code>loadById</code>,
+            <code>loadByEmail</code>) run on the worker: request state (the call, the session) is not there.</li>
+        <li>The jobs queue is shared state. During a rolling deploy, or with several apps on one jobs queue, a node
+            whose code does not know the auth mail job may claim it; when all 3 tries land on such nodes, the mail is
+            lost. Keep auth apps on their own jobs queue.</li>
+    </ul>
+
+    <p>Tests send the queued mails with <code>kontainer.runQueuedJobs()</code>: see
+        <a href="/ultra/funktor/testing#background-jobs">Testing</a>.</p>
 
     <h2>Wiring in Kontainer</h2>
 

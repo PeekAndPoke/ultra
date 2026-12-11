@@ -77,6 +77,22 @@ import {Code} from 'astro:components';
     }
 }`} lang="kotlin" theme="vitesse-dark"/>
 
+    <h2 id="background-jobs">Background jobs in tests</h2>
+
+    <p>Do not launch the workers in tests. Run the queued jobs from the test instead, e.g. before reading the
+        auth mails in <code>CapturedEmails</code>:</p>
+
+    <Code code={`val run = kontainer.runQueuedJobs()   // QueuedJobsRun: the jobs that were due, as they ended up
+run.failed shouldBe emptyList()
+
+kontainer.runQueuedJobsStrictly()     // fails on a failed try or a job not run
+kontainer.makeQueuedJobsDue()         // every waiting job due now, retries and later jobs included
+kontainer.backgroundJobsContaining(token) shouldBe emptyList()   // no stored job holds the secret`} lang="kotlin" theme="vitesse-dark"/>
+
+    <p><code>runQueuedJobs()</code> runs until no job is due. It pulls forward only jobs never tried and due within
+        <code>QueuedJobsRun.pullForward</code> (5 s); later jobs and retries wait for their time, or for
+        <code>makeQueuedJobsDue()</code>.</p>
+
     <Aside>The test harness starts a real Ktor engine and connects to a real database.
         No mocking, no in-memory fakes.
     </Aside>

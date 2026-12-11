@@ -1,6 +1,6 @@
 # ULTRA-00398: DOCS: funktor auth mails on the background-job worker
 
-> **Status (2026-12-11): DESIGNED.** DOCS follow-up of ULTRA-00391 (every auth mail off the request path), merged
+> **Status (2026-12-11): DONE-ready** (docs committed; the coordinator archives). DOCS follow-up of ULTRA-00391 (every auth mail off the request path), merged
 > `5a1b7e166`. Settled API; the pooled questions (S2-m2 reset-form strings, S2-m3 recovery mail faucet, a separate
 > auth-mail worker lane) may add to it later, not change it.
 >
@@ -33,9 +33,25 @@ Source of truth: the CHANGELOG "Unreleased" lines tagged ULTRA-00391 and ULTRA-0
 
 ## Acceptance
 
-- Each item above is on a page and in the mirror, checked against the code on master.
-- `docs-site` builds (`pnpm`).
+- [x] Each item above is on a page and in the mirror, checked against the code on master.
+- [x] `docs-site` builds (`pnpm`).
 
 ## History
 
 - 2026-12-11: created at the merge of ULTRA-00391.
+- 2026-12-11: DONE-ready. Pages and the mirror together:
+  - `auth.astro` new "Auth mails" (`#auth-mails`): off the request path, `launchWorkers { init.clone() }` outside
+    tests (as `funktor-demo` `server.kt`), the two start checks, retries 3 x 30 s with per-try token revocation and
+    collapse of repeated requests, templates/`Messaging`/`AuthUserAdapter` on the worker, own jobs queue for rolling
+    deploys. "Sign-up and activation": the link is queued and mailed after the call. Mirror: `### Auth mails`.
+  - `messaging.astro` "Tests capture instead of sending": `kontainer.runQueuedJobs()` in the example and the text, no
+    workers in tests, `CapturedEmails` `parkSends`/`releaseSends`, `failSendsTo`/`stopFailingSends`. Mirror: the
+    capture paragraph.
+  - `testing.astro` new "Background jobs in tests" (`#background-jobs`): `runQueuedJobs`/`QueuedJobsRun` (5 s
+    pull-forward), `runQueuedJobsStrictly`, `makeQueuedJobsDue`, `backgroundJobsContaining`. Mirror: in the Cluster
+    module section (the mirror has no testing section).
+  - `cluster.astro` background jobs: `queueIfNotPresent` vs `Handler.queueIfNotWaiting(data, key)`, a custom
+    `BackgroundJobs.Queue` honours `dedupeKey`, jobs run only with `launchWorkers`. Mirror: Cluster module.
+  - Checked against `funktor/all` `AuthMailJobs.kt` (retry policy, start check), `funktor/auth`
+    `emails/AuthMailJobs.kt`, `BackgroundJobs.kt`, `workers/runner.kt`, `funktor/testing` `backgroundJobs.kt`,
+    `CapturedEmails.kt`, `AppSpec.kontainer`. `pnpm run build` green; no dashes added.

@@ -129,11 +129,19 @@ if (result.success) {
     init {
         "a password reset sends a mail with a usable link" {
             // ... trigger the flow ...
+            kontainer.runQueuedJobs()   // auth mails are sent by a background job
             val mail = emails.lastTo("user@example.com").shouldNotBeNull()
             val link = mail.hrefs().single()
         }
     }
 }`} lang="kotlin" theme="vitesse-dark"/>
+
+    <p>Auth mails are sent by the background-job worker after the call: call <code>kontainer.runQueuedJobs()</code>
+        (or <code>runQueuedJobsStrictly()</code>) before reading <code>CapturedEmails</code>, and do not launch the
+        workers in tests; they would claim the jobs in a race with it. To test failures, <code>CapturedEmails</code>
+        holds every send with <code>parkSends()</code> until <code>releaseSends()</code>, and
+        <code>failSendsTo(address, throwing = false)</code> fails the sends to an address until
+        <code>stopFailingSends()</code>.</p>
 
     <Aside>Read the mail from <code>CapturedEmails</code>, not from <code>SentMessagesStorage</code>:
         the persisted copy of an auth mail is anonymized, so the token is deliberately gone from it.

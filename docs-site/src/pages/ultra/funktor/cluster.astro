@@ -44,6 +44,16 @@ welcomeEmailHandler.queue(
     retryPolicy = BackgroundJobRetryPolicy.LinearDelay(delayInMs = 5000, maxTries = 3),
 )`} lang="kotlin" theme="vitesse-dark"/>
 
+    <p><code>queueIfNotPresent(data)</code> queues nothing while a job with the same data waits, compared by a
+        32-bit hash. Where that is not a safe identity, <code>queueIfNotWaiting(data, key)</code> keeps one waiting job
+        per key of your own, e.g. a digest of the data; it inserts once and throws on a storage failure, as
+        <code>queue()</code> does. A custom <code>BackgroundJobs.Queue</code> must honour
+        <code>BackgroundJobQueued.dedupeKey</code> in <code>queueIfNotPresent</code>: auth mails rely on it.</p>
+
+    <p>Jobs run only where the workers run: <code>launchWorkers &#123; ... &#125;</code> in the app's
+        <code>lifeCycle</code>. Auth mails are background jobs too (see
+        <a href="/ultra/funktor/auth#auth-mails">Auth mails</a>).</p>
+
     <h2>File depot</h2>
 
     <p>Abstract file storage with pluggable backends. Same API for local filesystem and AWS S3.</p>
