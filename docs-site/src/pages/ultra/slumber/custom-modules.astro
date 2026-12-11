@@ -74,7 +74,8 @@ codec.awake<Money>(mapOf("amount" to 1099, "currency" to "EUR"))
 
 <ul>
   <li><code>Money</code> (non-nullable) — throws <code>AwakerException</code> if your awaker returns null</li>
-  <li><code>Money?</code> (nullable) — returns null gracefully</li>
+  <li><code>Money?</code> (nullable): a null reads as null. A present value your awaker turns into null is an
+    <code>AwakerException</code> all the same: the engine checks that for every module.</li>
 </ul>
 
 <p>Always use <code>wrapIfNonNull</code> unless you have a specific reason not to.</p>

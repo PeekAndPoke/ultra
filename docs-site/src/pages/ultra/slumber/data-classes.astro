@@ -73,6 +73,8 @@ val data = codec.slumber(AppConfig)
 val restored = codec.awake<AppConfig>(data)
 // restored === AppConfig (same instance)`} lang="kotlin" theme="vitesse-dark" />
 
+<p>An <code>object</code> writes its <code>@Slumber.Field</code> properties (below) and reads only from a map.</p>
+
 <h2>Computed fields with @Slumber.Field</h2>
 
 <p>By default, only constructor parameters are serialized. To include computed properties, use <code>@Slumber.Field</code>:</p>
@@ -127,6 +129,27 @@ codec.awake<Wrapper<Int>>(mapOf("value" to 42))
 
 codec.awake<Pair<String, Int>>(mapOf("first" to "hello", "second" to 99))
 // → Pair(first="hello", second=99)`} lang="kotlin" theme="vitesse-dark" />
+
+<h2>Secrets: Redacted</h2>
+
+<p><code>Redacted&lt;T&gt;</code> (<code>ultra/common</code>) reads the real value and always writes
+  <code>Redacted.PLACEHOLDER</code>, so a secret never reaches a log, a dump or a response:</p>
+
+<Code code={`data class DbConfig(val user: String, val password: Redacted<String>)
+
+codec.slumber(DbConfig("app", Redacted("s3cret")))
+// → { "user": "app", "password": "***redacted***" }`} lang="kotlin" theme="vitesse-dark" />
+
+<p>Reading the placeholder back fails, under a nullable type or a default too. Use it for configuration, never for
+  a persisted entity or a DTO the client sends back.</p>
+
+<p>The kotlinx <code>RedactedSerializer</code> refuses the placeholder on every kotlinx format: on JSON it checks the
+  raw token; on other formats the inner value is read through a wrapper decoder. A serializer that needs the format's
+  own decoder (kotlinx-hocon's <code>JavaDurationSerializer</code> or <code>ConfigMemorySizeSerializer</code>, kaml's
+  <code>YamlInput</code>, <code>CborDecoder</code>) fails inside a <code>Redacted</code>, and a format's special
+  reading through a value class or a contextual serializer (HOCON duration syntax) is lost. An error of the inner
+  value is a <code>SerializationException</code> with a fixed message that never quotes the input; a missing field
+  stays a <code>MissingFieldException</code> naming the fields.</p>
 
 <div class="not-prose mt-8 flex gap-4">
   <a href="/ultra/slumber/polymorphism" class="inline-flex items-center px-6 py-3 bg-brand-600 text-white font-semibold rounded-lg hover:bg-brand-500 transition-colors">

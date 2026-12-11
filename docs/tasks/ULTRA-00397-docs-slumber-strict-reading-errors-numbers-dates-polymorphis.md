@@ -1,6 +1,6 @@
 # ULTRA-00397: DOCS: Slumber strict reading, errors, numbers, dates, polymorphism; REST error answers; CSRF secret idiom
 
-> **Status (2026-12-11): DESIGNED.** DOCS follow-up of ULTRA-00340 F1 to F8, ULTRA-00383 and ULTRA-00384, merged
+> **Status (2026-12-11): DONE-ready** (docs committed; the coordinator archives). DOCS follow-up of ULTRA-00340 F1 to F8, ULTRA-00383 and ULTRA-00384, merged
 > `923aaed24`, and the fix forward merged `0ce76aa70`.
 >
 > **Part of:** ULTRA-00340 (Plan: Slumber deep review (correctness, performance, bugfixes, missing features))
@@ -45,10 +45,31 @@ ULTRA-00384, ULTRA-00387.
 
 ## Acceptance
 
-- Each item above is on a page and in its mirror, checked against the code on master.
-- `docs-site` builds (`pnpm`).
-- No statement about the out-of-scope items.
+- [x] Each item above is on a page and in its mirror, checked against the code on master.
+- [x] `docs-site` builds (`pnpm`).
+- [x] No statement about the out-of-scope items.
 
 ## History
 
 - 2026-12-11: created at the merge of ULTRA-00340's fix forward.
+- 2026-12-11: DONE-ready. Pages and mirrors together:
+  - Slumber (`slumber/*.astro`, `slumber.md`): overview cards (strict reading, one-line errors); getting started
+    (strict nullable example, explicit null takes the default, config Boolean `"TRUE"`, "Conversions" with the
+    lossless integer/Boolean/Char rules, Double/Float with the three non-finite texts, beyond-Long integers, the
+    2,000-character cap, no coercion on write); error handling rewritten (strict reading, the message with real
+    examples from the specs, `SlumberException` a `RuntimeException`, `path`/`expectedType`/`reason`,
+    `constructorFailure`, `unknownDiscriminator`, constructors, `maxDepth`); data classes (`object` writes its
+    `@Slumber.Field` properties and reads only from a map; new "Secrets: Redacted" section for item 7, both codecs);
+    polymorphism ("What is checked": build, read, write, discriminator first and the MongoDB caveat); collections
+    (map keys; the old "Value at path" message); date and time ("Reading rules": `ts` range and whole numbers with the
+    AQL and Mongo queries, local types in UTC, `MpTimezone` ids); custom modules (`wrapIfNonNull` under strict
+    reading). `llms.txt`: Slumber line no longer says "two-pass error handling".
+  - funktor: `rest.astro` and `funktor.md` error answers (item 8, from `SlumberRestCodec.awakeBody`); `core.astro` and
+    `funktor.md` CSRF secret override idiom, `${CSRF_SECRET}`, an incomplete block fails at load (item 9, checked
+    against `UltraSecurityConfig`: no parameter defaults).
+  - Checked against `exceptions.kt`, `Codec.kt` (`checkPresent`), `SlumberConfig.kt`, `builtin/primitive/*`,
+    `PolymorphicAwaker.kt`, `any.kt`, `Redacted.kt`, `SlumberRestCodec.kt`, `FunktorConfig.kt` and the message
+    strings in the slumber specs. Out-of-scope items untouched (the custom-modules `attributes` section and the cache
+    stay as they were). Not in scope and left: `karango/index.astro` and `karango.md` still say "graceful error
+    handling" for the Slumber integration. Redacted has no `ultra/common` page (ULTRA-00174 open); it sits on the
+    Slumber data-classes page for now. `pnpm run build` green; no dashes added.

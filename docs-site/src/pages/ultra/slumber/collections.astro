@@ -69,6 +69,19 @@ codec.awake<Config>(mapOf(
 
 <p>Both <code>Map</code> and <code>MutableMap</code> are supported. Key and value types are preserved through serialization.</p>
 
+<h2>Map keys</h2>
+
+<p>Keys are written as JSON object keys: a number, Boolean or Char key as its text, which the key type reads back.</p>
+
+<Code code={`data class Scores(val byYear: Map<Int, Int>)
+
+codec.slumber(Scores(mapOf(2024 to 3)))
+// → { "byYear": { "2024": 3 } }`} lang="kotlin" theme="vitesse-dark" />
+
+<p>Refused on write (<code>SlumbererException</code>): a key that writes as an object, a list or null, a null key,
+  and two keys with the same text. Refused on read (<code>AwakerException</code>): two keys that read as the same key,
+  such as <code>"1"</code> and <code>"+1"</code> into <code>Int</code>.</p>
+
 <h2>Nullable elements</h2>
 
 <Code code={`data class NullableItems(val items: List<String?>)
@@ -84,7 +97,7 @@ data class StrictItems(val items: List<String>)
 codec.awake<StrictItems>(mapOf(
     "items" to listOf("hello", null)
 ))
-// → AwakerException: "Value at path 'root.items.1' must not be null"`} lang="kotlin" theme="vitesse-dark" />
+// → AwakerException: Cannot read root.items[1]: expected String, got null`} lang="kotlin" theme="vitesse-dark" />
 
 <h2>Nested collections</h2>
 

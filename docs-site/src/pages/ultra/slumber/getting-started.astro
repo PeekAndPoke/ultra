@@ -83,9 +83,9 @@ codec.awake<Profile>(mapOf("name" to "Alice"))
 codec.awake<Profile>(mapOf("name" to "Alice", "bio" to null))
 // → Profile(name="Alice", bio=null)
 
-// Invalid data on nullable field → null (graceful degradation)
+// Invalid data on a nullable field → error (strict reading)
 codec.awake<Profile>(mapOf("name" to "Alice", "bio" to listOf(1, 2, 3)))
-// → Profile(name="Alice", bio=null)`} lang="kotlin" theme="vitesse-dark" />
+// → AwakerException: Cannot read root.bio: expected String, got List`} lang="kotlin" theme="vitesse-dark" />
 
 <h3>Default parameters</h3>
 
@@ -101,17 +101,48 @@ codec.awake<Config>(mapOf("debug" to true))
 
 // Empty map → all defaults
 codec.awake<Config>(emptyMap<String, Any>())
-// → Config(host="localhost", port=8080, debug=false)`} lang="kotlin" theme="vitesse-dark" />
+// → Config(host="localhost", port=8080, debug=false)
 
-<h3>Type coercion</h3>
+// Explicit null for a non-null parameter → its default
+codec.awake<Config>(mapOf("port" to null))
+// → Config(host="localhost", port=8080, debug=false)
+
+// A present value that cannot be read → error, default or not
+codec.awake<Config>(mapOf("debug" to "TRUE"))
+// → AwakerException: Cannot read root.debug: expected Boolean, got String`} lang="kotlin" theme="vitesse-dark" />
+
+<p>A default never hides a bad value. A funktor config Boolean set through an environment variable as
+  <code>"TRUE"</code>, <code>"True"</code> or <code>"1"</code> fails at startup, and so does a number with whitespace
+  (<code>" 8080"</code>).</p>
+
+<h3>Conversions</h3>
 
 <Code code={`data class Stats(val count: Int, val label: String)
 
 // String "42" → Int 42, Number 100 → String "100"
 codec.awake<Stats>(mapOf("count" to "42", "label" to 100))
-// → Stats(count=42, label="100")
+// → Stats(count=42, label="100")`} lang="kotlin" theme="vitesse-dark" />
 
-// Works for all numeric types: Int, Long, Double, Float, Short, Byte`} lang="kotlin" theme="vitesse-dark" />
+<p>Reading converts only where nothing is lost:</p>
+
+<ul>
+  <li><strong>Byte, Short, Int, Long:</strong> a number that holds the value exactly (<code>2.0</code>) or ASCII
+    digits with an optional sign. Refused: <code>1.9</code>, out-of-range values, NaN, <code>" 7 "</code>,
+    <code>"1e3"</code>, <code>"0x10"</code>.</li>
+  <li><strong>Boolean:</strong> <code>true</code>, <code>false</code> and the exact strings <code>"true"</code>,
+    <code>"false"</code>. <strong>Char:</strong> a one-character String.</li>
+  <li><strong>Double, Float:</strong> the nearest value of any number or plain decimal text, as kotlinx does. Exactly
+    <code>"NaN"</code>, <code>"Infinity"</code> and <code>"-Infinity"</code> read as the non-finite value. Refused:
+    overflow (<code>"1e999"</code>, <code>1e39</code> into Float), a non-zero value that would become 0
+    (<code>"1e-400"</code>), lenient text (<code>" 1.5"</code>, <code>"1.5d"</code>).</li>
+  <li><strong>Number:</strong> a number as itself, digit text as a <code>Long</code>.</li>
+  <li><strong>An integer beyond the Long range:</strong> the nearest Double for a Double, Float or Number target;
+    refused by every other target, <code>Any</code>, <code>String</code> and <code>JsonElement</code> included.</li>
+  <li>Text over 2,000 characters for a Double, Float or Number, and a <code>BigDecimal</code> of more than about
+    2,000 digits for any numeric target, are refused.</li>
+</ul>
+
+<p>Writing never converts: a value of another type is refused.</p>
 
 <div class="not-prose mt-8 flex gap-4">
   <a href="/ultra/slumber/data-classes" class="inline-flex items-center px-6 py-3 bg-brand-600 text-white font-semibold rounded-lg hover:bg-brand-500 transition-colors">

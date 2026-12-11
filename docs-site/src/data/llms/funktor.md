@@ -50,8 +50,11 @@ start: loading the config (`App.run`, `TestBed`, `AppConfig.of`) throws `ConfigE
 not checked.
 
 Outside `dev` and `test` (qa included) the start stops while `funktor.security.csrfSecret`, trimmed, is the default
-`CHANGE_ME`, blank, or the `UltraSecurityConfig.testOnly` secret. Set both keys, or the block falls back to the default:
-`funktor { security { csrfSecret = ${?CSRF_SECRET}, csrfTtlMillis = 300000 } }`.
+`CHANGE_ME`, blank, or the `UltraSecurityConfig.testOnly` secret. Set both keys, the secret through the override
+idiom (an unset variable keeps the placeholder, which the start check refuses) or `${CSRF_SECRET}` to require it:
+`funktor { security { csrfSecret = "CHANGE_ME", csrfSecret = ${?CSRF_SECRET}, csrfTtlMillis = 300000 } }`. A bare
+`csrfSecret = ${?CSRF_SECRET}` with the variable unset, or a block without `csrfTtlMillis`, fails at config load
+(`ConfigError`).
 
 Fixtures install only on development environments: elsewhere the `NullFixtureInstaller` is bound, the `fixtures:*` CLI
 commands do not exist, `SimpleFixtureInstaller` refuses to clear or install, and in `funktor/testing`
@@ -145,11 +148,18 @@ class QuotaExceeded(
 ```
 
 A bad URL parameter: 400 naming the parameter and the converter's format if declared ("Parameter 'at' must be a time
-like '13:45' or '13:45:00'"), never the value. A body refused by a type's `require`: "Could not convert request body
-to 'Order': a value does not satisfy its type's constraints". Stack traces and a 401's "Failed auth rules" only for a
+like '13:45' or '13:45:00'"), never the value. Stack traces and a 401's "Failed auth rules" only for a
 superuser caller, in every environment (`ApiStatusPages.exposesDiagnostics(call)`, `clientMessageOf(cause)`).
 `ApiResponse.errorId` is on every answer (null unless an error): Kotlin clients on an older ultra with a strict `Json`
 fail to decode, so deploy clients first.
+
+A body Slumber cannot read: 400 "Could not convert request body to 'Order': ..." with the simple type name and fixed
+words, never a value. Slumber's line ("Cannot read root.items[1]: expected Int, got null"); through a map, "a value
+inside a map is missing or of the wrong type"; a missing or unknown discriminator, "the type discriminator is missing
+or unknown"; a constructor's `require`/`check` (`IllegalArgumentException`, `IllegalStateException`), "a value does
+not satisfy its type's constraints" (its text is logged only). A constructor throwing anything else is a server bug:
+500, the exception answered by the status pages as its own type. Validate with `require`: `LocalDate.parse` or
+`first()` failing in a constructor is a 500, not a 400.
 
 ### Authentication pipeline
 

@@ -4,127 +4,90 @@ import { slumberSidebar } from '../../../data/slumber-sidebar';
 import { Code } from 'astro:components';
 ---
 
-<DocsLayout title="Error Handling in Slumber" sidebar={slumberSidebar} description="How Slumber reports errors with path tracking and graceful degradation">
+<DocsLayout title="Error Handling in Slumber" sidebar={slumberSidebar} description="How Slumber reads strictly and reports a failure with its path">
 
 <h1>Error Handling</h1>
 
 <p class="text-xl text-gray-400 !mt-2 !mb-8">
-  Slumber's two-pass strategy gives you speed when things work and precision when they don't.
+  Slumber reads strictly and reports a failure in one line, with the path to it.
 </p>
 
-<h2>The two-pass strategy</h2>
+<h2>Strict reading</h2>
 
-<p>When you call <code>codec.awake()</code>, two things happen:</p>
+<p>A present value that cannot be read is an <code>AwakerException</code>, at any depth and in every position: a
+  field, a list element, a map key or value, under a nullable type and under a parameter with a default too. Only a
+  null or a missing key gives null or the default.</p>
 
-<ol>
-  <li><strong>Fast pass</strong> — Deserializes with no path tracking. Minimal overhead. If it succeeds, you're done.</li>
-  <li><strong>Tracking pass</strong> — Only runs if the fast pass throws an <code>AwakerException</code>. Re-deserializes with full path tracking, collecting diagnostic information at every level.</li>
-</ol>
+<Code code={`data class Profile(val name: String, val bio: String? = null)
 
-<p>So the success case, which is the common case, tracks no paths and collects no logs. A failure pays for that: the whole input is awoken a second time.</p>
+codec.awake<Profile>(mapOf("name" to "Alice"))                      // → Profile(name="Alice", bio=null)
+codec.awake<Profile>(mapOf("name" to "Alice", "bio" to null))       // → Profile(name="Alice", bio=null)
+codec.awake<Profile>(mapOf("name" to "Alice", "bio" to listOf(1)))
+// → AwakerException: Cannot read root.bio: expected String, got List`} lang="kotlin" theme="vitesse-dark" />
 
-<h2>Nullable vs non-nullable errors</h2>
+<p>An explicit null for a non-null parameter with a default takes the default. A stored document that holds an
+  unreadable value no longer loads, and a REST body with one is a 400. There is no lenient mode.</p>
 
-<p>The key design decision: <strong>nullable fields absorb errors, non-nullable fields report them</strong>.</p>
+<h2>The message</h2>
 
-<Code code={`data class Profile(val name: String, val bio: String?)
+<p>The message is one line, <code>Cannot read &lt;path&gt;: &lt;reason&gt;</code> (<code>Cannot write ...</code> when
+  slumbering). It names the path, list indexes and map keys included, and never quotes the input:</p>
 
-// Non-nullable field with bad data → AwakerException
-codec.awake<Profile>(mapOf("name" to listOf(1, 2, 3), "bio" to "hello"))
-// → AwakerException: "Value at path 'root.name' must not be null"
-
-// Nullable field with bad data → graceful null
-codec.awake<Profile>(mapOf("name" to "Alice", "bio" to listOf(1, 2, 3)))
-// → Profile(name="Alice", bio=null)   ← no crash`} lang="kotlin" theme="vitesse-dark" />
-
-<h2>Path tracking in nested structures</h2>
-
-<p>Error messages include the full path to the failing field:</p>
-
-<Code code={`data class Address(val zip: String)
-data class Company(val address: Address)
-data class Employee(val company: Company)
-
-codec.awake<Employee>(mapOf(
-    "company" to mapOf(
-        "address" to mapOf(
-            "zip" to null  // null for non-nullable String
-        )
-    )
-))
-// → AwakerException: "Value at path 'root.company.address.zip' must not be null"`} lang="kotlin" theme="vitesse-dark" />
-
-<h2>Collection index in error paths</h2>
-
-<p>When an error occurs inside a collection, the index is included in the path:</p>
-
-<Code code={`data class Container(val items: List<Int>)
-
-codec.awake<Container>(mapOf(
-    "items" to listOf(1, null, 3)
-))
-// → AwakerException: "Value at path 'root.items.1' must not be null"
-//                                              ^ index 1`} lang="kotlin" theme="vitesse-dark" />
-
-<h2>Missing required parameters</h2>
-
-<p>When a non-nullable, non-default parameter is missing from the input:</p>
-
-<Code code={`data class User(val name: String, val age: Int)
-
-codec.awake<User>(mapOf("name" to "Alice"))
-// → AwakerException with message containing:
-//   "Value at path 'root' must not be null"
-//   "'root': com.example.User misses parameters 'age'"`} lang="kotlin" theme="vitesse-dark" />
+<Code code={`// Cannot read root.company.address.zip: expected String, got null
+// Cannot read root.items[1]: expected Int, got null
+// Cannot read root.tags["k"]: expected Int, got null
+// Cannot read root: missing field 'age'
+// Cannot read root.box: amount must not be negative           (a constructor's require)
+// Cannot read root: its constructor threw UnsupportedOperationException`} lang="kotlin" theme="vitesse-dark" />
 
 <h2>Exception types</h2>
 
-<p>Slumber defines three exception classes:</p>
+<Code code={`// A RuntimeException: catch (e: Exception) catches it
+open class SlumberException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
 
-<Code code={`// Base class of the two below. A type no module handles throws IllegalStateException instead.
-open class SlumberException(message: String) : Throwable(message)
-
-// Thrown when deserialization fails
 class AwakerException(
     message: String,
-    val logs: List<String>,     // Diagnostic messages from nested levels
-    val rootType: KType?,       // The type being deserialized
-    val input: Any?,            // The input data that caused the error
-) : SlumberException(message)
+    val logs: List<String>,       // diagnostics, not in the message
+    val rootType: KType?,
+    val input: Any?,              // the input itself: may be a secret, do not log it
+    val recoverable: Boolean = true,
+    val path: String? = null,     // root.items[3].price
+    val expectedType: KType? = null,
+    val reason: String? = null,
+    cause: Throwable? = null,     // e.g. what a constructor threw
+) : SlumberException(message, cause) {
+    var constructorFailure: Boolean      // a constructor threw; the cause is what it threw
+    var unknownDiscriminator: Boolean    // a polymorphic discriminator is missing or unknown
+}
 
-// Thrown when serialization fails (e.g. null for non-nullable type)
 class SlumbererException(
     message: String,
-    val input: Any?,            // The data that caused the error
-) : SlumberException(message)`} lang="kotlin" theme="vitesse-dark" />
+    val input: Any?,
+    val path: String? = null,
+    val reason: String? = null,
+    cause: Throwable? = null,
+) : SlumberException(message, cause)`} lang="kotlin" theme="vitesse-dark" />
 
-<p>The message names the path, the root type and the input's type, never the input itself: read from a database, the
-  input may be a stored document holding a password hash. <code>input</code> keeps it for code that needs it; do not
-  log it.</p>
-
-<h2>Catching and handling errors</h2>
+<p>Read <code>path</code>, <code>expectedType</code> and <code>reason</code> rather than parsing the message. A type
+  no module handles still throws <code>IllegalStateException</code> for a present value.</p>
 
 <Code code={`try {
-    val user = codec.awake<User>(untrustedData)
+    codec.awake<User>(untrustedData)
 } catch (e: AwakerException) {
-    println("Deserialization failed at: extracted from message")
-    println("Root type: ${'$'}{e.rootType}")
-    println("Input type: ${'$'}{e.input?.let { it::class.simpleName }}")
-    println("Diagnostics: ${'$'}{e.logs.joinToString("\\n")}")
+    log.warn("Cannot read ${'$'}{e.path}: ${'$'}{e.reason}")
 }`} lang="kotlin" theme="vitesse-dark" />
 
-<h2>Default parameter fallback</h2>
+<h2>Constructors that throw</h2>
 
-<p>When a field has a default value and the input provides invalid data, the default is used:</p>
+<p>A constructor that throws gives an <code>AwakerException</code> with the failure as <code>cause</code> and
+  <code>constructorFailure</code> set; the default of an optional field does not hide it. A JVM <code>Error</code>
+  passes unchanged.</p>
 
-<Code code={`data class Config(
-    val host: String = "localhost",
-    val port: Int = 8080,
-)
+<h2>Depth</h2>
 
-// Invalid data for "port" → falls back to default
-codec.awake<Config>(mapOf("host" to "myserver", "port" to "not_a_number"))
-// → Config(host="myserver", port=8080)`} lang="kotlin" theme="vitesse-dark" />
+<p><code>SlumberConfig.maxDepth</code> (default 256) counts containers (objects, lists, maps). A container enclosed
+  by more of them, and a cycle in an object graph, is refused with an <code>AwakerException</code> or a
+  <code>SlumbererException</code> instead of a <code>StackOverflowError</code>.</p>
 
 <div class="not-prose mt-8 flex gap-4">
   <a href="/ultra/slumber/custom-modules" class="inline-flex items-center px-6 py-3 bg-brand-600 text-white font-semibold rounded-lg hover:bg-brand-500 transition-colors">

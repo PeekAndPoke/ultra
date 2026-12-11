@@ -144,14 +144,19 @@ val MyModule = module {
     <p>Outside <code>dev</code> and <code>test</code> (qa included) the start stops while
         <code>funktor.security.csrfSecret</code>, trimmed, is the default <code>CHANGE_ME</code>, blank, or the secret of
         <code>UltraSecurityConfig.testOnly</code>: anyone could forge <code>{'{csrf}'}</code> tokens with it. Set both
-        keys; with only the secret, the block falls back to the default:</p>
+        keys, the secret through the override idiom:</p>
 
     <Code code={`funktor {
   security {
-    csrfSecret = $${'{'}?CSRF_SECRET}
-    csrfTtlMillis = 300000   # how long a {csrf} token stays valid
+    csrfSecret = "CHANGE_ME"
+    csrfSecret = $${'{'}?CSRF_SECRET}   # unset: keeps the placeholder, which the start check refuses
+    csrfTtlMillis = 300000              # how long a {csrf} token stays valid
   }
 }`} lang="text" theme="vitesse-dark"/>
+
+    <p>Or write <code>{'${CSRF_SECRET}'}</code> to require the variable. A bare <code>{'csrfSecret = ${?CSRF_SECRET}'}</code>
+        with the variable unset, or a block without <code>csrfTtlMillis</code>, fails at config load with a
+        <code>ConfigError</code>.</p>
 
     <h2>Repair system</h2>
 

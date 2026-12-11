@@ -10,7 +10,7 @@
 ## General Tools
 
 - [Kontainer](https://peekandpoke.io/llms/kontainer.md): Lightweight DI container — per-request scoping, singleton/dynamic/prototype services, modules
-- [Slumber](https://peekandpoke.io/llms/slumber.md): Kotlin-first serialization — nullable-aware, sealed class polymorphism, two-pass error handling
+- [Slumber](https://peekandpoke.io/llms/slumber.md): Kotlin-first serialization: nullable-aware, sealed class polymorphism, strict reading with one-line errors
 - [Mutator](https://peekandpoke.io/llms/mutator.md): KSP-generated code for mutating nested immutable data structures — @Mutable(deep) controls transitive discovery, @NotMutable excludes types, plugin-extensible
 - [Streams](https://peekandpoke.io/llms/streams.md): Reactive streams — always-has-a-value, composable operators, lazy subscriptions (JVM, JS, Native)
 - [Datetime](https://peekandpoke.io/llms/datetime.md): Multiplatform date/time: guard-rail type system, 590 IANA zones on every platform, DST-aware arithmetic, testable Kronos clock, native browser timezones via Intl (JVM, JS, Native)

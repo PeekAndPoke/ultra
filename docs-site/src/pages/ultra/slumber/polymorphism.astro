@@ -163,6 +163,25 @@ codec.awake<Animal>(mapOf(
 ))
 // → Animal.Domestic.Dog(name="Rex")`} lang="kotlin" theme="vitesse-dark" />
 
+<h2>What is checked</h2>
+
+<p>A misconfigured hierarchy fails when its codec is built: duplicate identifiers or aliases, parents with different
+  discriminators, a property named like the discriminator, a <code>defaultType</code> that is not a concrete subclass
+  among the parent's children, <code>childTypes</code> listing the parent or a non-subclass, a generic child whose
+  type parameter the parent cannot bind.</p>
+
+<p>On read, a missing or unknown identifier without a <code>defaultType</code>, a discriminator that is not a String,
+  and a value that is not an object are an <code>AwakerException</code>, in a nullable field too. A missing or
+  unknown identifier sets <code>unknownDiscriminator</code>, and the reason lists the known identifiers.</p>
+
+<p>On write, Slumber refuses an enum or value class under a sealed parent, a child its parent cannot reach
+  (unregistered, or behind an abstract non-sealed class), and an instance of a <code>Polymorphic.Parent</code> class
+  itself.</p>
+
+<p>The discriminator is written as the first key. MongoDB compares embedded documents field by field in order, so an
+  equality filter or a unique index on an embedded polymorphic value does not match documents written with another
+  key order: re-save them, or query by fields.</p>
+
 <div class="not-prose mt-8 flex gap-4">
   <a href="/ultra/slumber/collections" class="inline-flex items-center px-6 py-3 bg-brand-600 text-white font-semibold rounded-lg hover:bg-brand-500 transition-colors">
     Collections &amp; Maps &rarr;

@@ -132,6 +132,35 @@ codec.slumber(event)
 val restored = codec.awake<ZonedDateTime>(codec.slumber(berlin))
 // restored.zone == ZoneId.of("Europe/Berlin") ✓`} lang="kotlin" theme="vitesse-dark" />
 
+<h2>Reading rules</h2>
+
+<ul>
+  <li><code>ts</code> must be a whole number within &plusmn;8.64e15 ms (the JavaScript <code>Date</code> range), on
+    read and on write. A fractional <code>ts</code>, NaN or Infinity does not load; slumbering a value beyond the
+    range (<code>Instant.MAX</code>, <code>LocalDate.MAX</code>) is a <code>SlumbererException</code>.
+    <code>LocalTime</code> and <code>MpLocalTime</code> refuse fractions and NaN too.</li>
+  <li>The local types (<code>MpLocalDate</code>, <code>MpLocalDateTime</code>, kotlinx and java.time
+    <code>LocalDate</code>/<code>LocalDateTime</code>) read <code>ts</code> in UTC and ignore the stored
+    <code>timezone</code>.</li>
+  <li><code>MpTimezone</code> reads only zones kotlinx knows, which depends on the JDK's tzdata; ids over 64
+    characters and <code>"SYSTEM"</code> are refused. Writing an id this JVM does not know is a
+    <code>SlumbererException</code>.</li>
+</ul>
+
+<p>Documents written with a <code>ts</code> outside the range (older versions saturated far-future dates to
+  <code>Long.MAX_VALUE</code>) no longer load. Find them per date field before upgrading:</p>
+
+<Code code={`// AQL
+FOR d IN <collection>
+  FILTER d.<field>.ts > 8640000000000000 OR d.<field>.ts < -8640000000000000
+  RETURN d._key
+
+// MongoDB
+db.<collection>.find(
+  { $or: [ { "<field>.ts": { $gt: 8640000000000000 } }, { "<field>.ts": { $lt: -8640000000000000 } } ] },
+  { _id: 1 },
+)`} lang="text" theme="vitesse-dark" />
+
 <div class="not-prose mt-8 flex gap-4">
   <a href="/ultra/slumber/error-handling" class="inline-flex items-center px-6 py-3 bg-brand-600 text-white font-semibold rounded-lg hover:bg-brand-500 transition-colors">
     Error handling &rarr;

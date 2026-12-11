@@ -108,12 +108,28 @@ val getUsers = GetUsers.mount {
     </Aside>
 
     <p>A bad URL parameter answers 400 naming the parameter and, where its converter declares one, the format
-        (&ldquo;Parameter 'at' must be a time like '13:45' or '13:45:00'&rdquo;), never the value. A body refused by a
-        type's <code>require</code> answers &ldquo;Could not convert request body to 'Order': a value does not satisfy
-        its type's constraints&rdquo;. The stack trace, and a 401's &ldquo;Failed auth rules&rdquo; line, are in the
+        (&ldquo;Parameter 'at' must be a time like '13:45' or '13:45:00'&rdquo;), never the value. The stack trace, and a 401's &ldquo;Failed auth rules&rdquo; line, are in the
         answer for a superuser caller only, in every environment. <code>ApiResponse.errorId</code> is on every answer
         (null unless an error answer): a Kotlin client on an older ultra whose <code>Json</code> does not ignore unknown
         keys fails to decode it, so deploy clients first.</p>
+
+    <p>A body Slumber cannot read is a 400 &ldquo;Could not convert request body to 'Order': ...&rdquo;, with the
+        simple type name and fixed words, never a value:</p>
+
+    <ul>
+        <li>Slumber's line, a path and a reason: &ldquo;Cannot read root.items[1]: expected Int, got null&rdquo;.</li>
+        <li>A failure inside a map: &ldquo;a value inside a map is missing or of the wrong type&rdquo;.</li>
+        <li>A missing or unknown polymorphic discriminator: &ldquo;the type discriminator is missing or
+            unknown&rdquo;.</li>
+        <li>A constructor's <code>require</code> or <code>check</code> (<code>IllegalArgumentException</code>,
+            <code>IllegalStateException</code>): &ldquo;a value does not satisfy its type's constraints&rdquo;. Its own
+            text goes to the log only.</li>
+    </ul>
+
+    <p>A constructor that throws anything else is a bug in the server's code: a 500, its exception answered by the
+        status pages as its own type (a <code>HasClientMessage</code> keeps its message). So validate with
+        <code>require</code>: a <code>LocalDate.parse</code> or <code>first()</code> failing in a constructor is a
+        500, not a 400.</p>
 
     <h2>Authentication pipeline</h2>
 

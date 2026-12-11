@@ -37,10 +37,10 @@ nullable fields, default values, generics, and all.
 
 - **Kotlin-First** — Understands `String` vs `String?`, default parameters, data classes, sealed classes — at the type
   level.
-- **Graceful Degradation** — Nullable field receives bad data? Returns `null` instead of crashing. Required field fails?
-  Detailed path in the error.
-- **Two-Pass Error Handling** — Fast pass first, without path tracking. Only builds the full diagnostic path on failure —
-  performance when it works, clarity when it doesn't.
+- **Strict Reading:** a present value that cannot be read is an error, under a nullable type or a default too. Only a
+  null or a missing key gives null or the default.
+- **One-Line Errors:** `Cannot read root.items[3].price: expected Double, got String`, with `path`, `expectedType` and
+  `reason` on the exception. The input is never quoted.
 - **Format-Agnostic** — Works with Maps and Lists, not JSON strings. Use it for databases, REST APIs, caches, or any
   storage backend.
 - **Pluggable Modules** — Custom type handling via `SlumberModule`. No annotation processors — just implement an
@@ -171,9 +171,9 @@ codec.awake<Profile>(mapOf("name" to "Alice"))
 codec.awake<Profile>(mapOf("name" to "Alice", "bio" to null))
 // -> Profile(name="Alice", bio=null)
 
-// Invalid data on nullable field -> null (graceful degradation)
+// Invalid data on a nullable field -> error (strict reading)
 codec.awake<Profile>(mapOf("name" to "Alice", "bio" to listOf(1, 2, 3)))
-// -> Profile(name="Alice", bio=null)
+// -> AwakerException: Cannot read root.bio: expected String, got List
 ```
 
 ### Default parameters
@@ -192,9 +192,20 @@ codec.awake<Config>(mapOf("debug" to true))
 // Empty map -> all defaults
 codec.awake<Config>(emptyMap<String, Any>())
 // -> Config(host="localhost", port=8080, debug=false)
+
+// Explicit null for a non-null parameter -> its default
+codec.awake<Config>(mapOf("port" to null))
+// -> Config(host="localhost", port=8080, debug=false)
+
+// A present value that cannot be read -> error, default or not
+codec.awake<Config>(mapOf("debug" to "TRUE"))
+// -> AwakerException: Cannot read root.debug: expected Boolean, got String
 ```
 
-### Type coercion
+A default never hides a bad value: a funktor config Boolean set through an environment variable as `"TRUE"`, `"True"`
+or `"1"` fails at startup, as does a number with whitespace (`" 8080"`).
+
+### Conversions
 
 ```kotlin
 data class Stats(val count: Int, val label: String)
@@ -202,9 +213,23 @@ data class Stats(val count: Int, val label: String)
 // String "42" -> Int 42, Number 100 -> String "100"
 codec.awake<Stats>(mapOf("count" to "42", "label" to 100))
 // -> Stats(count=42, label="100")
-
-// Works for all numeric types: Int, Long, Double, Float, Short, Byte
 ```
+
+Reading converts only where nothing is lost:
+
+- **Byte, Short, Int, Long:** a number holding the value exactly (`2.0`) or ASCII digits with an optional sign.
+  Refused: `1.9`, out-of-range values, NaN, `" 7 "`, `"1e3"`, `"0x10"`.
+- **Boolean:** `true`/`false` and the exact strings `"true"`/`"false"`. **Char:** a one-character String.
+- **Double, Float:** the nearest value of any number or plain decimal text, as kotlinx does. Exactly `"NaN"`,
+  `"Infinity"`, `"-Infinity"` read as the non-finite value. Refused: overflow (`"1e999"`, `1e39` into Float), a
+  non-zero value that would become 0 (`"1e-400"`), lenient text (`" 1.5"`, `"1.5d"`).
+- **Number:** a number as itself, digit text as a `Long`.
+- **An integer beyond the Long range:** the nearest Double for a Double, Float or Number target; refused by every other
+  target, `Any`, `String` and `JsonElement` included.
+- Text over 2,000 characters for a Double, Float or Number, and a `BigDecimal` of more than about 2,000 digits for any
+  numeric target, are refused.
+
+Writing never converts: a value of another type is refused.
 
 ---
 
@@ -282,6 +307,8 @@ val restored = codec.awake<AppConfig>(data)
 // restored === AppConfig (same instance)
 ```
 
+An `object` writes its `@Slumber.Field` properties and reads only from a map.
+
 ## Computed fields with @Slumber.Field
 
 By default, only constructor parameters are serialized. To include computed properties, use `@Slumber.Field`:
@@ -343,6 +370,27 @@ codec.awake<Wrapper<Int>>(mapOf("value" to 42))
 codec.awake<Pair<String, Int>>(mapOf("first" to "hello", "second" to 99))
 // -> Pair(first="hello", second=99)
 ```
+
+## Secrets: Redacted
+
+`Redacted<T>` (`ultra/common`) reads the real value and always writes `Redacted.PLACEHOLDER`:
+
+```kotlin
+data class DbConfig(val user: String, val password: Redacted<String>)
+
+codec.slumber(DbConfig("app", Redacted("s3cret")))
+// -> { "user": "app", "password": "***redacted***" }
+```
+
+Reading the placeholder back fails, under a nullable type or a default too. Use it for configuration, never for a
+persisted entity or a DTO the client sends back.
+
+The kotlinx `RedactedSerializer` refuses the placeholder on every kotlinx format: on JSON from the raw token; on other
+formats the inner value is read through a wrapper decoder. A serializer that needs the format's own decoder
+(kotlinx-hocon `JavaDurationSerializer`, `ConfigMemorySizeSerializer`; kaml `YamlInput`; `CborDecoder`) fails inside a
+`Redacted`, and a format's special reading through a value class or a contextual serializer (HOCON duration syntax) is
+lost. An inner error is a `SerializationException` with a fixed message, never quoting the input; a missing field stays
+a `MissingFieldException` naming the fields.
 
 ---
 
@@ -517,6 +565,20 @@ codec.awake<Animal>(mapOf(
 // -> Animal.Domestic.Dog(name="Rex")
 ```
 
+## What is checked
+
+- **When the codec is built:** duplicate identifiers or aliases, parents with different discriminators, a property
+  named like the discriminator, a `defaultType` that is not a concrete subclass among the parent's children,
+  `childTypes` listing the parent or a non-subclass, a generic child whose type parameter the parent cannot bind.
+- **On read:** a missing or unknown identifier without a `defaultType`, a non-String discriminator, a value that is not
+  an object: `AwakerException`, nullable field too. A missing or unknown identifier sets `unknownDiscriminator`; the
+  reason lists the known identifiers.
+- **On write:** an enum or value class under a sealed parent, a child its parent cannot reach (unregistered, or behind
+  an abstract non-sealed class), an instance of a `Polymorphic.Parent` class itself.
+- The discriminator is written as the first key. MongoDB compares embedded documents field by field in order: an
+  equality filter or unique index on an embedded polymorphic value does not match documents written with another key
+  order. Re-save them, or query by fields.
+
 ---
 
 ### Collections & Maps {#slumber-collections}
@@ -591,6 +653,20 @@ codec.awake<Config>(mapOf(
 
 Both `Map` and `MutableMap` are supported. Key and value types are preserved through serialization.
 
+## Map keys
+
+Keys are written as JSON object keys: a number, Boolean or Char key as its text, which the key type reads back.
+
+```kotlin
+data class Scores(val byYear: Map<Int, Int>)
+
+codec.slumber(Scores(mapOf(2024 to 3)))
+// -> { "byYear": { "2024": 3 } }
+```
+
+Refused on write (`SlumbererException`): a key that writes as an object, a list or null, a null key, two keys with the
+same text. Refused on read (`AwakerException`): two keys that read as the same key (`"1"` and `"+1"` into `Int`).
+
 ## Nullable elements
 
 ```kotlin
@@ -607,7 +683,7 @@ data class StrictItems(val items: List<String>)
 codec.awake<StrictItems>(mapOf(
     "items" to listOf("hello", null)
 ))
-// -> AwakerException: "Value at path 'root.items.1' must not be null"
+// -> AwakerException: Cannot read root.items[1]: expected String, got null
 ```
 
 ## Nested collections
@@ -768,140 +844,106 @@ val restored = codec.awake<ZonedDateTime>(codec.slumber(berlin))
 // restored.zone == ZoneId.of("Europe/Berlin")
 ```
 
+## Reading rules
+
+- `ts` must be a whole number within +/-8.64e15 ms (the JavaScript `Date` range), on read and on write. A fractional
+  `ts`, NaN or Infinity does not load; slumbering a value beyond the range (`Instant.MAX`, `LocalDate.MAX`) is a
+  `SlumbererException`. `LocalTime` and `MpLocalTime` refuse fractions and NaN too.
+- The local types (`MpLocalDate`, `MpLocalDateTime`, kotlinx and java.time `LocalDate`/`LocalDateTime`) read `ts` in
+  UTC and ignore the stored `timezone`.
+- `MpTimezone` reads only zones kotlinx knows (the JDK's tzdata); ids over 64 characters and `"SYSTEM"` are refused.
+  Writing an id this JVM does not know is a `SlumbererException`.
+
+Documents with a `ts` outside the range (older versions saturated far-future dates to `Long.MAX_VALUE`) no longer
+load. Find them per date field before upgrading:
+
+```text
+// AQL
+FOR d IN <collection>
+  FILTER d.<field>.ts > 8640000000000000 OR d.<field>.ts < -8640000000000000
+  RETURN d._key
+
+// MongoDB
+db.<collection>.find(
+  { $or: [ { "<field>.ts": { $gt: 8640000000000000 } }, { "<field>.ts": { $lt: -8640000000000000 } } ] },
+  { _id: 1 },
+)
+```
+
 ---
 
 ### Error Handling {#slumber-error-handling}
 
 # Error Handling
 
-Slumber's two-pass strategy gives you speed when things work and precision when they don't.
+Slumber reads strictly and reports a failure in one line, with the path to it.
 
-## The two-pass strategy
+## Strict reading
 
-When you call `codec.awake()`, two things happen:
-
-1. **Fast pass** — Deserializes with no path tracking. Minimal overhead. If it succeeds, you're done.
-2. **Tracking pass** — Only runs if the fast pass throws an `AwakerException`. Re-deserializes with full path tracking,
-   collecting diagnostic information at every level.
-
-So the success case, which is the common case, tracks no paths and collects no logs. A failure pays for that: the whole
-input is awoken a second time.
-
-## Nullable vs non-nullable errors
-
-The key design decision: **nullable fields absorb errors, non-nullable fields report them**.
+A present value that cannot be read is an `AwakerException`, at any depth and in every position (field, list element,
+map key or value), under a nullable type and under a parameter with a default too. Only a null or a missing key gives
+null or the default. An explicit null for a non-null parameter with a default takes the default. A stored document
+holding an unreadable value no longer loads; a REST body with one is a 400. There is no lenient mode.
 
 ```kotlin
-data class Profile(val name: String, val bio: String?)
+data class Profile(val name: String, val bio: String? = null)
 
-// Non-nullable field with bad data -> AwakerException
-codec.awake<Profile>(mapOf("name" to listOf(1, 2, 3), "bio" to "hello"))
-// -> AwakerException: "Value at path 'root.name' must not be null"
-
-// Nullable field with bad data -> graceful null
-codec.awake<Profile>(mapOf("name" to "Alice", "bio" to listOf(1, 2, 3)))
-// -> Profile(name="Alice", bio=null)   <- no crash
+codec.awake<Profile>(mapOf("name" to "Alice"))                      // -> Profile(name="Alice", bio=null)
+codec.awake<Profile>(mapOf("name" to "Alice", "bio" to null))       // -> Profile(name="Alice", bio=null)
+codec.awake<Profile>(mapOf("name" to "Alice", "bio" to listOf(1)))
+// -> AwakerException: Cannot read root.bio: expected String, got List
 ```
 
-## Path tracking in nested structures
+## The message
 
-Error messages include the full path to the failing field:
-
-```kotlin
-data class Address(val zip: String)
-data class Company(val address: Address)
-data class Employee(val company: Company)
-
-codec.awake<Employee>(mapOf(
-    "company" to mapOf(
-        "address" to mapOf(
-            "zip" to null  // null for non-nullable String
-        )
-    )
-))
-// -> AwakerException: "Value at path 'root.company.address.zip' must not be null"
-```
-
-## Collection index in error paths
-
-When an error occurs inside a collection, the index is included in the path:
+One line, `Cannot read <path>: <reason>` (`Cannot write ...` when slumbering), never quoting the input:
 
 ```kotlin
-data class Container(val items: List<Int>)
-
-codec.awake<Container>(mapOf(
-    "items" to listOf(1, null, 3)
-))
-// -> AwakerException: "Value at path 'root.items.1' must not be null"
-//                                              ^ index 1
-```
-
-## Missing required parameters
-
-When a non-nullable, non-default parameter is missing from the input:
-
-```kotlin
-data class User(val name: String, val age: Int)
-
-codec.awake<User>(mapOf("name" to "Alice"))
-// -> AwakerException with message containing:
-//   "Value at path 'root' must not be null"
-//   "'root': com.example.User misses parameters 'age'"
+// Cannot read root.company.address.zip: expected String, got null
+// Cannot read root.items[1]: expected Int, got null
+// Cannot read root.tags["k"]: expected Int, got null
+// Cannot read root: missing field 'age'
+// Cannot read root.box: amount must not be negative           (a constructor's require)
+// Cannot read root: its constructor threw UnsupportedOperationException
 ```
 
 ## Exception types
 
-Slumber defines three exception classes:
-
 ```kotlin
-// Base class of the two below. A type no module handles throws IllegalStateException instead.
-open class SlumberException(message: String) : Throwable(message)
+// A RuntimeException: catch (e: Exception) catches it
+open class SlumberException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
 
-// Thrown when deserialization fails
 class AwakerException(
     message: String,
-    val logs: List<String>,     // Diagnostic messages from nested levels
-    val rootType: KType?,       // The type being deserialized
-    val input: Any?,            // The input data that caused the error
-) : SlumberException(message)
+    val logs: List<String>,       // diagnostics, not in the message
+    val rootType: KType?,
+    val input: Any?,              // the input itself: may be a secret, do not log it
+    val recoverable: Boolean = true,
+    val path: String? = null,     // root.items[3].price
+    val expectedType: KType? = null,
+    val reason: String? = null,
+    cause: Throwable? = null,     // e.g. what a constructor threw
+) : SlumberException(message, cause) {
+    var constructorFailure: Boolean      // a constructor threw; the cause is what it threw
+    var unknownDiscriminator: Boolean    // a polymorphic discriminator is missing or unknown
+}
 
-// Thrown when serialization fails (e.g. null for non-nullable type)
 class SlumbererException(
     message: String,
-    val input: Any?,            // The data that caused the error
-) : SlumberException(message)
+    val input: Any?,
+    val path: String? = null,
+    val reason: String? = null,
+    cause: Throwable? = null,
+) : SlumberException(message, cause)
 ```
 
-The message names the path, the root type and the input's type, never the input itself: read from a database, the
-input may be a stored document holding a password hash. `input` keeps it for code that needs it; do not log it.
+Read `path`, `expectedType` and `reason`; do not parse the message. A type no module handles still throws
+`IllegalStateException` for a present value.
 
-## Catching and handling errors
-
-```kotlin
-try {
-    val user = codec.awake<User>(untrustedData)
-} catch (e: AwakerException) {
-    println("Deserialization failed at: extracted from message")
-    println("Root type: ${e.rootType}")
-    println("Input type: ${e.input?.let { it::class.simpleName }}")
-    println("Diagnostics: ${e.logs.joinToString("\n")}")
-}
-```
-
-## Default parameter fallback
-
-When a field has a default value and the input provides invalid data, the default is used:
-
-```kotlin
-data class Config(
-    val host: String = "localhost",
-    val port: Int = 8080,
-)
-
-// Invalid data for "port" -> falls back to default
-codec.awake<Config>(mapOf("host" to "myserver", "port" to "not_a_number"))
-// -> Config(host="myserver", port=8080)
-```
+- **Constructors:** one that throws gives an `AwakerException` with the failure as `cause` and `constructorFailure`
+  set; an optional field's default does not hide it. A JVM `Error` passes unchanged.
+- **Depth:** `SlumberConfig.maxDepth` (default 256) counts containers (objects, lists, maps). A container enclosed by
+  more, and a cycle in an object graph, is an `AwakerException` / `SlumbererException`, not a `StackOverflowError`.
 
 ---
 
@@ -979,7 +1021,8 @@ Notice the `type.wrapIfNonNull(awaker)` call. This is a helper on `SlumberModule
 `NonNullAwaker` when the type is non-nullable. This ensures that:
 
 - `Money` (non-nullable) — throws `AwakerException` if your awaker returns null
-- `Money?` (nullable) — returns null gracefully
+- `Money?` (nullable): a null reads as null. A present value your awaker turns into null is an `AwakerException`
+  all the same: the engine checks that for every module.
 
 Always use `wrapIfNonNull` unless you have a specific reason not to.
 

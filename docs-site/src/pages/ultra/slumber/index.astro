@@ -61,12 +61,12 @@ val user = codec.awake<User>(mapOf("name" to "Bob", "age" to 25))
     <p class="text-sm text-gray-400">Understands <code>String</code> vs <code>String?</code>, default parameters, data classes, sealed classes — at the type level.</p>
   </div>
   <div class="p-4 rounded-lg border border-white/10 bg-white/[0.02]">
-    <h3 class="text-white font-semibold mb-1">Graceful Degradation</h3>
-    <p class="text-sm text-gray-400">Nullable field receives bad data? Returns <code>null</code> instead of crashing. Required field fails? Detailed path in the error.</p>
+    <h3 class="text-white font-semibold mb-1">Strict Reading</h3>
+    <p class="text-sm text-gray-400">A present value that cannot be read is an error, under a nullable type or a default too. Only a null or a missing key gives null or the default.</p>
   </div>
   <div class="p-4 rounded-lg border border-white/10 bg-white/[0.02]">
-    <h3 class="text-white font-semibold mb-1">Two-Pass Error Handling</h3>
-    <p class="text-sm text-gray-400">Fast pass first, without path tracking. Only builds the full diagnostic path on failure — performance when it works, clarity when it doesn't.</p>
+    <h3 class="text-white font-semibold mb-1">One-Line Errors</h3>
+    <p class="text-sm text-gray-400"><code>Cannot read root.items[3].price: expected Double, got String</code>, with <code>path</code>, <code>expectedType</code> and <code>reason</code> on the exception. The input is never quoted.</p>
   </div>
   <div class="p-4 rounded-lg border border-white/10 bg-white/[0.02]">
     <h3 class="text-white font-semibold mb-1">Format-Agnostic</h3>
