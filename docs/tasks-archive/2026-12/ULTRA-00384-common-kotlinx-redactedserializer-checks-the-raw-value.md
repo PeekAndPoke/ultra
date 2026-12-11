@@ -1,8 +1,6 @@
 # ULTRA-00384: common: kotlinx RedactedSerializer checks the raw value
 
-> **Status (2026-12-09): IN REVIEW.** Implemented on `wt/slumber-fixes`; round 1 CLEAN (D1, D2 followed), rounds 2
-> and 3 NOT clean (one MAJOR each), fixed; D3 "Guarding decoder" implemented; round 4 CLEAN, its MINOR batch applied
-> (checked by the coordinator, no new gate). Merges with F3.
+> **Status (2026-12-11): DONE.** Implemented on `wt/slumber-fixes`; round 1 CLEAN (D1, D2 followed), rounds 2 and 3 NOT clean (one MAJOR each), fixed; D3 "Guarding decoder" implemented; round 4 CLEAN, its MINOR batch applied (checked by the coordinator, no new gate). Merges with F3.
 >
 > **Part of:** ULTRA-00340 (Plan: Slumber deep review (correctness, performance, bugfixes, missing features))
 
@@ -250,3 +248,5 @@ Earlier rounds (machinery since removed by D3; kept as the record):
   7 mutants RED; round 4 pending.
 - 2026-12-09: gate round 4 CLEAN (all three charters); MINOR batch R4-M1 to M5 applied (general Breaking line,
   Security line narrowed, 3 tests, 4 mutants RED, KDoc); QUESTION Q1 for the maintainer. Merges with F3.
+- 2026-12-11: DONE.
+- 2026-12-11: merged into master (923aaed24 with ULTRA-00340); master suite green after the fix forward (0ce76aa70): 41 modules, 18,476 tests, 0 failures. CHANGELOG written. DOCS follow-up ULTRA-00397.

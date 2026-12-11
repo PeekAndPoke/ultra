@@ -1787,8 +1787,8 @@ coordinator from the diff, no new round):
 
 Counts after the round-1 fixes (XML): `:ultra:slumber:jvmTest` 3,029/0.
 
-**Decisions 37 to 40 (2026-12-09).** Not yet reviewed: this change goes through the next batch's
-gate. 37: no code (wrapping stays). 38: `MpLocalTimeSlotAwaker` reads `duration` through `wholeOrNull`
+**Decisions 37 to 40 (2026-12-09).** Reviewed in ULTRA-00383's gate (round 1 "with decisions 38/39", CLEAN in
+round 4). 37: no code (wrapping stays). 38: `MpLocalTimeSlotAwaker` reads `duration` through `wholeOrNull`
 (`ExactNumbers.toLong`); the saturating `toSaturatedLong` and its BigInteger/BigDecimal bounds are gone. A whole
 duration above `MpLocalTimeSlot.MAX_DURATION_MILLIS` is still cut to it by the slot itself (the type's rule, not a
 conversion), `Long.MIN_VALUE` (the raw shape's "absent" marker) and every negative duration still give an empty slot.
@@ -3118,3 +3118,4 @@ drops the marker).
 - 2026-12-11: fix forward gate round 2 (rung 3) CLEAN in all three charters; MINOR batch applied (arm-order and
   cause specs, `isThroughMap` on the path, time-key retry keeps the marker, two e2e cases, csrf wording); Redacted
   named as a known residual; 5 mutants RED.
+- 2026-12-11: F1 to F8 merged into master (923aaed24) with ULTRA-00383 and ULTRA-00384; master red (16 failures, incident line), fixed forward through a strict gate (round 1 not clean, round 2 CLEAN) and merged (0ce76aa70); full suite 18,476/0. CHANGELOG written; DOCS follow-up ULTRA-00397. Open: QUESTIONs 2, 5, 6, 7; ULTRA-00381, ULTRA-00382.

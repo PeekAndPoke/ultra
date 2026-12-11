@@ -9,9 +9,9 @@
   rejection: a config rebuilt from a dump booted with `FunktorConfig`'s defaults (`csrfSecret` "CHANGE_ME",
   `csrfTtlMillis` 0) or an empty `ArangoDbConfig.password`, and a nullable optional `Redacted` became null. Now config
   loading throws `ConfigError`, a REST body is a 400, and a stored document holding the placeholder there can no
-  longer be read. Every other awake failure under an optional parameter still falls back to the default.
-  `AwakerException` has a new constructor parameter `recoverable` (default `true`); code compiled against the old
-  constructor must be recompiled (ULTRA-00340).
+  longer be read. Since strict reading (below) no awake failure falls back to a default. `AwakerException` has a new
+  constructor parameter `recoverable` (default `true`); code compiled against the old constructor must be recompiled
+  (ULTRA-00340).
 - `karango/core`: `KarangoQueryException(query, errorNum, responseCode, message)` replaces `(query, message, cause)`.
   It no longer chains the `ArangoDBException`: read `e.errorNum` and `e.responseCode` instead of `e.cause`. Its message
   no longer carries the server's error text, and raw AQL (`AqlTypedQuery.of`) is left out of it. Build one with
@@ -208,9 +208,10 @@
   (exactly these, any case; `development`, `local`, `ci` and every qa environment refuse) while
   `funktor.security.csrfSecret` is the default "CHANGE_ME" (compared trimmed), blank or the
   `UltraSecurityConfig.testOnly` secret: a start-check error (source `CsrfSecret`) names the key. Tokens signed with
-  the default could be forged. Set both keys in the deployed config, e.g.
-  `funktor { security { csrfSecret = ${?CSRF_SECRET}, csrfTtlMillis = 300000 } }`: without `csrfTtlMillis` the block
-  falls back to the default and the app still refuses (ULTRA-00387).
+  the default could be forged. Set both keys in the deployed config, the secret through the override idiom
+  `csrfSecret = "CHANGE_ME"` then `csrfSecret = ${?CSRF_SECRET}` (an unset variable keeps the placeholder, which is
+  refused), or `${CSRF_SECRET}` to require it. A bare `csrfSecret = ${?CSRF_SECRET}` with the variable unset, or a
+  block without `csrfTtlMillis`, fails at config load with a `ConfigError` (ULTRA-00387, ULTRA-00340).
 - `funktor/core`, `funktor/rest`: route and query values are decoded once. Links the old `TypedRouteRenderer` already
   issued (mails, bookmarks, stored URLs) carry query values double-encoded for every character but letters and digits
   (`-` as `%252D`); they now arrive as the literal `%XX`: lookups fail, optional params fall back to their defaults,
@@ -304,6 +305,141 @@
   `Stored<T>`) refuses the start too (ULTRA-00386).
 - `funktor/saas`: the saas module needs a `UserProvider` (`ultraSecurity(...)`; `funktor(...)` installs it); a
   kontainer with `funktorSaas` but without it fails kontainer validation (ULTRA-00386).
+- `ultra/slumber`, behaviour change (no compile signal), strict reading:
+  - A present value that cannot be read is an `AwakerException` naming its path. This holds under a nullable type and under a parameter with a default too, at any depth and in every position (list elements, map keys and values, `Any?`, a custom module's awaker returning null).
+  - Stored documents with such values no longer load, and REST bodies get a 400. Only a null or an absent key gives null or the default. There is no opt out.
+  - Example: a funktor config Boolean set through an environment variable as `"TRUE"`, `"True"` or `"1"`, or a numeric one with whitespace (`" 8080"`), now fails at startup instead of taking the default.
+  - (ULTRA-00340)
+- `ultra/slumber`, stored data:
+  - An absent key on a nullable parameter with a default now takes the default (was null).
+  - A null for `val x: N?` (a value class over a nullable inner) reads null (was `N(null)`).
+  - An explicit null for a non-null parameter with a default takes the default.
+  - (ULTRA-00340)
+- `ultra/slumber`: errors are one line.
+  - A failure reads `Cannot read <path>: <reason>` (`Cannot write <path>: <reason>` on slumber), with `path`, `expectedType` and `reason` on the exception. The logs are no longer in the message.
+  - Code that parses the old "Value at path '...' must not be null" text must use the properties.
+  - (ULTRA-00340)
+- `ultra/slumber`: `SlumberConfig.maxDepth` (default 256) counts JSON containers only, and a null field takes no step on write.
+  - Deeper input or object graphs, and cycles, are refused with an `AwakerException` or a `SlumbererException` instead of a `StackOverflowError`.
+  - A free-form field (`Any`, `Map`, `JsonElement`) reads whatever the engine wrote at the limit.
+  - (ULTRA-00340)
+- `ultra/slumber`: a constructor that throws gives an `AwakerException` with the failure as `cause`; `SlumberException` takes a `cause`. A JVM `Error` from a constructor passes unchanged (ULTRA-00340).
+- `ultra/slumber`: `SlumberException` is a `RuntimeException`, so `catch (e: Exception)` now catches Slumber errors (ULTRA-00340).
+- `ultra/slumber`, integer, Boolean and Char awakers convert losslessly only. Refused:
+  - fractions into integers (`1.9`);
+  - out-of-range values (2^63, a big `BigInteger` or `BigDecimal`);
+  - NaN into integers;
+  - lenient or non-ASCII text into integers (`" 7 "`, `"1e3"`, `"0x1p4"`, `"12d"`).
+
+  Boolean reads only `true`/`false` and the exact strings `"true"`/`"false"` (no numbers, case-sensitive). Char reads only a one-character String. `Number` reads digit text as a `Long`, and beyond the Long range as the nearest `Double`, no longer always a `Double` (ULTRA-00340).
+- `ultra/slumber`, Double and Float awakers take the nearest value of any number or plain decimal text, as kotlinx does.
+  - Exactly `"NaN"`, `"Infinity"` and `"-Infinity"` still read as the non-finite value (the text ArangoDB's driver stores). A stored NaN or Infinity still reads.
+  - Refused:
+    - other text for a non-finite value;
+    - overflow (`"1e999"`, `1e39` into Float);
+    - a non-zero value that would become 0 (`"1e-400"`, `1e-50` into Float);
+    - lenient text (`" 1.5"`, `"0x1p4"`, `"1.5d"`).
+  - (ULTRA-00340)
+- `ultra/slumber`, integers beyond the `Long` range:
+  - A `Double`, `Float` or `Number` target reads one as the nearest `Double`.
+  - Any other target refuses it at its path (`AwakerException`, a 400 on REST): `Any`, `Map` values, `JsonElement`s and `String` included. It was a `BigInteger`.
+  - A free-form position (`Any`, `Serializable`, `Comparable`, and elements and values of those types) reads the text `"NaN"` or `"Infinity"` as the String.
+  - (ULTRA-00340)
+- `ultra/slumber`: text over 2,000 characters for a Double, Float or Number, and a `BigDecimal` of more than about 2,000 digits for any numeric target, are refused (ULTRA-00340).
+- `ultra/slumber`: primitive slumberers no longer coerce; a value of another type is refused (ULTRA-00340).
+- `ultra/slumber`, stored dates: every date codec reads and writes `ts` only within +/-8.64e15 ms (the JavaScript `Date` range).
+  - Stored documents with a `ts` beyond it no longer load. Examples are `Long.MAX_VALUE` written for `MpLocalDate.of(999999999, 12, 31)`, or kotlinx far-future dates, which saturated.
+  - Slumbering such a value (also `Instant.MAX`, `LocalDate.MAX`) is a `SlumbererException` instead of a raw `ArithmeticException` or a silently saturated `ts`.
+  - Before upgrading, find them per date field (`<field>` is its path):
+    - AQL: `FOR d IN <collection> FILTER d.<field>.ts > 8640000000000000 OR d.<field>.ts < -8640000000000000 RETURN d._key`
+    - Mongo: `db.<collection>.find({ $or: [ { "<field>.ts": { $gt: 8640000000000000 } }, { "<field>.ts": { $lt: -8640000000000000 } } ] }, { _id: 1 })`
+  - (ULTRA-00340)
+- `ultra/slumber`, stored dates: `ts` must be a whole number.
+  - A stored fractional `ts`, NaN or Infinity no longer loads. Before, a NaN read as 1970-01-01, a fraction was truncated and a huge `BigInteger` wrapped.
+  - java.time `LocalTime` (seconds) and `MpLocalTime` (millis, also the `from`/`to` of `MpLocalTimeSlot`) likewise refuse fractions and NaN. `MpLocalTime` still wraps a whole number into the day.
+  - (ULTRA-00340)
+- `ultra/slumber`, stored dates: the local types (`MpLocalDate`, `MpLocalDateTime`, kotlinx and java.time `LocalDate`/`LocalDateTime`) ignore the stored `timezone` and read `ts` in UTC.
+  - Slumber writes `"UTC"` for them (kotlinx `LocalDateTime` records written before kotlinx-datetime 0.7 hold `"Z"`, also UTC), so only documents with another zone read differently.
+  - Example: an `MpLocalDate` stored as `{ts: 2023-12-31T23:00Z, timezone: "Europe/Berlin"}` was 2024-01-01 and is now 2023-12-31.
+  - A missing, non-string or unknown zone no longer makes them unreadable.
+  - (ULTRA-00340)
+- `ultra/slumber`, stored dates: `MpTimezone` reads only zones kotlinx knows (ids over 64 characters refused), and a stored unknown zone makes its document fail to load.
+  - Which ids read depends on the JDK's tzdata, so a zone newer than the server's JDK fails there.
+  - The zone `"SYSTEM"` is refused: `MpZonedDateTime` read it as the server's zone and `MpTimezone` accepted it.
+  - Slumbering an `MpTimezone` whose id this JVM does not know (or one over 64 characters) is a `SlumbererException`; it was written and could not be read back.
+  - (ULTRA-00340)
+- `ultra/slumber`, stored shape of one field: `java.util.Date`'s `human` is ISO-8601 in UTC (`2022-04-05T00:00:00Z`) instead of `Date.toString()` in the JVM zone. No reader uses `human` (ULTRA-00340).
+- `ultra/slumber`: `MpLocalTimeSlot`'s `duration` is lossless only.
+  - A stored fractional, NaN, Infinity or beyond-Long duration no longer loads; before, it was truncated or saturated to the longest or an empty slot.
+  - Slumber writes whole millis, so only documents written elsewhere are affected.
+  - (ULTRA-00340)
+- `ultra/slumber`: Slumber no longer caches slumbered values. `withSlumberCache` returns the config unchanged and `SlumberCache` is unused: both are deprecated. `getSlumberCache` is removed (ULTRA-00340).
+- `ultra/slumber`: `SlumberConfig` equality ignores its `Lookup`; `Lookup.awakers` and `Lookup.slumberers` are internal (ULTRA-00340).
+- `ultra/slumber`, deprecation, no compile change: `SlumberModule.getAwaker` / `getSlumberer` must not depend on their `attributes` parameter; read request-scoped values from the context (ULTRA-00340).
+- `ultra/slumber`: `JsonUtil.unwrap` follows the JSON grammar.
+  - Non-JSON literals, non-finite numbers and underflowing numbers are a `SerializationException`. Integers beyond `Long` are a `BigInteger` (JVM).
+  - `JsonUtil.unwrap` and `toJsonElement` count depth as the codec does: a container enclosed by more than `maxDepth` containers is refused, one level more than before.
+  - A NaN inside a `JsonElement` read on MongoDB is refused when written back (JSON has no NaN).
+  - (ULTRA-00340)
+- `ultra/slumber`: `toJsonElement` throws for a type it cannot convert instead of writing `toString()`. A nullable `JsonElement?` reads null as `null`, and a `JsonNull` field reads only a null; anything else is an `AwakerException` (ULTRA-00340).
+- `ultra/slumber`: the `Awaker.Context` / `Slumberer.Context` API changed (`stepInto*`, `reject`).
+  - `Awaker.Context.reportNullError(input)` takes no context.
+  - `Codec.firstPassAwakerContext` and the other pass contexts are deprecated.
+  - (ULTRA-00340)
+- `ultra/slumber`: `Codec.slumber(KType, data)` has no contract (the result may be null for non-null data), and `Codec.slumber(KClass, data)` returns `Any?`. The `KClass` and `TypeRef` `awake` overloads throw `ClassCastException` when a module returns another class, as the reified one did (ULTRA-00340).
+- `ultra/slumber`, polymorphism: a polymorphic field (nullable too) is an `AwakerException` naming the discriminator (it was null) when it has:
+  - a missing or unknown identifier;
+  - a non-String discriminator;
+  - a value that is not an object.
+
+  (ULTRA-00340)
+- `ultra/slumber`, polymorphism: misconfigured hierarchies fail when their codec is built:
+  - duplicate identifiers or aliases;
+  - parents with different discriminators;
+  - a property named like the discriminator;
+  - a `defaultType` that is not a concrete subclass among its parent's children;
+  - `childTypes` listing the parent or a non-subclass;
+  - a generic child whose type parameter the parent cannot bind.
+
+  (ULTRA-00340)
+- `ultra/slumber`, polymorphism, refused on write:
+  - an enum or value class under a sealed parent;
+  - a child its parent cannot reach (unregistered, or behind an abstract non-sealed class);
+  - an instance of a `Polymorphic.Parent` class itself.
+
+  (ULTRA-00340)
+- `ultra/slumber`: `indexedSubClasses()` is deprecated and no longer swallows failures. `PolymorphicAwaker`, `PolymorphicParentSlumberer` and `PolymorphicChildSlumberer` have new constructors (ULTRA-00340).
+- `ultra/slumber`, written shape: the discriminator is written as the first key.
+  - MongoDB compares embedded documents field by field in order, so an equality filter or a unique index on an embedded polymorphic value no longer matches documents written before this release.
+  - Re-save them, or query by fields.
+  - (ULTRA-00340)
+- `ultra/slumber`, written shape: a plain `object` writes its `@Slumber.Field` properties (was `{}`) (ULTRA-00340).
+- `ultra/slumber`: `NonNullAwaker` and `NonNullSlumberer` are final (they expose `inner` and `type`). `DataClassAwaker(type)` and `EnumCodec(type)` throw `IllegalArgumentException` for a type they cannot handle (ULTRA-00340).
+- `ultra/slumber`, written shape: map keys are written as JSON object keys, a number, Boolean or Char key as its text.
+  - A `SlumbererException` is thrown for a key that writes as an object, a list or null, for a null key, and for two keys with the same text.
+  - On read, two keys that read as the same key are an `AwakerException`, and an `object` singleton reads only from a map.
+  - (ULTRA-00340)
+- `ultra/slumber`, dispatch: a data class that implements `Iterable`, `Collection` or `Map` is written and read as a data class. Only a `Collection` or an array is written as a list, so a range or a `Path` is an error naming the type (ULTRA-00340).
+- `ultra/slumber`: `CollectionAwaker` and `MapAwaker` constructors are private (use `forList`, `forSet`, `forArray`, `forMap`) (ULTRA-00340).
+- `ultra/slumber`: `PolymorphicChildrenToSerializers.equals` / `hashCode` are the Set's on the child types. `base` and the serializers take no part, and it equals any Set of the same types, both ways (ULTRA-00340).
+- `ultra/slumber`, types no module handles: they no longer fail at resolution; `SlumberConfig.getAwaker` and `Codec.getAwaker` return a fallback.
+  - A stored null reads as null in a nullable field. In a non-null field it takes the default, else it is an `AwakerException` (REST 400 instead of 500).
+  - A present value still throws `IllegalStateException`.
+  - (ULTRA-00383)
+- `ultra/slumber`, stored data: a value under a star-projected parameter whose bound is an interface or abstract class without a codec now throws `IllegalStateException`.
+  - Before, it loaded raw as `Any` inside a List, Map or nested generic, and threw `IllegalArgumentException` from the constructor in a field typed `T`.
+  - A value not of a scalar bound now fails with an `AwakerException`. Written shapes do not change.
+  - (ULTRA-00383)
+- `ultra/reflection`: callers of `ReifiedKType` see `Any?` (or the bound) where they saw `Any` for an unresolved parameter (ULTRA-00383).
+- `ultra/common`: errors from the inner value of a kotlinx `Redacted` lose their subtype and detail.
+  - Code catching `JsonDecodingException` or another subtype gets a plain `SerializationException`.
+  - The exception is `MissingFieldException`, which keeps its subtype and the field names.
+  - (ULTRA-00384)
+- `ultra/common`: on formats other than JSON, a `T` inside a `Redacted` is read through a wrapper decoder.
+  - A serializer that needs the format's own decoder type fails there, even at the top level. Examples: kotlinx-hocon `HoconDecoder` serializers such as `JavaDurationSerializer`, `ConfigMemorySizeSerializer` or a nested `Config`; kaml `YamlInput`; `CborDecoder`.
+  - A format's special reading of a value reached through a value class or a contextual serializer is lost (HOCON duration syntax and polymorphism, cbor/protobuf `ByteArray`).
+  - The error is masked.
+  - (ULTRA-00384)
 
 ### New
 
@@ -382,6 +518,12 @@
   nothing) and `RequiredGuardsBootCheck`: the start fails when a route's params implement a marked interface that no
   registered guard lists in `covers` (exact class). `UriParamsBootCheck`, and `RouteBootCheck.validateAll` (default:
   `validate` per route) for a check that reports one error over several routes (ULTRA-00094).
+- `ultra/slumber`: `AwakerException.constructorFailure` is true when a constructor threw the failure (its `cause`);
+  `funktor/rest` answers a 500 for one that is no `IllegalArgumentException`/`IllegalStateException`, so a server bug
+  in a body type stays a 500. Inside a `Redacted` the marker is lost (no cause, by design), so a constructor bug
+  there is a 400 (ULTRA-00340).
+- `ultra/slumber`: `AwakerException.unknownDiscriminator` is true when a polymorphic discriminator is missing or
+  unknown; `funktor/rest` answers fixed words for it and logs the known identifiers only (ULTRA-00340).
 
 ### Changed
 
@@ -432,6 +574,8 @@
 - `funktor/auth`: `AuthUserAdapter.createForSignup` should refuse with `AuthError.notSupported()` or not at all: any
   other refusal that depends on the address answers that sign-up unlike every other. A refused auth call is logged
   with its cause, control characters escaped (ULTRA-00051).
+- `funktor/rest`: the response cache is off; Slumber no longer caches slumbered values (ULTRA-00340).
+- `ultra/common`: depends on `kotlinx-serialization-json` at runtime (was test-only) (ULTRA-00384).
 
 ### Fixes
 
@@ -550,6 +694,71 @@
   keeps the 400. The mails of sign-up, recovery, a reset and `setPassword` never fail the request: a failing or
   throwing send is logged (a `NotImplementedError` at ERROR); only a `VirtualMachineError` or an `AssertionError`
   escapes (ULTRA-00051).
+- `ultra/slumber`, numbers:
+  - `Long` from text is exact above 2^53 (snowflake IDs and `Map<Long, *>` keys no longer collide).
+  - NaN no longer reads as 0, and `BigInteger`/`BigDecimal` no longer wrap into Int or Long.
+  - A Double beyond Float no longer becomes Infinity, and `"1e999"` text no longer makes an Infinity.
+  - No stored or wire shape changes.
+  - (ULTRA-00340)
+- `ultra/slumber`, dates: a `ZoneId` holding an offset (`Z`, `+02:00`, `UTC+02:00`, `UT`) reads back (it was refused, or became null under `ZoneId?`). A field declared `ZoneOffset` can be awoken (it threw `IllegalStateException`). Mp date writes build each zoned value once (ULTRA-00340).
+- `ultra/slumber`, caching: equal but different values no longer get another value's output (for example `HttpStatusCode` descriptions). This also ends:
+  - shared caches serving another config's shape;
+  - a mutated result changing later results;
+  - quadratic hashing of deep graphs;
+  - the retention of every response object.
+
+  (ULTRA-00340)
+- `ultra/slumber`: `SlumberConfig`'s resolution caches and the per-class type cache are safe for concurrent use; a burst of first resolutions on several threads could corrupt the shared map. The type cache no longer pins ClassLoaders (ULTRA-00340).
+- `ultra/slumber`: `appendModules` and `prependModules` keep the config's attributes. A type no module can slumber is resolved once per `Lookup`, not on every call (ULTRA-00340).
+- `ultra/slumber`, errors:
+  - Messages are bounded (no quadratic time on a wide rejected body).
+  - Map keys are escaped and cut, never inside a surrogate pair; C1 and bidi control characters in a reason or a key become `?`.
+  - Reflection's own argument mismatch no longer leaks JVM type names into the reason.
+  - `Redacted` failures carry no secret.
+  - (ULTRA-00340)
+- `ultra/slumber`: a one-shot `Iterable` is read once, and constructors run once per value (ULTRA-00340).
+- `ultra/slumber`: `JsonUtil.unwrap` is about 100 times faster on decimal numbers. `toJsonElement` handles sets, arrays and `Char`. A `JsonPrimitive` field holding `JsonNull` round-trips. `maxDepth = Int.MAX_VALUE` works for `JsonElement`s (ULTRA-00340).
+- `ultra/slumber`: a kotlinx-bridged polymorphic child whose `serialName` differs from Slumber's identifier is refused when the codec is built (ULTRA-00340).
+- `ultra/slumber`, polymorphism:
+  - Generic sealed children are awoken with the parent's type arguments.
+  - A field typed as an intermediate sealed class reads the root's custom discriminator and default.
+  - A non-data child class can be read back.
+  - A declared open or abstract child writes the runtime class.
+  - No stack overflow for self-referencing parents or defaults.
+  - (ULTRA-00340)
+- `ultra/slumber`: a generic `T` whose argument is nullable reads a null (`Box<String?>`, `Box<*>`, `Pair<A, B?>`). Data-class reads make fewer allocations (ULTRA-00340).
+- `ultra/slumber`, collections now read:
+  - star projections (`List<*>`, `Map<*, V>`, `Map<K, *>`);
+  - declared `Collection`, `ArrayList`, `HashSet`, `SortedSet`, `HashMap`, `SortedMap`;
+  - enum entries with a body, `Unit` fields, `java.sql` dates and a bare `Any()`;
+  - `awake(Array<String>::class, ...)`;
+  - `NaN` and infinite `Double`/`Float` keys.
+
+  Collections make fewer allocations (ULTRA-00340).
+- `karango/core`: a double that ArangoDB prints as an integer beyond the Long range (2^64 and up) reads as the `Double` it is (ULTRA-00340).
+- `funktor/cluster`: `RandomCacheStorage.put` and `getOrPut` work for a data-class category on MongoDB; they threw after the write since strict mode (ULTRA-00340).
+- `ultra/reflection`: `ReifiedKType` reifies a star-projected or unresolved type parameter to its upper bound instead of non-null `Any`.
+  - The result is nullable when the bound is, or at a `T?` use site.
+  - A parameter of an enclosing class (inner classes) reifies to the outer type's argument.
+  - With several bounds it takes the class bound.
+  - (ULTRA-00383)
+- `ultra/slumber`: a value under a star-projected type parameter is checked against its bound instead of read raw. For example, `data class NL<T : Number>(val v: List<T>)` read as `NL<*>` with `["x"]` now fails with an `AwakerException` (ULTRA-00383).
+- `ultra/slumber`: a declared `Comparable`, `CharSequence` or `Constable` (also as the bound of a star projection, e.g. `T : Comparable<T>`) is read with an instance check instead of throwing `IllegalStateException` "no known way to awake".
+  - A present value that is not an instance fails with an `AwakerException`, also in a nullable or optional field.
+  - Type arguments are not checked (`Comparable<String>` accepts an Int).
+  - A stored scalar is returned as is, so an enum, Char or value class written into such a field comes back as its String or number.
+  - (ULTRA-00383)
+- `ultra/common`: the kotlinx `RedactedSerializer` refuses `Redacted.PLACEHOLDER` as Slumber does, on every kotlinx format.
+  - On JSON it checks the raw token (quoted, or unquoted for a lenient `Json`).
+  - On other formats the inner value is read through a guarding decoder that refuses the placeholder from `decodeString()`, through value classes and nested or contextual serializers.
+  - A string-backed `T` (a value class, a custom or contextual string serializer) no longer reads the placeholder back as a real value. The decoded value is also compared.
+  - Not covered: a String field inside a structured `T` (a nested `Redacted` field guards itself).
+  - (ULTRA-00384)
+- `ultra/common`, security: an error of the inner serializer of a `Redacted` (type or validation) no longer quotes the input.
+  - It is a `SerializationException` with a fixed message and no cause.
+  - A missing field stays a `MissingFieldException` that names the fields only.
+  - Syntax errors are the format's own and may still quote the document (as before).
+  - (ULTRA-00384)
 
 ### Docs
 
@@ -558,6 +767,7 @@
   ULTRA-00375 made it real for Monko), `Ref` equality (an empty `_id` equals only itself) and `VaultHookScope` (ordering of
   deferred hooks, and what a deferred hook captures). Docs pages and LLM mirror: `Ref` resolve errors, `Ref` equality,
   deferred hook ordering (ULTRA-00374).
+- `ultra/cache`: the `Cache` KDoc says keys must keep `equals` and `hashCode` while cached; a key mutated in place is lost until `clear()` (ULTRA-00340).
 
 ## 0.120.0
 

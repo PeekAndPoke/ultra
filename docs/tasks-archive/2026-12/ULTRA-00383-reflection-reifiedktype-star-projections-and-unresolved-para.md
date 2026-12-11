@@ -1,8 +1,6 @@
 # ULTRA-00383: reflection: ReifiedKType star projections and unresolved parameters to the upper bound
 
-> **Status (2026-12-09): IN REVIEW.** Implemented on `wt/slumber-fixes`; gate rounds 1 and 2 not clean (1 MAJOR each),
-> fixed; round 3 not clean, fixed; round 4 CLEAN, final MINOR batch applied. Must not reach master before P1A-4
-> (ULTRA-00340 F3) and decision 1 (strict mode).
+> **Status (2026-12-11): DONE.** Implemented on `wt/slumber-fixes`; gate rounds 1 and 2 not clean (1 MAJOR each), fixed; round 3 not clean, fixed; round 4 CLEAN, final MINOR batch applied. Must not reach master before P1A-4 (ULTRA-00340 F3) and decision 1 (strict mode).
 >
 > **Part of:** ULTRA-00340 (Plan: Slumber deep review (correctness, performance, bugfixes, missing features))
 
@@ -225,3 +223,5 @@ connections on 27017 and a rerun hung; the agent cannot start docker. Rerun once
   second amendment). R3-1 to R3-6 fixed; round 2's correction text corrected; mutants RED; round 4 pending.
 - 2026-12-09: gate round 4 CLEAN; final MINOR batch M1 to M6 (KDoc, CHANGELOG, four decision-1 pins, cache
   mutants RED); DOCS follow-up needed for the two error-handling statements (Review record, M1).
+- 2026-12-11: DONE.
+- 2026-12-11: merged into master (923aaed24 with ULTRA-00340); master suite green after the fix forward (0ce76aa70): 41 modules, 18,476 tests, 0 failures. CHANGELOG written. DOCS follow-up ULTRA-00397.
