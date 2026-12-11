@@ -440,6 +440,33 @@
   - A format's special reading of a value reached through a value class or a contextual serializer is lost (HOCON duration syntax and polymorphism, cbor/protobuf `ByteArray`).
   - The error is masked.
   - (ULTRA-00384)
+- `funktor/auth`, behaviour change: auth mails (sign-up activation, sign-up attempt notice, password reset, password
+  changed) are sent by the background-job worker after the call returns, not in the request. Tokens are made on the
+  worker. The background-job workers must run (`launchWorkers { }`); without them auth mails wait in the queue and
+  nothing says so. `AuthMailJobsStartCheck` (`funktor/all`) refuses a jobs queue that is not stored, and
+  `AuthMailQueueStartCheck` an app wired by hand without an `AuthMailQueue`, both only when a realm has an
+  email-and-password provider (ULTRA-00391).
+- `funktor/auth`: `EmailAndPasswordAuth.Services(deps, mailQueue)` and `EmailAndPasswordAuth.Factory(deps, log,
+  mailQueue)` take the `AuthMailQueue`; `Services` gains `queueAuthMail(job)`, so an app's own `Services`
+  implementation no longer compiles until it adds it. `AuthMailPerformer.perform` answers `EmailResult?` (null:
+  nothing to send) (ULTRA-00391).
+- `funktor/auth`, behaviour change: a failed auth mail is retried (3 tries, 30 s apart), so a user may get it twice.
+  Each failed or throwing try revokes the tokens it issued: a mail that reported failure but arrived holds a dead
+  link, the retry's mail a live one. Repeated requests collapse: while a reset, notice or password-changed mail for
+  the same data waits, another request queues nothing (ULTRA-00391).
+- `funktor/auth`, behaviour change: `Messaging`, the email templates and the app's `AuthUserAdapter` (`loadById`,
+  `loadByEmail`) run on the worker, in a background job: a template that reads request state (the call, the session)
+  no longer finds it (ULTRA-00391).
+- `funktor/auth`, stored data: a reset job holds the address it was asked for, and its archived copy keeps it for 7
+  days (the job archive's expiry) (ULTRA-00391).
+- `funktor/auth`, operations: the jobs queue is shared state. During a rolling deploy, or with several apps on one
+  jobs queue, an auth mail job may be claimed by a node whose code does not know it; when all 3 tries land on such
+  nodes the job is archived and the mail is lost. Keep auth apps on their own jobs queue (ULTRA-00391).
+- `funktor/cluster`: a custom `BackgroundJobs.Queue` must honour `BackgroundJobQueued.dedupeKey` in
+  `queueIfNotPresent`; auth mails rely on it to collapse repeated requests (ULTRA-00391).
+- `funktor/testing`: depends on `funktor/cluster`. App tests that read `CapturedEmails` after a sign-up, re-send,
+  reset or password change call `kontainer.runQueuedJobs()` first, and do not launch the workers (they claim the jobs
+  in a race with it) (ULTRA-00391).
 
 ### New
 
@@ -524,6 +551,16 @@
   there is a 400 (ULTRA-00340).
 - `ultra/slumber`: `AwakerException.unknownDiscriminator` is true when a polymorphic discriminator is missing or
   unknown; `funktor/rest` answers fixed words for it and logs the known identifiers only (ULTRA-00340).
+- `funktor/auth`: `AuthMailQueue` (`funktor/all` wires `AuthMailJobQueue` on the background jobs), `AuthEscapes` (what
+  escapes an auth mail on the request path and on the worker), `AuthMailRealmUnknownException`; a failed
+  `SentMessage` for an auth mail that never reached a provider (ULTRA-00391).
+- `funktor/cluster`: `Handler.queueIfNotWaiting(data, key)`, one waiting job per caller key, for data whose 32-bit
+  hash is not a safe identity; it inserts once and throws on a storage failure, as `queue()` does (ULTRA-00391).
+- `funktor/testing`: `runQueuedJobs()` answers what ran (`QueuedJobsRun`); it pulls forward only never-tried jobs due
+  within `QueuedJobsRun.pullForward` (5 s), later jobs and retries wait. `runQueuedJobsStrictly()` fails on a failed
+  try or a job not run; `makeQueuedJobsDue()`, `backgroundJobsContaining()` (ULTRA-00391).
+- `funktor/messaging`: `CapturedEmails.parkSends()` / `releaseSends()`, `failSendsTo(..., throwing)` /
+  `stopFailingSends()`, `storeFailedBeforeSend()` (ULTRA-00391).
 
 ### Changed
 
@@ -576,6 +613,16 @@
   with its cause, control characters escaped (ULTRA-00051).
 - `funktor/rest`: the response cache is off; Slumber no longer caches slumbered values (ULTRA-00340).
 - `ultra/common`: depends on `kotlinx-serialization-json` at runtime (was test-only) (ULTRA-00384).
+- `funktor/auth`: on the worker only the worker's own stop and a `VirtualMachineError` escape an auth mail; an
+  `AssertionError` (a template's, say) or a foreign cancellation is a failed try: tokens revoked, a failed
+  `SentMessage`, a WARNING naming the class only, retried. On the request path a timeout is a failure, not an escape
+  (ULTRA-00391).
+- `funktor/auth`: a failed render or send is logged with the exception's class only, never its message, which may
+  quote the link (ULTRA-00391).
+- `funktor/auth`: an activation mail cuts the older links (cap, remove, trim) only after it was delivered; a failure
+  of that cut is logged and does not fail the try (ULTRA-00391).
+- `funktor/auth`: an auth mail job for a realm that has no email-and-password provider (yet) fails its try instead of
+  archiving as done (ULTRA-00391).
 
 ### Fixes
 
@@ -759,6 +806,8 @@
   - A missing field stays a `MissingFieldException` that names the fields only.
   - Syntax errors are the format's own and may still quote the document (as before).
   - (ULTRA-00384)
+- `funktor/auth`, security: the time an auth route takes no longer tells whether a mail went out (account
+  enumeration by timing; ULTRA-00051's cancel window included) (ULTRA-00391).
 
 ### Docs
 

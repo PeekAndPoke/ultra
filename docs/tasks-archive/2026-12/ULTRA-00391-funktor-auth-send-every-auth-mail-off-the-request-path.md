@@ -1,7 +1,6 @@
 # ULTRA-00391: funktor-auth: send every auth mail off the request path
 
-> **Status (2026-12-11): IN PROGRESS.** Steps 1 and 2 landed. Gate: round 1 and 2 NOT clean, fixed; round 3 CLEAN in
-> all three charters (gate done); the round 3 MINOR batch is committed for the coordinator's merge.
+> **Status (2026-12-11): DONE.** Strict gate: rounds 1 and 2 not clean, fixed; round 3 CLEAN in all three charters; MINOR batch b24ed9380. Merged into master `5a1b7e166` after the merged tree was tested; master suite 18,560/0. DOCS follow-up ULTRA-00398.
 >
 > **Part of:** ULTRA-00250 (Epic: Route auth and error disclosure)
 
@@ -608,3 +607,5 @@ checked by the coordinator.
 - 2026-12-10: gate round 2 NOT clean (1 MAJOR, test gap); ledger copied; every row fixed except S2-m2 and S2-m3 (pooled); decision 2 corrected; round 3 waits for the maintainer (kraft-msg).
 - 2026-12-11: parked-sender flake: cause found and proven (TTL sweep of a token born expired in a time-shifted test helper; no account retired), test helper fixed (kraft-msg).
 - 2026-12-11: gate round 3 CLEAN (gate done); MINOR batch committed for the merge (kraft-msg).
+- 2026-12-11: master merged into the branch (547e23d02, no conflicts), one hand-wired test app registers the mail queue (aea5ffd37); merged into master (5a1b7e166); full suite 41 modules, 18,560 tests, 0 failures. CHANGELOG written; DOCS follow-up ULTRA-00398. Archived.
+- 2026-12-11: DONE.
