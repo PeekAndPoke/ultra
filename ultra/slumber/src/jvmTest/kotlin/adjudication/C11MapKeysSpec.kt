@@ -2,9 +2,14 @@ package io.peekandpoke.ultra.slumber.adjudication
 
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
+import io.peekandpoke.ultra.common.TypedAttributes
 import io.peekandpoke.ultra.datetime.MpLocalTime
+import io.peekandpoke.ultra.slumber.Awaker
 import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.Codec
+import io.peekandpoke.ultra.slumber.SlumberConfig
+import io.peekandpoke.ultra.slumber.SlumberModule
+import io.peekandpoke.ultra.slumber.Slumberer
 import io.peekandpoke.ultra.slumber.SlumbererException
 import io.peekandpoke.ultra.slumber.JsonUtil.toJsonElement
 import io.peekandpoke.ultra.slumber.awake
@@ -13,6 +18,7 @@ import io.peekandpoke.ultra.slumber.slumber
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.time.LocalTime
+import kotlin.reflect.KType
 import kotlin.reflect.typeOf
 
 // ULTRA-00340 step D, cluster C-11: map keys.
@@ -30,6 +36,28 @@ data class C11Stats(
  * Step D of ULTRA-00340, cluster C-11. The REST (`SlumberRestCodec.serialize`) and Monko (`Document(slumbered)` through
  * the driver's codec registry) legs were probed once outside this module and deleted; see the ledger.
  */
+/** An app codec that writes and reads an MpLocalTime as the digits "HHMM", text only. */
+object C11HhMmModule : SlumberModule {
+    private val hhmm = Regex("[0-9]{4}")
+
+    private val awaker = object : Awaker {
+        override fun awake(data: Any?, context: Awaker.Context): Any? = (data as? String)
+            ?.takeIf { hhmm.matches(it) }
+            ?.let { MpLocalTime.of(it.take(2).toInt(), it.drop(2).toInt(), 0, 0) }
+    }
+
+    private val slumberer = object : Slumberer {
+        override fun slumber(data: Any?, context: Slumberer.Context): Any? =
+            (data as? MpLocalTime)?.let { "%02d%02d".format(it.hour, it.minute) }
+    }
+
+    override fun getAwaker(type: KType, attributes: TypedAttributes): Awaker? =
+        awaker.takeIf { type.classifier == MpLocalTime::class }
+
+    override fun getSlumberer(type: KType, attributes: TypedAttributes): Slumberer? =
+        slumberer.takeIf { type.classifier == MpLocalTime::class }
+}
+
 @JvmInline
 value class C11Time(val time: MpLocalTime)
 
@@ -133,6 +161,14 @@ class C11MapKeysSpec : StringSpec({
         codec.awake(typeOf<Map<C11Slot, String>>(), written) shouldEqualStrictly wrapped
         codec.awake(typeOf<Map<C11Opening, String>>(), mapOf("37230" to "b")) shouldEqualStrictly
                 mapOf(C11Opening(LocalTime.of(10, 20, 30)) to "b")
+
+        // An app codec that reads the digits as text gets the text when it refuses the number (strict round 5).
+        val app = Codec(SlumberConfig.default.prependModules(C11HhMmModule))
+        val opening = mapOf(MpLocalTime.of(10, 30, 0, 0) to "open")
+        val appWritten = app.slumber(typeOf<Map<MpLocalTime, String>>(), opening)
+        appWritten shouldEqualStrictly mapOf("1030" to "open")
+        app.awake(typeOf<Map<MpLocalTime, String>>(), appWritten) shouldEqualStrictly opening
+        shouldThrow<AwakerException> { app.awake(typeOf<Map<MpLocalTime, String>>(), mapOf("37230123" to "x")) }
         shouldThrow<AwakerException> { codec.awake(typeOf<MpLocalTime>(), "37230123") }
     }
 })

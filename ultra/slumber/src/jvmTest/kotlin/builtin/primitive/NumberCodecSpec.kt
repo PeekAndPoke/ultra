@@ -1,15 +1,28 @@
 package io.peekandpoke.ultra.slumber.builtin.primitive
 
+import io.kotest.core.spec.style.StringSpec
+import io.kotest.matchers.shouldBe
 import io.peekandpoke.ultra.common.tuple
 import io.peekandpoke.ultra.reflection.TypeRef
+import io.peekandpoke.ultra.slumber.Codec
+import io.peekandpoke.ultra.slumber.awake
 import io.peekandpoke.ultra.slumber.builtin.AwakerSpecHelper
 import io.peekandpoke.ultra.slumber.builtin.SlumbererSpecHelper
 import java.math.BigDecimal
 import java.math.BigInteger
+import kotlin.reflect.typeOf
 
 class NumberAwakerSpec : AwakerSpecHelper(
     type = TypeRef.Number, nonNullSamples = awakeNonNull, nullableSamples = awakeNullable
 )
+
+/** The text "NaN" into a Number, checked by isNaN: `shouldBe` never equals NaN (ULTRA-00340 strict round 4, S4-1). */
+class NumberAwakerNaNSpec : StringSpec({
+    "Awaking a kotlin.Number and a kotlin.Number? from 'NaN' (kotlin.String) gives NaN" {
+        (Codec.default.awake(typeOf<Number>(), "NaN") as Double).isNaN() shouldBe true
+        (Codec.default.awake(typeOf<Number?>(), "NaN") as Double).isNaN() shouldBe true
+    }
+})
 
 class NumberSlumberSpec : SlumbererSpecHelper(
     type = TypeRef.Number, nonNullSamples = slumberNonNull, nullableSamples = slumberNullable
@@ -40,7 +53,7 @@ private val awakeNonNull = listOf(
 )
 
 /**
- * Samples that are refused. Awaking a Number must throw. Awaking a Number? must give null.
+ * Samples that are refused. Awaking a Number must throw. Awaking a Number? must throw too; only a null gives null.
  */
 private val awakeNullable = listOf(
     "1e999",

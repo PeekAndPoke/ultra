@@ -42,7 +42,7 @@ private val awakeNonNull = listOf(
 )
 
 /**
- * Samples that are refused. Awaking a Float must throw. Awaking a Float? must give null.
+ * Samples that are refused. Awaking a Float must throw. Awaking a Float? must throw too; only a null gives null.
  */
 private val awakeNullable = listOf(
     "nan",

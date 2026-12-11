@@ -35,7 +35,7 @@ private val awakeNonNull = listOf(
 )
 
 /**
- * Samples that are refused. Awaking a String must throw. Awaking a String? must give null.
+ * Samples that are refused. Awaking a String must throw. Awaking a String? must throw too; only a null gives null.
  */
 private val awakeNullable = listOf(
     null,

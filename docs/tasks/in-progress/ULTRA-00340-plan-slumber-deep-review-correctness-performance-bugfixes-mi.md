@@ -2798,7 +2798,8 @@ No new failure outside the ULTRA-00381 and ULTRA-00382 lists.
   `JsonElement`s and `String` included; it was a `BigInteger` (decisions 54, 55). Karango reads a double that
   ArangoDB prints as such an integer (2^64 and up) as the `Double` it is.
 - Fixed: a `Double`, `Float` or `Number` reads the texts `"NaN"`, `"Infinity"` and `"-Infinity"` exactly, as before; ArangoDB's
-  driver stores a non-finite number as such text. An `Any` field reads it back as the String (decision 59). Upgrading
+  driver stores a non-finite number as such text. A free-form position (`Any`, `Serializable`, `Comparable`, and elements and values of those types)
+  reads it back as the String (decision 59). Upgrading
   note: a NaN inside a `JsonElement` read on MongoDB is refused when written back (JSON has no NaN).
 - Fixed: `MpLocalTime` and `java.time.LocalTime` map keys read the integer text they are written as (decision 58).
 - Breaking: depth counts containers only: a null field takes no step on write, and a free-form field (`Any`, `Map`,
@@ -2900,8 +2901,7 @@ strings, so master-written ArangoDB documents with a non-finite number stop load
 | # | Charter | Finding | Verdict | Change |
 |---|---|---|---|---|
 | D3-M1 | domain | `MpLocalTime` and `java.time.LocalTime` map keys are written as integer text that the time awakers refuse (the "F5 Q" pin, `RoundTripMatrixSpec.kt:57-58`) | CONFIRMED (coordinator) | Decision 58: `MapAwaker` hands such a key's text `0` or `[1-9][0-9]{0,18}` to the awaker as a number; as a key only, a value still refuses the text. Pin removed, the matrix rows round-trip. C11 test (written forms, refused forms `037230`, `+37230`, `-1`, padded, fractional). Both-backend specs: insert, `findById`, raw keys, save over, `findById`; a Karango document written in master's shape (the same object key) reads |
-| NaN | security probe | a non-finite `Double`/`Float` on ArangoDB: insert throws after the write, master-written documents stop loading | CONFIRMED (experiment) | Decision 59: `Double` and `Float` read exactly `"NaN"`, `"Infinity"`, `"-Infinity"`; other spellings refused, `Any` keeps the String. (Round 4: `Number` reads them too; this row said "`Number`
-refuses them", which no decision says.) `MapAwaker`'s own key texts removed (redundant). Both-backend specs, raw text pinned: ArangoDB `"d":"NaN"` (text, `Any` reads the String back), MongoDB `{"$numberDouble": "NaN"}` (a Double) |
+| NaN | security probe | a non-finite `Double`/`Float` on ArangoDB: insert throws after the write, master-written documents stop loading | CONFIRMED (experiment) | Decision 59: `Double` and `Float` read exactly `"NaN"`, `"Infinity"`, `"-Infinity"`; other spellings refused, `Any` keeps the String. (Round 4: `Number` reads them too; this row said "`Number` refuses them", which no decision says.) `MapAwaker`'s own key texts removed (redundant). Both-backend specs, raw text pinned: ArangoDB `"d":"NaN"` (text, `Any` reads the String back), MongoDB `{"$numberDouble": "NaN"}` (a Double) |
 | D3-m2 | domain | a NaN inside a `JsonElement` read on MongoDB is refused on save | recorded (decision 59) | none: docs/upgrading note |
 | m | impl | `refuseBigIntegers` walks a scalar in `KotlinXJsonPrimitiveCodec`, `InstanceOfAwaker`, `StringAwaker` | CONFIRMED | `refuseBigInteger`: the scalar check alone |
 | m | impl | the big-integer search allocates on the no-hit path | CONFIRMED | `pathToBeyondLong` returns null or the path, built innermost first only on a hit; scalars are not descended into. Map and collection iterators remain (behaviour-equivalent, no test: an allocation count is too fragile on the JIT) |
@@ -2943,6 +2943,23 @@ waits for the maintainer (the fourth round without a clean one).
 
 Mutants (restored identical, `cmp`): U1 `toNumber` drops the texts: Slumber RED 5 (C10, `NumberAwakerSpec`), and on
 the Karango spec RED 1 ("Cannot read root.n: expected Number, got String"); U2 no value-class unwrap: RED 1 (C11).
+
+## Strict gate F1 to F5, round 5 (rung 3, 2026-12-11)
+
+CLEAN in all three charters: the strict gate for F1 to F5 is passed. One MINOR batch follows in one commit, checked by
+the coordinator's diff review.
+
+| # | Charter | Finding | Verdict | Change |
+|---|---|---|---|---|
+| R5-m1 | security MINOR, domain and impl NIT | a time key's integer text is always handed over as a number: an app codec for `MpLocalTime`/`LocalTime` that reads digits as text breaks | CONFIRMED | `MapAwaker` offers the number first and, when the key awaker refuses it, the original text (in a fresh context). The simpler of the two options: checking for the built-in chain would unwrap the non-null and value-class wrappers. Residual: an app awaker that reads both a number and digit text gets the number. C11 case with a prepended module writing `"HHMM"` |
+| R5-n1 | ledger | the round-3 NaN row is broken over two lines | FIXED | Joined |
+| R5-n2 | impl | `number.kt` cites decision 59 for the non-finite texts | FIXED | "decision 3; strict round 4, S4-1" |
+| R5-n3 | domain | proposed CHANGELOG: "an `Any` field" | FIXED | "a free-form position (`Any`, `Serializable`, `Comparable`, and elements and values of those types)" |
+| R5-n4 | impl | "Awaking a X? must give null" in the primitive codec specs is stale | FIXED | "must throw too; only a null gives null", in the ten specs that carry it |
+| R5-n5 | impl | `NumberAwakerSpec` lacks the text `"NaN"` | FIXED | `NumberAwakerNaNSpec`, checked by `isNaN` (`shouldBe` never equals NaN) |
+| R5-n6 | domain | a `Map<JsonPrimitive, V>` with a numeric key round-trips in master's shape | NOTE | Not a regression; no fix |
+
+Mutant (restored identical, `cmp`): V1 no retry with the text: RED (C11).
 
 ## History
 
@@ -3054,3 +3071,5 @@ the Karango spec RED 1 ("Cannot read root.n: expected Number, got String"); U2 n
   all findings fixed, 14 mutants RED; R8 relabelled, R12 added. Round 4 at rung 3 next.
 - 2026-12-11: strict gate F1 to F5 round 4 (rung 3) NOT clean (1 MAJOR, S4-1: `Number` refused the non-finite
   texts); fixed with the value-class time key and four NITs; 2 mutants RED. Round 5 waits for the maintainer.
+- 2026-12-11: strict gate F1 to F5 round 5 (rung 3) CLEAN in all three charters; the MINOR batch (time-key text retry,
+  six ledger and spec NITs) applied in one commit.

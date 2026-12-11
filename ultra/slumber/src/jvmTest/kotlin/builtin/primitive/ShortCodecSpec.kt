@@ -37,7 +37,7 @@ private val awakeNonNull = listOf(
 )
 
 /**
- * Samples that are refused. Awaking a Short must throw. Awaking a Short? must give null.
+ * Samples that are refused. Awaking a Short must throw. Awaking a Short? must throw too; only a null gives null.
  */
 private val awakeNullable = listOf(
     Short.MAX_VALUE + 1L,

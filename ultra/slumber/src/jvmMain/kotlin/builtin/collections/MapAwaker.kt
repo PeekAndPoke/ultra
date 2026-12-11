@@ -3,6 +3,7 @@ package io.peekandpoke.ultra.slumber.builtin.collections
 import io.peekandpoke.ultra.datetime.MpLocalTime
 import io.peekandpoke.ultra.reflection.ReifiedKType
 import io.peekandpoke.ultra.slumber.Awaker
+import io.peekandpoke.ultra.slumber.AwakerException
 import java.time.LocalTime
 import java.util.TreeMap
 import kotlin.reflect.KClass
@@ -16,7 +17,7 @@ import kotlin.reflect.typeOf
  * raw keys that read as the same key are an `AwakerException` (P4C-7). A `Double` or `Float` key reads the texts
  * `"NaN"`, `"Infinity"` and `"-Infinity"` as any value does (decisions 40 (a), 59). A `MpLocalTime` or
  * `java.time.LocalTime` key, or a value class over one, reads the integer text it is written as, `0` or digits
- * without a leading zero (decision 58); only as a key.
+ * without a leading zero (decision 58), and the text itself when its awaker refuses the number; only as a key.
  */
 class MapAwaker private constructor(
     private val keyType: KType,
@@ -64,6 +65,25 @@ class MapAwaker private constructor(
 
     private val integerTextKey: Boolean = writesIntegerText(keyType)
 
+    /**
+     * Awakes the raw key [k]. A time key's integer text is offered as its number first; when the awaker refuses that
+     * (an app codec that reads the text, say), the text itself (decision 58, strict round 5).
+     */
+    private fun awakeKey(keyAwaker: Awaker, k: Any?, at: Awaker.Context, context: Awaker.Context): Any? {
+        val number = if (integerTextKey && k is String && writtenIntegerText.matches(k)) k.toLongOrNull() else null
+
+        if (number != null) {
+            try {
+                return context.codec.awake(keyAwaker, keyType, number, at)
+            } catch (_: AwakerException) {
+                // Read the text as written, in a fresh context: the failed attempt may have left a note on [at].
+                return context.codec.awake(keyAwaker, keyType, k, context.stepIntoMapKey(k))
+            }
+        }
+
+        return context.codec.awake(keyAwaker, keyType, k, at)
+    }
+
     /** Awakes keys and values through their own types. Input that is not a `Map` awakes to `null`. */
     override fun awake(data: Any?, context: Awaker.Context): Any? {
 
@@ -79,8 +99,7 @@ class MapAwaker private constructor(
         data.forEach { (k, v) ->
             // The key reaches a path only quoted, escaped and cut (P1C-2, P1C-5).
             val at = context.stepIntoMapKey(k)
-            val raw = if (integerTextKey && k is String && writtenIntegerText.matches(k)) k.toLongOrNull() ?: k else k
-            val key = context.codec.awake(keyAwaker, keyType, raw, at)
+            val key = awakeKey(keyAwaker, k, at, context)
 
             val taken = try {
                 // put, not only containsKey: a TreeMap checks the first key's ordering only on put

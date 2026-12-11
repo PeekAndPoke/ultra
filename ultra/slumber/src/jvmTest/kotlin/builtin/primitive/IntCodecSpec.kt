@@ -37,7 +37,7 @@ private val awakeNonNull = listOf(
 )
 
 /**
- * Samples that are refused. Awaking an Int must throw. Awaking an Int? must give null.
+ * Samples that are refused. Awaking an Int must throw. Awaking an Int? must throw too; only a null gives null.
  */
 private val awakeNullable = listOf(
     Int.MAX_VALUE + 1L,

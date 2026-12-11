@@ -24,7 +24,7 @@ private val awakeNonNull = listOf(
 )
 
 /**
- * Samples that are refused. Awaking a Char must throw. Awaking a Char? must give null.
+ * Samples that are refused. Awaking a Char must throw. Awaking a Char? must throw too; only a null gives null.
  */
 private val awakeNullable = listOf(
     "true",

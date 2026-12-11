@@ -37,7 +37,7 @@ private val awakeNonNull = listOf(
 )
 
 /**
- * Samples that are refused. Awaking a Byte must throw. Awaking a Byte? must give null.
+ * Samples that are refused. Awaking a Byte must throw. Awaking a Byte? must throw too; only a null gives null.
  */
 private val awakeNullable = listOf(
     (Byte.MAX_VALUE + 1),
