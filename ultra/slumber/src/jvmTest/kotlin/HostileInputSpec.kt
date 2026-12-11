@@ -410,6 +410,7 @@ class HostileInputSpec : StringSpec({
         error.message shouldBe "Cannot read root.box: amount must not be negative"
         error.expectedType?.classifier shouldBe HiGuarded::class
         (error.cause is IllegalArgumentException) shouldBe true
+        error.constructorFailure shouldBe true
     }
 
     "any other constructor failure names only its class" {
@@ -418,6 +419,10 @@ class HostileInputSpec : StringSpec({
         error.message shouldBe "Cannot read root: its constructor threw UnsupportedOperationException"
         error.message!! shouldNotContain "unlucky"
         (error.cause is UnsupportedOperationException) shouldBe true
+        error.constructorFailure shouldBe true
+
+        // Slumber's own refusal is no constructor failure.
+        shouldThrow<AwakerException> { codec.awake(typeOf<HiNode>(), "x") }.constructorFailure shouldBe false
     }
 
     "a JVM Error thrown by a constructor passes unchanged (m1, strict gate round 1)" {
@@ -435,6 +440,7 @@ class HostileInputSpec : StringSpec({
         error.reason shouldBe "an argument does not fit its constructor parameter"
         error.recoverable shouldBe false
         (error.cause is IllegalArgumentException) shouldBe true
+        error.constructorFailure shouldBe false
     }
 
     "a reason carries no C1 or bidi control, and a key is cut between surrogate pairs (m2)" {

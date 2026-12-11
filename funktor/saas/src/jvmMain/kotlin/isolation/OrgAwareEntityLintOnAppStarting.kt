@@ -22,8 +22,8 @@ import kotlin.reflect.full.primaryConstructor
  * any `Storable`; not a collection or map of them, maintainer 2026-12-10), or a field named like one
  * ([ORG_FIELD_NAMES]). A base type over [OrgAware] subtypes is [OrgIsolationBootCheck]'s, an error there.
  *
- * Nothing it meets stops the start: a failure, a `StackOverflowError` from a cycle in polymorphic child types
- * included, is a warning naming what could not be checked. Only an `OutOfMemoryError` is rethrown; the start
+ * Nothing it meets stops the start: a failure, Slumber's refusal of a cycle in polymorphic child types included, is
+ * a warning naming what could not be checked. Only an `OutOfMemoryError` is rethrown; the start
  * reports that as an error, as for any start check that throws.
  */
 class OrgAwareEntityLintOnAppStarting(
@@ -125,8 +125,8 @@ class OrgAwareEntityLintOnAppStarting(
     private fun <T> attempt(log: Logger, what: String, block: () -> T): T? = try {
         block()
     } catch (e: Throwable) {
-        // Throwable: reflection fails with Errors too (KotlinReflectionInternalError), getChildren with a
-        // StackOverflowError on a childTypes cycle; only an OutOfMemoryError is rethrown
+        // Throwable: reflection fails with Errors too (KotlinReflectionInternalError), getChildren with an
+        // IllegalStateException on a childTypes cycle; only an OutOfMemoryError is rethrown
         if (e is OutOfMemoryError) throw e
 
         val message = "could not check $what (${e::class.simpleName}), see the log"

@@ -2961,6 +2961,28 @@ the coordinator's diff review.
 
 Mutant (restored identical, `cmp`): V1 no retry with the text: RED (C11).
 
+## Fix forward after the master merge, gate round 1 (rung 2, 2026-12-11)
+
+Master went red after the merge (16 failures); 20efde917 fixed it forward. Its strict gate round 1 was NOT clean (2
+MAJORs, ledger `ledger-340-fwd.md` of the coordinator). The batch, one commit on top:
+
+| ID | Change |
+|---|---|
+| FW1-M1 | `AwakerException.constructorFailure`, set by `callConstructor`. `SlumberRestCodec.awakeBody` rethrows the cause when it is set and the cause is no `IllegalArgumentException`/`IllegalStateException`: a constructor's bug is a 500 again (ULTRA-00053). Not by cause type: CollectionAwaker and MapAwaker refuse client data with ClassCastException/NullPointerException causes |
+| FW1-M2 | `AwakerException.unknownDiscriminator`, set by `PolymorphicAwaker` for a missing or unknown identifier. The REST answer says "the type discriminator is missing or unknown"; Slumber's line, with the known identifiers, goes to the log only. Slumber's message is unchanged (QUESTION 2 stays open) |
+| MINORs | map arm specs (require under a map value, a map key, a map in a list, an escaped 64+ character key; trace free of the secret); `logs` dropped from `isThroughMap`; cause-rule comment; the `InvocationTargetException` fallback documented as for custom awakers; stale KDocs (awakeBody, the spec class, saas StackOverflowError prose, StoredAwakerSpec); the `StackOverflowError` arm of `OrgOwnedTypes.explain` kept as a defence; `CsrfSecretStartCheck` names the override idiom and what an unset variable does, pinned by a spec |
+
+Mutants, each RED for the right reason and restored identical: FM1 (constructor arm never fires), FM1b (marker not
+set in `callConstructor`), FM2 (discriminator arm dropped), FM2b (marker not set in `PolymorphicAwaker`), FM3 (the
+require arm wins over the map arm), FM4 (`[key "` operand dropped).
+
+**Proposed CHANGELOG entries:**
+
+- `AwakerException.constructorFailure`: true when a constructor threw the failure (its `cause`). Funktor's REST codec
+  answers a 500 for one that is no `IllegalArgumentException`/`IllegalStateException`.
+- `AwakerException.unknownDiscriminator`: true when a polymorphic discriminator is missing or unknown. Funktor's REST
+  codec answers fixed words for it; the known identifiers go to the log only.
+
 ## History
 
 - 2026-11-14: created on the maintainer's word ("plan the deep review of the slumber module next"); briefing by a
@@ -3073,3 +3095,5 @@ Mutant (restored identical, `cmp`): V1 no retry with the text: RED (C11).
   texts); fixed with the value-class time key and four NITs; 2 mutants RED. Round 5 waits for the maintainer.
 - 2026-12-11: strict gate F1 to F5 round 5 (rung 3) CLEAN in all three charters; the MINOR batch (time-key text retry,
   six ledger and spec NITs) applied in one commit.
+- 2026-12-11: master red after the merge, fixed forward (20efde917); its gate round 1 NOT clean (FW1-M1, FW1-M2);
+  both MAJORs and the MINORs fixed with two `AwakerException` markers, 6 mutants RED.

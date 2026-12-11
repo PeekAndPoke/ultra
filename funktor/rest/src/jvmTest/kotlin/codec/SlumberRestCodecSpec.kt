@@ -14,14 +14,9 @@ import io.peekandpoke.ultra.reflection.kType
 import io.peekandpoke.ultra.slumber.SlumberConfig
 
 /**
- * A request body is CLIENT-supplied, so a value REJECTED by a type's `init { require(...) }` is a
- * client error (400) — not an internal server error.
- *
- * Value classes are constructed reflectively while awaking, so the failure arrives wrapped in a
- * `java.lang.reflect.InvocationTargetException`, which is neither an `AwakerException` (slumber
- * would handle it) nor a [CouldNotConvertException] (the status pages map it to 400). Left alone it
- * became a 500 plus an internal-error log line per request. The URI-param path already normalizes this case
- * (`IncomingValueClassConverter` → fail-closed 404); this pins the body path.
+ * A request body is CLIENT-supplied: a value Slumber or a type's `init { require(...) }` refuses is a 400
+ * ([CouldNotConvertException]), and its answer shows no value, no package and no input. A constructor's bug stays a
+ * 500 (ULTRA-00053).
  */
 class SlumberRestCodecSpec : StringSpec({
 
@@ -98,8 +93,8 @@ class SlumberRestCodecSpec : StringSpec({
             codec.deserialize(kType<Attrs>().type, """{"attrs":{"$secret.with.dots":null}}""")
         }
 
-        thrown.message shouldBe
-                "Could not convert request body to '${kType<Attrs>().type}': a value inside a map is missing or of the wrong type"
+        thrown.message shouldBe "Could not convert request body to '${kType<Attrs>().type}': " +
+                "a value inside a map is missing or of the wrong type"
 
         withClue("nor does the cause: the 400 log and a superuser's trace show it (ULTRA-00053 round 3)") {
             thrown.stackTraceToString() shouldNotContain secret
@@ -126,6 +121,76 @@ class SlumberRestCodecSpec : StringSpec({
         shouldThrow<CouldNotConvertException> {
             codec.deserialize(kType<GuardedBody>().type, """{"amount":-1}""")
         }
+    }
+
+    "a constructor that throws anything but IllegalArgumentException or IllegalStateException is a 500" {
+        // A server bug, not the client's value: its exception propagates (ULTRA-00053).
+        shouldThrow<NullPointerException> {
+            codec.deserialize(kType<Exploding>().type, """{"v":13}""")
+        }
+
+        shouldThrow<CouldNotConvertException> {
+            codec.deserialize(kType<Exploding>().type, """{"v":-1}""")
+        }.clientMessage shouldBe
+                "Could not convert request body to 'Exploding': a value does not satisfy its type's constraints"
+    }
+
+    "a polymorphic discriminator that is missing or unknown answers fixed words, no identifier and no package" {
+        listOf("""{"shape":{"r":1}}""", """{"shape":{"_type":"$secret","r":1}}""").forEach { body ->
+            val thrown = shouldThrow<CouldNotConvertException> {
+                codec.deserialize(kType<Drawing>().type, body)
+            }
+
+            withClue(body) {
+                thrown.clientMessage shouldBe
+                        "Could not convert request body to 'Drawing': the type discriminator is missing or unknown"
+                thrown.clientMessage shouldNotContain "Circle"
+                thrown.clientMessage shouldNotContain "io.peekandpoke."
+                // The log keeps Slumber's line, the known identifiers with it.
+                thrown.message shouldContain "${Shape.Circle::class.qualifiedName}"
+                thrown.stackTraceToString() shouldNotContain secret
+            }
+        }
+    }
+
+    "a require refused under a MAP value answers the map words: the map arm wins" {
+        val thrown = shouldThrow<CouldNotConvertException> {
+            codec.deserialize(kType<IdMap>().type, """{"ids":{"$secret":"  "}}""")
+        }
+
+        thrown.message shouldBe "Could not convert request body to '${kType<IdMap>().type}': " +
+                "a value inside a map is missing or of the wrong type"
+        thrown.stackTraceToString() shouldNotContain secret
+    }
+
+    "a map KEY that does not read names no path" {
+        val thrown = shouldThrow<CouldNotConvertException> {
+            codec.deserialize(kType<IntKeys>().type, """{"m":{"$secret":"x"}}""")
+        }
+
+        thrown.message shouldBe "Could not convert request body to '${kType<IntKeys>().type}': " +
+                "a value inside a map is missing or of the wrong type"
+        thrown.stackTraceToString() shouldNotContain secret
+    }
+
+    "a failure in a map inside a list names no path" {
+        val thrown = shouldThrow<CouldNotConvertException> {
+            codec.deserialize(kType<Rows>().type, """{"rows":[{"$secret":null}]}""")
+        }
+
+        thrown.message shouldBe "Could not convert request body to '${kType<Rows>().type}': " +
+                "a value inside a map is missing or of the wrong type"
+        thrown.stackTraceToString() shouldNotContain secret
+    }
+
+    "a map key with escapes and over 64 characters names no path either" {
+        val thrown = shouldThrow<CouldNotConvertException> {
+            codec.deserialize(kType<Attrs>().type, """{"attrs":{"\"$secret\\${"x".repeat(70)}":null}}""")
+        }
+
+        thrown.message shouldBe "Could not convert request body to '${kType<Attrs>().type}': " +
+                "a value inside a map is missing or of the wrong type"
+        thrown.stackTraceToString() shouldNotContain secret
     }
 
     // ULTRA-00294: the date awakers threw on a zone they could not read, which made this a 500.
@@ -173,3 +238,26 @@ data class GuardedBody(val amount: Int) {
         require(amount >= 0) { "amount must not be negative" }
     }
 }
+
+/** An `init` with a `require` and a bug: 13 throws a NullPointerException. */
+data class Exploding(val v: Int) {
+    init {
+        require(v >= 0) { "v must not be negative" }
+        if (v == 13) throw NullPointerException("unlucky")
+    }
+}
+
+/** Children without @SerialName: their identifiers are qualified class names. */
+sealed interface Shape {
+    data class Circle(val r: Int) : Shape
+
+    data class Square(val s: Int) : Shape
+}
+
+data class Drawing(val shape: Shape)
+
+data class IdMap(val ids: Map<String, VcId>)
+
+data class IntKeys(val m: Map<Int, String>)
+
+data class Rows(val rows: List<Map<String, String>>)

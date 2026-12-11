@@ -1,6 +1,7 @@
 package io.peekandpoke.ultra.slumber.builtin.polymorphism
 
 import io.peekandpoke.ultra.slumber.Awaker
+import io.peekandpoke.ultra.slumber.AwakerException
 import io.peekandpoke.ultra.slumber.kindOf
 import kotlin.reflect.KType
 
@@ -15,7 +16,8 @@ import kotlin.reflect.KType
  *
  * Refuses with an `AwakerException` that names the discriminator (never the input's value): input that is not a
  * map, a discriminator that is not a String (ULTRA-00340 decision 2), and a missing or unknown identifier without a
- * [default]. This holds for a nullable [type] too (decision 1); only a null input reads as null.
+ * [default]. This holds for a nullable [type] too (decision 1); only a null input reads as null. A missing or unknown
+ * identifier is marked [AwakerException.unknownDiscriminator], as its reason lists the known identifiers.
  */
 class PolymorphicAwaker(
     private val discriminator: String,
@@ -47,17 +49,22 @@ class PolymorphicAwaker(
         }
 
         val target = when (val identifier = data[discriminator]) {
-            null -> default ?: context.reject(
-                input = data,
-                expectedType = type,
-                reason = "the discriminator '$discriminator' is missing (known identifiers: $known)",
-            )
+            null -> default ?: unknownDiscriminator {
+                context.reject(
+                    input = data,
+                    expectedType = type,
+                    reason = "the discriminator '$discriminator' is missing (known identifiers: $known)",
+                )
+            }
 
-            is String -> map[identifier] ?: default ?: context.reject(
-                input = data,
-                expectedType = type,
-                reason = "the discriminator '$discriminator' holds an unknown identifier (known identifiers: $known)",
-            )
+            is String -> map[identifier] ?: default ?: unknownDiscriminator {
+                context.reject(
+                    input = data,
+                    expectedType = type,
+                    reason = "the discriminator '$discriminator' holds an unknown identifier " +
+                            "(known identifiers: $known)",
+                )
+            }
 
             else -> context.reject(
                 input = data,
@@ -67,5 +74,13 @@ class PolymorphicAwaker(
         }
 
         return context.awake(target, data)
+    }
+
+    /** Runs [refuse], marking its [AwakerException] as [AwakerException.unknownDiscriminator]. */
+    private inline fun unknownDiscriminator(refuse: () -> Nothing): Nothing = try {
+        refuse()
+    } catch (e: AwakerException) {
+        e.unknownDiscriminator = true
+        throw e
     }
 }

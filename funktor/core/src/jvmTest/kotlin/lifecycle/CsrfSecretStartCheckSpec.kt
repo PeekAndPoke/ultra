@@ -60,6 +60,27 @@ class CsrfSecretStartCheckSpec : StringSpec({
         error.stackTraceToString() shouldNotContain "a-long-random-secret"
     }
 
+    "with the variable unset, a bare optional substitution refuses to load, the override idiom gives the placeholder" {
+        // A name no environment sets; HOW_TO_SET says the same of CSRF_SECRET.
+        val unset = "ULTRA_TEST_UNSET_CSRF_SECRET_4711"
+        System.getenv(unset) shouldBe null
+
+        fun load(security: String) = AppConfig.of<CsrfSecretTestConfig>(
+            ConfigFactory.parseString(
+                """
+                ktor { deployment { environment = "prod" } }
+                funktor { security { $security, csrfTtlMillis = 300000 } }
+                """.trimIndent()
+            ).resolve()
+        )
+
+        shouldThrow<ConfigError> { load("csrfSecret = ${'$'}{?$unset}") }
+
+        val config = load("csrfSecret = \"CHANGE_ME\", csrfSecret = ${'$'}{?$unset}")
+        AppStartFindings().also { CsrfSecretStartCheck(config, it).check() }.errors.single().message shouldContain
+                "is the placeholder 'CHANGE_ME'"
+    }
+
     "the same block with csrfTtlMillis starts in prod" {
         val hocon = ConfigFactory.parseString(
             """

@@ -50,7 +50,16 @@ class AwakerException(
     val expectedType: KType? = null,
     val reason: String? = null,
     cause: Throwable? = null,
-) : SlumberException(message, cause)
+) : SlumberException(message, cause) {
+
+    /** True when a constructor threw the failure, which is the [cause]; reflection's own mismatch does not count. */
+    var constructorFailure: Boolean = false
+        internal set
+
+    /** True when a polymorphic discriminator is missing or unknown; the [reason] then lists the known identifiers. */
+    var unknownDiscriminator: Boolean = false
+        internal set
+}
 
 /**
  * Thrown when serialization fails.

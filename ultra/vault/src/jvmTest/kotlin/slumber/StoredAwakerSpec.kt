@@ -66,9 +66,9 @@ class StoredAwakerSpec : StringSpec({
 
     // Invalid input ///////////////////////////////////////////////////////////////////////////////
 
-    // Deliberately NOT wrapped in a non-null awaker: a null row is how the drivers report a missing
-    // document. Karango's findById issues DOCUMENT(repo, id), which yields null when nothing
-    // matches, and relies on that null coming back out of the codec.
+    // A null row is how the drivers report a missing document (Karango's findById issues
+    // DOCUMENT(repo, id)); it still reads as null. A present map the awaker cannot read gives null
+    // there, which the codec refuses (ULTRA-00340 decisions 1 and 11); what Stored should do is ULTRA-00382's.
 
     "no Stored when _id is missing: the awaker gives null, the codec refuses it" {
         val data = mapOf(

@@ -22,9 +22,14 @@ class CsrfSecretStartCheck(
         /** The config key of the secret. */
         const val CONFIG_KEY = "funktor.security.csrfSecret"
 
-        /** How to set the secret: both keys; a block missing one refuses to load (strict, ULTRA-00340 decision 1). */
+        /**
+         * How to set the secret: both keys, or the block refuses to load (strict, ULTRA-00340 decision 1). A bare
+         * `${?CSRF_SECRET}` with the variable unset drops the key, so the load fails too. The override idiom keeps
+         * the placeholder, which this check refuses outside dev and test; `${CSRF_SECRET}` makes the variable required.
+         */
         private const val HOW_TO_SET =
-            "security { csrfSecret = \${?CSRF_SECRET}, csrfTtlMillis = 300000 } under `funktor`"
+            "security { csrfSecret = \"CHANGE_ME\", csrfSecret = \${?CSRF_SECRET}, csrfTtlMillis = 300000 } " +
+                    "under `funktor`, or csrfSecret = \${CSRF_SECRET} to require the variable"
     }
 
     override val executionOrder = AppLifeCycleHooks.ExecutionOrder.StartChecks
