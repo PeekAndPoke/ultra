@@ -52,8 +52,8 @@ Red squiggle before you even run the code.
 - **100+ AQL Functions** — Math, string, array, type-check, and aggregate functions — all available in the Kotlin DSL.
 - **Async & Coroutines** — All operations are `suspend` functions. Cursors expose results as a Flow; the first
   collection fetches and buffers every batch.
-- **Slumber Integration** — Serialization via Slumber — polymorphic types, entity references, and graceful error
-  handling built in.
+- **Slumber Integration:** serialization via Slumber: polymorphic types, entity references, and strict reading. A
+  stored value that cannot be read fails with its path.
 - **Used Across Funktor** — Funktor's authentication, logging, cluster and messaging modules can store their data
   with it (`useKarango()`).
 
