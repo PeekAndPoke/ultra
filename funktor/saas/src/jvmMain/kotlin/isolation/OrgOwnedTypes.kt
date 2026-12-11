@@ -69,6 +69,8 @@ internal class OrgOwnedTypes(private val database: Database?) {
     }
 
     fun explain(e: Throwable, x: KClass<*>): String = when (e) {
+        // Slumber refuses a childTypes cycle with an IllegalStateException now (ULTRA-00340); kept as a defence
+        // should a cycle it does not see still recurse.
         is StackOverflowError ->
             "StackOverflowError, a Polymorphic.Parent whose childTypes lead back to itself"
 

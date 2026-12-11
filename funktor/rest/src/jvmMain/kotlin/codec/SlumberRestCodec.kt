@@ -29,6 +29,9 @@ class SlumberRestCodec(
         /** What a body 400 says, and its cause, when the failing path went through a map: the path holds a raw key. */
         private const val MAP_FAILURE = "a value inside a map is missing or of the wrong type"
 
+        /** What a body 400 says when a polymorphic discriminator is missing or names no known type. */
+        private const val UNKNOWN_DISCRIMINATOR = "the type discriminator is missing or unknown"
+
         /** The offset kotlinx names in a parse error: digits only, the one part of its message kept. */
         private val OFFSET = Regex("""at offset (\d+)""")
 
@@ -115,39 +118,60 @@ class SlumberRestCodec(
     }
 
     /**
-     * [awake]s a REQUEST BODY, translating a rejected value into a 400 instead of a 500.
+     * [awake]s a REQUEST BODY: a client's bad value is a [CouldNotConvertException] (a 400), a server bug stays a 500.
      *
-     * Slumber's own rejection, an [AwakerException] (a missing, null or wrong-typed value), becomes a
-     * [CouldNotConvertException] whose message is [safeAwakerMessage], the first line of Slumber's message.
+     * Slumber refuses with an [AwakerException]; the arms below, in order:
+     * - [AwakerException.constructorFailure] whose cause is not an [IllegalArgumentException] or
+     *   [IllegalStateException]: a constructor's bug. The cause is rethrown, a 500 (ULTRA-00053).
+     * - a path through a map: [MAP_FAILURE], with a fresh cause, as the path holds a raw key.
+     * - a cause that is an [IllegalArgumentException] or [IllegalStateException]: [REJECTED_VALUE_REASON] for the
+     *   client, the text for the log.
+     * - [AwakerException.unknownDiscriminator]: [UNKNOWN_DISCRIMINATOR] for the client, as Slumber's line lists the
+     *   known identifiers, which may be class names.
+     * - anything else: Slumber's one line, a path and fixed words.
      *
-     * A `@JvmInline value class` (or any type with an `init { require(...) }`) is constructed
-     * reflectively while awaking, so a violated invariant arrives wrapped in an
-     * [InvocationTargetException] — which is neither an `AwakerException` (so slumber's
-     * [awake] does not handle it) nor a [CouldNotConvertException] (so the status-page mapping
-     * would report it as an internal server error and log it as an internal error).
+     * The answer never shows a value, a package or the input; the log and a superuser's trace keep the cause.
      *
-     * The body is CLIENT-supplied, so a rejected value is a client error. This mirrors what
-     * `IncomingValueClassConverter` already does on the URI-param path, where the same failure
-     * is normalized to a fail-closed 404.
-     *
-     * Beyond that, deliberately narrow: only a failure thrown from a CONSTRUCTOR
-     * ([InvocationTargetException]) whose cause is an [IllegalArgumentException] /
-     * [IllegalStateException] — i.e. a `require`/`check` in an `init` block — is translated.
-     * Anything else keeps propagating, so a genuine server-side bug still surfaces as a 500. The constructor's own
-     * text never reaches the answer, which says [REJECTED_VALUE_REASON] instead.
+     * The rethrown cause reaches `ApiStatusPages` bare: a constructor throwing a `NotFoundException` or a
+     * `HasClientMessage` is answered as such. Known residual: a constructor failure inside a `Redacted` loses its
+     * marker, as the redacted rejection carries no cause (P2C-4), so it is a 400 with Slumber's line.
      */
     private fun awakeBody(asType: KType, data: Any?): Any? {
         try {
             return awake(asType, data)
         } catch (e: AwakerException) {
-            // Only the failing path goes into the message, which every answer shows. The cause keeps the
-            // diagnostics (root type, tracking log), for the log and a superuser's trace. Neither quotes the input
-            // since ULTRA-00300; it stays on `AwakerException.input`. A path through a map holds a raw key, so then
-            // the cause is a fresh exception without it.
-            val cause = if (e.isThroughMap()) IllegalArgumentException(MAP_FAILURE) else e
+            // An IllegalArgumentException or IllegalStateException cause is a refused value: a constructor's
+            // `require`/`check`, reflection's argument mismatch in `callConstructor`, or CollectionAwaker's sink
+            // refusing an element. CollectionAwaker and MapAwaker also refuse client data with a ClassCastException
+            // or NullPointerException cause, so the cause type alone does not tell a server bug: the marker does.
+            val cause = e.cause
+            val refused = cause is IllegalArgumentException || cause is IllegalStateException
 
-            throw bodyRejected(asType, e.safeAwakerMessage(), cause)
+            // A constructor that threw anything else is a bug in the server's code, not the client's value.
+            if (e.constructorFailure && !refused && cause != null) {
+                throw cause
+            }
+
+            // A path through a map holds a raw key: the answer and the log say fixed words, the cause is a fresh
+            // exception without it. Wins over the arms below, whose log line would show the path.
+            if (e.isThroughMap()) {
+                throw bodyRejected(asType, MAP_FAILURE, IllegalArgumentException(MAP_FAILURE))
+            }
+
+            // The reason may quote the caller's value: the log keeps it, the answer says fixed words (ULTRA-00053).
+            if (refused) {
+                throw bodyRejected(asType, e.reason ?: e.safeAwakerMessage(), e, clientReason = REJECTED_VALUE_REASON)
+            }
+
+            if (e.unknownDiscriminator) {
+                throw bodyRejected(asType, e.safeAwakerMessage(), e, clientReason = UNKNOWN_DISCRIMINATOR)
+            }
+
+            // Otherwise Slumber's one line: a path and fixed words, never the input (ULTRA-00300). The cause keeps
+            // the diagnostics for the log and a superuser's trace.
+            throw bodyRejected(asType, e.safeAwakerMessage(), e)
         } catch (e: Throwable) {
+            // For a custom awaker that lets a constructor's InvocationTargetException out; Slumber's own do not.
             val rejected = e.rejectedValueCause() ?: throw e
 
             // An app's `require` text may interpolate the caller's value, so it goes to the log and the superuser's
@@ -156,22 +180,16 @@ class SlumberRestCodec(
         }
     }
 
+    /** The first line of Slumber's message, `Cannot read <path>: <reason>`, capped. */
+    private fun AwakerException.safeAwakerMessage(): String = message.orEmpty().lineSequence().first().take(300)
+
     /**
-     * The first line of Slumber's message, "Value at path '...' must not be null", capped. A map's RAW key is part
-     * of the path (`<key>[KEY]`, `<key>[VAL]`), and a key containing dots cannot be told from the field names, so a
-     * path through a map is dropped altogether.
+     * True when the failing path went through a map: Slumber quotes a map's raw key there (`["key"]`,
+     * `[key "key"]`). An unusual field name is quoted the same way and counts too. The message is read only without
+     * a path, as its reason may hold anything.
      */
-    private fun AwakerException.safeAwakerMessage(): String {
-        val first = message.orEmpty().lineSequence().first()
-
-        return when {
-            "[KEY]" in first || "[VAL]" in first -> MAP_FAILURE
-            else -> first.take(300)
-        }
-    }
-
-    /** True when any path in the message (the failing one, or a tracked step) went through a map's raw key. */
-    private fun AwakerException.isThroughMap(): Boolean = message.orEmpty().let { "[KEY]" in it || "[VAL]" in it }
+    private fun AwakerException.isThroughMap(): Boolean =
+        (path ?: message.orEmpty()).let { "[\"" in it || "[key \"" in it }
 
     /**
      * The body as a plain tree; text that is not JSON is a client error. kotlinx's message quotes the body ("JSON
@@ -206,7 +224,10 @@ class SlumberRestCodec(
         )
     }
 
-    /** Walks the cause chain for a constructor-thrown `require`/`check` failure. */
+    /**
+     * Walks the cause chain for a constructor-thrown `require`/`check` failure wrapped in an
+     * [InvocationTargetException]: the fallback for a custom awaker that calls a constructor itself.
+     */
     private fun Throwable.rejectedValueCause(): Throwable? {
         var current: Throwable? = this
 

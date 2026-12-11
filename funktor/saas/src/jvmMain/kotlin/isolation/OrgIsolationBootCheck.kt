@@ -25,9 +25,9 @@ import kotlin.reflect.KClass
  * cannot load X without a repository, so that arm is for custom converters. Default types count,
  * closed over their own children and defaults. (ULTRA-00094, maintainer decisions 2026-12-10.)
  *
- * A failure listing those types (a `StackOverflowError` from a `childTypes` cycle: `getChildren` has
- * no cycle guard; reflection failing on an inaccessible companion) refuses the start too, with an
- * error naming the failure (fail closed, explained). Only an `OutOfMemoryError` is rethrown; the
+ * A failure listing those types (Slumber's `IllegalStateException` for a `childTypes` cycle;
+ * reflection failing on an inaccessible companion) refuses the start too, with an error naming the
+ * failure (fail closed, explained). Only an `OutOfMemoryError` is rethrown; the
  * route-check runner (`ValidateRoutesOnAppStarting`) reports that as a start error too.
  */
 class OrgIsolationBootCheck(

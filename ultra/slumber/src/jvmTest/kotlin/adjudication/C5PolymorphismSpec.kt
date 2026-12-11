@@ -437,6 +437,7 @@ class C5PolymorphismSpec : StringSpec({
         e.message shouldEqualStrictly "Cannot read root: the discriminator 'kind' holds an unknown identifier " +
                 "(known identifiers: '${C5Root.Leaf::class.qualifiedName}')"
         e.message shouldNotContain "nope-secret"
+        e.unknownDiscriminator shouldEqualStrictly true
     }
 
     "P3B-16 P2A-14 P2B-10: a plain object writes its @Slumber.Field properties, as a sealed object does" {
@@ -480,8 +481,10 @@ class C5PolymorphismSpec : StringSpec({
 
     "P3B-13 (decision 2): the discriminator must be a String" {
         // Was coerced through StringAwaker: 1 selected @SerialName("1"), true selected "true".
-        shouldThrow<AwakerException> { codec.awake(C5Num::class, mapOf("_type" to 1)) }.message shouldEqualStrictly
-                "Cannot read root: the discriminator '_type' must be a String, got Int"
+        val notString = shouldThrow<AwakerException> { codec.awake(C5Num::class, mapOf("_type" to 1)) }
+        notString.message shouldEqualStrictly "Cannot read root: the discriminator '_type' must be a String, got Int"
+        // It lists no identifier, so it is not marked.
+        notString.unknownDiscriminator shouldEqualStrictly false
         shouldThrow<AwakerException> { codec.awake(C5Num::class, mapOf("_type" to true)) }
         codec.awake(C5Num::class, mapOf("_type" to "1")) shouldEqualStrictly C5Num.One()
     }

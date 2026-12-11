@@ -48,13 +48,16 @@ class PolymorphicAwakerSpec : StringSpec({
 
         val codec = Codec.default
 
-        shouldThrow<AwakerException> {
+        val error = shouldThrow<AwakerException> {
             codec.awake(
                 kType<PureSealedClass>().nullable.type,
                 mapOf<String, Any>()
             )
-        }.message shouldBe "Cannot read root: the discriminator '_type' is missing (known identifiers: " +
+        }
+
+        error.message shouldBe "Cannot read root: the discriminator '_type' is missing (known identifiers: " +
                 "'${PureSealedClass.A::class.qualifiedName}', '${PureSealedClass.B::class.qualifiedName}')"
+        error.unknownDiscriminator shouldBe true
     }
 
     "Awaking a nullable sealed class with an unknown type is an error naming the discriminator" {

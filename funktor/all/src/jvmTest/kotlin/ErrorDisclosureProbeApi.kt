@@ -75,6 +75,22 @@ data class Ed0EchoBody(val code: String) {
     }
 }
 
+/** An app body type whose `init` has a bug: a server error, never the client's (ULTRA-00340 FW1-M1). */
+data class Ed0BuggyBody(val code: String) {
+    init {
+        throw NullPointerException(Ed0Api.INTERNAL_TEXT)
+    }
+}
+
+/** A polymorphic body whose children have no @SerialName: their identifiers are qualified class names. */
+sealed interface Ed0Shape {
+    data class Circle(val r: Int) : Ed0Shape
+
+    data class Square(val s: Int) : Ed0Shape
+}
+
+data class Ed0ShapeBody(val shape: Ed0Shape)
+
 /** Public on purpose: an anonymous caller reaches every failure. */
 class Ed0Api : ApiRoutes("error-disclosure-e2e", authFloor = { public() }) {
 
@@ -94,6 +110,8 @@ class Ed0Api : ApiRoutes("error-disclosure-e2e", authFloor = { public() }) {
         const val DB_URI = "/_/e2e/errors/db/{backend}"
         const val NOT_FOUND_URI = "/_/e2e/errors/not-found"
         const val BODY_URI = "/_/e2e/errors/body"
+        const val BUGGY_BODY_URI = "/_/e2e/errors/buggy-body"
+        const val SHAPE_BODY_URI = "/_/e2e/errors/shape-body"
     }
 
     val internal = route {
@@ -110,6 +128,14 @@ class Ed0Api : ApiRoutes("error-disclosure-e2e", authFloor = { public() }) {
 
     val body = route {
         post<Ed0EchoBody, ApiResponse<String>>(BODY_URI).handle { body -> ApiResponse.ok(body.code) }
+    }
+
+    val buggyBody = route {
+        post<Ed0BuggyBody, ApiResponse<String>>(BUGGY_BODY_URI).handle { body -> ApiResponse.ok(body.code) }
+    }
+
+    val shapeBody = route {
+        post<Ed0ShapeBody, ApiResponse<String>>(SHAPE_BODY_URI).handle { body -> ApiResponse.ok(body.shape.toString()) }
     }
 
     val time = route {

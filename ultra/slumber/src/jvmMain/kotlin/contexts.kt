@@ -434,7 +434,8 @@ internal fun Awaker.Context.noteReason(reason: String) {
 /**
  * Calls [ctor] with [args]; a failure is a non-recoverable [AwakerException] at this path, the failure as its cause
  * (P2A-7, decision 18). A `require`/`check` message is the reason (decision 42); other failures name only their
- * class. A [SlumberException] or a JVM [Error] thrown inside the constructor passes unchanged.
+ * class; either is marked [AwakerException.constructorFailure]. A [SlumberException] or a JVM [Error] thrown inside the
+ * constructor passes unchanged.
  */
 internal fun Awaker.Context.callConstructor(
     ctor: KFunction<*>,
@@ -466,5 +467,10 @@ internal fun Awaker.Context.callConstructor(
         else -> "its constructor threw ${failure::class.simpleName}"
     }
 
-    reject(input = input, expectedType = expectedType, reason = reason, cause = failure, recoverable = false)
+    try {
+        reject(input = input, expectedType = expectedType, reason = reason, cause = failure, recoverable = false)
+    } catch (e: AwakerException) {
+        e.constructorFailure = true
+        throw e
+    }
 }

@@ -173,6 +173,28 @@ abstract class ErrorDisclosureE2eSpec(private val environment: String) : Funktor
                         answer.shouldDiscloseNothing()
                     }
 
+                    "a body whose constructor has a bug: a 500 with the generic text, nothing of the cause" {
+                        val answer = fetch(caller, Ed0Api.BUGGY_BODY_URI, postBody = echoBody)
+
+                        answer.status shouldBe HttpStatusCode.InternalServerError
+                        answer.shouldCarryAnErrorId()
+                        answer.messages shouldBe listOf(internalError(Ed0Api.BUGGY_BODY_URI), generic)
+                        answer.shouldDiscloseNothing()
+                    }
+
+                    "a polymorphic body without its discriminator: a 400 with fixed words, no identifier" {
+                        val answer = fetch(caller, Ed0Api.SHAPE_BODY_URI, postBody = """{"shape":{"r":1}}""")
+
+                        answer.status shouldBe HttpStatusCode.BadRequest
+                        answer.shouldCarryAnErrorId()
+                        answer.messages shouldBe listOf(
+                            Message.Type.error to "Could not convert request body to 'Ed0ShapeBody': " +
+                                    "the type discriminator is missing or unknown",
+                        )
+                        answer.body shouldNotContain "Circle"
+                        answer.shouldDiscloseNothing()
+                    }
+
                     "a 404: its one message and an error id" {
                         val answer = fetch(caller, Ed0Api.NOT_FOUND_URI)
 
