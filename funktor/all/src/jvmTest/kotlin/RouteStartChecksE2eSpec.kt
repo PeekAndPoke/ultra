@@ -6,6 +6,7 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.string.shouldContain
 import io.ktor.http.HttpMethod
+import io.peekandpoke.funktor.auth.emails.AuthMailQueue
 import io.peekandpoke.funktor.auth.funktorAuth
 import io.peekandpoke.funktor.cluster.funktorCluster
 import io.peekandpoke.funktor.core.AppKontainers
@@ -96,6 +97,9 @@ private fun rsc6App(withSaas: Boolean) = funktorApp<FunktorAllTestConfig>(
                 funktorBroker()
                 funktorRest(config) { jwt() }
                 funktorCluster { useKarango() }
+                // What funktor(...) wires for auth mails (ULTRA-00391): by hand, funktorAuth needs an AuthMailQueue
+                dynamic(AuthMailJobHandler::class)
+                dynamic(AuthMailQueue::class, AuthMailJobQueue::class)
                 funktorLogging { useKarango() }
                 funktorMessaging(config) { useKarango() }
                 if (withSaas) funktorSaas { useKarango() }
